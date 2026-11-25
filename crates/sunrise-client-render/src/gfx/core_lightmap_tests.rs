@@ -168,9 +168,8 @@ fn a_pack_lightmap_with_an_older_larger_info_block_draws() {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = lightmap_for(&device, Some(&program), &[], ShaderOrigin::Pack)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .expect("the lightmap pipeline");
+    let mut core = lightmap_for(&device, Some(&program), &[], ShaderOrigin::Vanilla)
+        .unwrap_or_else(|e| panic!("{e}"));
     core.set_readback(&device, true);
     let pixels = draw(&device, &queue, &mut core, &PROBE);
     for (sky, block) in [(0usize, 0usize), (3, 5), (15, 15)] {
@@ -199,7 +198,8 @@ fn a_pack_lightmap_shader_fills_the_texture_by_sky_row_and_block_column() {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = CoreLightmap::new(&device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     core.set_readback(&device, true);
     let pixels = draw(&device, &queue, &mut core, &PROBE);
     for sky in 0..16usize {
@@ -304,7 +304,8 @@ fn stores_the_nearest_byte(device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = CoreLightmap::new(device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     core.set_readback(device, true);
     let pixels = draw(device, queue, &mut core, &PROBE);
     match (pixels[0], pixels[2]) {
@@ -355,7 +356,8 @@ fn vanillas_lightmap_shaders_draw_vanillas_light_texture() {
         );
         return;
     }
-    let mut core = CoreLightmap::new(&device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     core.set_readback(&device, true);
     let expected = vanilla_textures();
     for (info, want) in STATES.iter().zip(expected) {
@@ -389,7 +391,8 @@ fn the_light_texture_is_read_back_only_while_f3_charts_it() {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = CoreLightmap::new(&device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     // One frame: its uniforms, its draw, its submission, and the readback it starts (if any).
     let frame = |core: &mut CoreLightmap, info: &LightmapInfo| {
         let (buffer, data) = core.uniforms([0; 48], info);
@@ -499,7 +502,8 @@ fn a_lightmap_shader_reads_its_expression_uniforms_values() {
         return;
     };
     let (program, expressions) = expression_lightmap(0, 2);
-    let mut core = CoreLightmap::new(&device, &program, &expressions).expect("the pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &expressions, ShaderOrigin::Vanilla)
+        .expect("the pipeline");
     core.set_readback(&device, true);
     let names: Vec<String> = (core.extra.values().iter())
         .map(|(e, _)| e.name.clone())
@@ -561,7 +565,8 @@ fn a_lightmap_shader_reads_poly_globals() {
             &[INFO_BLOCK, sunrise_polytone::globals::BLOCK],
         )
         .expect("the uniforms resolve");
-    let mut core = CoreLightmap::new(&device, &program, &expressions).expect("the pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &expressions, ShaderOrigin::Vanilla)
+        .expect("the pipeline");
     core.set_readback(&device, true);
     assert!(core.extra.reads_globals());
     core.extra.evaluate(&Default::default());
@@ -584,9 +589,9 @@ fn a_lightmap_shader_reads_poly_globals() {
 /// A device binds at most `max_uniform_buffers_per_shader_stage` blocks to each stage (12 by
 /// default): each block counts only for the stages that read it. Seven expression uniforms in
 /// each stage are drawn (seven and eight with `LightmapInfo`), and eleven in the fragment stage
-/// beside `LightmapInfo`; twelve there are past wgpu's default limit, which vanilla's device
-/// isn't held to: the light texture is computed natively and the pack stays, the note naming
-/// the stage, its 13 blocks and the limit.
+/// beside `LightmapInfo`; twelve there are past the device's limit, which fails the load as a
+/// program the driver doesn't link fails vanilla's: the refusal names the pipeline, the stage,
+/// its 13 blocks and the limit.
 #[test]
 #[ignore = "daily"]
 fn a_lightmap_shaders_blocks_count_for_the_stages_that_read_them() {
@@ -597,60 +602,62 @@ fn a_lightmap_shaders_blocks_count_for_the_stages_that_read_them() {
     assert_eq!(device.limits().max_uniform_buffers_per_shader_stage, 12);
     let made = |vertex, fragment| {
         let (program, expressions) = expression_lightmap(vertex, fragment);
-        let past = program.past_device_limit(&device.limits(), &[wgpu::TextureFormat::Rgba8Unorm]);
-        let made = lightmap_for(&device, Some(&program), &expressions, ShaderOrigin::Pack)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .is_some();
-        (made, past)
+        lightmap_for(&device, Some(&program), &expressions, ShaderOrigin::Pack).map(|_| ())
     };
-    assert_eq!(made(7, 7), (true, None));
-    assert_eq!(made(0, 11), (true, None));
-    assert_eq!(
-        made(0, 12),
-        (
-            false,
-            Some(sunrise_glsl::PastDeviceLimit::UniformBlocks {
-                stage: wgpu::ShaderStages::FRAGMENT,
-                blocks: 13,
-                limit: 12
-            })
-        )
-    );
+    assert_eq!(made(7, 7), Ok(()));
+    assert_eq!(made(0, 11), Ok(()));
+    let past = sunrise_glsl::PastDeviceLimit::UniformBlocks {
+        stage: wgpu::ShaderStages::FRAGMENT,
+        blocks: 13,
+        limit: 12,
+    };
+    let pipeline = crate::hud::pack_text::LIGHTMAP[0].pipeline;
+    assert_eq!(made(0, 12), Err(format!("{pipeline}: {past}")));
 }
 
-/// What F3's lightmap chart paints across the chart closing and opening again (the renderer's
-/// `lightmap_sample`): only pixels of the texture drawn now, never an old sample. No adapter needed: the chart's state alone.
+/// What F3's lightmap chart paints across the chart closing and opening again and the texture
+/// changing hands between the shader and uploaded pixels (a custom lightmap's palette): only
+/// pixels of the texture drawn now, never an old sample. No adapter needed: the chart's state
+/// alone.
 #[test]
 fn the_lightmap_chart_never_shows_a_stale_sample() {
     let mut chart = LightmapChart::new();
-    let (pack, native) = (Drawn::now(true), Drawn::now(false));
-    assert_eq!((pack, native), (Drawn::Pack, Drawn::Native));
-    assert_eq!(chart.shown(pack), None, "nothing read yet");
-    // The chart open: a pack-drawn copy lands.
+    let (drawn, uploaded) = (Drawn::now(true), Drawn::now(false));
+    assert_eq!((drawn, uploaded), (Drawn::Shader, Drawn::Uploaded));
+    assert_eq!(chart.shown(drawn), None, "nothing read yet");
+    // The chart open: a drawn copy lands.
     chart.pixels = [9; 16 * 16 * 4];
-    chart.pack_copied();
-    assert_eq!(chart.shown(pack), Some(&[9; 16 * 16 * 4]));
+    chart.copied();
+    assert_eq!(chart.shown(drawn), Some(&[9; 16 * 16 * 4]));
     // Closed, then opened again: nothing until a fresh copy.
-    chart.forget_pack();
-    assert_eq!(chart.shown(pack), None);
+    chart.forget_drawn();
+    assert_eq!(chart.shown(drawn), None);
     chart.pixels = [10; 16 * 16 * 4];
-    chart.pack_copied();
-    assert_eq!(chart.shown(pack), Some(&[10; 16 * 16 * 4]));
-    // The native path's pixels replace the pack's copy, and are not the pack's texture.
-    assert_eq!(chart.shown(native), None);
-    chart.native([255; 16 * 16 * 4]);
-    assert_eq!(chart.shown(native), Some(&[255; 16 * 16 * 4]));
-    assert_eq!(chart.shown(pack), None);
-    // Closing the chart leaves a native sample alone: it is current.
-    chart.forget_pack();
-    assert_eq!(chart.shown(native), Some(&[255; 16 * 16 * 4]));
+    chart.copied();
+    assert_eq!(chart.shown(drawn), Some(&[10; 16 * 16 * 4]));
+    // A palette takes over: the drawn copy is not its texture, until its pixels go up.
+    assert_eq!(chart.shown(uploaded), None);
+    chart.uploaded([200; 16 * 16 * 4]);
+    assert_eq!(chart.shown(uploaded), Some(&[200; 16 * 16 * 4]));
+    // The shader drawing again: the palette's pixels are not its texture.
+    assert_eq!(chart.shown(drawn), None);
+    // Closing the chart leaves an uploaded sample alone: it is current.
+    chart.forget_drawn();
+    assert_eq!(chart.shown(uploaded), Some(&[200; 16 * 16 * 4]));
 }
 
-/// The `notGamma` scale multiplies left to right as `lightmap.fsh` writes it. At 0.0015 Java's
-/// float `1.0f - x * x * x * x` (jshell) gives bits 1002711808; squaring twice gives 1002711680.
+/// No lightmap program, as from resources without the game's own pair, fails the reload: nothing
+/// else draws the light texture, which would stay white and light the world fully.
 #[test]
-fn the_not_gamma_scale_multiplies_in_the_shaders_order() {
-    assert_eq!(max_scaled(0.0015).to_bits(), 1_002_711_808);
+#[ignore = "daily"]
+fn no_lightmap_program_fails_the_load() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, _)) = device() else {
+        return;
+    };
+    let pipeline = crate::hud::pack_text::LIGHTMAP[0].pipeline;
+    let refused = lightmap_for(&device, None, &[], ShaderOrigin::Vanilla).map(|_| ());
+    assert_eq!(refused, Err(format!("{pipeline}: no lightmap shader")));
 }
 
 /// A pack's custom lightmaps for the selection tests: the Overworld's, 32 rows (no night vision
@@ -724,8 +731,7 @@ fn weather(world: i32) -> Option<crate::custom_lightmap::Weather> {
 }
 
 /// The renderer's selection with a real pack lightmap behind it: a pack's own
-/// shader, then the world's palette when it serves the frame, then the default (vanilla's shader
-/// where one is installed).
+/// shader, then the world's palette when it serves the frame, then the default (vanilla's shader).
 #[test]
 fn the_light_texture_source_is_pack_shader_then_palette_then_default() {
     let maps = overworld();
