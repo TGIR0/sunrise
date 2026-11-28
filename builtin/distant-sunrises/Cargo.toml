@@ -1,9 +1,10 @@
 [package]
 name = "distantsunrises"
 version = "3.3.9"
-edition = "2024"
+edition.workspace = true
 license = "LGPL-3.0-or-later"
-description = "Distant Sunrises level-of-detail terrain port for Sunrise"
+rust-version.workspace = true
+description = "Distant Sunrises level-of-detail terrain built-in mod for Sunrise"
 
 [lib]
 name = "distantsunrises"
@@ -11,9 +12,12 @@ path = "src/lib.rs"
 
 [dependencies]
 log = "0.4"
-sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
+mod-api = { package = "sunrise-mod-api", path = "../../crates/sunrise-mod-api" }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 ruzstd = "0.9"
 xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc64"] }
 crc32fast = "1.5"
 bytemuck = { version = "1.25", features = ["derive"] }
+
+[lints]
+workspace = true
