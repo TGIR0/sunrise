@@ -2198,6 +2198,7 @@ mod tests {
     #[test]
     fn a_mod_keeps_the_display_uniforms_names() {
         use sunrise_render_shaderpack::pack_uniforms::{DISPLAY, NAMES};
+        use sunrise_shaders::reserved_pack_identifier;
         for name in DISPLAY {
             assert_eq!(reserved_pack_identifier(name), None, "{name}");
         }
