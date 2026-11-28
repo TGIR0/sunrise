@@ -1786,3 +1786,354 @@ void main() {
         "visible early_fragment_tests draw on pack target must execute SSBO write"
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn frame_graph_after_opaque_blocks_offscreen_composite_occludes_entities_on_both_routes() {
+    use crate::gfx::mod_frame_graph::{
+        FrameGraphRunner, FrameGraphSlot, RecordedFrameGraph, RecordedFramePass,
+        TransientTargetPool,
+    };
+    use crate::gfx::mod_pipelines::{
+        Batch as PipelineBatch, PipelineDraw, PipelineDrawSource, PipelineVertex,
+        ResolvedDrawBindings, ResolvedSet1Entry,
+    };
+    use crate::gfx::mod_render_targets::ModRenderTargets;
+    use mod_api::{
+        DepthState, FramePassDescriptor, FrameTarget, Identifier, MeshDraw, PipelineBlend,
+        PrimitiveTopology, RenderLevelStage, RenderPipeline, RenderTargetDescriptor,
+        RenderTargetFormat, Sampler, SamplerAddress, SamplerFilter, WorldDepth,
+    };
+
+    let _gpu = crate::gfx::test_gpu::lock();
+    let vsh = "\
+#version 330
+in vec3 Position;
+in vec2 UV0;
+in vec4 Color;
+void main() {
+    vec2 uv = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+";
+    let offscreen_fsh = "\
+#version 330
+out vec4 fragColor;
+void main() {
+    if (gl_FragCoord.y < 8.0) {
+        fragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    } else {
+        fragColor = vec4(0.0, 0.0, 1.0, 1.0);
+    }
+}
+";
+    let composite_fsh = "\
+#version 330
+uniform sampler2D OffscreenColor;
+out vec4 fragColor;
+void main() {
+    vec2 uv = gl_FragCoord.xy / vec2(16.0, 16.0);
+    fragColor = texture(OffscreenColor, uv);
+    gl_FragDepth = gl_FragCoord.y < 8.0 ? 0.75 : 0.25;
+}
+";
+    let registered = [
+        RenderPipeline::new(
+            Identifier::parse("test:fg_slot_offscreen").unwrap(),
+            Identifier::parse("test:core/fg_slot_offscreen").unwrap(),
+            PipelineBlend::Opaque,
+            WorldDepth::ThroughWalls,
+        )
+        .depth_stencil(None)
+        .topology(PrimitiveTopology::Triangles)
+        .optional(),
+        RenderPipeline::new(
+            Identifier::parse("test:fg_slot_composite").unwrap(),
+            Identifier::parse("test:core/fg_slot_composite").unwrap(),
+            PipelineBlend::Opaque,
+            WorldDepth::Tested,
+        )
+        .depth_stencil(Some(DepthState::DEFAULT))
+        .topology(PrimitiveTopology::Triangles)
+        .sampler(
+            "OffscreenColor",
+            Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
+        )
+        .optional(),
+    ];
+    let set = build_test_pipelines(
+        &registered,
+        &[
+            ("assets/test/shaders/core/fg_slot_offscreen.vsh", vsh),
+            (
+                "assets/test/shaders/core/fg_slot_offscreen.fsh",
+                offscreen_fsh,
+            ),
+            ("assets/test/shaders/core/fg_slot_composite.vsh", vsh),
+            (
+                "assets/test/shaders/core/fg_slot_composite.fsh",
+                composite_fsh,
+            ),
+        ],
+    );
+
+    let gpu = Gpu::new().expect("graphics adapter required");
+    let StageFixture {
+        gpu,
+        color,
+        depth,
+        mut post,
+        atlas_view,
+        screen,
+        read,
+        ..
+    } = stage_fixture_with_gpu(gpu, passthrough_pack_files());
+    let caps = crate::gfx::mod_render_targets::probe_render_capabilities(&gpu.adapter, &gpu.device);
+    let mut primitives = WorldPrimitives::new(&gpu.device, (T::Rgba8Unorm, false));
+    primitives.pipelines.set_capabilities(&caps);
+    primitives.pipelines.build(&gpu.device, &set, None).unwrap();
+
+    let mut targets = ModRenderTargets::default();
+    let offscreen_rt = targets
+        .create(
+            &gpu.device,
+            Some("test_mod"),
+            &RenderTargetDescriptor::new(SIZE).color_target(RenderTargetFormat::Rgba8Unorm),
+        )
+        .expect("create offscreen target");
+    let (view_id, view, mips) = targets
+        .resolve_color(Some("test_mod"), offscreen_rt, 0)
+        .expect("resolve offscreen colour");
+
+    let dummy_verts = [PipelineVertex {
+        pos: [0.0; 3],
+        uv: [0.0; 2],
+        color: 0,
+    }; 3];
+    let vbytes: &[u8] = bytemuck::cast_slice(&dummy_verts);
+    let composite_draws = [PipelineDraw {
+        slot: 1,
+        stage: world_primitives::STAGE_AFTER_OPAQUE_BLOCKS as u32,
+        modifier_stack: 0,
+        draw: MeshDraw::vertices(0..3),
+        source: PipelineDrawSource::Transient {
+            vertex_ranges: vec![(0, 0..vbytes.len() as u64)],
+            index_range: None,
+        },
+        bindings: Some(ResolvedDrawBindings {
+            sampler_layout: Default::default(),
+            entries: vec![ResolvedSet1Entry::Texture {
+                view_id,
+                view,
+                mips: Some(mips),
+            }],
+            push_constants: None,
+            reads_world_depth: false,
+        }),
+    }];
+    let entity_quad = ndc_quad([-1.0, -1.0, 1.0, 1.0], 0.5, GREEN);
+    let batch = Batch {
+        quads: &entity_quad,
+        pipelines: PipelineBatch {
+            set: Some(&set),
+            draws: &composite_draws,
+            transient_vertices: vbytes,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(primitives.prepare(
+        &gpu.device,
+        &mut |buffer, bytes| gpu.queue.write_buffer(buffer, 0, bytes),
+        &batch,
+        Mat4::IDENTITY,
+        SIZE,
+        &atlas_view,
+        None,
+    ));
+
+    let after_opaque = [DrawRanges {
+        pipeline_draws: 0..1,
+        ..Default::default()
+    }];
+    let after_features = [DrawRanges {
+        primitives: [0..1, 0..0, 0..0, 0..0],
+        ..Default::default()
+    }];
+
+    let make_runner = || {
+        let mut recorded = RecordedFrameGraph::default();
+        let desc = FramePassDescriptor::new("fill_offscreen", FrameTarget::Mod(offscreen_rt))
+            .after_stage(RenderLevelStage::AfterOpaqueBlocks)
+            .clear_color_0([0.0, 0.0, 0.0, 1.0]);
+        recorded
+            .validate_new_pass(&desc, false)
+            .expect("valid pass");
+        let mut pass = RecordedFramePass::from_descriptor(desc, Some("test_mod"));
+        pass.transient_vertices.extend_from_slice(vbytes);
+        pass.draws.push(PipelineDraw {
+            slot: 0,
+            stage: 0,
+            modifier_stack: 0,
+            draw: MeshDraw::vertices(0..3),
+            source: PipelineDrawSource::Transient {
+                vertex_ranges: vec![(0, 0..vbytes.len() as u64)],
+                index_range: None,
+            },
+            bindings: None,
+        });
+        recorded.push_pass(pass);
+        let mut warned = std::collections::HashSet::new();
+        FrameGraphRunner::prepare(recorded, false, &mut warned).expect("compiled frame graph")
+    };
+    let clear_offscreen = |enc: &mut wgpu::CommandEncoder| {
+        let offscreen_view = targets
+            .color_texture(offscreen_rt, 0)
+            .expect("offscreen color texture")
+            .create_view(&Default::default());
+        let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Clear offscreen target"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &offscreen_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+    };
+
+    let mut transient_pool = TransientTargetPool::default();
+
+    // 1. Plain route: AfterStage(AfterOpaqueBlocks) slot runs before AfterOpaqueBlocks stage draw.
+    let plain_color = gpu.texture(T::Rgba8Unorm);
+    let plain_depth = gpu.texture(T::Depth32Float);
+    gpu.clear(&plain_color, &plain_depth, 0.0);
+    {
+        let mut runner = make_runner();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        clear_offscreen(&mut encoder);
+        runner.execute_slot(
+            FrameGraphSlot::AfterStage(RenderLevelStage::AfterOpaqueBlocks),
+            &gpu.device,
+            &gpu.queue,
+            &mut encoder,
+            &mut primitives,
+            &targets,
+            &mut transient_pool,
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Plain route offscreen->stage composite"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &plain_color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &plain_depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            assert!(primitives.draw_prepared(&mut pass, None, &after_opaque));
+            assert!(primitives.draw_prepared(&mut pass, None, &after_features));
+        }
+        runner.finish(&mut transient_pool);
+        gpu.queue.submit([encoder.finish()]);
+    }
+    let plain_pixels = read_rgba(&gpu, &plain_color, &read);
+
+    // 2. Pack route: AfterStage(AfterOpaqueBlocks) slot runs before AfterOpaqueBlocks pack draw.
+    primitives.prepare_pack_pass(&gpu.device, post.formats[0], post.rgb & 1 != 0, false);
+    let hud = HudBatch::scratch(SIZE);
+    let frame = fixture_frame(&hud);
+    let mut runner = make_runner();
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    clear_offscreen(&mut encoder);
+    let mut opaque_called = false;
+    let mut features_called = false;
+    post.run(
+        &gpu.device,
+        &gpu.queue,
+        &mut encoder,
+        &color,
+        &depth,
+        &screen,
+        &frame,
+        &Default::default(),
+        Default::default(),
+        SIZE,
+        SIZE,
+        &[],
+        &mut |_, _, _, _| {},
+        WorldBoundaries {
+            opaque_blocks: true,
+            features: true,
+            ..Default::default()
+        },
+        |enc, boundary| match boundary {
+            WorldBoundary::AfterOpaqueBlocks { color, depth } => {
+                opaque_called = true;
+                runner.execute_slot(
+                    FrameGraphSlot::AfterStage(RenderLevelStage::AfterOpaqueBlocks),
+                    &gpu.device,
+                    &gpu.queue,
+                    enc,
+                    &mut primitives,
+                    &targets,
+                    &mut transient_pool,
+                );
+                primitives.draw_pack_prepared(enc, color, depth, &after_opaque)
+            }
+            WorldBoundary::Features {
+                translucent: false,
+                color,
+                depth,
+            } => {
+                features_called = true;
+                primitives.draw_pack_prepared(enc, color, depth, &after_features)
+            }
+            _ => false,
+        },
+        &std::sync::atomic::AtomicBool::new(false),
+        super::super::in_flight::poll_live,
+    )
+    .unwrap();
+    runner.finish(&mut transient_pool);
+    assert!(opaque_called);
+    assert!(features_called);
+    gpu.queue.submit([encoder.finish()]);
+    let pack_pixels = read_rgba(&gpu, &screen, &read);
+
+    assert_eq!(
+        pack_pixels, plain_pixels,
+        "AfterOpaqueBlocks offscreen->stage composite must match plain route bit-for-bit"
+    );
+    for y in 0..SIZE[1] as usize {
+        let expected = if y < 8 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 255, 0, 255]
+        };
+        for x in 0..SIZE[0] as usize {
+            assert_eq!(
+                plain_pixels[y * SIZE[0] as usize + x],
+                expected,
+                "pixel ({x}, {y}) offscreen->stage composite occlusion mismatch"
+            );
+        }
+    }
+}

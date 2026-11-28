@@ -759,7 +759,10 @@ same `register_render_pipelines` hook as a draw pipeline.
    ```
 
    The node runs outside any render pass, in the order its reads, writes and `after`/`before`
-   give it, and is never culled. `dispatch_indirect` reads the three counts from a storage buffer
+   give it, and is never culled. Passes scheduled at a `RenderLevelStage` boundary finish before
+   that stage's `render_level_stage` mod draws, so a stage draw can sample offscreen/compute
+   outputs and composite them into the main colour and depth targets on both plain and shader-pack
+   routes. `dispatch_indirect` reads the three counts from a storage buffer
    created with `indirect: true`.
 
 A workgroup size, workgroup storage or binding count over the device's limits makes the pipeline

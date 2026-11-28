@@ -33,7 +33,9 @@ pub enum FrameGraphSlot {
     /// Before the main world passes open (passes with no `after(stage)` constraint, or
     /// `before(AfterSky)`).
     BeforeWorld,
-    /// Immediately after the named [`RenderLevelStage`] boundary.
+    /// At the named [`RenderLevelStage`] boundary, after vanilla's passes for that stage and
+    /// before that stage's mod `render_level_stage` draws (except `AfterSky` and `OitTranslucent`,
+    /// which keep their existing positions).
     AfterStage(RenderLevelStage),
 }
 

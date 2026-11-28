@@ -350,7 +350,6 @@ impl Renderer {
                                 return false;
                             }
                             WorldBoundary::AfterLevel => {
-                                hooks.on_after_level(sections, false);
                                 execute_pack_fg_slot(
                                     &mut frame_graph,
                                     mod_frame_graph::FrameGraphSlot::AfterStage(
@@ -363,6 +362,7 @@ impl Renderer {
                                     &self.mod_gpu.render_targets,
                                     &self.transient_targets,
                                 );
+                                hooks.on_after_level(sections, false);
                                 return false;
                             }
                             WorldBoundary::AfterOpaqueBlocks { color, depth } => {
@@ -391,11 +391,6 @@ impl Renderer {
                             }
                             WorldBoundary::CustomGeometry { .. } => unreachable!(),
                         };
-                        let draws = hooks.on_render_stage(stage, sections, false);
-                        let drew = world_primitives
-                            .as_ref()
-                            .expect("world primitives")
-                            .draw_pack_prepared(encoder, color, depth, draws);
                         execute_pack_fg_slot(
                             &mut frame_graph,
                             mod_frame_graph::FrameGraphSlot::AfterStage(stage),
@@ -406,7 +401,11 @@ impl Renderer {
                             &self.mod_gpu.render_targets,
                             &self.transient_targets,
                         );
-                        return drew;
+                        let draws = hooks.on_render_stage(stage, sections, false);
+                        return world_primitives
+                            .as_ref()
+                            .expect("world primitives")
+                            .draw_pack_prepared(encoder, color, depth, draws);
                     }
                     false
                 },
