@@ -1555,6 +1555,9 @@ impl crate::game::ServerGame<'_> {
             self.common.mining = None;
             return Ok(());
         };
+        // ServerPlayerGameMode.handleBlockBreakAction decides creative destruction at
+        // START. A guest can change modes mid-dig; tick still only advances feedback.
+        let local_creative = self.common.creative && self.server.lan_acting.is_none();
         // Player.blockActionRestricted: spectators, and adventure players
         // without a matching can_break item.
         if self.block_action_restricted(hit.pos)
@@ -1562,12 +1565,12 @@ impl crate::game::ServerGame<'_> {
                 .common
                 .res
                 .items()
-                .can_destroy_block(self.common.held(), self.common.creative)
+                .can_destroy_block(self.common.held(), local_creative)
         {
             self.common.mining = None;
             return Ok(());
         }
-        if self.common.creative {
+        if local_creative {
             if self.server.destroy_delay == 0 {
                 self.break_block(hit.pos)?;
                 self.server.destroy_delay = 5;

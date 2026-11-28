@@ -743,13 +743,10 @@ impl crate::game::ServerGame<'_> {
                             let _ = g.tick_mining();
                             g.server.forced_hit = None;
                         });
-                        // Instant STARTs complete without a STOP; do not break a later
-                        // block planted in the same position again.
                         if digging.is_some()
                             && let Some(host) = self.server.lan.as_mut()
                             && let Some(play) = host.play.get_mut(&conn)
-                            && (host.hub.guest(conn).is_some_and(|g| g.creative())
-                                || play.mining.is_none())
+                            && play.mining.is_none()
                         {
                             play.digging = None;
                         }

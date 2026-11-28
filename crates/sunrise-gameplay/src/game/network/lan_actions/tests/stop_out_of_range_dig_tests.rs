@@ -12,11 +12,15 @@ const TEST: &str = "game::server_side::lan_actions_server::packets::stop_out_of_
 
 /// Start a dig on a real block in reach, make it instant, walk away, then STOP:
 /// the guest keeps the dig and the `destroyPos` clock, and the next tick leaves
-/// the block intact.
+/// the block intact, including if the guest switches to creative before the tick.
 #[test]
 #[ignore = "daily"]
 fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
-    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(TEST, CASE, &["keep"]) {
+    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(
+        TEST,
+        CASE,
+        &["keep", "creative"],
+    ) {
         return;
     }
     let mut resources = None;
@@ -111,10 +115,14 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
         g.position = [0.5, 64.0, 0.5];
         g.yaw = -90.0;
         g.pitch = 30.0;
+        if matches!(std::env::var(CASE).as_deref(), Ok("creative")) {
+            g.game_mode = sunrise_sim::lan::guest::CREATIVE;
+        }
     });
     game.tick_guests();
     let host = game.server.lan.as_ref().unwrap();
     let play = host.play.get(&1).unwrap();
+    assert_eq!(play.digging.map(|(target, _)| target), Some(pos));
     let mining = play.mining.as_ref().expect("the tick kept the active dig");
     assert_eq!(mining.pos, pos);
     assert_eq!(mining.ticks, 1, "the retained dig received its first tick");
