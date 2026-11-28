@@ -2606,12 +2606,14 @@ void main() {
         // MSL writer emits `// language: metal<major>.<minor>` on line 1.
         let msl = out.msl.as_deref().expect("compute shader must emit MSL");
         assert_eq!(msl.lines().next(), Some("// language: metal2.4"));
-        // HLSL writer does not embed the shader model in its text output; check the target model
-        // and that Wave intrinsics were emitted.
-        let hlsl = out.hlsl.as_ref().expect("compute shader must emit HLSL");
-        assert_eq!(hlsl.shader_model, naga::back::hlsl::ShaderModel::V6_0);
+        // naga's HLSL writer does not print the shader model in its output text.
+        assert_eq!(
+            check::hlsl_options().shader_model,
+            naga::back::hlsl::ShaderModel::V6_0
+        );
+        let hlsl = out.hlsl.as_deref().expect("compute shader must emit HLSL");
         assert!(
-            hlsl.source.contains("WaveActiveMax("),
+            hlsl.contains("WaveActiveMax("),
             "expected HLSL Wave intrinsics in output"
         );
 

@@ -41,27 +41,27 @@ pub fn problem(file: &str, stage: Option<ShaderStage>, message: impl Into<String
     }
 }
 
-/// HLSL output emitted for one entry point, paired with the shader model it was translated for
-/// (`naga::back::hlsl::Writer` does not embed the shader model in its generated text).
+/// Backend artifacts emitted for one validated entry point.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HlslOutput {
-    pub source: String,
-    pub shader_model: naga::back::hlsl::ShaderModel,
+pub(crate) struct EntryPointOutputs {
+    pub(crate) spv: Vec<u32>,
+    pub(crate) msl: Option<String>,
+    pub(crate) hlsl: Option<String>,
 }
 
-/// Backend artifacts emitted for one validated entry point.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EntryPointOutputs {
-    pub spv: Vec<u32>,
-    pub msl: Option<String>,
-    pub hlsl: Option<HlslOutput>,
+pub(crate) fn hlsl_options() -> naga::back::hlsl::Options {
+    naga::back::hlsl::Options {
+        shader_model: naga::back::hlsl::ShaderModel::V6_0,
+        ..Default::default()
+    }
 }
 
 /// Validates `module` and translates every entry point for Vulkan (SPIR-V), Metal (MSL) and
 /// DirectX 12 (HLSL), catching backend panics so a mod shader never takes down the game or
 /// `cargo sunrise-mod check`. Returns each entry point's artifacts on success, or each refusal as
 /// `<backend> refuses it: <reason>` on failure.
-pub fn translate_entry_points(
+pub(crate) fn translate_entry_points(
     module: &naga::Module,
 ) -> Result<Vec<EntryPointOutputs>, Vec<String>> {
     let info = match Validator::new(ValidationFlags::all(), Capabilities::all())
@@ -75,9 +75,7 @@ pub fn translate_entry_points(
     translate_validated(module, &info)
 }
 
-/// Validates `module` and translates every entry point for Vulkan (SPIR-V), Metal (MSL) and
-/// DirectX 12 (HLSL), catching backend panics so a mod shader never takes down the game or
-/// `cargo sunrise-mod check`. Returns each refusal as `<backend> refuses it: <reason>`.
+/// Forwards to `translate_entry_points` and returns only the backend refusals.
 pub fn translate_backends(module: &naga::Module) -> Vec<String> {
     translate_entry_points(module).err().unwrap_or_default()
 }
@@ -125,24 +123,17 @@ fn translate_validated(
                 )
                 .map(|(source, _)| source)
             });
-            let hlsl_options = naga::back::hlsl::Options {
-                shader_model: naga::back::hlsl::ShaderModel::V6_0,
-                ..Default::default()
-            };
             let hlsl = capture(|| {
                 let mut source = String::new();
                 naga::back::hlsl::Writer::new(
                     &mut source,
-                    &hlsl_options,
+                    &hlsl_options(),
                     &naga::back::hlsl::PipelineOptions {
                         entry_point: Some((e.stage, e.name.clone())),
                     },
                 )
                 .write(module, info, None)?;
-                Ok::<_, naga::back::hlsl::Error>(HlslOutput {
-                    source,
-                    shader_model: hlsl_options.shader_model,
-                })
+                Ok::<_, naga::back::hlsl::Error>(source)
             });
             (Some(msl), Some(hlsl))
         };
