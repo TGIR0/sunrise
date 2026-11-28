@@ -14,7 +14,10 @@ fn engine_only() -> Arc<Local> {
 }
 
 /// What a server accepts from a peer that offered `peer`, or from one that offered nothing.
-fn accepted(local: &Local, peer: Option<&Manifest>) -> Vec<negotiation::Entry> {
+fn accepted(
+    local: &Local,
+    peer: Option<&Manifest>,
+) -> (Vec<negotiation::Entry>, mod_api::ConnectionType) {
     let mut negotiation = Negotiation::new(local.manifest.clone());
     match peer {
         Some(peer) => {
@@ -22,17 +25,26 @@ fn accepted(local: &Local, peer: Option<&Manifest>) -> Vec<negotiation::Entry> {
         }
         None => negotiation.finish_without_offer().unwrap(),
     }
-    negotiation.accepted().unwrap().to_vec()
+    let kind = if negotiation.peer_negotiated() {
+        mod_api::ConnectionType::Sunrise
+    } else {
+        mod_api::ConnectionType::Other
+    };
+    (negotiation.accepted().unwrap().to_vec(), kind)
 }
 
 /// A connection in play after accepting `entries`.
-fn playing(local: &Arc<Local>, side: Side, entries: &[negotiation::Entry]) -> Arc<Transport> {
+fn playing(
+    local: &Arc<Local>,
+    side: Side,
+    (entries, kind): &(Vec<negotiation::Entry>, mod_api::ConnectionType),
+) -> Arc<Transport> {
     let transport = Transport::new(
         local.clone(),
         side,
         crate::raw_payloads::TEST_RECORD_OVERHEAD,
     );
-    transport.accept(entries).unwrap();
+    transport.accept_peer(entries, *kind).unwrap();
     transport.finish_configuration().unwrap();
     transport
 }
@@ -49,7 +61,8 @@ fn engine_only_installation_has_no_mod_declarations_and_needs_no_mod_handler() {
     let local = engine_only();
     assert!(!local.has_mod_declarations());
     // A client receives every engine channel with no mod callback for it.
-    let entries = accepted(&local, Some(&local.manifest));
+    let (entries, kind) = accepted(&local, Some(&local.manifest));
+    assert_eq!(kind, mod_api::ConnectionType::Sunrise);
     assert_eq!(entries.len(), engine::DECLARATIONS.len());
     assert!(local.freeze(&entries, Side::Client).is_ok());
 }
@@ -64,20 +77,33 @@ fn a_sunrise_peer_gets_the_channel_and_a_vanilla_peer_gets_unsupported_peer() {
         &accepted(&local, Some(&local.manifest)),
     );
     assert_eq!(
+        sunrise.connection_type(),
+        Some(mod_api::ConnectionType::Sunrise)
+    );
+    assert_eq!(
         sunrise.epoch().unwrap().peer.can_send(Phase::Play, &id),
         Ok(())
     );
     // A vanilla client sends no Offer: the optional declaration is absent, not refused.
     let vanilla = playing(&local, Side::Server, &accepted(&local, None));
     assert_eq!(
+        vanilla.connection_type(),
+        Some(mod_api::ConnectionType::Other)
+    );
+    assert_eq!(
         vanilla.epoch().unwrap().peer.can_send(Phase::Play, &id),
         Err(PayloadSendError::UnsupportedPeer(id.clone()))
     );
-    // So does a Sunrise build without the service: its Offer lacks the declaration.
+    // So does a Sunrise build without the service: its Offer lacks the declaration,
+    // yet negotiation still ran and matched so its peer kind is Sunrise.
     let older = playing(
         &local,
         Side::Server,
         &accepted(&local, Some(&Manifest::default())),
+    );
+    assert_eq!(
+        older.connection_type(),
+        Some(mod_api::ConnectionType::Sunrise)
     );
     assert_eq!(
         older.epoch().unwrap().peer.can_send(Phase::Play, &id),
@@ -170,7 +196,7 @@ fn a_negotiated_engine_message_reaches_the_engine_decoder_and_nothing_else_does(
         Side::Client,
         crate::raw_payloads::TEST_RECORD_OVERHEAD,
     );
-    configuring.accept(&both).unwrap();
+    configuring.accept_peer(&both.0, both.1).unwrap();
     assert!(matches!(
         Incoming::classify(&configuring, Phase::Configuration, sync_packet()),
         Err(Failure {
@@ -192,9 +218,8 @@ fn a_send_is_bound_to_the_epoch_it_was_prepared_in() {
     let old = transport.epoch().unwrap();
     // Reconfiguration: the old play epoch ends, the new one is configuration.
     transport.begin_configuration();
-    transport
-        .accept(&accepted(&local, Some(&local.manifest)))
-        .unwrap();
+    let (entries, kind) = accepted(&local, Some(&local.manifest));
+    transport.accept_peer(&entries, kind).unwrap();
     assert!(!old.active());
     let new = transport.epoch().unwrap();
     assert_eq!(new.phase, Phase::Configuration);

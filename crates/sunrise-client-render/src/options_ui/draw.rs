@@ -10,7 +10,7 @@ pub(super) enum FrameDraw {
     Mods,
     Packs,
     Standard(std::sync::Arc<OptionsLayout>),
-    Tooltip(Option<Vec<Text>>, Option<[f32; 4]>),
+    Tooltip(Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner)>),
     Draws(Vec<Draw>, Option<usize>),
     Complete,
 }
@@ -236,17 +236,10 @@ impl OptionsUi {
             .expect("options contents before overlays")
         {
             FrameDraw::Complete => {}
-            FrameDraw::Tooltip(lines, rect) => {
-                if let Some(lines) = lines {
-                    match rect {
-                        Some(rect) if self.pad_driving => {
-                            ui::tooltip_under(batch, atlas, &lines, rect)
-                        }
-                        Some(rect) => ui::tooltip_menu(batch, atlas, &lines, cursor, rect),
-                        None => ui::tooltip(batch, atlas, &lines, cursor),
-                    }
-                }
+            FrameDraw::Tooltip(Some((lines, rect, positioner))) => {
+                ui::tooltip_widget_styled(batch, atlas, &lines, None, positioner, cursor, rect);
             }
+            FrameDraw::Tooltip(None) => {}
             FrameDraw::Draws(draws, tooltip) => {
                 crate::screen_draw::paint_tooltip(batch, atlas, &draws, tooltip)
             }
@@ -338,10 +331,7 @@ impl OptionsUi {
         if list {
             self.narrate_list(widgets, list_key, (top, bottom), w, cursor);
         }
-        let mut tooltip = None;
-        // The widget a keyboard-focused tooltip belongs to: `MenuTooltipPositioner`
-        // keeps it against that widget, not at the pointer.
-        let mut tooltip_rect: Option<[f32; 4]> = None;
+        let mut tooltip: Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner, bool)> = None;
         for (wd_idx, wd) in widgets.iter().enumerate() {
             if !visible(wd) {
                 continue;
@@ -354,12 +344,6 @@ impl OptionsUi {
             let pointer_over = ui::hovered(cursor, wd.x, wd.y, wd.w, wd.h)
                 && (!wd.list || cursor.1 >= top && cursor.1 < bottom);
             let hover = pointer_over || is_focused;
-            // The tooltip is the pointer's (`setTooltip`, drawn while hovered);
-            // a keyboard-focused widget keeps it against the widget
-            // (`MenuTooltipPositioner`). Focus a mouse click leaves behind
-            // does not: the description goes when the mouse leaves, like
-            // vanilla's.
-            let tip_hover = pointer_over || (is_focused && self.focus_from_keyboard);
             let tip_overridden = match &wd.kind {
                 WKind::Button { label, .. } => {
                     crate::widgets::active_tooltip_overridden(&crate::widgets::EngineWidgetKey {
@@ -377,11 +361,13 @@ impl OptionsUi {
                 }
                 _ => false,
             };
-            if tip_hover
+            if let Some(positioner) =
+                ui::widget_tooltip_display(pointer_over, is_focused, self.focus_from_keyboard)
                 && !tip_overridden
+                && (is_focused || tooltip.as_ref().is_none_or(|t| !t.3))
                 && let Some(tip) = tooltip_text(s, wd)
             {
-                tooltip = Some(match &wd.kind {
+                let lines = match &wd.kind {
                     // The duplicate keybinds tooltip keeps its own lines.
                     WKind::Button {
                         act: Act::Key(_), ..
@@ -391,9 +377,8 @@ impl OptionsUi {
                         .map(|l| Text::literal(l.to_owned()))
                         .collect::<Vec<_>>(),
                     _ => atlas.font.split(&tip, 170.0),
-                });
-                tooltip_rect =
-                    (!pointer_over || self.pad_driving).then_some([wd.x, wd.y, wd.w, wd.h]);
+                };
+                tooltip = Some((lines, [wd.x, wd.y, wd.w, wd.h], positioner, is_focused));
             }
             match &wd.kind {
                 WKind::Button { label, active, act } => {
@@ -560,6 +545,6 @@ impl OptionsUi {
                 self.settings_search = search;
             }
         }
-        FrameDraw::Tooltip(tooltip, tooltip_rect)
+        FrameDraw::Tooltip(tooltip.map(|(lines, rect, pos, _)| (lines, rect, pos)))
     }
 }

@@ -328,6 +328,40 @@ impl Outbox {
         self.list(q);
         true
     }
+    /// Publish several pre-encoded packets (e.g. a complete payload bundle including both
+    /// delimiters) under one queue lock so nothing can interleave between them.
+    pub(super) fn publish_many(&self, packets: Vec<(Vec<u8>, usize)>) -> bool {
+        let packets: Vec<Queued> = packets
+            .into_iter()
+            .map(|(body, cost)| Queued {
+                body: body.into(),
+                cost,
+                prepared: true,
+                pending: self.pending.clone(),
+            })
+            .collect();
+        let mut q = self.queue();
+        if matches!(q.at, At::Closed) || q.end.is_some() {
+            return false;
+        }
+        #[cfg(feature = "test-support")]
+        {
+            q.test_published += packets.len();
+        }
+        #[cfg(feature = "net-trace")]
+        if let Some(clock) = self.capture_clock.get() {
+            let tick = clock.load(Ordering::Relaxed);
+            let new_len = q.trace.len() + packets.len();
+            q.trace.resize(new_len, tick);
+        }
+        if q.bodies.is_empty() {
+            q.bodies = packets;
+        } else {
+            q.bodies.extend(packets);
+        }
+        self.list(q);
+        true
+    }
     /// Have the thread look at this outbox, if it is on one and not listed already.
     fn list(&self, mut q: MutexGuard<'_, Queue>) {
         let At::Slot(slot) = q.at else {

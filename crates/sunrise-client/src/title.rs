@@ -354,6 +354,20 @@ pub enum Action {
         selected: Vec<String>,
     },
 }
+/// Identity of a widget focused by game-level keyboard/controller navigation on a [`Title`] screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavFocus {
+    Button(u8),
+    CreateField(u8),
+}
+
+/// Focus and input-mode state passed explicitly into [`Title::draw_with_items`] for widget tooltips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TooltipFocus {
+    pub nav: Option<NavFocus>,
+    pub keyboard_input: bool,
+}
+
 pub struct Title {
     rule_registry: std::sync::Arc<crate::gamerules::RuleRegistry>,
     /// The screen shown. Code here changes it through `set_mode` or `activate_mode`.
@@ -434,6 +448,9 @@ pub struct Title {
     pub onboarding_finished: bool,
     /// Focused button id, for keyboard navigation.
     pub focused_button: Option<u8>,
+    /// Cached `WorldCreationUiState.findResultFolder` result, recomputed on Create World entry and
+    /// name edits rather than per render frame.
+    create_result_folder: String,
     /// CreateWorldScreen's Experiments screen, over Create New World.
     experiments: RefCell<Option<experiments::ExperimentsScreen>>,
     /// ConfirmExperimentalFeaturesScreen, over Create New World.
@@ -688,6 +705,25 @@ impl Title {
     pub fn activate_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.mode_activation = self.mode_activation.wrapping_add(1);
+        self.refresh_create_result_folder();
+    }
+    /// Recompute the cached Create New World target folder from the current name (`findResultFolder`).
+    pub fn refresh_create_result_folder(&mut self) {
+        if let Mode::Create { name, .. } = &self.mode {
+            self.create_result_folder = self.target_folder(name);
+        }
+    }
+    /// Resolve a screen-space point to the [`Title`] widget identity at that point.
+    pub fn nav_focus_at(&self, w: f32, h: f32, pos: (f32, f32)) -> Option<NavFocus> {
+        if let Mode::Create { options, .. } = &self.mode
+            && let Some(field) = create_world::field_at(w, h, options.tab, pos)
+        {
+            return Some(NavFocus::CreateField(field));
+        }
+        self.buttons(w, h)
+            .into_iter()
+            .find(|b| crate::ui::hovered(pos, b.x, b.y, b.w, 20.0))
+            .map(|b| NavFocus::Button(b.id))
     }
     /// Which activation is shown, independent of the screen's layout or id.
     pub fn mode_activation(&self) -> u64 {
@@ -814,6 +850,7 @@ impl Title {
             rules: RefCell::new(None),
             onboarding_finished: false,
             focused_button: None,
+            create_result_folder: String::new(),
             experiments: RefCell::new(None),
             confirm_experiments: RefCell::new(None),
             preparing: false,
@@ -2870,6 +2907,9 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         self.caret.get_mut().edit(id, value, max, f);
         if *value != before {
             self.search_changed();
+            if id == WORLD_NAME {
+                self.refresh_create_result_folder();
+            }
         }
         true
     }

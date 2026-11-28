@@ -356,7 +356,7 @@ impl crate::game::ClientGame<'_> {
         }
         self.client.chat_ui.options.pad_glyphs =
             Glyphs::of(&self.client.settings.controller, self.client.pad.0.style);
-        self.client.chat_ui.options.pad_driving = self.client.pad.0.in_use && self.pad_focus_mode();
+        // MenuFocus / OptionsUi now selects BelowOrAbove vs Menu via WidgetTooltipHolder.
         let mut state = hardware.merge(&self.client.pad.0.injected);
         let activity = self
             .client

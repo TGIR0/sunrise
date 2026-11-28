@@ -2397,7 +2397,9 @@ fn configure(
                     }))?;
                 }
                 if let Some(accepted) = negotiation.accepted() {
-                    payloads.accept(accepted).map_err(Reason::plain)?;
+                    payloads
+                        .accept_peer(accepted, mod_api::ConnectionType::Sunrise)
+                        .map_err(Reason::plain)?;
                 }
             }
             cfg::Clientbound::CustomPayload(p) if p.channel == crate::content_identity::CHANNEL => {

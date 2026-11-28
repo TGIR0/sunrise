@@ -9,7 +9,16 @@ impl Title {
         hide_splash: bool,
         phases: &mut dyn FnMut(crate::screen_draw::RenderPhase, &mut HudBatch),
     ) {
-        self.draw_with_items(atlas, None, batch, cursor, hide_splash, false, phases);
+        self.draw_with_items(
+            atlas,
+            None,
+            batch,
+            cursor,
+            hide_splash,
+            false,
+            TooltipFocus::default(),
+            phases,
+        );
     }
     /// [`Title::draw`] with the item models, which draw the item icons of the
     /// Superflat screens the way `GuiGraphics.renderItem` does.
@@ -22,6 +31,7 @@ impl Title {
         cursor: (f32, f32),
         hide_splash: bool,
         hide_server_address: bool,
+        tooltip_focus: TooltipFocus,
         phases: &mut dyn FnMut(crate::screen_draw::RenderPhase, &mut HudBatch),
     ) {
         let (w, h) = (batch.width.ceil(), batch.height.ceil());
@@ -899,11 +909,18 @@ impl Title {
                 phases,
             ),
         }
-        // The hovered button's `Tooltip`, drawn once the widgets are.
-        let mut button_tooltip = None;
+        // The hovered or keyboard-focused button's `Tooltip`, drawn once the widgets are.
+        let mut button_tooltip: Option<(
+            &'static str,
+            [f32; 4],
+            crate::ui::WidgetTooltipPositioner,
+            bool,
+        )> = None;
         for b in self.buttons(w, h) {
             let rect = [b.x, b.y, b.w, 20.0];
             let inside = crate::ui::hovered(cursor, b.x, b.y, b.w, 20.0);
+            let focused = self.focused_button == Some(b.id)
+                || tooltip_focus.nav == Some(NavFocus::Button(b.id));
             let label = b.display_text();
             let tip_overridden =
                 crate::widgets::active_tooltip_overridden(&crate::widgets::EngineWidgetKey {
@@ -911,11 +928,13 @@ impl Title {
                     bucket: crate::widgets::WidgetBucket::Button,
                     occurrence: 0,
                 });
-            if inside
+            if let Some(positioner) =
+                crate::ui::widget_tooltip_display(inside, focused, tooltip_focus.keyboard_input)
                 && !tip_overridden
+                && (focused || button_tooltip.as_ref().is_none_or(|t| !t.3))
                 && let Some(key) = self.button_tooltip(b.id)
             {
-                button_tooltip = Some((key, rect));
+                button_tooltip = Some((key, rect, positioner, focused));
             }
             let icon = b
                 .icon
@@ -1000,13 +1019,21 @@ impl Title {
         }
         phases(crate::screen_draw::RenderPhase::Foreground, batch);
         if let Mode::Create {
-            name,
             creative,
+            focus,
             options,
             ..
         } = &self.mode
         {
-            self.create_tooltip(atlas, batch, cursor, name, *creative, options);
+            self.create_tooltip(
+                atlas,
+                batch,
+                cursor,
+                *creative,
+                *focus,
+                options,
+                tooltip_focus,
+            );
         }
         if let Mode::Select { worlds, selected } = &self.mode {
             self.select_tooltip(atlas, batch, cursor, (w, h), worlds, *selected);
@@ -1017,13 +1044,12 @@ impl Title {
         if let Mode::Realms(screen) = &self.mode {
             screen.draw_tooltip(atlas, batch, cursor, (w, h));
         }
-        // WidgetTooltipHolder.refreshTooltipForNextRenderPass: beside the
-        // pointer and kept by its button (`MenuTooltipPositioner`), split at
-        // `Tooltip`'s 170. It comes after the onboarding fade: vanilla fades
-        // the widgets, not the tooltip.
-        if let Some((key, rect)) = button_tooltip {
+        // WidgetTooltipHolder.refreshTooltipForNextRenderPass: `BelowOrAbove` for keyboard
+        // focus, `Menu` for mouse hover, split at `Tooltip`'s 170. It comes after the onboarding
+        // fade: vanilla fades the widgets, not the tooltip.
+        if let Some((key, rect, positioner, _)) = button_tooltip {
             let lines = atlas.font.split(&Text::translate(key, &[]), 170.0);
-            crate::ui::tooltip_menu(batch, atlas, &lines, cursor, rect);
+            crate::ui::tooltip_widget_styled(batch, atlas, &lines, None, positioner, cursor, rect);
         }
     }
 }

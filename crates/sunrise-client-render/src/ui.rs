@@ -1757,30 +1757,59 @@ fn focused_tooltip_position(screen: (i32, i32), rect: [i32; 4], size: (i32, i32)
     (x, y)
 }
 
-/// A widget's tooltip while the controller's focus is on it (Sunrise's: vanilla has no gamepad
-/// input, and the hidden pointer mid-widget would put it over the widget).
-pub fn tooltip_under(batch: &mut HudBatch, atlas: &HudAtlas, lines: &[Text], rect: [f32; 4]) {
-    if lines.is_empty() {
-        return;
-    }
-    let (w, h) = tooltip_size(atlas, lines);
-    let (x, y) = tooltip_under_position((batch.width, batch.height), rect, (w, h));
-    tooltip_box(batch, atlas, lines, x, y, w, h);
+/// `WidgetTooltipHolder.createTooltipPositioner`: which positioner a widget's tooltip uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetTooltipPositioner {
+    /// `MenuTooltipPositioner`: beside the pointer, kept clear of the widget vertically.
+    Menu,
+    /// `BelowOrAboveWidgetTooltipPositioner`: below or above the focused widget, never over it.
+    BelowOrAbove,
 }
-/// Where `tooltip_under` puts lines of `size`: the frame's top left a pixel under the widget's
-/// bottom left, over the widget when the screen ends first, and always on the screen.
-fn tooltip_under_position(screen: (f32, f32), rect: [f32; 4], size: (f32, f32)) -> (f32, f32) {
-    // The frame reaches this far past the lines on every side.
-    const FRAME: f32 = 4.0;
-    let [x, y, _, height] = rect;
-    let right = screen.0 - size.0 - FRAME;
-    let below = y + height + 1.0 + FRAME;
-    let top = if below + size.1 + FRAME <= screen.1 {
-        below
+
+/// `WidgetTooltipHolder.createTooltipPositioner(screenRectangle, isHovered, isFocused)`:
+/// returns `BelowOrAbove` when the widget is not hovered, is focused, and the last input
+/// type is keyboard; otherwise `Menu`.
+pub fn widget_tooltip_positioner(
+    hovered: bool,
+    focused: bool,
+    last_input_is_keyboard: bool,
+) -> WidgetTooltipPositioner {
+    if !hovered && focused && last_input_is_keyboard {
+        WidgetTooltipPositioner::BelowOrAbove
     } else {
-        y - 1.0 - FRAME - size.1
-    };
-    ((x + FRAME).min(right).max(FRAME), top.max(FRAME))
+        WidgetTooltipPositioner::Menu
+    }
+}
+
+/// `WidgetTooltipHolder.refreshTooltipForNextRenderPass`: whether a widget's tooltip should
+/// display, and which positioner (`Menu` or `BelowOrAbove`) it uses.
+pub fn widget_tooltip_display(
+    hovered: bool,
+    focused: bool,
+    last_input_is_keyboard: bool,
+) -> Option<WidgetTooltipPositioner> {
+    (hovered || (focused && last_input_is_keyboard))
+        .then(|| widget_tooltip_positioner(hovered, focused, last_input_is_keyboard))
+}
+
+/// Draw a widget tooltip with the positioner chosen by [`widget_tooltip_positioner`].
+pub fn tooltip_widget_styled(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    lines: &[Text],
+    style: Option<(&str, &str)>,
+    positioner: WidgetTooltipPositioner,
+    cursor: (f32, f32),
+    rect: [f32; 4],
+) {
+    match positioner {
+        WidgetTooltipPositioner::BelowOrAbove => {
+            tooltip_focused_styled(batch, atlas, lines, style, rect);
+        }
+        WidgetTooltipPositioner::Menu => {
+            tooltip_menu_styled(batch, atlas, lines, style, cursor, rect);
+        }
+    }
 }
 /// `MenuTooltipPositioner.positionTooltip`: the tooltip's top left with the
 /// pointer at `cursor`, the widget it belongs to at `rect`, and the screen.
@@ -4078,22 +4107,33 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_focused_tooltip_hangs_from_its_widgets_bottom_left() {
-        let screen = (427.0, 240.0);
-        let widget = [100.0, 100.0, 150.0, 20.0];
-        // Frame at 100, 121: lines 4 further in.
+    fn widget_tooltip_selector_matches_vanilla_holder() {
+        // WidgetTooltipHolder.createTooltipPositioner & refreshTooltipForNextRenderPass:
+        assert_eq!(widget_tooltip_display(false, false, false), None);
+        assert_eq!(widget_tooltip_display(false, false, true), None);
+        // Mouse-clicked focus does not display without hover.
+        assert_eq!(widget_tooltip_display(false, true, false), None);
+        // Keyboard focus without hover uses BelowOrAboveWidgetTooltipPositioner.
         assert_eq!(
-            tooltip_under_position(screen, widget, (80.0, 10.0)),
-            (104.0, 125.0)
+            widget_tooltip_display(false, true, true),
+            Some(WidgetTooltipPositioner::BelowOrAbove)
         );
-        // The screen's right edge moves it left, its bottom puts it over the widget.
+        // Any mouse hover uses MenuTooltipPositioner, even when also focused.
         assert_eq!(
-            tooltip_under_position(screen, [400.0, 100.0, 20.0, 20.0], (80.0, 10.0)),
-            (343.0, 125.0)
+            widget_tooltip_display(true, false, false),
+            Some(WidgetTooltipPositioner::Menu)
         );
         assert_eq!(
-            tooltip_under_position(screen, [100.0, 215.0, 150.0, 20.0], (80.0, 10.0)),
-            (104.0, 200.0)
+            widget_tooltip_display(true, true, true),
+            Some(WidgetTooltipPositioner::Menu)
+        );
+        assert_eq!(
+            widget_tooltip_positioner(false, true, true),
+            WidgetTooltipPositioner::BelowOrAbove
+        );
+        assert_eq!(
+            widget_tooltip_positioner(true, true, true),
+            WidgetTooltipPositioner::Menu
         );
     }
     /// `MenuTooltipPositioner.positionTooltip`: the pointer's 12 px offset,

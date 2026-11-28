@@ -288,6 +288,9 @@ impl<Ev, R: MainRoute<Ev>> IPayloadContext for NetworkContext<'_, Ev, R> {
             sunrise_protocol::payload_negotiation::Phase::Play => PayloadProtocol::Play,
         }
     }
+    fn connection_type(&self) -> mod_api::ConnectionType {
+        self.incoming.epoch.peer.connection_type()
+    }
     fn server_host(&mut self) -> Result<&mut dyn mod_api::ServerHost, PayloadContextError> {
         if !self.incoming.epoch.active() || self.disconnect.is_some() {
             return Err(PayloadContextError::Disconnected);

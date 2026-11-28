@@ -110,7 +110,7 @@ libraries) still runs every day with `--include-ignored` and must pass, so it ne
 nowhere, so verify-static fails it until it has a row: `daily` to run it in the daily run, or `manual` to say who does.
 
 verify-static fails an un-ignored test that starts a child process (`check_process_tests.py`): it runs a
-`Command`, directly or through a helper of its file or one listed in `tools/ci/process-spawns.txt`. Such a test is a
+`Command`, directly or through a helper of its file or one listed in `tools/ci/process-spawns.txt` or in a file of `tools/ci/process-spawns/`. Such a test is a
 `daily` row with reason `child-process` unless a more specific requirement governs where it can run.
 
 `verify` times its test binaries (`tools/ci/run_test_binaries.py --time-limits 2,5`): a test over 5 s is rerun once,

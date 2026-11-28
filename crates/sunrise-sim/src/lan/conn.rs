@@ -596,20 +596,7 @@ impl PlayerSender {
         let bytes = self
             .framing
             .contents_owned(body)
-            .map_err(|e| match e.frame_limit() {
-                Some(d) => PayloadSendError::FrameTooLarge {
-                    id: id.clone(),
-                    stage: match d.stage {
-                        sunrise_protocol::frame::FrameSize::Encoded => PayloadFrameStage::Encoded,
-                        sunrise_protocol::frame::FrameSize::Uncompressed => {
-                            PayloadFrameStage::Uncompressed
-                        }
-                    },
-                    size: d.size as u64,
-                    limit: d.limit as u64,
-                },
-                None => PayloadSendError::EncodeFailed(e.to_string()),
-            })?;
+            .map_err(|e| frame_payload_error(id, e))?;
         // Bookkeeping for PreparedPayload and the transaction's deferred journal record,
         // including geometric journal growth (records are at most 256 bytes). This is
         // retained-memory accounting, not a packet count or application-body cap.
@@ -621,6 +608,55 @@ impl PlayerSender {
             sender: self.clone(),
             bytes: Some(bytes),
             cost,
+        })
+    }
+    /// Prepare a complete bundle (opening delimiter, `bodies`, closing delimiter) without
+    /// publishing it. Dropping the result cancels its reserved credit.
+    pub fn prepare_bundle(
+        &self,
+        delimiter: Vec<u8>,
+        bodies: Vec<(&PayloadId, Vec<u8>)>,
+    ) -> Result<PreparedBundle, PayloadSendError> {
+        let To::Pool(outbox, _) = &self.to else {
+            return Err(PayloadSendError::Disconnected);
+        };
+        if !outbox.alive() {
+            return Err(PayloadSendError::Disconnected);
+        }
+        let open = self
+            .framing
+            .contents_owned(delimiter)
+            .map_err(|e| PayloadSendError::EncodeFailed(e.to_string()))?;
+        let close = open.clone();
+        let mut packets = Vec::with_capacity(bodies.len() + 2);
+        let open_cost = io_pool::charge(open.capacity())
+            .checked_add(512)
+            .ok_or(PayloadSendError::Backpressure)?;
+        let mut total_cost = open_cost;
+        packets.push((open, open_cost));
+        for (id, body) in bodies {
+            let bytes = self
+                .framing
+                .contents_owned(body)
+                .map_err(|e| frame_payload_error(id, e))?;
+            let cost = io_pool::charge(bytes.capacity());
+            total_cost = total_cost
+                .checked_add(cost)
+                .ok_or(PayloadSendError::Backpressure)?;
+            packets.push((bytes, cost));
+        }
+        let close_cost = io_pool::charge(close.capacity());
+        total_cost = total_cost
+            .checked_add(close_cost)
+            .ok_or(PayloadSendError::Backpressure)?;
+        packets.push((close, close_cost));
+        if !self.reserve(total_cost) {
+            return Err(PayloadSendError::Backpressure);
+        }
+        Ok(PreparedBundle {
+            sender: self.clone(),
+            packets: Some(packets),
+            total_cost,
         })
     }
     pub fn send(&self, body: Vec<u8>) {
@@ -854,6 +890,57 @@ fn unshared(held: Vec<Body>) -> Out {
     Out::Packets(held.into_iter().map(Body::into_vec).collect())
 }
 
+fn frame_payload_error(id: &PayloadId, e: sunrise_protocol::Error) -> PayloadSendError {
+    match e.frame_limit() {
+        Some(d) => PayloadSendError::FrameTooLarge {
+            id: id.clone(),
+            stage: match d.stage {
+                sunrise_protocol::frame::FrameSize::Encoded => PayloadFrameStage::Encoded,
+                sunrise_protocol::frame::FrameSize::Uncompressed => PayloadFrameStage::Uncompressed,
+            },
+            size: d.size as u64,
+            limit: d.limit as u64,
+        },
+        None => PayloadSendError::EncodeFailed(e.to_string()),
+    }
+}
+
+/// A transaction-owned bundle of pre-encoded packets. Dropping it cancels its reservation.
+pub struct PreparedBundle {
+    sender: PlayerSender,
+    packets: Option<Vec<(Vec<u8>, usize)>>,
+    total_cost: usize,
+}
+impl PreparedBundle {
+    /// Publish all packets of this bundle atomically after the transaction commits.
+    pub fn publish(mut self) -> Result<(), PayloadSendError> {
+        self.sender.flush();
+        let packets = self.packets.take().expect("prepared bundle");
+        let To::Pool(outbox, _) = &self.sender.to else {
+            unreachable!()
+        };
+        if outbox.publish_many(packets) {
+            Ok(())
+        } else {
+            Err(PayloadSendError::Disconnected)
+        }
+    }
+}
+impl crate::raw_payloads::PreparedSend for PreparedBundle {
+    fn publish(self: Box<Self>) -> Result<(), PayloadSendError> {
+        (*self).publish()
+    }
+}
+impl Drop for PreparedBundle {
+    fn drop(&mut self) {
+        if self.packets.is_some() {
+            self.sender
+                .pending
+                .fetch_sub(self.total_cost, Ordering::Relaxed);
+        }
+    }
+}
+
 /// A transaction-owned packet. Dropping it cancels its retained-byte reservation.
 pub struct PreparedPayload {
     sender: PlayerSender,
@@ -918,6 +1005,15 @@ impl crate::raw_payloads::Admission for SenderAdmission {
     ) -> Result<Box<dyn crate::raw_payloads::PreparedSend>, PayloadSendError> {
         self.sender
             .prepare_payload(body, id)
+            .map(|prepared| Box::new(prepared) as Box<dyn crate::raw_payloads::PreparedSend>)
+    }
+    fn prepare_bundle(
+        self: Box<Self>,
+        delimiter: Vec<u8>,
+        bodies: Vec<(&PayloadId, Vec<u8>)>,
+    ) -> Result<Box<dyn crate::raw_payloads::PreparedSend>, PayloadSendError> {
+        self.sender
+            .prepare_bundle(delimiter, bodies)
             .map(|prepared| Box::new(prepared) as Box<dyn crate::raw_payloads::PreparedSend>)
     }
 }
@@ -1718,7 +1814,13 @@ fn login_and_configure(
                         if payload_transport.epoch().is_some() {
                             return Ok(());
                         }
-                        payload_transport.accept(payload_negotiation.accepted().unwrap_or_default())
+                        let kind = if payload_negotiation.peer_negotiated() {
+                            mod_api::ConnectionType::Sunrise
+                        } else {
+                            mod_api::ConnectionType::Other
+                        };
+                        payload_transport
+                            .accept_peer(payload_negotiation.accepted().unwrap_or_default(), kind)
                     });
                 if let Err(error) = admission {
                     return Err(payload_disconnect(c, error));
@@ -2105,7 +2207,7 @@ fn negotiate_payloads(
             reply(control)?;
         }
         if let Some(accepted) = negotiation.accepted() {
-            transport.accept(accepted)?;
+            transport.accept_peer(accepted, mod_api::ConnectionType::Sunrise)?;
         }
         return Ok(None);
     }

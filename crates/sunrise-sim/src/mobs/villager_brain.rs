@@ -1936,12 +1936,23 @@ mod poi_classification_tests {
     /// A block a mod added to `minecraft:home` (`extend_poi_types`) is the bed a
     /// villager's search finds, although vanilla gives hay bales no POI.
     #[test]
+    #[ignore = "daily"]
     fn a_block_a_mod_added_to_home_is_a_bed_to_a_villager() {
-        let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+        if !crate::fresh_process::in_fresh_test_process(
+            "mobs::villager_brain::poi_classification_tests::a_block_a_mod_added_to_home_is_a_bed_to_a_villager",
+        ) {
             return;
-        };
+        }
+
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "entity-types.json",
+            "movement-properties.nbt",
+            "sunrise-resources.json",
+            "facts.json",
+            "block-tags.json",
+        ]]);
         assert!(crate::mobs::world::with_resource_test_world(
-            std::path::Path::new(&root),
+            &root,
             &[],
             true,
             true,

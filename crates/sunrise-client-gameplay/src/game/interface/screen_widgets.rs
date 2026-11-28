@@ -1334,6 +1334,7 @@ impl crate::game::ClientGame<'_> {
                     self.client.cursor,
                     self.client.settings.file.bool("hideSplashTexts"),
                     self.client.settings.file.bool("hideServerAddress"),
+                    sunrise_client::title::TooltipFocus::default(),
                     &mut |_, _| {},
                 );
             } else if self.remote_loading() {
@@ -2004,10 +2005,11 @@ impl crate::game::ClientGame<'_> {
                 items.push(prepared);
             }
             let bounds = pending.rect.map(|v| v.round() as i32);
-            let positioner = if pending.focused_only {
-                WidgetTooltipPositioner::BelowOrAbove(bounds)
-            } else {
-                WidgetTooltipPositioner::Menu(bounds)
+            let positioner = match pending.positioner {
+                ui::WidgetTooltipPositioner::BelowOrAbove => {
+                    WidgetTooltipPositioner::BelowOrAbove(bounds)
+                }
+                ui::WidgetTooltipPositioner::Menu => WidgetTooltipPositioner::Menu(bounds),
             };
             let anchor = quantize_tooltip_anchor(self.widget_tooltip_cursor());
             self.draw_prepared_tooltip(batch, None, &mut items, anchor, &positioner, false);
@@ -2018,18 +2020,15 @@ impl crate::game::ClientGame<'_> {
             .style
             .as_ref()
             .map(|id| (id.namespace(), id.path()));
-        if pending.focused_only {
-            ui::tooltip_focused_styled(batch, atlas, &lines, style, pending.rect);
-        } else {
-            ui::tooltip_menu_styled(
-                batch,
-                atlas,
-                &lines,
-                style,
-                self.widget_tooltip_cursor(),
-                pending.rect,
-            );
-        }
+        ui::tooltip_widget_styled(
+            batch,
+            atlas,
+            &lines,
+            style,
+            pending.positioner,
+            self.widget_tooltip_cursor(),
+            pending.rect,
+        );
     }
 
     /// Run `ScreenEvent.Init.Pre`, discover the open screen's built-in widgets unless cancelled,
@@ -2444,7 +2443,9 @@ impl crate::game::ClientGame<'_> {
             .borrow()
             .mounted_hover_since
             .clone();
-        let mut scheduled_tooltip: Option<widgets::PendingWidgetTooltip> = None;
+        let keyboard_input =
+            self.key_focus_driving() || self.client.narration.input_type().is_keyboard();
+        let mut scheduled_tooltip: Option<(widgets::PendingWidgetTooltip, bool)> = None;
         for idx in 0..len {
             if self.client.screen_state.0.widgets.generation() != generation {
                 break;
@@ -2480,18 +2481,24 @@ impl crate::game::ClientGame<'_> {
                             let converted_tip =
                                 convert_widget_tooltip(state.tooltip.clone()).flatten();
                             let tooltip_hint = converted_tip.as_ref().map(|t| t.narration.as_str());
-                            if hovered || (focused && self.key_focus_driving()) {
+                            if let Some(positioner) =
+                                ui::widget_tooltip_display(hovered, focused, keyboard_input)
+                            {
                                 let started =
                                     prev_hover_since.get(&entry.id).copied().unwrap_or(now);
                                 next_hover_since.insert(entry.id, started);
                                 if let Some(tip) = converted_tip.clone()
                                     && now.duration_since(started) >= state.tooltip_delay
+                                    && (focused || scheduled_tooltip.as_ref().is_none_or(|t| !t.1))
                                 {
-                                    scheduled_tooltip = Some(widgets::PendingWidgetTooltip {
-                                        tooltip: tip,
-                                        rect: state.rect,
-                                        focused_only: !hovered,
-                                    });
+                                    scheduled_tooltip = Some((
+                                        widgets::PendingWidgetTooltip {
+                                            tooltip: tip,
+                                            rect: state.rect,
+                                            positioner,
+                                        },
+                                        focused,
+                                    ));
                                 }
                             }
                             ui::button_mounted(
@@ -2538,18 +2545,24 @@ impl crate::game::ClientGame<'_> {
                             let hovered = point_in_rect(mouse, rect);
                             let converted_tip = convert_widget_tooltip(tooltip.clone()).flatten();
                             let tooltip_hint = converted_tip.as_ref().map(|t| t.narration.as_str());
-                            if hovered || (focused && self.key_focus_driving()) {
+                            if let Some(positioner) =
+                                ui::widget_tooltip_display(hovered, focused, keyboard_input)
+                            {
                                 let started =
                                     prev_hover_since.get(&entry.id).copied().unwrap_or(now);
                                 next_hover_since.insert(entry.id, started);
                                 if let Some(tip) = converted_tip.clone()
                                     && now.duration_since(started) >= *tooltip_delay
+                                    && (focused || scheduled_tooltip.as_ref().is_none_or(|t| !t.1))
                                 {
-                                    scheduled_tooltip = Some(widgets::PendingWidgetTooltip {
-                                        tooltip: tip,
-                                        rect,
-                                        focused_only: !hovered,
-                                    });
+                                    scheduled_tooltip = Some((
+                                        widgets::PendingWidgetTooltip {
+                                            tooltip: tip,
+                                            rect,
+                                            positioner,
+                                        },
+                                        focused,
+                                    ));
                                 }
                             }
                             edit_box.focused = focused && *active;
@@ -2616,9 +2629,11 @@ impl crate::game::ClientGame<'_> {
                                     );
                                 }
                                 let hovered = point_in_rect(mouse, bounds);
-                                if hovered || (focused && self.key_focus_driving()) {
+                                if let Some(positioner) =
+                                    ui::widget_tooltip_display(hovered, focused, keyboard_input)
+                                {
                                     custom_tip =
-                                        widget.tooltip().map(|tip| (tip, bounds, !hovered));
+                                        widget.tooltip().map(|tip| (tip, bounds, positioner));
                                 }
                                 let host: &crate::game::ClientGame<'_> = self;
                                 let mut draw = GameDrawContext::new(host, batch);
@@ -2634,14 +2649,18 @@ impl crate::game::ClientGame<'_> {
                         );
                         if outcome.is_none() {
                             paint.discard(batch);
-                        } else if let Some((tip, rect, focused_only)) = custom_tip
+                        } else if let Some((tip, rect, positioner)) = custom_tip
+                            && (focused || scheduled_tooltip.as_ref().is_none_or(|t| !t.1))
                             && let Some(Some(converted)) = convert_widget_tooltip(Some(tip))
                         {
-                            scheduled_tooltip = Some(widgets::PendingWidgetTooltip {
-                                tooltip: converted,
-                                rect,
-                                focused_only,
-                            });
+                            scheduled_tooltip = Some((
+                                widgets::PendingWidgetTooltip {
+                                    tooltip: converted,
+                                    rect,
+                                    positioner,
+                                },
+                                focused,
+                            ));
                         }
                     }
                 }
@@ -2671,8 +2690,8 @@ impl crate::game::ClientGame<'_> {
         if self.client.screen_state.0.widgets.generation() == generation {
             let mut inner = self.client.screen_state.0.widgets.inner.borrow_mut();
             inner.mounted_hover_since = next_hover_since;
-            if scheduled_tooltip.is_some() {
-                inner.pending_tooltip = scheduled_tooltip;
+            if let Some((tip, _)) = scheduled_tooltip {
+                inner.pending_tooltip = Some(tip);
             }
         }
     }

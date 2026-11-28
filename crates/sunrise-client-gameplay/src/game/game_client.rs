@@ -2342,6 +2342,16 @@ impl crate::game::ClientGame<'_> {
             }
             let drawn = self.draw_title_screen_with_pre_hook(&mut batch);
             if drawn && let Some(title) = &self.client.title.0 {
+                let tooltip_focus = sunrise_client::title::TooltipFocus {
+                    nav: self.pad_focus_rect().and_then(|r| {
+                        title.nav_focus_at(
+                            batch.width.ceil(),
+                            batch.height.ceil(),
+                            (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5),
+                        )
+                    }),
+                    keyboard_input: self.client.narration.input_type().is_keyboard(),
+                };
                 title.draw_with_items(
                     &self.client.gui.atlas,
                     Some(&self.client.client_pack.item_renderer),
@@ -2349,6 +2359,7 @@ impl crate::game::ClientGame<'_> {
                     self.client.cursor,
                     self.client.settings.file.bool("hideSplashTexts"),
                     self.client.settings.file.bool("hideServerAddress"),
+                    tooltip_focus,
                     &mut |phase, batch| self.draw_screen_phase(batch, phase),
                 );
                 self.draw_preset_editor(&mut batch);

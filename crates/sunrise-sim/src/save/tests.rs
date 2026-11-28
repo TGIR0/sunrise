@@ -1,5 +1,9 @@
 use crate::mobs::spawner::SpawnDataExt;
+use sunrise_core::prepared_test_support::WORLDGEN_INPUTS;
 use sunrise_world::region::ChunkRecord;
+
+const ASSET_INPUTS: &[&str] = &["sunrise-resources.json", "facts.json", "block-tags.json"];
+const BIOME_INPUTS: &[&str] = &["assets", "data/minecraft/worldgen/biome"];
 
 #[test]
 fn saved_preset_editor_stems_supply_shapes_and_facts_below_pack_stems() {
@@ -231,11 +235,16 @@ fn a_server_falls_back_to_level_dat_old_and_restores_it() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn points_of_interest_save_as_poi_sections() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::points_of_interest_save_as_poi_sections",
+    ) {
         return;
-    };
-    let assets = crate::assets::Assets::load(&PathBuf::from(root)).expect("assets");
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS]);
+    let assets = crate::assets::Assets::load(&root).expect("assets");
     let tables = SaveTables::new(&assets);
     let state = |name: &str, props: &[(&str, &str)]| {
         let mut s = assets
@@ -295,11 +304,16 @@ fn points_of_interest_save_as_poi_sections() {
 /// A block a mod added to `minecraft:home` (`extend_poi_types`) saves as a
 /// home record, as a bed head does.
 #[test]
+#[ignore = "daily"]
 fn states_a_mod_added_to_a_poi_type_save_as_its_records() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::states_a_mod_added_to_a_poi_type_save_as_its_records",
+    ) {
         return;
-    };
-    let assets = crate::assets::Assets::load(&PathBuf::from(root)).expect("assets");
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS]);
+    let assets = crate::assets::Assets::load(&root).expect("assets");
     let hay_states: Vec<_> = (0..assets.registry.len())
         .filter_map(|i| assets.registry.state(BlockStateId(i as u32)))
         .filter(|state| state.name == "minecraft:hay_block")
@@ -342,11 +356,15 @@ fn states_a_mod_added_to_a_poi_type_save_as_its_records() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_chunk_that_loses_its_last_poi_saves_empty_sections() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::a_chunk_that_loses_its_last_poi_saves_empty_sections",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Arc::new(
         Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
@@ -547,11 +565,15 @@ fn loaded_chunk_uses_saved_monument_from_its_referenced_start_chunk() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[WORLDGEN_INPUTS]);
     let assets = Arc::new(crate::assets::Assets::load(&root).expect("assets"));
     let biomes = Arc::new(
         Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
@@ -643,12 +665,16 @@ fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn chunk_attachments_survive_save_and_load() {
-    use sunrise_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::chunk_attachments_survive_save_and_load",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    use sunrise_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -712,11 +738,15 @@ fn chunk_attachments_survive_save_and_load() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn unopened_pending_containers_save_their_loot_table() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::unopened_pending_containers_save_their_loot_table",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -796,11 +826,15 @@ fn unopened_pending_containers_save_their_loot_table() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_tall_level_saves_and_loads_its_whole_height() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::a_tall_level_saves_and_loads_its_whole_height",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -865,11 +899,15 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
 /// keeps the low four bits), instead of landing where that chunk has no
 /// block.
 #[test]
+#[ignore = "daily"]
 fn a_block_entity_saved_under_another_chunks_coordinates_moves_here() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::a_block_entity_saved_under_another_chunks_coordinates_moves_here",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.clone(),
@@ -909,11 +947,15 @@ fn a_block_entity_saved_under_another_chunks_coordinates_moves_here() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn nether_and_end_chunks_save_with_their_own_height() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::nether_and_end_chunks_save_with_their_own_height",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -4520,15 +4562,7 @@ fn write_old_record(save: &SaveDir, folder: &str, tag: Tag) {
     assert!(result.failed_records.is_empty() && result.sync_error.is_none());
 }
 
-#[test]
-fn older_records_of_a_current_world_upgrade_as_they_are_read() {
-    let world = std::env::temp_dir().join(format!("sunrise-lazy-dv-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&world);
-    let save = SaveDir::new(
-        super::dimension_dir(&world, "minecraft:overworld"),
-        LevelShape::OVERWORLD,
-        Some(Default::default()),
-    );
+fn write_old_grass_chunk(save: &SaveDir) {
     // A 1.20.1 chunk (DataVersion 3465): 1.20.3 renamed its grass to short_grass.
     let section = Tag::compound([
         ("Y", Tag::Byte(-4)),
@@ -4545,7 +4579,7 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
         ),
     ]);
     write_old_record(
-        &save,
+        save,
         "region",
         Tag::compound([
             ("DataVersion", Tag::Int(3465)),
@@ -4556,6 +4590,18 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
             ("sections", Tag::List(vec![section])),
         ]),
     );
+}
+
+#[test]
+fn older_records_of_a_current_world_upgrade_as_they_are_read() {
+    let world = std::env::temp_dir().join(format!("sunrise-lazy-dv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&world);
+    let save = SaveDir::new(
+        super::dimension_dir(&world, "minecraft:overworld"),
+        LevelShape::OVERWORLD,
+        Some(Default::default()),
+    );
+    write_old_grass_chunk(&save);
     let chunk = save.raw_chunk(0, 0).expect("the chunk reads");
     assert_eq!(
         number(chunk.tag.get("DataVersion")),
@@ -4574,24 +4620,6 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
         text(palette[0].get("id")).as_deref(),
         Some("minecraft:short_grass")
     );
-    // Decoded, it keeps its blocks: read raw, the 26.x decoder finds no `id` in a
-    // 1.20 palette (`Name`) and the whole column is air.
-    if let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") {
-        let root = PathBuf::from(root);
-        let assets = crate::assets::Assets::load(&root).expect("assets");
-        let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
-            root.to_path_buf(),
-        ))
-        .expect("biomes");
-        let grass = assets
-            .registry
-            .default_state("minecraft:short_grass")
-            .unwrap();
-        let loaded = save
-            .load(0, 0, assets.registry, &biomes)
-            .expect("the chunk loads");
-        assert_eq!(loaded.get(3, -60, 7), grass.0);
-    }
     // A 1.20.1 item entity: 1.20.5 made its stack `count` (an int) from `Count`.
     write_old_record(
         &save,
@@ -4616,6 +4644,40 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
     assert_eq!(item.get("count"), Some(&Tag::Int(3)));
     assert!(item.get("Count").is_none());
     let _ = std::fs::remove_dir_all(&world);
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_upgraded_chunk_decodes_its_renamed_block() {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::an_upgraded_chunk_decodes_its_renamed_block",
+    ) {
+        return;
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
+    let world = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(
+        super::dimension_dir(world.path(), "minecraft:overworld"),
+        LevelShape::OVERWORLD,
+        Some(Default::default()),
+    );
+    write_old_grass_chunk(&save);
+    // Decoded, it keeps its blocks: read raw, the 26.x decoder finds no `id` in a
+    // 1.20 palette (`Name`) and the whole column is air.
+    let assets = crate::assets::Assets::load(&root).expect("assets");
+    let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
+        root.to_path_buf(),
+    ))
+    .expect("biomes");
+    let grass = assets
+        .registry
+        .default_state("minecraft:short_grass")
+        .unwrap();
+    let loaded = save
+        .load(0, 0, assets.registry, &biomes)
+        .expect("the chunk loads");
+    assert_eq!(loaded.get(3, -60, 7), grass.0);
 }
 
 #[test]

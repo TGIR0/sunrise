@@ -118,7 +118,7 @@ pub struct EngineHitEntry {
 pub struct PendingWidgetTooltip {
     pub tooltip: EngineWidgetTooltip,
     pub rect: [f32; 4],
-    pub focused_only: bool,
+    pub positioner: crate::ui::WidgetTooltipPositioner,
 }
 
 /// Summary captured while drawing a screen under [`with_widget_overrides`].
@@ -790,7 +790,7 @@ pub fn resolve_engine_widget(input: EngineWidgetInput<'_>) -> ResolvedEngineWidg
                     pass.output.pending_tooltip = Some(PendingWidgetTooltip {
                         tooltip: tip.clone(),
                         rect,
-                        focused_only: false,
+                        positioner: crate::ui::widget_tooltip_positioner(true, false, false),
                     });
                 }
             }

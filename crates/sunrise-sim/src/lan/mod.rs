@@ -84,6 +84,8 @@ pub(crate) const PAYLOAD_RECORD_OVERHEAD: usize =
     ]);
 
 #[cfg(test)]
+mod payload_bundle_tests;
+#[cfg(test)]
 mod payload_epoch_tests;
 #[cfg(test)]
 mod payload_executor_tests;

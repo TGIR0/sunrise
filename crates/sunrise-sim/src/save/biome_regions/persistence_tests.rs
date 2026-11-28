@@ -5,15 +5,20 @@ use crate::{
     biome::Biomes,
     vanillagen::{TerrainResources, VanillaTerrain},
 };
+use sunrise_core::prepared_test_support::WORLDGEN_INPUTS;
 use sunrise_level::chunk_streamer::ChunkGenerator;
 use sunrise_world::{native_load_context::DataLoadOrigin, worldgen::overrides::WorldgenOverrides};
 
 #[test]
+#[ignore = "daily"]
 fn generated_chunks_survive_restart_substitution_added_regions_and_adoption() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES").map(PathBuf::from) else {
-        eprintln!("skipping generated region persistence: SUNRISE_TEST_RESOURCES is unset");
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::biome_regions::persistence_tests::generated_chunks_survive_restart_substitution_added_regions_and_adoption",
+    ) {
         return;
-    };
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[WORLDGEN_INPUTS]);
     let assets = Assets::load(&root).unwrap();
     let biomes = Arc::new(
         Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(

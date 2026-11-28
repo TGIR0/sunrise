@@ -181,23 +181,23 @@ fn edit_tooltip(
     focus: Option<usize>,
     keyboard: bool,
     virtual_pointer: bool,
-) -> Option<(Vec<Text>, [f32; 4], bool)> {
+) -> Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner)> {
     let mut hovered = None;
     for item in items {
         if let Item::Edit { index, x, y, w } = item {
             let hover = !virtual_pointer && ui::hovered(cursor, *x, *y, *w, 20.0);
-            let focused = keyboard && focus == Some(*index);
-            if (hover || focused)
+            let is_focused = focus == Some(*index);
+            if let Some(positioner) = ui::widget_tooltip_display(hover, is_focused, keyboard)
                 && let Some(tip) = editor.edit_tooltip(*index)
             {
                 // `Tooltip.splitTooltip` uses 170 GUI pixels, including translated text.
                 let tooltip = (
                     atlas.font.split(&tip, 170.0),
                     [*x, *y, *w, 20.0],
-                    focused && !hover,
+                    positioner,
                 );
                 // `GuiGraphicsExtractor.setTooltipForNextFrame`: the focused widget wins.
-                if focused {
+                if is_focused && keyboard {
                     return Some(tooltip);
                 }
                 hovered = Some(tooltip);
@@ -507,7 +507,7 @@ impl crate::game::ClientGame<'_> {
                 _ => None,
             })
         });
-        if let Some((lines, rect, focused)) = edit_tooltip(
+        if let Some((lines, rect, positioner)) = edit_tooltip(
             atlas,
             screen.editor.as_ref(),
             &items,
@@ -516,11 +516,7 @@ impl crate::game::ClientGame<'_> {
             self.client.narration.input_type().is_keyboard(),
             navigation_focus.is_some(),
         ) {
-            if focused {
-                ui::tooltip_focused(batch, atlas, &lines, rect);
-            } else {
-                ui::tooltip_menu(batch, atlas, &lines, cursor, rect);
-            }
+            ui::tooltip_widget_styled(batch, atlas, &lines, None, positioner, cursor, rect);
         }
     }
 
@@ -955,9 +951,9 @@ mod tests {
                 virtual_pointer,
             )
         };
-        let (lines, rect, focused) = get((20.0, 165.0), None, false, false).unwrap();
+        let (lines, rect, positioner) = get((20.0, 165.0), None, false, false).unwrap();
         assert_eq!(rect, [7.0, 160.0, 98.0, 20.0]);
-        assert!(!focused);
+        assert_eq!(positioner, ui::WidgetTooltipPositioner::Menu);
         assert!(lines.len() > 1);
         assert!(
             lines
@@ -968,24 +964,33 @@ mod tests {
             lines.iter().map(Text::plain).collect::<Vec<_>>().join(" "),
             "A long explanation of the selection priority that must wrap without losing any of its words."
         );
-        assert!(get((0.0, 0.0), Some(4), true, false).unwrap().2);
+        assert_eq!(
+            get((0.0, 0.0), Some(4), true, false).unwrap().2,
+            ui::WidgetTooltipPositioner::BelowOrAbove
+        );
         assert!(get((0.0, 0.0), Some(4), false, false).is_none());
         // A real hover uses the menu positioner, even when the field has keyboard focus.
-        assert!(!get((20.0, 165.0), Some(4), true, false).unwrap().2);
-        // Keyboard/controller navigation puts a hidden pointer in the field's center.
-        assert!(get((56.0, 170.0), Some(4), true, true).unwrap().2);
+        assert_eq!(
+            get((20.0, 165.0), Some(4), true, false).unwrap().2,
+            ui::WidgetTooltipPositioner::Menu
+        );
+        // Virtual pointer navigation can leave a hidden pointer inside the field's rect.
+        assert_eq!(
+            get((56.0, 170.0), Some(4), true, true).unwrap().2,
+            ui::WidgetTooltipPositioner::BelowOrAbove
+        );
         assert!(get((56.0, 170.0), None, true, true).is_none());
         assert!(get((20.0, 25.0), Some(0), true, false).is_none());
         assert!(get((105.0, 180.0), None, false, false).is_none());
         // A keyboard-focused field overrides a different field's real hover.
-        let (focused_lines, focused_rect, focused) =
+        let (focused_lines, focused_rect, focused_pos) =
             get((120.0, 165.0), Some(4), true, false).unwrap();
         assert_eq!(
             focused_lines.iter().map(Text::plain).collect::<Vec<_>>(),
             lines.iter().map(Text::plain).collect::<Vec<_>>()
         );
         assert_eq!(focused_rect, rect);
-        assert!(focused);
+        assert_eq!(focused_pos, ui::WidgetTooltipPositioner::BelowOrAbove);
     }
 
     #[test]

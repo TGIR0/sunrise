@@ -1468,6 +1468,17 @@ impl Loading {
                 Some(Ok(loaded)) => loaded.client_pack.as_ref().map(|p| &*p.item_renderer),
                 _ => None,
             };
+            let nav = self
+                .menu
+                .key_focus
+                .filter(|_| self.menu.pending.is_none() && self.menu.win.is_none())
+                .and_then(|t| {
+                    title.nav_focus_at(batch.width.ceil(), batch.height.ceil(), t.center())
+                });
+            let tooltip_focus = sunrise_client::title::TooltipFocus {
+                nav,
+                keyboard_input: nav.is_some(),
+            };
             title.draw_with_items(
                 &gui.atlas,
                 items,
@@ -1475,6 +1486,7 @@ impl Loading {
                 cursor,
                 self.settings.file.bool("hideSplashTexts"),
                 self.settings.file.bool("hideServerAddress"),
+                tooltip_focus,
                 &mut |_, _| {},
             );
         }

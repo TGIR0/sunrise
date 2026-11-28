@@ -1185,6 +1185,16 @@ impl crate::game::ServerGame<'_> {
         (self.native_acting_player() == Some(player)).then(|| Arc::clone(&EMPTY))
     }
 
+    pub(in crate::game) fn player_connection_type(
+        &self,
+        player: PlayerRef,
+    ) -> Option<mod_api::ConnectionType> {
+        self.player_connection_record(player)?
+            .sender
+            .payload_transport()
+            .connection_type()
+    }
+
     pub(in crate::game) fn message_player_uuid(&self, player: PlayerRef) -> Option<u128> {
         (self.native_acting_player() == Some(player) || self.online_player_record(player).is_some())
             .then_some(player.uuid())

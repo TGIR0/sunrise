@@ -968,18 +968,30 @@ impl crate::prelude::PlayerInventoryBackend for FakeHost {
 }
 impl crate::prelude::PlayerModesBackend for FakeHost {
     fn player_has_infinite_materials(&self, player: PlayerRef) -> Option<bool> {
-        Some(self.players.get(player.uuid())?.infinite_materials)
+        Some(self.players.resolve(player)?.infinite_materials)
+    }
+    fn player_can_use_game_master_blocks(&self, player: PlayerRef) -> Option<bool> {
+        let player = self.players.resolve(player)?;
+        Some(player.infinite_materials && player.permission_level >= 2)
+    }
+    fn player_game_mode(&self, player: PlayerRef) -> Option<crate::GameMode> {
+        Some(self.players.resolve(player)?.game_mode)
+    }
+    fn player_is_creative(&self, player: PlayerRef) -> Option<bool> {
+        Some(self.player_game_mode(player)? == crate::GameMode::Creative)
     }
 }
 impl crate::prelude::PlayerSessionBackend for FakeHost {
+    fn player_permission_level(&self, player: PlayerRef) -> Option<u8> {
+        Some(self.players.resolve(player)?.permission_level)
+    }
     fn player_name(&self, player: PlayerRef) -> Option<&str> {
         Some(&self.players.get(player.uuid())?.name)
     }
 }
 impl crate::prelude::PlayerWorldBackend for FakeHost {
     fn player_level(&self, player: PlayerRef) -> Option<LevelRef> {
-        (self.players.handle(player.uuid())? == player).then_some(())?;
-        Some(self.players.get(player.uuid())?.level)
+        Some(self.players.resolve(player)?.level)
     }
     fn player_dimension(&self, player: PlayerRef) -> Option<crate::Identifier> {
         let level = self.player_level(player)?;
@@ -1508,3 +1520,7 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
 mod handle_level_tests;
+
+#[cfg(test)]
+#[path = "testing/player_authority_tests.rs"]
+mod player_authority_tests;

@@ -717,9 +717,16 @@ impl crate::game::ClientGame<'_> {
     }
 
     fn pad_click_at(&mut self, event_loop: &dyn EventLoopCtl, at: (f32, f32), right: bool) {
+        let saved = self
+            .pad_focus_mode()
+            .then_some((self.client.cursor, self.client.pad.0.menu.pos));
         self.pad_pointer_to(event_loop, at);
         self.pad_pointer_button(event_loop, right, true);
         self.pad_pointer_button(event_loop, right, false);
+        if let Some((prev_cursor, prev_pos)) = saved {
+            self.pad_pointer_to(event_loop, prev_cursor);
+            self.client.pad.0.menu.pos = prev_pos;
+        }
     }
 
     /// The wheel event being handled only scrolls (`MenuCursor::stick_scroll`).
@@ -787,20 +794,25 @@ impl crate::game::ClientGame<'_> {
         );
     }
 
-    /// Put the pointer where the pad last left it, or on the first target
-    /// (focus mode: focus lands there too).
+    /// Acquire initial navigation control on the open menu: in focus mode,
+    /// focus the first target without moving the mouse pointer; in pointer
+    /// mode, place the virtual pointer on the first target.
     fn pad_take_pointer(&mut self, event_loop: &dyn EventLoopCtl) {
+        if self.pad_focus_mode() {
+            if self.client.pad.0.menu.focus.is_some() {
+                return;
+            }
+            let targets = self.pad_targets();
+            if let Some(first) = self.pad_first_target(&targets) {
+                self.pad_focus_on(event_loop, first);
+            }
+            return;
+        }
         if self.client.pad.0.menu.pos.is_some() {
             return;
         }
         let targets = self.pad_targets();
         let first = self.pad_first_target(&targets);
-        if self.pad_focus_mode() && first.is_some() {
-            self.client.pad.0.menu.focus = first;
-            if let Some(target) = first {
-                self.pad_focus_selects_row(target);
-            }
-        }
         let at = first.map_or(self.client.cursor, |t| t.center());
         self.pad_pointer_to(event_loop, at);
     }
@@ -1540,11 +1552,19 @@ impl crate::game::ClientGame<'_> {
             self.client.pad.0.menu.armed = None;
         }
         self.sync_mounted_focus(target);
+        if self.client.screen == Screen::Options {
+            let size = self.gui_size();
+            self.client.chat_ui.options.sync_navigation_focus(
+                &self.client.settings,
+                size,
+                Some(target.center()),
+                true,
+            );
+        }
         self.client.pad.0.menu.pending = None;
         self.client.pad.0.menu.nudge = None;
-        if !self.client.pad.0.menu.held[0] {
-            self.pad_pointer_to(event_loop, target.center());
-        }
+        // Vanilla `Screen.keyPressed` -> `changeFocus` does not move the mouse cursor, so
+        // `isHovered` stays false and `WidgetTooltipHolder` uses `BelowOrAbove`.
         if self.client.pad.0.menu.keyboard {
             // The key itself was narrated (`narrate_input`).
             self.key_focus_landed(event_loop, left, target);
@@ -1918,10 +1938,12 @@ impl crate::game::ClientGame<'_> {
                 }
                 self.client.pad.0.menu.stick = dir;
                 if let Some(button) = dir {
-                    if self.client.pad.0.menu.pos.is_none()
-                        && self.client.pad.0.menu.osk.is_none()
-                        && !context_menu
-                    {
+                    let has_control = pad_stick_has_control(
+                        self.pad_focus_mode(),
+                        self.client.pad.0.menu.focus.is_some(),
+                        self.client.pad.0.menu.pos.is_some(),
+                    );
+                    if !has_control && self.client.pad.0.menu.osk.is_none() && !context_menu {
                         self.pad_take_pointer(event_loop);
                     } else {
                         self.client.pad.0.menu.repeats = 0;
@@ -2306,8 +2328,7 @@ impl crate::game::ClientGame<'_> {
     }
 
     /// Focus mode, each poll: find the focused widget in the new frame (a
-    /// list scrolled, a page changed), finish a step that scrolled a list,
-    /// and keep the hidden pointer on the focused widget.
+    /// list scrolled, a page changed) and finish a step that scrolled a list.
     fn pad_follow_focus(&mut self, event_loop: &dyn EventLoopCtl, targets: &[Target]) {
         let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
         let screen = self.key_screen();
@@ -2409,7 +2430,7 @@ impl crate::game::ClientGame<'_> {
                                 .filter(|t| !matches!(t.kind, Kind::Mounted { .. }))
                         })
                 };
-                if self.client.pad.0.menu.focus.is_none() && self.client.pad.0.menu.pos.is_some() {
+                if self.client.pad.0.menu.focus.is_none() {
                     // The widget went away on this screen (a Reset or an Undo took itself away
                     // when pressed): what's beside it. Two frames on, as the first may have been
                     // drawn before the screen changed.
@@ -2447,36 +2468,25 @@ impl crate::game::ClientGame<'_> {
             let (screen, rect) = (self.key_screen(), focus.rect);
             Some(FocusName { screen, rect, name })
         });
-        let Some(focus) = self.client.pad.0.menu.focus else {
+        if let Some(focus) = self.client.pad.0.menu.focus {
+            if self.client.screen == Screen::Options {
+                let size = self.gui_size();
+                self.client.chat_ui.options.sync_navigation_focus(
+                    &self.client.settings,
+                    size,
+                    Some(focus.center()),
+                    self.client.narration.input_type().is_keyboard(),
+                );
+            }
+        } else {
             return;
-        };
+        }
         // Includes focus restored or followed directly above, not only explicit
         // pad_focus_on landings. The pad now owns the screen's focus mark.
         if !self.client.pad.0.menu.keyboard
             && let Some(title) = self.client.title.0.as_mut()
         {
             title.missing_mods_pad_focus();
-        }
-        if self.client.pad.0.menu.pos.is_none() || self.client.pad.0.menu.held.iter().any(|h| *h) {
-            return;
-        }
-        let at = match self.client.pad.0.menu.nudge {
-            Some((rect, x)) if rect == focus.rect => (x, focus.center().1),
-            _ => focus.center(),
-        };
-        // A text field the keyboard focused keeps the pointer where its
-        // click put the caret.
-        let [x, y, w, h] = focus.rect;
-        let inside = (x..x + w).contains(&self.client.cursor.0)
-            && (y..y + h).contains(&self.client.cursor.1);
-        if self.client.pad.0.menu.keyboard
-            && matches!(focus.kind, Kind::Field | Kind::Mounted { field: true, .. })
-            && inside
-        {
-            return;
-        }
-        if (at.0 - self.client.cursor.0).abs() > 0.5 || (at.1 - self.client.cursor.1).abs() > 0.5 {
-            self.pad_pointer_to(event_loop, at);
         }
     }
 
@@ -2594,6 +2604,9 @@ impl crate::game::ClientGame<'_> {
     /// before the next frame, so nothing stays highlighted.
     pub fn pad_clear_focus(&mut self) {
         self.client.pad.0.menu.clear_focus();
+        if self.client.screen == Screen::Options {
+            self.client.chat_ui.options.clear_navigation_focus();
+        }
     }
 
     /// A key pressed in a menu, before the screen takes it
@@ -3363,9 +3376,24 @@ pub(in crate::game::client_side) fn another_screen_is_front(shown: &mut u64, fro
     std::mem::replace(shown, front) != front
 }
 
+fn pad_stick_has_control(focus_mode: bool, has_focus: bool, has_pos: bool) -> bool {
+    if focus_mode { has_focus } else { has_pos }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_mode_stick_control_tracks_focus_without_parking_pointer() {
+        // Before initial focus: first deflection acquires focus (has_control == false).
+        assert!(!pad_stick_has_control(true, false, false));
+        // After focus acquisition without setting menu.pos: short stick taps step (has_control == true).
+        assert!(pad_stick_has_control(true, true, false));
+        // Pointer mode still keys off menu.pos.
+        assert!(!pad_stick_has_control(false, true, false));
+        assert!(pad_stick_has_control(false, false, true));
+    }
 
     #[test]
     fn a_focus_that_lost_its_widget_goes_beside_it() {
