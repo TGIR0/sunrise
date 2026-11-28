@@ -1,6 +1,6 @@
 //! Real receiver, mod dispatcher and window input regressions for debt 59.
 use super::*;
-use mod_api::MouseScrollingEvent;
+use mod_api::{MouseScrollingEvent, ScreenKeyPressedPreEvent};
 use sunrise_client_gameplay::game::WindowKeyInput;
 use sunrise_client_gameplay::game::client_side::integrated_client::Integrated;
 use sunrise_client_gameplay::game::client_side::native_client_session::tests::logged_client;
