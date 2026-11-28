@@ -7308,7 +7308,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
                 .build()
                 .unwrap();
-            event.pipeline(
+            event.register(
                 mod_api::RenderPipeline::new(
                     Identifier::parse("screen_size_probe:world").unwrap(),
                     Identifier::parse("screen_size_probe:core/world").unwrap(),
@@ -7318,7 +7318,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 .depth_stencil(None)
                 .vertex_binding(0, fmt.clone()),
             );
-            event.pipeline(
+            event.register(
                 mod_api::RenderPipeline::new(
                     Identifier::parse("screen_size_probe:offscreen").unwrap(),
                     Identifier::parse("screen_size_probe:core/offscreen").unwrap(),
@@ -7345,7 +7345,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             });
             let pipeline = host
                 .render_assets()
-                .pipeline(&Identifier::parse("screen_size_probe:offscreen").unwrap())
+                .render_pipeline(&Identifier::parse("screen_size_probe:offscreen").unwrap())
                 .unwrap();
             let quad: [[f32; 3]; 4] = [
                 [-1.0, -1.0, 0.5],
@@ -7358,7 +7358,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 .add_pass(
                     mod_api::FramePassDescriptor::new(
                         "screen_size_offscreen",
-                        FrameTarget::Mod(target),
+                        mod_api::FrameTarget::Mod(target),
                     )
                     .after_stage(RenderLevelStage::AfterOpaqueBlocks)
                     .clear_color_0([1.0, 0.0, 0.0, 1.0]),
@@ -7383,7 +7383,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
         ) {
             let pipeline = host
                 .render_assets()
-                .pipeline(&Identifier::parse("screen_size_probe:world").unwrap())
+                .render_pipeline(&Identifier::parse("screen_size_probe:world").unwrap())
                 .unwrap();
             let quad: [[f32; 3]; 4] = [
                 [-1.0, -1.0, 0.5],
