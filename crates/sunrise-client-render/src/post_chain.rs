@@ -3658,9 +3658,13 @@ mod tests {
         own_glsl(&root);
         std::fs::write(
             root.join("assets/minecraft/post_effect/color_only.json"),
-            r#"{"passes":[{"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/color_only",
-             "inputs":[{"sampler_name":"In","target":"minecraft:main"}],
-             "output":"minecraft:main"}]}"#,
+            r#"{"targets":{"swap":{}},"passes":[
+             {"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/color_only",
+              "inputs":[{"sampler_name":"In","target":"minecraft:main"}],
+              "output":"swap"},
+             {"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/color_only",
+              "inputs":[{"sampler_name":"In","target":"swap"}],
+              "output":"minecraft:main"}]}"#,
         )
         .unwrap();
         std::fs::write(
