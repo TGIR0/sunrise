@@ -25,6 +25,7 @@ jei = { path = "../../extras/mods/jei" }
 sunrise-controllers = { path = "../../extras/mods/controllers" }
 sunrise-inventory = { path = "../../extras/mods/inventory" }
 sunrise-video-plus = { path = "../../extras/mods/video-plus" }
+sunrise-dynamic-lights = { path = "../../extras/mods/dynamic-lights" }
 sunrise-game = { path = "../sunrise-game", default-features = false, features = ["audio"] }
 sunrise-platform = { path = "../sunrise-platform" }
 sunrise-heartbeat = { path = "../sunrise-heartbeat" }
