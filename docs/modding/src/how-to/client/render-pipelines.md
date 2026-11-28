@@ -770,8 +770,7 @@ whose fragment shader declares `layout(early_fragment_tests) in;` resolves
 `RenderPipelineError::UnsupportedFeature` when `RenderCapabilities::shader_early_depth_test` is
 false (Metal, DirectX 12, and Adreno Vulkan), and a fragment shader that writes storage buffers or
 storage images resolves `RenderPipelineError::UnsupportedFeature` when
-`RenderCapabilities::fragment_writable_storage` is false (Vulkan without `fragmentStoresAndAtomics`
-or OpenGL below 4.3). `cargo sunrise-mod check` skips Metal and DirectX 12 backend checks for
+`RenderCapabilities::fragment_writable_storage` is false (Vulkan without `fragmentStoresAndAtomics`). `cargo sunrise-mod check` skips Metal and DirectX 12 backend checks for
 `early_fragment_tests` shaders and prints a note naming `shader_early_depth_test`. To sample the
 live world depth from a compute node, declare `.reads(FrameTarget::MainDepth)` and bind
 `TextureSource::WorldDepth`.

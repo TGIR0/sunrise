@@ -2766,7 +2766,7 @@ pub struct RenderCapabilities {
     pub multi_draw_indirect_count: bool,
     /// Whether the adapter supports forced hardware early depth tests
     /// (`layout(early_fragment_tests) in;`, `SHADER_EARLY_DEPTH_TEST`) reliably with fragment
-    /// storage writes. True on Vulkan and OpenGL when the device enables
+    /// storage writes. True on Vulkan when the device enables
     /// `SHADER_EARLY_DEPTH_TEST` (excluding Qualcomm Adreno Vulkan drivers, whose early-Z
     /// storage-write path mis-executes); false on Metal, DirectX 12, and Adreno. A
     /// [`RenderPipeline`] whose fragment shader declares `layout(early_fragment_tests) in;` is
@@ -2774,7 +2774,7 @@ pub struct RenderCapabilities {
     pub shader_early_depth_test: bool,
     /// Whether fragment shaders may write storage buffers or storage images
     /// (`DownlevelFlags::FRAGMENT_WRITABLE_STORAGE`). False on shipped backends without it
-    /// (Vulkan without `fragmentStoresAndAtomics`, OpenGL below 4.3). A [`RenderPipeline`] whose
+    /// (Vulkan without `fragmentStoresAndAtomics`). A [`RenderPipeline`] whose
     /// fragment stage writes storage is refused with [`RenderPipelineError::UnsupportedFeature`]
     /// when this is false.
     pub fragment_writable_storage: bool,
