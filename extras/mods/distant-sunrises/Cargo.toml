@@ -19,5 +19,8 @@ xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc
 crc32fast = "1.5"
 bytemuck = { version = "1.25", features = ["derive"] }
 
+[dev-dependencies]
+mod-api = { package = "sunrise-mod-api", path = "../../../crates/sunrise-mod-api", features = ["testing"] }
+
 [lints]
 workspace = true

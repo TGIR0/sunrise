@@ -779,6 +779,39 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     }
 }
 
+fn read_loaded_or_saved_chunk(
+    host: &dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 2],
+    saved_reader: &mut Option<Option<mod_api::SavedChunkReader>>,
+) -> (
+    Option<(mod_api::ChunkSnapshot, pipeline::SnapshotSource)>,
+    Option<(&'static str, String)>,
+) {
+    if let Some(snap) = level.chunk_ref(host, pos).and_then(|c| c.snapshot(host)) {
+        return (Some((snap, pipeline::SnapshotSource::Loaded)), None);
+    }
+    let Some(reader) = saved_reader
+        .get_or_insert_with(|| level.saved_chunk_reader(host))
+        .as_ref()
+    else {
+        return (None, None);
+    };
+    match reader.read(pos) {
+        Ok(Some(snap)) => (Some((snap, pipeline::SnapshotSource::Saved)), None),
+        Ok(None) => (None, None),
+        Err(err) => {
+            let cause = match &err {
+                mod_api::SavedChunkError::Unavailable => "Unavailable",
+                mod_api::SavedChunkError::InvalidPos => "InvalidPos",
+                mod_api::SavedChunkError::Io(_) => "Io",
+                _ => "Other",
+            };
+            (None, Some((cause, format!("chunk={pos:?} err={err}"))))
+        }
+    }
+}
+
 fn sample_loaded_chunks(
     host: &dyn ServerHost,
     dim: &str,
@@ -792,17 +825,14 @@ fn sample_loaded_chunks(
     let mut saved_reader: Option<Option<mod_api::SavedChunkReader>> = None;
     let mut snapshots = Vec::with_capacity(chunks.len());
     for &pos in chunks {
-        let entry = level
-            .chunk_ref(host, pos)
-            .and_then(|c| c.snapshot(host))
-            .map(|snap| (snap, pipeline::SnapshotSource::Loaded))
-            .or_else(|| {
-                saved_reader
-                    .get_or_insert_with(|| level.saved_chunk_reader(host))
-                    .as_ref()
-                    .and_then(|reader| reader.read(pos).ok().flatten())
-                    .map(|snap| (snap, pipeline::SnapshotSource::Saved))
-            });
+        let (entry, read_err) = read_loaded_or_saved_chunk(host, level, pos, &mut saved_reader);
+        if let Some((cause, detail)) = read_err {
+            render_bridge::report_warning(
+                "saved_chunk_reader.read",
+                cause,
+                format_args!("{detail}"),
+            );
+        }
         if let Some((snapshot, source)) = entry {
             pipeline::ingest_chunk(host, dim, pos, &snapshot, source);
             snapshots.push((pos, Some(snapshot)));
@@ -820,11 +850,19 @@ fn ingest_chunk_snapshots(
     snapshots: &[([i32; 2], Option<mod_api::ChunkSnapshot>)],
     dirty_sections: &mut HashSet<SectionPos>,
 ) {
-    let mut block_id_cache: HashMap<mod_api::BlockState, &str> = HashMap::new();
-
     let rt = runtime();
     let mut st = rt.inner.lock().unwrap();
     let store = st.dimensions.entry(dim.to_owned()).or_default();
+    ingest_chunk_snapshots_into(host, store, snapshots, dirty_sections);
+}
+
+fn ingest_chunk_snapshots_into(
+    host: &dyn ServerHost,
+    store: &mut lod::DimensionLodStore,
+    snapshots: &[([i32; 2], Option<mod_api::ChunkSnapshot>)],
+    dirty_sections: &mut HashSet<SectionPos>,
+) {
+    let mut block_id_cache: HashMap<mod_api::BlockState, &str> = HashMap::new();
 
     for ([cx, cz], snap_opt) in snapshots {
         let Some(snap) = snap_opt else {
@@ -1401,5 +1439,110 @@ mod tests {
         assert_eq!(cursor, 0);
         assert_eq!(tick(&split, 64, 0, &mut cursor), Some(p1.clone()));
         assert_eq!(tick(&split, 64, 2, &mut cursor), Some(p1));
+    }
+
+    #[test]
+    fn queued_chunk_load_unloaded_before_ingest_reads_saved_chunk() {
+        use mod_api::testing::{FakeChunkSnapshot, FakeHost};
+        use mod_api::{BiomeKey, Heightmap, SavedChunkError, SavedChunkReader};
+
+        const SAVED_POS: [i32; 2] = [3, -2];
+        const ERR_POS: [i32; 2] = [4, -2];
+        const TOP_Y: i32 = 64;
+        const SKY_LIGHT: u8 = 14;
+        const BLOCK_LIGHT: u8 = 3;
+
+        let mut host = FakeHost::new();
+        let level = host.level.level();
+        let air = host.registries.block_state("minecraft:air");
+        let stone = host.registries.block_state("minecraft:stone");
+        let plains = BiomeKey::parse("minecraft:plains").expect("plains biome key");
+
+        let saved_snapshot = FakeChunkSnapshot::new(SAVED_POS, 0, 8, air)
+            .fill_y_range(0, TOP_Y, stone)
+            .with_biome(plains)
+            .with_heightmap(Heightmap::WorldSurface, TOP_Y + 1)
+            .with_heightmap(Heightmap::OceanFloor, TOP_Y + 1)
+            .with_default_light(0, 0)
+            .fill_light_y_range(TOP_Y + 1, 127, SKY_LIGHT, BLOCK_LIGHT)
+            .build();
+
+        // Simulate a chunk that was loaded, saved, and unloaded before ingest.
+        host.level
+            .set_loaded_chunk(SAVED_POS, saved_snapshot.clone());
+        host.level
+            .set_saved_chunk(SAVED_POS, Ok(Some(saved_snapshot)));
+        host.level.unload_chunk(SAVED_POS);
+        host.level.set_saved_chunk(
+            ERR_POS,
+            Err(SavedChunkError::Io("corrupt region".to_owned())),
+        );
+
+        let mut saved_reader: Option<Option<SavedChunkReader>> = None;
+        let (saved_entry, saved_err) =
+            read_loaded_or_saved_chunk(&host, level, SAVED_POS, &mut saved_reader);
+        assert_eq!(
+            saved_err, None,
+            "successful saved read must report no error"
+        );
+        let (saved_snap, saved_source) =
+            saved_entry.expect("unloaded chunk must fall back to saved reader");
+        assert!(matches!(saved_source, pipeline::SnapshotSource::Saved));
+
+        let (err_entry, err_report) =
+            read_loaded_or_saved_chunk(&host, level, ERR_POS, &mut saved_reader);
+        assert!(
+            err_entry.is_none(),
+            "failed saved read must return no snapshot"
+        );
+        assert_eq!(
+            err_report,
+            Some(("Io", format!("chunk={ERR_POS:?} err=corrupt region"))),
+            "failed saved read must return the cause and detail for reporting"
+        );
+
+        let mut store = lod::DimensionLodStore::default();
+        let mut dirty_sections = HashSet::new();
+        let snapshots = [(SAVED_POS, Some(saved_snap)), (ERR_POS, None)];
+        ingest_chunk_snapshots_into(&host, &mut store, &snapshots, &mut dirty_sections);
+
+        let expected_rgb = block_color("minecraft:stone", "minecraft:plains", 0);
+        let expected_rgba = [
+            expected_rgb[0],
+            expected_rgb[1],
+            expected_rgb[2],
+            (SKY_LIGHT << 4) | BLOCK_LIGHT,
+        ];
+        let expected_material = classify_dh_material("minecraft:stone");
+
+        let bx = SAVED_POS[0] << 4;
+        let bz = SAVED_POS[1] << 4;
+        let sec_pos = SectionPos::from_block(0, bx, bz);
+        let (cell_x, cell_z) = sec_pos.local_cell(bx, bz);
+        assert!(dirty_sections.contains(&sec_pos));
+        let col = store
+            .sections
+            .get(&sec_pos)
+            .expect("section for saved chunk must exist")
+            .get(cell_x, cell_z);
+        assert_eq!(col.solid_top_y, TOP_Y as i16);
+        assert_eq!(col.solid_rgba, expected_rgba);
+        assert!(!col.has_fluid());
+        assert_eq!(col.source, SOURCE_LOADED_CHUNK);
+        assert_eq!(col.material_id, expected_material);
+
+        let err_bx = ERR_POS[0] << 4;
+        let err_bz = ERR_POS[1] << 4;
+        let err_sec_pos = SectionPos::from_block(0, err_bx, err_bz);
+        let (err_x, err_z) = err_sec_pos.local_cell(err_bx, err_bz);
+        let err_col = store
+            .sections
+            .get(&err_sec_pos)
+            .map(|s| s.get(err_x, err_z))
+            .unwrap_or_default();
+        assert!(
+            err_col.is_empty(),
+            "failed saved-chunk read must leave column empty"
+        );
     }
 }
