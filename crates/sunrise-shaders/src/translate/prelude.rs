@@ -1338,22 +1338,22 @@ impl ParsedStagePrelude {
                     .unwrap();
                     next_varying_loc += 1;
                 }
-                PreludeItem::VertexInput { raw, .. } | PreludeItem::Struct { raw, .. } => {
+                PreludeItem::VertexInput { raw, .. } => {
                     body.push_str(raw);
                     body.push('\n');
                 }
-                PreludeItem::ModResource {
-                    set,
-                    binding,
-                    kind,
-                    primary_name,
-                    raw,
-                    ..
-                } => {
-                    body.push_str(&emit_mod_resource(*set, *binding, kind, primary_name, raw));
-                    body.push('\n');
+                PreludeItem::Struct { .. }
+                | PreludeItem::ModResource { .. }
+                | PreludeItem::Global { .. } => {
+                    emit_decl_items(
+                        std::iter::once(item),
+                        self.stage,
+                        &combined_samplers,
+                        &bool_uniforms,
+                        &mut body,
+                    );
                 }
-                PreludeItem::Global { raw, .. } | PreludeItem::Function { raw, .. } => {
+                PreludeItem::Function { raw, .. } => {
                     body.push_str(&rewrite_prelude_code(
                         raw,
                         self.stage,
@@ -1421,9 +1421,8 @@ impl ParsedStagePrelude {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let mut extra_samplers: Vec<Sampler> = Vec::new();
-        let mut mod_resource_emits: Vec<String> = Vec::new();
         let mut vertex_input_emits: Vec<String> = Vec::new();
-        let mut other_decls: Vec<String> = Vec::new();
+        let mut decl_items: Vec<&PreludeItem> = Vec::new();
         let mut helper_fns: Vec<String> = Vec::new();
         let mut vertex_init_raw: Option<String> = None;
         let mut fragment_discard_raw: Option<String> = None;
@@ -1629,7 +1628,7 @@ impl ParsedStagePrelude {
                         stage.prelude_reads.insert(name.clone());
                     }
                 }
-                PreludeItem::Global { name, ty, raw } => {
+                PreludeItem::Global { name, ty, .. } => {
                     if let Some(existing) = pack_decl_of(stage, name) {
                         match existing {
                             PackDecl::VertexAttr(pack_ty) | PackDecl::Global(pack_ty)
@@ -1650,9 +1649,9 @@ impl ParsedStagePrelude {
                             }
                         }
                     }
-                    other_decls.push(raw.clone());
+                    decl_items.push(item);
                 }
-                PreludeItem::Struct { name, vars, raw } => {
+                PreludeItem::Struct { name, vars, .. } => {
                     let mut collided = false;
                     for n in std::iter::once(name).chain(vars.iter()) {
                         if pack_decl_of(stage, n).is_some() {
@@ -1667,17 +1666,10 @@ impl ParsedStagePrelude {
                         }
                     }
                     if !collided {
-                        other_decls.push(raw.clone());
+                        decl_items.push(item);
                     }
                 }
-                PreludeItem::ModResource {
-                    set,
-                    binding,
-                    kind,
-                    primary_name,
-                    declared_names,
-                    raw,
-                } => {
+                PreludeItem::ModResource { declared_names, .. } => {
                     let mut collided = false;
                     for n in declared_names {
                         if pack_decl_of(stage, n).is_some() {
@@ -1692,13 +1684,7 @@ impl ParsedStagePrelude {
                         }
                     }
                     if !collided {
-                        mod_resource_emits.push(emit_mod_resource(
-                            *set,
-                            *binding,
-                            kind,
-                            primary_name,
-                            raw,
-                        ));
+                        decl_items.push(item);
                     }
                 }
                 PreludeItem::Function { name, role, raw } => {
@@ -1756,19 +1742,13 @@ impl ParsedStagePrelude {
             header_decls.push_str(&decl);
             header_decls.push('\n');
         }
-        for decl in mod_resource_emits {
-            header_decls.push_str(&decl);
-            header_decls.push('\n');
-        }
-        for decl in other_decls {
-            header_decls.push_str(&rewrite_prelude_code(
-                &decl,
-                self.stage,
-                &combined_samplers,
-                &bool_uniforms,
-            ));
-            header_decls.push('\n');
-        }
+        emit_decl_items(
+            decl_items,
+            self.stage,
+            &combined_samplers,
+            &bool_uniforms,
+            &mut header_decls,
+        );
         for func in helper_fns {
             header_decls.push_str(&rewrite_prelude_code(
                 &func,
@@ -1792,6 +1772,42 @@ impl ParsedStagePrelude {
             shadowed_pack_attributes,
             uses_frag_coord: self.uses_frag_coord,
             lightmap_from_texcoord2: self.writes_texcoord2 && !self.writes_texcoord1,
+        }
+    }
+}
+
+/// Emit prelude declaration items (`Struct`, `ModResource`, `Global`) in source order so
+/// `validate_standalone` and `merge_into_stage` agree on declaration ordering.
+fn emit_decl_items<'a>(
+    items: impl IntoIterator<Item = &'a PreludeItem>,
+    stage: ShaderStage,
+    combined_samplers: &HashMap<String, String>,
+    bool_uniforms: &HashSet<String>,
+    out: &mut String,
+) {
+    for item in items {
+        match item {
+            PreludeItem::ModResource {
+                set,
+                binding,
+                kind,
+                primary_name,
+                raw,
+                ..
+            } => {
+                out.push_str(&emit_mod_resource(*set, *binding, kind, primary_name, raw));
+                out.push('\n');
+            }
+            PreludeItem::Struct { raw, .. } | PreludeItem::Global { raw, .. } => {
+                out.push_str(&rewrite_prelude_code(
+                    raw,
+                    stage,
+                    combined_samplers,
+                    bool_uniforms,
+                ));
+                out.push('\n');
+            }
+            _ => {}
         }
     }
 }
@@ -3064,5 +3080,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn prelude_struct_used_by_storage_buffer_merges_in_source_order() {
+        use std::io::{Cursor, Write};
+
+        let vertex_prelude = "\
+            struct DsSectionMeta { vec4 bounds; uint flags; };\n\
+            layout(set = 1, binding = 2, std430) readonly buffer SectionBuffer {\n\
+                DsSectionMeta ds_sections[];\n\
+            };\n\
+            void sunrise_pack_vertex_init() {\n\
+                DsSectionMeta meta = ds_sections[0];\n\
+                gl_Vertex = vec4(meta.bounds.xyz, 1.0);\n\
+                gl_Color = vec4(1.0);\n\
+            }\n";
+        let fragment_prelude = "\
+            struct DsFragMeta { float cutoff; };\n\
+            layout(set = 1, binding = 3, std430) readonly buffer FragMetaBuffer {\n\
+                DsFragMeta ds_frag_meta[];\n\
+            };\n\
+            bool sunrise_pack_fragment_discard() {\n\
+                return ds_frag_meta[0].cutoff > 1.0;\n\
+            }\n";
+        let prelude = PackPrelude {
+            vertex: Some(vertex_prelude.to_owned()),
+            fragment: Some(fragment_prelude.to_owned()),
+        };
+        let bindings = [
+            PreludeBinding {
+                set: 1,
+                binding: 2,
+                kind: PreludeResourceKind::StorageBuffer { read_only: true },
+                stages: PreludeStages::VERTEX,
+            },
+            PreludeBinding {
+                set: 1,
+                binding: 3,
+                kind: PreludeResourceKind::StorageBuffer { read_only: true },
+                stages: PreludeStages::FRAGMENT,
+            },
+        ];
+        let layout = PreludeLayout {
+            vertex_inputs: &[],
+            bindings: &bindings,
+        };
+        validate_pack_prelude(&prelude, &layout)
+            .expect("standalone validation must accept struct before storage buffer");
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for (path, body) in [
+            (
+                "shaders/dh_terrain.vsh",
+                "#version 150\nvoid main() { gl_Position = gl_Vertex; }\n",
+            ),
+            (
+                "shaders/dh_terrain.fsh",
+                "#version 150\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(1.0); }\n",
+            ),
+            (
+                "shaders/final.vsh",
+                "#version 120\nvoid main() { gl_Position = gl_Vertex; }\n",
+            ),
+            (
+                "shaders/final.fsh",
+                "#version 120\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+            ),
+        ] {
+            zip.start_file(path, opts).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        let pack = Pack::from_zip_bytes(
+            "prelude-struct-before-ssbo",
+            zip.finish().unwrap().into_inner(),
+        )
+        .unwrap();
+        let mut macros = Macros::standard();
+        let (props, _) = crate::read_properties(&pack, &mut macros);
+        let inputs = crate::GameInputs {
+            mod_programs: vec![crate::ModPackProgramRequest {
+                slot: 0,
+                programs: vec!["dh_terrain".into()],
+                group: crate::Group::Gbuffers,
+                default_blend: None,
+                inputs: GbuffersInputs {
+                    prelude: Some(prelude),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let post = crate::load_post(&pack, "", &props, &macros, &inputs);
+        assert!(
+            post.mod_programs[0].program.is_some(),
+            "merged pack stage must declare prelude struct before storage buffer: {:?}",
+            post.notes
+        );
     }
 }
