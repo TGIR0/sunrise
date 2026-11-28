@@ -4429,6 +4429,13 @@ pub enum PipelineDrawError {
     /// An in-world raster draw that samples [`TextureSource::WorldDepth`] on an adapter without
     /// read-only depth-stencil attachment support also returns this error.
     TargetReadWriteHazard,
+    /// A depthless pipeline ([`RenderPipeline::depth_stencil`]`(None)`) was submitted to a
+    /// depth-attached world stage (`stage`). Depthless pipelines target depthless offscreen,
+    /// post, or GUI passes; world passes attach depth and require `depth_stencil(Some(...))`.
+    DepthlessPipelineInWorldPass {
+        pipeline: RenderPipelineRef,
+        stage: super::world_draw::RenderLevelStage,
+    },
 }
 
 /// Well-known built-in vanilla render type identifiers resolved through

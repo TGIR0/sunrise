@@ -5361,9 +5361,6 @@ impl ModPipelines {
                 ),
             };
             let Some(compiled) = compiled else { continue };
-            if compiled.source.recipe.state.depth_stencil.is_none() {
-                continue;
-            }
             let pipeline = if cmd.modifier_stack == ModifierStacks::EMPTY {
                 &compiled.pipeline
             } else {
@@ -5516,9 +5513,6 @@ impl ModPipelines {
                     .and_then(PipelineSlot::world),
             };
             let Some(compiled) = compiled else { continue };
-            if compiled.source.recipe.state.depth_stencil.is_none() {
-                continue;
-            }
             let pipeline = if run.modifier_stack == ModifierStacks::EMPTY {
                 &compiled.pipeline
             } else {

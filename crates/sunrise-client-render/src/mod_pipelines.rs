@@ -1374,6 +1374,16 @@ impl Pipelines {
             .is_some_and(|b| b.state.depth_stencil.is_some_and(|d| d.write))
     }
 
+    /// Whether `slot` declares a depth-stencil state (`depth_stencil.is_some()`), required for
+    /// depth-attached world passes (`RenderPipeline::depth_stencil(None)` is for depthless
+    /// offscreen, post, or GUI passes).
+    pub fn has_depth_stencil(&self, slot: u32) -> bool {
+        self.built
+            .get(slot as usize)
+            .and_then(|b| b.as_ref())
+            .is_some_and(|b| b.state.depth_stencil.is_some())
+    }
+
     /// Whether `slot` uses the default vertex format (`VertexFormat::position_tex_color`), which
     /// makes it eligible for `pipeline_quads`.
     pub fn uses_default_vertex_format(&self, slot: u32) -> bool {

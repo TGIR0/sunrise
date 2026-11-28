@@ -7803,4 +7803,147 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             drop(renderer);
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn depthless_pipeline_is_refused_in_world_pass_at_submit() {
+        use super::super::native_entity_refs::tests::{run_fresh_cases, with_client_game};
+        use crate::game::host::draw::GamePrepareRenderBuffersContext;
+        use mod_api::{
+            DrawBindings, MeshDraw, PipelineBlend, PipelineDrawError, PipelineQuad,
+            PrepareRenderBuffersContext, RenderLevelStage, RenderPipeline, WorldDepth,
+        };
+        use std::sync::Arc;
+        use sunrise_assets::resource_source::ResourceSource;
+        use sunrise_client::gfx::mod_pipelines::PipelineVertex;
+        use sunrise_client_render::{assets::RenderAssets, mod_pipelines};
+
+        // Pipeline registration is process-global; publish only in the fresh child.
+        if run_fresh_cases(
+            "game::client_side::native_custom_geometry::tests::depthless_pipeline_is_refused_in_world_pass_at_submit",
+            "SUNRISE_DEPTHLESS_WORLD_PASS_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+
+        let depthless_id = Identifier::parse("depthless_test:offscreen_only").unwrap();
+        let depth_id = Identifier::parse("depthless_test:world_ok").unwrap();
+        let shader_id = Identifier::parse("depthless_test:core/flat").unwrap();
+        let vanilla = tempfile::tempdir().unwrap();
+        std::fs::write(
+            vanilla.path().join("render-pipelines.json"),
+            r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
+        )
+        .unwrap();
+        mod_pipelines::register(
+            vec![
+                RenderPipeline::new(
+                    depthless_id.clone(),
+                    shader_id.clone(),
+                    PipelineBlend::Opaque,
+                    WorldDepth::ThroughWalls,
+                )
+                .depth_stencil(None),
+                RenderPipeline::new(
+                    depth_id.clone(),
+                    shader_id,
+                    PipelineBlend::Opaque,
+                    WorldDepth::ThroughWalls,
+                ),
+            ],
+            vanilla.path(),
+        )
+        .unwrap();
+
+        let shaders = tempfile::tempdir().unwrap();
+        let core = shaders.path().join("assets/depthless_test/shaders/core");
+        std::fs::create_dir_all(&core).unwrap();
+        std::fs::write(
+            core.join("flat.vsh"),
+            "#version 330\n\
+            in vec3 Position;\n\
+            in vec2 UV0;\n\
+            in vec4 Color;\n\
+            void main() { gl_Position = vec4(Position, 1.0); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            core.join("flat.fsh"),
+            "#version 330\n\
+            out vec4 fragColor;\n\
+            void main() { fragColor = vec4(1.0); }\n",
+        )
+        .unwrap();
+        let pipelines = mod_pipelines::Pipelines::load(
+            &ResourceSource::directory(shaders.path().to_owned()),
+            99,
+        )
+        .unwrap();
+        let depthless_ref = pipelines.resolve(&depthless_id).unwrap();
+        let depth_ref = pipelines.resolve(&depth_id).unwrap();
+
+        with_client_game(|game| {
+            let mut assets = RenderAssets::unpublished();
+            assets.mod_pipelines = pipelines;
+            game.client.client_pack.render = Arc::new(assets);
+
+            let mut surface = WorldGeometry::default();
+            surface.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+            let mut ctx = GamePrepareRenderBuffersContext::new(game, &mut surface);
+
+            let verts = [PipelineVertex {
+                pos: [0.0; 3],
+                uv: [0.0; 2],
+                color: 0xFFFF_FFFF,
+            }; 4];
+            let quad = PipelineQuad::new(
+                [
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                0xFFFF_FFFF,
+            );
+
+            assert_eq!(
+                ctx.draw_vertices(
+                    RenderLevelStage::AfterOpaqueBlocks,
+                    depthless_ref,
+                    &[bytemuck::cast_slice(&verts)],
+                    None,
+                    MeshDraw::vertices(0..4),
+                    &DrawBindings::default(),
+                ),
+                Err(PipelineDrawError::DepthlessPipelineInWorldPass {
+                    pipeline: depthless_ref,
+                    stage: RenderLevelStage::AfterOpaqueBlocks,
+                }),
+            );
+            assert_eq!(
+                ctx.pipeline_quads(RenderLevelStage::AfterOpaqueBlocks, depthless_ref, &[quad]),
+                Err(PipelineDrawError::DepthlessPipelineInWorldPass {
+                    pipeline: depthless_ref,
+                    stage: RenderLevelStage::AfterOpaqueBlocks,
+                }),
+            );
+            assert!(
+                ctx.draw_vertices(
+                    RenderLevelStage::AfterOpaqueBlocks,
+                    depth_ref,
+                    &[bytemuck::cast_slice(&verts)],
+                    None,
+                    MeshDraw::vertices(0..4),
+                    &DrawBindings::default(),
+                )
+                .is_ok(),
+            );
+            assert!(
+                ctx.pipeline_quads(RenderLevelStage::AfterOpaqueBlocks, depth_ref, &[quad])
+                    .is_ok(),
+            );
+        });
+    }
 }
