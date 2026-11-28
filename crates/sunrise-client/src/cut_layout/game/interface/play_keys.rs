@@ -5,11 +5,12 @@ pub(crate) mod pause_close_tests {
         with_client_game, with_game_role_client,
     };
     use mod_api::{ClientHost, Hooks, ModEntry, ScreenOpening, ScreenOpeningEvent};
+    use std::sync::{Arc, Mutex};
     use sunrise_gameplay_common::game::{Screen, execution_role::ExecutionRole};
     use sunrise_protocol::packets::play::Serverbound as S;
     use winit::keyboard::KeyCode;
 
-    struct VetoOpening(&'static str);
+    struct VetoOpening(&'static str, Arc<Mutex<Vec<&'static str>>>);
 
     #[mod_api::__subscriptions]
     impl Hooks for VetoOpening {
@@ -18,6 +19,7 @@ pub(crate) mod pause_close_tests {
             _host: &dyn ClientHost,
             event: &mut ScreenOpeningEvent<'_>,
         ) -> Option<ScreenOpening> {
+            self.1.lock().unwrap().push(event.new.id);
             (event.new.id == self.0).then_some(ScreenOpening::Cancel)
         }
     }
@@ -26,7 +28,11 @@ pub(crate) mod pause_close_tests {
     #[ignore = "daily"]
     fn escape_releases_the_pointer_only_if_the_pause_menu_opens() {
         let root = crate::prepared_test_root::prepared_root(&[&["facts.json", "registries.json"]]);
-        let cancelled = vec![ModEntry::new("veto", Box::new(VetoOpening("paused")))].into();
+        let cancelled = vec![ModEntry::new(
+            "veto",
+            Box::new(VetoOpening("paused", Arc::default())),
+        )]
+        .into();
         for (mods, screen, grabbed) in [
             (cancelled, Screen::Playing, true),
             (mod_api::Mods::default(), Screen::Paused, false),
@@ -54,7 +60,12 @@ pub(crate) mod pause_close_tests {
     #[ignore = "daily"]
     fn cancelling_inventory_opening_preserves_the_gameplay_pointer_grab() {
         let root = crate::prepared_test_root::prepared_root(&[&["facts.json", "registries.json"]]);
-        let mods = vec![ModEntry::new("veto", Box::new(VetoOpening("inventory")))].into();
+        let offered = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![ModEntry::new(
+            "veto",
+            Box::new(VetoOpening("inventory", offered.clone())),
+        )]
+        .into();
         mod_platform::testing::with_mods(mods, || {
             with_game_role_client(root, ExecutionRole::Client, |game| {
                 game.player = Some(sunrise_sim::motion::PlayerMotion::new(
@@ -63,9 +74,26 @@ pub(crate) mod pause_close_tests {
                 ));
                 assert_eq!(game.client.screen, Screen::Playing);
                 game.client.agent_pointer = true;
-                game.open_player_inventory();
+                game.common.craft_size = 3;
+                game.client.screen = Screen::Inventory;
+                game.level.recipe_book.open[sunrise_sim::recipe_book::BookType::Crafting.index()] =
+                    true;
+                game.ensure_recipe_search();
+                assert!(game.recipe_focus_search());
+                game.client.screen = Screen::Playing;
+
+                game.key_pressed(KeyCode::KeyE, KeyCode::KeyE).unwrap();
+                game.handle_play_keybinds();
                 assert_eq!(game.client.screen, Screen::Playing);
                 assert!(game.client.agent_pointer);
+                assert_eq!(game.common.craft_size, 3);
+                assert_eq!(*offered.lock().unwrap(), ["inventory"]);
+
+                game.client.screen = Screen::Inventory;
+                assert!(
+                    game.recipe_search_focused(),
+                    "the recipe book was not reset"
+                );
             });
         });
     }
@@ -73,8 +101,15 @@ pub(crate) mod pause_close_tests {
     #[test]
     #[ignore = "daily"]
     fn rejected_screen_changes_keep_held_keys_options_menu_and_pause_focus() {
-        use std::sync::{Arc, Mutex};
-        use sunrise_client::{debug_keys::KeyAction, options_ui::Page};
+        use sunrise_client::{debug_keys::KeyAction, options_ui::Page, shader_pack_list};
+        use sunrise_client_gameplay::game::EventLoopCtl;
+        use winit::event_loop::ControlFlow;
+
+        struct TestLoop;
+        impl EventLoopCtl for TestLoop {
+            fn exit(&self) {}
+            fn set_control_flow(&self, _: ControlFlow) {}
+        }
 
         struct Veto(Arc<Mutex<Vec<&'static str>>>);
 
@@ -103,6 +138,18 @@ pub(crate) mod pause_close_tests {
                 assert_eq!(game.client.screen, Screen::Playing);
                 assert!(game.client.keys.raw(&KeyCode::KeyW));
                 assert_eq!(game.client.chat_ui.options.page(), Page::Sound);
+                assert_eq!(std::mem::take(&mut *offered.lock().unwrap()), ["options"]);
+
+                let packs = vec![shader_pack_list::Entry {
+                    file: "previous scan.zip".into(),
+                }];
+                game.client.settings.shader_packs = packs.clone();
+                let (reply, _) = std::sync::mpsc::channel();
+                game.control_command("options shader-packs", &reply, &TestLoop)
+                    .unwrap();
+                assert_eq!(game.client.screen, Screen::Playing);
+                assert_eq!(game.client.chat_ui.options.page(), Page::Sound);
+                assert_eq!(game.client.settings.shader_packs, packs);
                 assert_eq!(std::mem::take(&mut *offered.lock().unwrap()), ["options"]);
 
                 game.set_screen(Screen::Inventory);

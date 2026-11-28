@@ -156,6 +156,29 @@ impl crate::game::ClientGame<'_> {
         self.open_options_at(from_title, Page::Main);
     }
     pub fn open_options_at(&mut self, from_title: bool, page: Page) {
+        self.open_options_at_with(from_title, page, |_| {});
+    }
+
+    pub(in crate::game::client_side) fn open_options_from_control(&mut self, page: Page) {
+        // The command starts on Main and enters a subpage, so Back still returns to Main.
+        self.open_options_at_with(self.client.title.0.is_some(), Page::Main, |game| {
+            game.client.chat_ui.options.show(page);
+            if sunrise_client::options_ui::OptionsUi::lists_shader_packs(page) {
+                game.client.settings.shader_packs =
+                    sunrise_client::shader_pack_list::scan(&Self::shader_packs_dir());
+                // A pack may have been replaced under the same name.
+                game.client.native_shaders.pick_hdr.get_mut().forget();
+                game.open_shader_options();
+            }
+        });
+    }
+
+    fn open_options_at_with(
+        &mut self,
+        from_title: bool,
+        page: Page,
+        prepare_destination: impl FnOnce(&mut Self),
+    ) {
         let prepare = |game: &mut Self| {
             // Gameplay keys must not stay held behind the options screen, where
             // bindings can also change before the physical key is released.
@@ -171,6 +194,7 @@ impl crate::game::ClientGame<'_> {
             if let Page::NativeMod(index) = page {
                 game.native_settings_refresh(index);
             }
+            prepare_destination(game);
         };
         if self.client.screen == Screen::Options {
             // Switching pages of the open Options screen is not a new opening.

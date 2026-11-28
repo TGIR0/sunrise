@@ -14,17 +14,23 @@ impl crate::game::ClientGame<'_> {
     /// `new InventoryScreen(player)`: the player's inventory, or in creative
     /// mode the creative inventory `InventoryScreen.init` swaps in.
     pub fn open_player_inventory(&mut self) {
-        if self.instabuild() {
-            self.transition_screen(Screen::Creative, false, |game, accepted| {
-                if accepted == Some(Screen::Creative) {
-                    game.refresh_creative_tabs();
-                    game.client.creative_screen.0.reopen();
-                    game.refresh_saved_hotbars();
-                }
-            });
+        let screen = if self.instabuild() {
+            Screen::Creative
         } else {
-            self.set_screen(Screen::Inventory);
-        }
+            Screen::Inventory
+        };
+        self.transition_screen(screen, false, |game, accepted| {
+            if accepted != Some(screen) {
+                return;
+            }
+            game.client.recipe_ui.0.reset_screen();
+            game.common.craft_size = 2;
+            if screen == Screen::Creative {
+                game.refresh_creative_tabs();
+                game.client.creative_screen.0.reopen();
+                game.refresh_saved_hotbars();
+            }
+        });
     }
     /// A key press while a world is open (keyboard or control socket). `key`
     /// is the vanilla default the pressed mapping translates to, `raw` the
@@ -252,8 +258,6 @@ impl crate::game::ClientGame<'_> {
             if self.client.tutorial.open_inventory() {
                 self.persist_tutorial_step();
             }
-            self.client.recipe_ui.0.reset_screen();
-            self.common.craft_size = 2;
             self.open_player_inventory();
         }
     }

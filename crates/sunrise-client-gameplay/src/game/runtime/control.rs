@@ -1278,15 +1278,7 @@ impl crate::game::ClientGame<'_> {
                     "agent" => Page::Agent,
                     other => return Err(format!("unknown options page {other}").into()),
                 };
-                self.open_options(self.client.title.0.is_some());
-                self.client.chat_ui.options.show(page);
-                if sunrise_client::options_ui::OptionsUi::lists_shader_packs(page) {
-                    self.client.settings.shader_packs =
-                        sunrise_client::shader_pack_list::scan(&Self::shader_packs_dir());
-                    // A pack may have been replaced under the same name.
-                    self.client.native_shaders.pick_hdr.get_mut().forget();
-                    self.open_shader_options();
-                }
+                self.open_options_from_control(page);
                 ok()
             }
             "chat-log" => {
