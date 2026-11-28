@@ -141,7 +141,7 @@ pub trait ScreensClientHost {
     /// focus, and when the mod unloads. Refocusing does not take it back: call again. The
     /// grab takes effect at the start of the next input event or frame, and
     /// [`pointer_grabbed`](Self::pointer_grabbed) already reports it.
-    fn set_pointer_grab(&self, grab: bool) -> bool;
+    fn set_pointer_grab(&self, mode: PointerGrabMode) -> bool;
     /// Side: client.
     /// Whether the calling mod's own open screen holds the pointer grab
     /// ([`set_pointer_grab`](Self::set_pointer_grab)). `false` once the grab has ended by

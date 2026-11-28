@@ -71,6 +71,7 @@ pub mod particles;
 #[doc(hidden)]
 pub mod player_chat;
 pub(crate) mod player_skin;
+pub(crate) mod pointer_grab_mode;
 pub(crate) mod posed_parts;
 pub(crate) mod recipe_page;
 pub(crate) mod render_pipeline;

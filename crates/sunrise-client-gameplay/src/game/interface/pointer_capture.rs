@@ -2,6 +2,7 @@
 //! `releaseMouse`), the cursor icon, and pausing a world whose window loses focus.
 use super::*;
 use crate::game::client_side::screens::ScreenClientExt as _;
+use mod_api::PointerGrabMode;
 
 impl crate::game::ClientGame<'_> {
     /// The options `MouseHandler.turnPlayer` reads.
@@ -333,11 +334,11 @@ impl crate::game::ClientGame<'_> {
     /// screen is another mod's or none, or, for a grab, when the window is not focused
     /// (`MouseHandler.grabMouse` never grabs an inactive window; `capture` allows the same
     /// unclaimed and scripted windows).
-    pub(in crate::game) fn set_pointer_grab(&self, grab: bool) -> bool {
+    pub(in crate::game) fn set_pointer_grab(&self, mode: PointerGrabMode) -> bool {
         if !self.calling_mod_owns_screen() {
             return false;
         }
-        if !grab {
+        if mode == PointerGrabMode::Off {
             if self.pointer_grabbed() {
                 self.client.pointer_grab_request.set(Some(false));
             }

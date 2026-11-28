@@ -2522,8 +2522,8 @@ impl crate::game::ClientGame<'_> {
 
 #[cfg(all(feature = "client", any(test, feature = "test-support")))]
 impl ClientGame<'_> {
-    pub fn test_set_pointer_grab(&self, grab: bool) -> bool {
-        self.set_pointer_grab(grab)
+    pub fn test_set_pointer_grab(&self, mode: mod_api::PointerGrabMode) -> bool {
+        self.set_pointer_grab(mode)
     }
 
     pub fn test_pointer_grabbed(&self) -> bool {
