@@ -2242,6 +2242,8 @@ fn world_depth_refreshes_on_main_depth_write_skips_clean_reread_and_ignores_aux_
                 atlas: None,
                 material_maps: false,
                 ids: None,
+                cull: false,
+                pages: false,
             }),
             block_ids: &[],
             sprite_rects: &[],
