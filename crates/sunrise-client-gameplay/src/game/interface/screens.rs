@@ -548,12 +548,9 @@ impl crate::game::ClientGame<'_> {
                 let page = usize::from(id - ADDED_PAGES);
                 self.open_options_at(false, sunrise_client::options_ui::Page::Added(page));
             }
-            // addCustomDialogButtons: DialogConnectionAccess.openDialog of the
-            // additions dialog, from the pause menu.
+            // addCustomDialogButtons opens the dialog with Pause as its return screen.
             14 => {
                 if let Some((_, dialog)) = self.pause_screen_additions() {
-                    self.client.pause_focus = None;
-                    self.set_screen(Screen::Playing);
                     self.show_dialog(&dialog);
                 }
             }

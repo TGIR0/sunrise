@@ -178,6 +178,57 @@ pub(crate) mod pause_close_tests {
         });
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn cancelling_pause_additions_keeps_the_pause_screen_and_pointer_free() {
+        let offered = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![ModEntry::new(
+            "veto",
+            Box::new(VetoOpening("dialog", offered.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_client_game(|game| {
+                let _peer = crate::game::remote::tests::connect_menu_test(game);
+                game.options.offscreen = true;
+                game.client.focused = true;
+                game.client.title.0 = None;
+                game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    sunrise_core::geometry::Vec3::ZERO,
+                ));
+                let remote = game.client.remote.as_mut().unwrap();
+                remote.level_load.finish();
+                let registries = Arc::make_mut(&mut remote.registries);
+                let dialog = sunrise_core::nbt::parse_snbt(
+                    r#"{type:"minecraft:notice",title:"Server additions"}"#,
+                )
+                .unwrap()
+                .0;
+                registries.registries.insert(
+                    "minecraft:dialog".into(),
+                    vec![("test:additions".into(), Some(dialog))],
+                );
+                registries
+                    .tags
+                    .entry("minecraft:dialog".into())
+                    .or_default()
+                    .insert("minecraft:pause_screen_additions".into(), vec![0]);
+                game.set_screen(Screen::Paused);
+                game.client.pause_focus = Some(14);
+                offered.lock().unwrap().clear();
+                assert!(!game.client.captured);
+
+                game.execute_pause_action(14).unwrap();
+                assert_eq!(game.client.screen, Screen::Paused);
+                assert_eq!(game.client.pause_focus, Some(14));
+                assert!(!game.dialog_open());
+                assert!(!game.client.captured);
+                assert_eq!(*offered.lock().unwrap(), ["dialog"]);
+            });
+        });
+    }
+
     /// On a server, Escape out of the inventory closes its menu with a
     /// ServerboundContainerClosePacket; Escape out of the pause menu sends
     /// nothing (PauseScreen.onClose only swaps the screen).
