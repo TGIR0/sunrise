@@ -48,6 +48,7 @@ impl crate::game::ClientGame<'_> {
                 // Minecraft.tick still picks while the game mode and level are paused.
                 self.refresh_client_pick(1.0);
             }
+            self.tick_command_block_screen();
             self.tick_win_screen()?;
             self.native_configs_tick_client();
             // Gui.tick runs ChatListener.tick paused or not; Hud.tickCount advances
