@@ -4433,7 +4433,9 @@ pub enum PipelineDrawError {
     /// depth-attached world stage (`stage`). Depthless pipelines target depthless offscreen,
     /// post, or GUI passes; world passes attach depth and require `depth_stencil(Some(...))`.
     DepthlessPipelineInWorldPass {
+        /// The submitted pipeline, which has no depth-stencil state.
         pipeline: RenderPipelineRef,
+        /// The depth-attached world stage that refused the draw.
         stage: super::world_draw::RenderLevelStage,
     },
 }
