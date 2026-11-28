@@ -150,7 +150,6 @@ impl Renderer {
                     post.rgb & 1 != 0,
                     self.output.frame.linear_light,
                 );
-                wp.set_pack_target_size(&self.queue, size);
             }
             let weather = match &self.hud.atlas_texture {
                 Some(atlas) if pack_draws_weather => self

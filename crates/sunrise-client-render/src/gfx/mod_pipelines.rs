@@ -1115,13 +1115,8 @@ pub struct ModPipelines {
     /// Shared 1024-byte vanilla uniform buffer (`Globals`, `Projection`, `DynamicTransforms`, `Fog`).
     vanilla: wgpu::Buffer,
     /// CPU copy of the most recently uploaded `vanilla` blocks so offscreen passes can override
-    /// `Projection`/`ModelViewMat`/`ScreenSize` and restore afterwards in command-buffer order.
+    /// `Projection`/`ModelViewMat` and restore afterwards in command-buffer order.
     last_vanilla_blocks: [u8; 1024],
-    /// 16-byte staging pair (`[0..8]` = scaled standard-Z/GL-rows target `ScreenSize`, `[8..16]` =
-    /// restored `last_vanilla_blocks[32..40]`) copied into `vanilla[32..40]` around pack passes
-    /// whenever the target size differs from `Globals.ScreenSize`.
-    screen_size_patch: wgpu::Buffer,
-    pack_screen_size_differs: bool,
     vertices: VertexPages,
     oit_vertices: VertexPages,
     transient_vbuf: Option<wgpu::Buffer>,
@@ -1631,12 +1626,6 @@ impl ModPipelines {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let screen_size_patch = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Mod pipeline ScreenSize patch"),
-            size: 16,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Self {
             color_format,
             linear_light,
@@ -1648,8 +1637,6 @@ impl ModPipelines {
             non_filtering_sampler,
             vanilla,
             last_vanilla_blocks: fallback_vanilla_blocks(Mat4::IDENTITY, [1, 1], 0.0),
-            screen_size_patch,
-            pack_screen_size_differs: false,
             vertices: VertexPages::default(),
             oit_vertices: VertexPages::default(),
             transient_vbuf: None,
@@ -3221,7 +3208,6 @@ impl ModPipelines {
             && self.draws.is_empty()
             && self.oit_draws.is_empty()
         {
-            self.pack_screen_size_differs = false;
             if let Some(blocks) = vanilla_blocks {
                 self.last_vanilla_blocks.copy_from_slice(blocks);
                 upload(&self.vanilla, blocks);
@@ -3297,38 +3283,9 @@ impl ModPipelines {
                 &fallback
             }
         };
-        self.pack_screen_size_differs = false;
         self.last_vanilla_blocks.copy_from_slice(blocks);
         upload(&self.vanilla, blocks);
         max_index_quads
-    }
-
-    /// Record the active standard-Z / GL-rows target's pixel dimensions so `Globals.ScreenSize`
-    /// matches `colortex0`'s height when resolution scaling makes it differ from the window size.
-    pub fn set_pack_target_size(&mut self, queue: &wgpu::Queue, size: [u32; 2]) {
-        let target = [size[0] as f32, size[1] as f32];
-        let mut patch = [0u8; 16];
-        patch[0..8].copy_from_slice(bytemuck::cast_slice(&target));
-        patch[8..16].copy_from_slice(&self.last_vanilla_blocks[32..40]);
-        self.pack_screen_size_differs = patch[0..8] != patch[8..16];
-        if self.pack_screen_size_differs {
-            queue.write_buffer(&self.screen_size_patch, 0, &patch);
-        }
-    }
-
-    /// Patch `Globals.ScreenSize` in command-buffer order before a standard-Z / GL-rows render pass
-    /// when its target size differs from `last_vanilla_blocks`.
-    pub(super) fn patch_pack_screen_size(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.pack_screen_size_differs {
-            encoder.copy_buffer_to_buffer(&self.screen_size_patch, 0, &self.vanilla, 32, 8);
-        }
-    }
-
-    /// Restore `Globals.ScreenSize` after a standard-Z / GL-rows render pass.
-    pub(super) fn restore_pack_screen_size(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.pack_screen_size_differs {
-            encoder.copy_buffer_to_buffer(&self.screen_size_patch, 8, &self.vanilla, 32, 8);
-        }
     }
 
     /// Start a frame's offscreen passes: their persistent buffers are written from the start
@@ -3812,28 +3769,32 @@ impl ModPipelines {
             ));
         }
 
-        // Patch vanilla uniform blocks for this offscreen pass (ScreenSize, optional ProjMat,
-        // optional ModelViewMat) in command-buffer order so consecutive passes never clobber.
-        let mut patched = self.last_vanilla_blocks;
-        let screen_size = [data.target.size[0] as f32, data.target.size[1] as f32];
-        patched[32..40].copy_from_slice(bytemuck::cast_slice(&screen_size));
-        if let Some(proj) = data.pass.projection {
-            patched[256..320].copy_from_slice(bytemuck::cast_slice(&proj));
-        }
-        if let Some(view) = data.pass.view {
-            patched[512..576].copy_from_slice(bytemuck::cast_slice(&view));
-        }
-        let patched_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Mod offscreen vanilla override"),
-            contents: &patched,
-            usage: wgpu::BufferUsages::COPY_SRC,
-        });
-        let restore_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Mod offscreen vanilla restore"),
-            contents: &self.last_vanilla_blocks,
-            usage: wgpu::BufferUsages::COPY_SRC,
-        });
-        encoder.copy_buffer_to_buffer(&patched_buf, 0, &self.vanilla, 0, 1024);
+        // Patch vanilla uniform blocks for this offscreen pass (optional ProjMat / ModelViewMat)
+        // in command-buffer order so consecutive passes never clobber. `Globals.ScreenSize` stays
+        // at the world target's size throughout the world phase (including frame-graph slots).
+        let restore_buf = if data.pass.projection.is_some() || data.pass.view.is_some() {
+            let mut patched = self.last_vanilla_blocks;
+            if let Some(proj) = data.pass.projection {
+                patched[256..320].copy_from_slice(bytemuck::cast_slice(&proj));
+            }
+            if let Some(view) = data.pass.view {
+                patched[512..576].copy_from_slice(bytemuck::cast_slice(&view));
+            }
+            let patched_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Mod offscreen vanilla override"),
+                contents: &patched,
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+            let restore_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Mod offscreen vanilla restore"),
+                contents: &self.last_vanilla_blocks,
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+            encoder.copy_buffer_to_buffer(&patched_buf, 0, &self.vanilla, 0, 1024);
+            Some(restore_buf)
+        } else {
+            None
+        };
 
         let color_attachments: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> = data
             .target
@@ -3932,7 +3893,9 @@ impl ModPipelines {
             }
         }
 
-        encoder.copy_buffer_to_buffer(&restore_buf, 0, &self.vanilla, 0, 1024);
+        if let Some(restore_buf) = restore_buf {
+            encoder.copy_buffer_to_buffer(&restore_buf, 0, &self.vanilla, 0, 1024);
+        }
     }
 
     /// Whether any prepared runs or unified draws fall in stages `first..=last`.
