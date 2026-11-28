@@ -30,6 +30,9 @@ pub(super) struct Overlay<'a> {
     /// The shader pack whose post passes drew this frame owns the tone curve
     /// (`pack_owns_tone_curve`).
     pub(super) pack_tonemap: bool,
+    /// Whether `PackPost::run` drew this frame, so a depth-reading post effect refreshes
+    /// `world_depth` from `depthtex0` on demand.
+    pub(super) pack_ran: bool,
 }
 
 impl Renderer {
@@ -218,17 +221,28 @@ impl Renderer {
                 crate::spectator_shaders::chains(),
                 target_texture.format(),
             );
+            let device = &self.device;
+            let queue = &self.queue;
+            let window_depth = &self.depth;
+            let pack_post = &mut self.pack_post;
             post.apply(
-                &self.device,
-                &self.queue,
+                device,
+                queue,
                 encoder,
                 target_texture,
                 view_target,
                 [self.config.width, self.config.height],
-                match overlay.world_depth {
+                |encoder| match overlay.world_depth {
                     OverlayDepth::None => None,
-                    OverlayDepth::Window => Some(&self.depth),
-                    OverlayDepth::Scaled(depth) => Some(depth),
+                    OverlayDepth::Window => Some(window_depth),
+                    OverlayDepth::Scaled(scaled_depth) => {
+                        if overlay.pack_ran
+                            && let Some((_, Some(pack))) = pack_post.as_mut()
+                        {
+                            pack.ensure_world_depth_current(device, encoder, scaled_depth);
+                        }
+                        Some(scaled_depth)
+                    }
                 },
                 &frame.post_effects,
                 timing.as_mut(),

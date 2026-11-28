@@ -801,10 +801,6 @@ pub struct PostEffects {
     failed: HashSet<String>,
     /// Reused execution-order slot list for this frame's applied chains (preserves repeats).
     applied: Vec<usize>,
-    /// Whether `prepare_chains` already ran for the current frame (`reads_main_depth` before
-    /// `apply`), so both use the exact same prepared chain selection even if an async preload
-    /// completes between them.
-    prepared: bool,
     /// Parallel flags for `chains`: whether each slot ran on the current frame.
     active_chains: Vec<bool>,
     /// Parallel flags for `chains`: whether each slot ran on the previous frame.
@@ -968,7 +964,6 @@ impl PostEffects {
             chain_ids: HashMap::new(),
             failed: HashSet::new(),
             applied: Vec::new(),
-            prepared: false,
             active_chains: Vec::new(),
             prev_active_chains: Vec::new(),
             preloading: None,
@@ -1024,7 +1019,6 @@ impl PostEffects {
             self.prev_active_chains.clear();
             self.preloading = None;
             self.pending.clear();
-            self.prepared = false;
         }
     }
 
@@ -1032,7 +1026,6 @@ impl PostEffects {
     /// change and retire persistent targets of chains active on the previous frame.
     pub fn clear_active(&mut self, root: &ResourceSource) {
         self.use_root(root);
-        self.prepared = false;
         for (slot, active) in self.active_chains.iter_mut().enumerate() {
             if *active {
                 *active = false;
@@ -1612,7 +1605,26 @@ impl PostEffects {
         (texture, view)
     }
 
-    fn prepare_chains(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, req: &Request) {
+    /// Runs the chains `req` names over `frame` (the frame's texture, copied from)
+    /// and puts the result on `target` (its view): `GameRenderer.preparePostEffects`
+    /// then `applyPostEffects`. `frame` must allow `COPY_SRC`. `depth` supplies the
+    /// frame's depth buffer on demand, called at most once and only when the prepared
+    /// selection (after unusable chains are removed) actually reads `minecraft:main`'s
+    /// depth (`use_depth_buffer`); the view must allow `TEXTURE_BINDING` (without one
+    /// that depth reads as 1). Returns whether any chain ran.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply<'d>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::Texture,
+        target: &wgpu::TextureView,
+        size: [u32; 2],
+        depth: impl FnOnce(&mut wgpu::CommandEncoder) -> Option<&'d wgpu::TextureView>,
+        req: &Request,
+        mut timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
+    ) -> bool {
         self.use_root(req.root);
         self.collect_preloaded();
         self.extra_blocks = req.extras.map(|e| e.blocks.clone()).unwrap_or_default();
@@ -1643,60 +1655,6 @@ impl PostEffects {
             if self.chains[slot].chain.is_some() {
                 self.applied.push(slot);
             }
-        }
-    }
-
-    /// Prepares the frame's requested chains once and returns whether any prepared chain reads
-    /// `minecraft:main`'s depth buffer (`use_depth_buffer: true` on target `minecraft:main`).
-    /// The following [`Self::apply`] reuses this exact selection so async preloads cannot cause
-    /// the depth-export decision and the draw to disagree.
-    pub fn reads_main_depth(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        req: &Request,
-    ) -> bool {
-        if req.effects.is_empty() {
-            return false;
-        }
-        self.prepare_chains(device, queue, req);
-        self.prepared = true;
-        self.applied.iter().any(|&slot| {
-            self.chains[slot].chain.as_ref().is_some_and(|chain| {
-                chain.passes.iter().flat_map(|p| &p.refs).any(|r| {
-                    matches!(
-                        r.src,
-                        Src::Target {
-                            index: 0,
-                            depth: true
-                        }
-                    )
-                })
-            })
-        })
-    }
-
-    /// Runs the chains `req` names over `frame` (the frame's texture, copied from)
-    /// and puts the result on `target` (its view): `GameRenderer.preparePostEffects`
-    /// then `applyPostEffects`. `frame` must allow `COPY_SRC`. `depth` is the frame's
-    /// depth buffer, for a pass that reads the depth of `minecraft:main` (it must
-    /// allow `TEXTURE_BINDING`; without it that depth reads as 1). Returns whether
-    /// any chain ran.
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::Texture,
-        target: &wgpu::TextureView,
-        size: [u32; 2],
-        depth: Option<&wgpu::TextureView>,
-        req: &Request,
-        mut timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
-    ) -> bool {
-        if !std::mem::take(&mut self.prepared) {
-            self.prepare_chains(device, queue, req);
         }
         let format = frame.format().remove_srgb_suffix();
         // A pass whose pipeline the device refuses refuses its effect, named, which is skipped.
@@ -1784,11 +1742,30 @@ impl PostEffects {
             timing.as_deref_mut(),
         );
         self.staging = Some(staging);
-        if let Some(view) = depth {
-            self.gl_depth(device, encoder, view);
-        }
-        let gl_depth = self.gl_depth_target.take();
-        let depth = depth.and(gl_depth.as_ref().map(|(_, v)| v));
+        let reads_main_depth = self.applied.iter().any(|&slot| {
+            self.chains[slot].chain.as_ref().is_some_and(|chain| {
+                chain.passes.iter().flat_map(|p| &p.refs).any(|r| {
+                    matches!(
+                        r.src,
+                        Src::Target {
+                            index: 0,
+                            depth: true
+                        }
+                    )
+                })
+            })
+        });
+        let gl_depth = if reads_main_depth {
+            if let Some(view) = depth(encoder) {
+                self.gl_depth(device, encoder, view);
+                self.gl_depth_target.take()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let depth = gl_depth.as_ref().map(|(_, v)| v);
         let applied = std::mem::take(&mut self.applied);
         for &slot in &applied {
             let mut chain = self.chains[slot].chain.take().expect("loaded above");
@@ -1821,7 +1798,9 @@ impl PostEffects {
         );
         self.blit = Some(blit);
         self.work = Some(work);
-        self.gl_depth_target = gl_depth;
+        if let Some(gl_depth) = gl_depth {
+            self.gl_depth_target = Some(gl_depth);
+        }
         true
     }
 
@@ -2596,7 +2575,7 @@ mod tests {
             &frame,
             &view,
             [8, 4],
-            None,
+            |_| None,
             &Request {
                 effects: names,
                 root,
@@ -3274,7 +3253,7 @@ mod tests {
             &frame,
             &view,
             [8, 4],
-            None,
+            |_| None,
             &Request {
                 effects: names,
                 root,
@@ -3450,7 +3429,7 @@ mod tests {
             &frame,
             &view,
             [8, 4],
-            Some(&depth_view),
+            |_| Some(&depth_view),
             &Request {
                 effects: &["minecraft:depth".to_owned()],
                 root: &sunrise_assets::resource_source::ResourceSource::directory(root.clone()),
@@ -3659,10 +3638,10 @@ mod tests {
         );
     }
 
-    /// When a depth-reading post effect finishes preloading on its background thread between
-    /// `reads_main_depth` (the export decision) and `apply` (the draw), both use the same
-    /// prepared selection: `apply` does not draw a chain whose depth was not exported, and on
-    /// the next frame both see the loaded chain and sample the real depth buffer.
+    /// On-demand depth provider in `PostEffects::apply`:
+    /// 1. A colour-only selection (no `use_depth_buffer`) must not call the depth provider.
+    /// 2. A real depth-reading chain loaded over the `PostEffects::preload` channel calls the
+    ///    provider once and samples the real depth buffer.
     #[test]
     #[ignore = "daily"]
     fn async_preloaded_depth_chain_export_decision_and_apply_agree() {
@@ -3677,6 +3656,20 @@ mod tests {
              "output":"minecraft:main"}]}"#,
         );
         own_glsl(&root);
+        std::fs::write(
+            root.join("assets/minecraft/post_effect/color_only.json"),
+            r#"{"passes":[{"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/color_only",
+             "inputs":[{"sampler_name":"In","target":"minecraft:main"}],
+             "output":"minecraft:main"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("assets/minecraft/shaders/post/color_only.fsh"),
+            "#version 330\nuniform sampler2D InSampler;\nlayout(location = 0) in vec2 texCoord;\n\
+             layout(location = 0) out vec4 fragColor;\n\
+             void main() { fragColor = texture(InSampler, texCoord); }\n",
+        )
+        .unwrap();
         std::fs::write(
             root.join("assets/minecraft/shaders/post/depth.fsh"),
             "#version 330\nuniform sampler2D DepthSampler;\nlayout(location = 0) in vec2 texCoord;\n\
@@ -3714,31 +3707,11 @@ mod tests {
             frame.create_view(&Default::default()),
             depth.create_view(&Default::default()),
         );
-        let requested = vec!["minecraft:async_depth".to_owned()];
-        let req = Request {
-            effects: &requested,
-            root: &source,
-            menu_blur_radius: 0.0,
-            globals: Globals::default(),
-            extras: None,
-            poly_globals: None,
-        };
 
         let mut effects = PostEffects::new(&device);
-        // Kick off background preload of the depth-reading chain.
-        effects.preload(
-            &device,
-            &queue,
-            &source,
-            ["minecraft:async_depth"],
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
-        // Frame 1: take the export decision immediately, then wait for the background worker to
-        // finish before calling `apply` — simulating an async preload arriving mid-frame.
-        let needs_depth_f1 = effects.reads_main_depth(&device, &queue, &req);
-        for worker in effects.test_workers.drain(..) {
-            worker.join().unwrap();
-        }
+        // 1. Colour-only chain: must NOT call the depth provider.
+        let color_req = vec!["minecraft:color_only".to_owned()];
+        let mut provider_calls = 0usize;
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -3761,43 +3734,74 @@ mod tests {
             }),
             ..Default::default()
         });
-        let ran_f1 = effects.apply(
+        let ran_color = effects.apply(
             &device,
             &queue,
             &mut encoder,
             &frame,
             &view,
             [size.width, size.height],
-            needs_depth_f1.then_some(&depth_view),
-            &req,
+            |_| {
+                provider_calls += 1;
+                Some(&depth_view)
+            },
+            &Request {
+                effects: &color_req,
+                root: &source,
+                menu_blur_radius: 0.0,
+                globals: Globals::default(),
+                extras: None,
+                poly_globals: None,
+            },
             None,
         );
         queue.submit([encoder.finish()]);
+        assert!(ran_color, "colour-only chain must run");
         assert_eq!(
-            ran_f1, needs_depth_f1,
-            "export decision and apply must agree when an async preload finishes between them"
+            provider_calls, 0,
+            "colour-only selection must not call the depth provider"
         );
 
-        // Frame 2: the preloaded chain is now ready; both `reads_main_depth` and `apply` agree it
-        // runs and reads the 0.25 depth (~64/255 in R).
-        let needs_depth_f2 = effects.reads_main_depth(&device, &queue, &req);
-        assert!(
-            needs_depth_f2,
-            "once preloaded, reads_main_depth must report true"
+        // 2. Depth-reading chain loaded over the existing preload channel: calls the depth
+        //    provider once and samples the real 0.25 depth (~64/255 in R).
+        effects.preload(
+            &device,
+            &queue,
+            &source,
+            ["minecraft:async_depth"],
+            wgpu::TextureFormat::Rgba8Unorm,
         );
+        for worker in effects.test_workers.drain(..) {
+            worker.join().unwrap();
+        }
+        let depth_req = vec!["minecraft:async_depth".to_owned()];
         let mut encoder = device.create_command_encoder(&Default::default());
-        let ran_f2 = effects.apply(
+        let ran_depth = effects.apply(
             &device,
             &queue,
             &mut encoder,
             &frame,
             &view,
             [size.width, size.height],
-            Some(&depth_view),
-            &req,
+            |_| {
+                provider_calls += 1;
+                Some(&depth_view)
+            },
+            &Request {
+                effects: &depth_req,
+                root: &source,
+                menu_blur_radius: 0.0,
+                globals: Globals::default(),
+                extras: None,
+                poly_globals: None,
+            },
             None,
         );
-        assert!(ran_f2, "apply must run the prepared depth-reading chain");
+        assert!(ran_depth, "preloaded depth-reading chain must run");
+        assert_eq!(
+            provider_calls, 1,
+            "depth-reading selection must call the depth provider once"
+        );
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT * size.height),

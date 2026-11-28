@@ -295,15 +295,6 @@ impl Renderer {
             } else {
                 post.fill_mod_draws(|_, _| {});
             }
-            let post_effect_reads_depth = !frame.title
-                && !frame.post_effects.effects.is_empty()
-                && target_texture
-                    .usage()
-                    .contains(wgpu::TextureUsages::COPY_SRC)
-                && self
-                    .post_effects
-                    .get_or_insert_with(|| crate::post_chain::PostEffects::new(&self.device))
-                    .reads_main_depth(&self.device, &self.queue, &frame.post_effects);
             // Fails only on a wait that found the device lost: the frame stops here, with
             // the pack kept for the next one and nothing more encoded.
             let ran = post.run(
@@ -327,8 +318,7 @@ impl Renderer {
                     translucent_blocks: pack_translucent_blocks,
                     weather: pack_weather,
                     custom_geometry: pack_custom_geometry,
-                    post_pack_depth: !frame.title
-                        && (native_render::world_drawn_hooked() || post_effect_reads_depth),
+                    post_pack_depth: !frame.title && native_render::world_drawn_hooked(),
                 },
                 |encoder, ctx| {
                     use pack_post::{WorldBoundary, WorldBoundaryContext};
@@ -480,6 +470,7 @@ impl Renderer {
                 hand_view_proj,
                 // Frame generation runs where no pack's passes drew the world.
                 pack_tonemap: false,
+                pack_ran: false,
             };
             let onto = (&view_target, &target_texture, generated);
             fg_made =
@@ -570,6 +561,7 @@ impl Renderer {
             hand_drawn: !pack_draws_hand,
             hand_view_proj,
             pack_tonemap: pack_owns_tone_curve(drawn_pack_hdr),
+            pack_ran: drawn_pack_hdr.is_some(),
         };
         let readback =
             self.draw_overlay(&mut encoder, frame, &view_target, &target_texture, &overlay);

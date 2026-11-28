@@ -2247,6 +2247,19 @@ impl PackPost {
         self.world_depth_stale = false;
     }
 
+    /// Exports the pack's `depthtex0` to `world_depth` if a pass in this frame wrote `depthtex0`
+    /// since the last export. Clean rereads are a no-op.
+    pub fn ensure_world_depth_current(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        world_depth: &wgpu::TextureView,
+    ) {
+        if self.world_depth_stale && self.targets.is_some() {
+            self.export_depth_to(device, encoder, world_depth);
+        }
+    }
+
     /// The sky, when it shows, then terrain, entities and block entities.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_opaque(
