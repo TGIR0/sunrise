@@ -51,7 +51,8 @@ before `final` composition."#]
         side = "client",
         contract = "listen",
         neoforge = "FrameGraphSetupEvent",
-        cancellable = false
+        cancellable = false,
+        version = 2
     )]
     fn frame_graph_setup(view: &mod_api::WorldRenderView<'_>, graph: &mut dyn FrameGraphContext);
 }
