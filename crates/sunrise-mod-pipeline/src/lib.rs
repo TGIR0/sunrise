@@ -2595,7 +2595,25 @@ void main() {
         let translated = translate_compute(&compute, &options, &stub_include)
             .unwrap_or_else(|problems| panic!("expected subgroup compute to pass: {problems:?}"));
         assert!(translated.uses_subgroup);
-        assert!(translate_backends(&translated.module).is_empty());
+        let outputs = check::translate_entry_points(&translated.module)
+            .unwrap_or_else(|errs| panic!("expected subgroup compute to pass backends: {errs:?}"));
+        assert_eq!(outputs.len(), 1);
+        let out = &outputs[0];
+        // SPIR-V header word 0 is the magic number; word 1 is (major << 16) | (minor << 8).
+        assert!(out.spv.len() >= 5, "SPIR-V output missing header");
+        assert_eq!(out.spv[0], 0x0723_0203, "invalid SPIR-V magic number");
+        assert_eq!(out.spv[1], (1 << 16) | (3 << 8), "expected SPIR-V 1.3");
+        // MSL writer emits `// language: metal<major>.<minor>` on line 1.
+        let msl = out.msl.as_deref().expect("compute shader must emit MSL");
+        assert_eq!(msl.lines().next(), Some("// language: metal2.4"));
+        // HLSL writer does not embed the shader model in its text output; check the target model
+        // and that Wave intrinsics were emitted.
+        let hlsl = out.hlsl.as_ref().expect("compute shader must emit HLSL");
+        assert_eq!(hlsl.shader_model, naga::back::hlsl::ShaderModel::V6_0);
+        assert!(
+            hlsl.source.contains("WaveActiveMax("),
+            "expected HLSL Wave intrinsics in output"
+        );
 
         // A real shader error inside a subgroup compute shader is still refused at its location.
         let broken = "\
