@@ -2222,7 +2222,10 @@ fn world_depth_refreshes_on_main_depth_write_skips_clean_reread_and_ignores_aux_
         .unwrap();
         let mut macros = sunrise_shaders::Macros::standard();
         let (props, _) = sunrise_shaders::read_properties(&pack, &mut macros);
-        let post_spec = sunrise_shaders::load_post(&pack, "", &props, &macros, &inputs);
+        let mut post_spec = sunrise_shaders::load_post(&pack, "", &props, &macros, &inputs);
+        if !with_water {
+            post_spec.water = None;
+        }
 
         const ATTRS: [wgpu::VertexAttribute; 3] =
             wgpu::vertex_attr_array![0=>Float32x3,2=>Uint32,3=>Unorm8x4];
