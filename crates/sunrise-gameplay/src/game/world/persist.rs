@@ -463,7 +463,7 @@ impl crate::game::ServerGame<'_> {
         for tag in &mut extras.block_entities {
             let pos = [tag.get("x"), tag.get("y"), tag.get("z")]
                 .map(|v| sunrise_sim::save::number(v).unwrap_or(0) as i32);
-            if let Some(g) = self.server.be_anims.gateway_servers.get(&pos)
+            if let Some(g) = self.server.be_anims.level.gateway_servers.get(&pos)
                 && let Some(age) = tag.get_mut("Age")
             {
                 *age = sunrise_core::nbt::Tag::Long(g.age);
@@ -1540,6 +1540,12 @@ impl crate::game::ServerGame<'_> {
     /// world with the player (`setRemoved(UNLOADED_WITH_PLAYER)`).
     pub fn remove_vehicle_tree(&mut self, root: u32) {
         let gone = self.vehicle_tree_ids(root);
+        #[cfg(feature = "state-digest")]
+        crate::game::state_transcript::record_vehicle_tree_departures(
+            self,
+            &gone,
+            Some("unloaded_with_player"),
+        );
         self.remove_vehicle_rows(&gone);
         for id in gone {
             self.forget_entity(id);
@@ -2280,7 +2286,13 @@ impl crate::game::ServerGame<'_> {
         loop {
             let mut queued = false;
             for key in self.occupied_entity_chunks() {
-                if keys.contains(&key) || failed.contains(&key) {
+                // Skip columns already known-pending from an earlier failed read:
+                // keep them out of `keys` (never write) and out of `failed` (only
+                // fresh admission failures make `entity_save_complete` error).
+                if keys.contains(&key)
+                    || failed.contains(&key)
+                    || self.server.save.0.is_entity_read_failed(key.0, key.1)
+                {
                     continue;
                 }
                 let Ok(tags) = self.server.save.0.load_entities(key.0, key.1) else {
@@ -2556,6 +2568,9 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> (Vec<(ChunkKey, Vec<Tag>)>, HashSet<ChunkKey>) {
         self.spawn_loaded_entities();
+        if keys.is_empty() {
+            return (Vec::new(), HashSet::new());
+        }
         if self
             .common
             .dragon
@@ -2566,7 +2581,13 @@ impl crate::game::ServerGame<'_> {
         }
         self.snapshot_entity_chunks(keys, EntitySnapshot::Save)
     }
+    /// Remove the entities and kept unknown records for `keys` (the chunks
+    /// actually queued by `SaveDir::save_entities_later` / `save_eviction`,
+    /// minus any refused or kept columns).
     pub fn remove_unloading_entities(&mut self, keys: &HashSet<ChunkKey>) {
+        if keys.is_empty() {
+            return;
+        }
         for key in keys {
             self.common.persist.unknown.remove(key);
         }

@@ -754,6 +754,8 @@ impl crate::game::ServerGame<'_> {
         from: &str,
         to: &str,
     ) {
+        #[cfg(test)]
+        crate::game::state_seam::tests::record_arrival_ticket(self, true);
         self.fire_player_changed_dimension(player, name, from, to);
     }
     /// A server player finished loading the world around them after joining, respawning or changing
@@ -1303,6 +1305,8 @@ impl crate::game::ServerGame<'_> {
     /// portal rectangle or the End platform origin. The completed blocks are
     /// already in the world.
     pub(in crate::game) fn native_portal_create(&mut self, dimension: &str, pos: [i32; 3]) {
+        #[cfg(test)]
+        crate::game::state_seam::tests::record_arrival_ticket(self, false);
         self.fire_portal_create(dimension, pos);
     }
     /// A thrown splash or lingering potion applied its hit effects.
@@ -1671,23 +1675,6 @@ impl crate::game::ServerGame<'_> {
     /// A crafter at `pos` completed recipe `recipe`.
     pub(in crate::game) fn native_crafter_craft(&mut self, pos: [i32; 3], recipe: &str) {
         self.fire_crafter_craft(pos, recipe);
-    }
-    /// The server is assembling its data tables, as for
-    /// `native_data_pack_files` (a world's first open and every `/reload`):
-    /// push the data map types your mod registers (NeoForge's
-    /// `RegisterDataMapTypesEvent`). A type is a namespaced `id`
-    /// (`namespace:path`) for a `registry`: any the game names. Its values come
-    /// from the world's data packs'
-    /// `data/<namespace>/data_maps/<registry folder>/<path>.json`, and from
-    /// files you push through `native_data_pack_files` under the key
-    /// `data_maps/<namespace>:<registry folder>/<path>`. Each file has a `values`
-    /// object (entry IDs and `#tags` to JSON), optional boolean `replace` and
-    /// optional `remove` list. Entry conditions run before reading values and
-    /// malformed layers are skipped whole. Push a typed map's `DataMap::ty`
-    /// and read its values with `ItemKey::data` and `BlockKey::data`. Server-side,
-    /// not synced to clients.
-    pub(in crate::game) fn native_data_map_types(&mut self, types: &mut Vec<DataMapType>) {
-        self.fire_data_map_types(types);
     }
     /// The folders of JSON files native mods read from the data
     /// (`AddServerReloadListenersEvent`): push yours, each a listener id and a

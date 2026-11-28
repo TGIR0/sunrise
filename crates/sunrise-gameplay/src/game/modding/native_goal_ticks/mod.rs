@@ -699,6 +699,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
     fn mob_portal_cooldown(&self, mob: &Mob) -> i32 {
         self.server
             .portals
+            .level
             .entities
             .get(&mob.id)
             .map_or(0, |p| p.cooldown)
@@ -763,7 +764,9 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
                     None => {
                         let host = self.server.lan.as_ref()?;
                         let conn = host.mob_players.get(&mob.id)?;
-                        u32::try_from(host.hub.guest(*conn)?.entity_id).ok()?
+                        sunrise_gameplay_common::game::entity_ids::entity_id_bits(
+                            host.hub.guest(*conn)?.entity_id,
+                        )
                     }
                 };
                 let entity = self.entity(id)?;

@@ -243,7 +243,7 @@ impl mod_api::__private::LivingReads for BodyReads<'_> {
     fn living_entity(&self, _: LivingParty) -> Option<mod_api::EntityRef> {
         let id = match self.body {
             LivingBody::Mob(m) => m.id,
-            LivingBody::Player(p) => u32::try_from(p.id).ok()?,
+            LivingBody::Player(p) => crate::game::entity_ids::entity_id_bits(p.id),
             LivingBody::Stand(s) | LivingBody::Dragon(s) => s.id,
         };
         Some(mod_api::EntityRef::new(self.reads.epoch, id))
@@ -297,7 +297,7 @@ impl mod_api::__private::LivingReads for BodyReads<'_> {
 /// `dispatch` runs with it once its reads are built, and not at all where they cannot be (no
 /// open world names the entity). Called only behind the hook's subscription check.
 pub fn with_lent_view(
-    lend: sunrise_sim::health::LivingLend<'_>,
+    lend: sunrise_sim::mobs::LivingLend<'_>,
     dispatch: impl FnOnce(&mod_api::LivingView<'_>),
 ) {
     let Some(reads) = (lend.reads)() else {

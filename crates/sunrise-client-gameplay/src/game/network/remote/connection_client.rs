@@ -37,6 +37,22 @@ impl crate::game::ClientGame<'_> {
         (self.common.player.is_none() && !r.joined && self.client.integrated.is_none())
             .then(|| sunrise_client::level_loading::connect_cancel(w, h))
     }
+    pub(in crate::game) fn connect_screen_press_child(&mut self, tag: u64) -> Result<bool> {
+        if let Some(since) = self.client.remote.as_ref().and_then(|r| r.reconfiguring) {
+            if tag == 0 && self.common.ticks.saturating_sub(since) >= 600 {
+                self.play_audio_button_click();
+                self.leave_server(None)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if tag == 1 && self.connect_cancel(self.gui_size()).is_some() {
+            self.play_audio_button_click();
+            self.finish_leave_server(None)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     /// A click on `ConnectScreen`: Cancel aborts the connection
     /// (`connect.aborted`) and goes back. Escape does nothing there
     /// (`shouldCloseOnEsc` is false).
@@ -315,6 +331,15 @@ impl crate::game::ClientGame<'_> {
             )
             .map_err(|error| format!("refused variant registries: {error}"))?,
         );
+        let biome_keys = registries.registries.get(BIOME_REGISTRY).map(|list| {
+            let keys = list
+                .iter()
+                .filter_map(|(name, _)| mod_api::__private::parse_registered_biome_key(name).ok());
+            Arc::new(mod_api::__private::BiomeKeys::new(
+                sunrise_gameplay_common::game::world_entry::next_biome_keys_session(),
+                keys,
+            ))
+        });
         if let Some(r) = self.client.remote.as_mut() {
             r.enchantments = enchantments;
             let bits = ceil_log2(biomes.len());
@@ -323,6 +348,7 @@ impl crate::game::ClientGame<'_> {
                 Arc::new(ChunkFormat::new(&r.dimension, biomes, bits).in_column(column));
             r.registries = registries;
             r.variants = variants;
+            r.biome_keys = biome_keys;
             r.resolve_clocks();
             r.level_environments.clear();
             self.install_server_items();

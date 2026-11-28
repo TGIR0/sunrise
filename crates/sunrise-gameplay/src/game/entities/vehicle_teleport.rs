@@ -414,6 +414,7 @@ impl ServerGame<'_> {
             let cooldown = game
                 .server
                 .portals
+                .level
                 .entities
                 .get(&id)
                 .map_or(0, |s| s.cooldown);
@@ -625,6 +626,7 @@ impl ServerGame<'_> {
                         dim: destination,
                         at,
                         rotation: Some(rotation),
+                        motion,
                         vehicle: restored_objects.by_source.get(&mount).copied(),
                     });
             }
