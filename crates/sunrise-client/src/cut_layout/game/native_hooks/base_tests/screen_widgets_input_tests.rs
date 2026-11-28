@@ -168,7 +168,7 @@ impl Hooks for Observe {
 
     fn screen_key_pressed_pre(
         &self,
-        _: &dyn ClientHost,
+        _: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         let mut state = self.0.lock().unwrap();
