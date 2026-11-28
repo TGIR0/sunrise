@@ -101,7 +101,7 @@ const BUTTONS: [(Status, &str, u32); 3] = [
 impl crate::game::ClientGame<'_> {
     /// `KeyboardHandler`'s F3+F6: closes the screen if it is open, else opens
     /// it over whatever screen yields (`canInterruptScreen`), closing that
-    /// screen first.
+    /// screen only after admission.
     pub(in crate::game::client_side) fn toggle_debug_options(&mut self) {
         if self.client.screen == Screen::DebugOptions {
             self.close_debug_options();
@@ -110,37 +110,32 @@ impl crate::game::ClientGame<'_> {
         if !debug_options_interrupts(self.client.screen, self.screen_over_playing()) {
             return;
         }
-        self.close_screen_behind_debug_options();
-        let mut search = EditBox::new(0.0, 0.0, (ROW_WIDTH / 3.0).floor(), 20.0);
-        search.max_length = 32;
-        self.client.debug_options = Some(DebugOptionsUi {
-            search,
-            scroll: Scroll::default(),
+        self.transition_screen(Screen::DebugOptions, false, |game, accepted| {
+            // Close the old container without opening Playing on the way to
+            // the admitted destination. A redirect still replaces the old screen.
+            match game.client.screen {
+                Screen::Inventory => {
+                    game.close_container_client();
+                    game.client.pause_focus = None;
+                }
+                Screen::Creative => {
+                    game.pad_clear_focus();
+                    game.common.carried = None;
+                    game.close_creative_menu();
+                }
+                _ => {}
+            }
+            if accepted == Some(Screen::DebugOptions) {
+                let mut search = EditBox::new(0.0, 0.0, (ROW_WIDTH / 3.0).floor(), 20.0);
+                search.max_length = 32;
+                game.client.debug_options = Some(DebugOptionsUi {
+                    search,
+                    scroll: Scroll::default(),
+                });
+                game.client.pause_menu = true;
+                game.set_client_mining(None);
+            }
         });
-        self.set_screen(Screen::DebugOptions);
-        self.client.pause_menu = true;
-        self.set_client_mining(None);
-    }
-    /// The interrupted screen's own close (`Screen.onClose`): the containers
-    /// hand their state back and a mod's hooks hear of the screen going. A
-    /// screen whose close only swaps the screen (stats, links, the pause menu)
-    /// yields by being overwritten instead.
-    fn close_screen_behind_debug_options(&mut self) {
-        match self.client.screen {
-            Screen::Inventory => {
-                self.close_container_client();
-                self.client.pause_focus = None;
-                self.set_screen(Screen::Playing);
-                self.client.pause_menu = true;
-            }
-            Screen::Creative => {
-                self.pad_clear_focus();
-                self.common.carried = None;
-                self.set_screen_with(Screen::Playing, |g| g.close_creative_menu());
-            }
-            Screen::Mod => self.close_mod_screen(),
-            _ => {}
-        }
     }
     /// `Screen.onClose`: back to the title when no level is open, otherwise the game.
     pub(in crate::game::client_side) fn close_debug_options(&mut self) {

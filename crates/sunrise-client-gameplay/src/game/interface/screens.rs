@@ -528,10 +528,7 @@ impl crate::game::ClientGame<'_> {
     }
     pub fn execute_pause_action(&mut self, hit: u8) -> Result<()> {
         match hit {
-            0 => {
-                self.client.pause_focus = None;
-                self.set_screen(Screen::Playing);
-            }
+            0 => self.set_screen_with(Screen::Playing, |game| game.client.pause_focus = None),
             1 => self.open_options(false),
             3 => self.open_stats(),
             4 => self.open_advancements(true),

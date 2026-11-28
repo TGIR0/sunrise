@@ -156,20 +156,31 @@ impl crate::game::ClientGame<'_> {
         self.open_options_at(from_title, Page::Main);
     }
     pub fn open_options_at(&mut self, from_title: bool, page: Page) {
-        // Gameplay keys must not stay held behind the options screen, where
-        // bindings can also change before the physical key is released.
-        self.clear_device_keys();
-        self.set_screen(Screen::Options);
-        self.client.options_from_title = from_title;
-        let minecart_improvements = self.minecart_improvements();
-        let ui = &mut self.client.chat_ui.options;
-        ui.open_at(!from_title && self.client.title.0.is_none(), page);
-        ui.capture_video_atlas(&self.client.settings);
-        ui.minecart_improvements = minecart_improvements;
-        ui.languages = lang::available(&[&self.common.pack.source]);
-        self.refresh_pack_lists();
-        if let Page::NativeMod(index) = page {
-            self.native_settings_refresh(index);
+        let prepare = |game: &mut Self| {
+            // Gameplay keys must not stay held behind the options screen, where
+            // bindings can also change before the physical key is released.
+            game.clear_device_keys();
+            game.client.options_from_title = from_title;
+            let minecart_improvements = game.minecart_improvements();
+            let ui = &mut game.client.chat_ui.options;
+            ui.open_at(!from_title && game.client.title.0.is_none(), page);
+            ui.capture_video_atlas(&game.client.settings);
+            ui.minecart_improvements = minecart_improvements;
+            ui.languages = lang::available(&[&game.common.pack.source]);
+            game.refresh_pack_lists();
+            if let Page::NativeMod(index) = page {
+                game.native_settings_refresh(index);
+            }
+        };
+        if self.client.screen == Screen::Options {
+            // Switching pages of the open Options screen is not a new opening.
+            prepare(self);
+        } else {
+            self.transition_screen(Screen::Options, false, |game, accepted| {
+                if accepted == Some(Screen::Options) {
+                    prepare(game);
+                }
+            });
         }
     }
     /// While the resource pack screen is open, `resourcepacks/` is looked at once a second

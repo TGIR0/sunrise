@@ -70,6 +70,67 @@ pub(crate) mod pause_close_tests {
         });
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn rejected_screen_changes_keep_held_keys_options_menu_and_pause_focus() {
+        use std::sync::{Arc, Mutex};
+        use sunrise_client::{debug_keys::KeyAction, options_ui::Page};
+
+        struct Veto(Arc<Mutex<Vec<&'static str>>>);
+
+        #[mod_api::__subscriptions]
+        impl Hooks for Veto {
+            fn screen_opening(
+                &self,
+                _host: &dyn ClientHost,
+                event: &mut ScreenOpeningEvent<'_>,
+            ) -> Option<ScreenOpening> {
+                self.0.lock().unwrap().push(event.new.id);
+                matches!(event.new.id, "options" | "debug_options" | "playing")
+                    .then_some(ScreenOpening::Cancel)
+            }
+        }
+
+        let offered = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![ModEntry::new("veto", Box::new(Veto(offered.clone())))].into();
+        let root = crate::prepared_test_root::prepared_root(&[&["facts.json", "registries.json"]]);
+        mod_platform::testing::with_mods(mods, || {
+            with_game_role_client(root, ExecutionRole::Client, |game| {
+                game.client.title.0 = None;
+                game.insert_device_key(KeyCode::KeyW);
+                game.client.chat_ui.options.open_at(true, Page::Sound);
+                game.open_options_at(false, Page::Video);
+                assert_eq!(game.client.screen, Screen::Playing);
+                assert!(game.client.keys.raw(&KeyCode::KeyW));
+                assert_eq!(game.client.chat_ui.options.page(), Page::Sound);
+                assert_eq!(std::mem::take(&mut *offered.lock().unwrap()), ["options"]);
+
+                game.set_screen(Screen::Inventory);
+                game.common.craft_size = 3;
+                game.client.pause_menu = false;
+                offered.lock().unwrap().clear();
+                game.debug_key(KeyCode::F3, KeyAction::Press);
+                game.debug_key(KeyCode::F6, KeyAction::Press);
+                assert_eq!(game.client.screen, Screen::Inventory);
+                assert_eq!(game.common.craft_size, 3, "the old menu was not closed");
+                assert!(game.client.debug_options.is_none());
+                assert!(!game.client.pause_menu);
+                assert_eq!(
+                    std::mem::take(&mut *offered.lock().unwrap()),
+                    ["debug_options"]
+                );
+
+                game.set_screen(Screen::Paused);
+                game.client.pause_focus = Some(0);
+                offered.lock().unwrap().clear();
+                game.execute_pause_action(0).unwrap();
+                assert_eq!(game.client.screen, Screen::Paused);
+                assert_eq!(game.client.pause_focus, Some(0));
+                assert_eq!(std::mem::take(&mut *offered.lock().unwrap()), ["playing"]);
+            });
+        });
+    }
+
     /// On a server, Escape out of the inventory closes its menu with a
     /// ServerboundContainerClosePacket; Escape out of the pause menu sends
     /// nothing (PauseScreen.onClose only swaps the screen).
