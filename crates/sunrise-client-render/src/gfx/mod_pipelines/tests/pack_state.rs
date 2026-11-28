@@ -318,6 +318,39 @@ fn a_refused_gamma_module_keeps_the_pack_group() {
         BACKGROUND,
         "the mod's own pipeline skips the pack target"
     );
+    // An offscreen modifier variant on the same refused-gamma pipeline must also refuse rather
+    // than falling back to the linear world fragment module.
+    let offscreen_target = VariantTarget::Offscreen(vec![format], None);
+    let offscreen_formats = [format];
+    let target_state = TargetState {
+        color_formats: &offscreen_formats,
+        depth_format: None,
+        force_depth_attachment: false,
+        standard_z: false,
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    let compiled = primitives.pipelines.pipelines[0]
+        .as_mut()
+        .and_then(|slot| match slot {
+            PipelineSlot::World(compiled) => Some(compiled),
+            PipelineSlot::OffscreenOnly(_) => None,
+        })
+        .expect("world slot stays built");
+    let cull_modifier =
+        mod_api::PipelineModifier::new(Identifier::parse("test:cull_back").unwrap()).cull(true);
+    let _ = ModPipelines::ensure_target_modifier_variant(
+        &gpu.0,
+        compiled,
+        target_state,
+        &offscreen_target,
+        1,
+        &[0],
+        &[cull_modifier],
+    );
+    assert!(
+        matches!(compiled.variants.get(1), Some(Some(CachedVariant::Refused))),
+        "refused gamma module must refuse offscreen modifier variant instead of falling back"
+    );
 }
 
 /// Through the real `Renderer`: loading a shader pack builds the mod pipelines' pack state,

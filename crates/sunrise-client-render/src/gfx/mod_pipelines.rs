@@ -2829,7 +2829,7 @@ impl ModPipelines {
         device: &wgpu::Device,
         compiled: &mut Compiled,
         target: TargetState<'_>,
-        raw_fragment: bool,
+        variant_target: &VariantTarget,
         variant: u32,
         slots: &[u32],
         defs: &[mod_api::PipelineModifier],
@@ -2859,26 +2859,22 @@ impl ModPipelines {
             compiled.variants[idx] = Some(CachedVariant::Base);
             return modified;
         }
-        let frag = if raw_fragment {
-            compiled
-                .source
-                .raw_fragment_shader
-                .as_ref()
-                .unwrap_or(&compiled.source.fragment_shader)
-        } else {
-            &compiled.source.fragment_shader
-        };
-        match Self::build_render_pipeline(
-            device,
-            &label,
-            &compiled.pipeline_layout,
-            &compiled.source.vertex_shader,
-            frag,
-            &compiled.source.vertex_layouts,
-            modified,
-            &compiled.source.recipe.color_targets,
-            target,
-        ) {
+        match compiled
+            .source
+            .shaders_for_target(device, variant_target)
+            .and_then(|(vert, frag)| {
+                Self::build_render_pipeline(
+                    device,
+                    &label,
+                    &compiled.pipeline_layout,
+                    vert,
+                    frag,
+                    &compiled.source.vertex_layouts,
+                    modified,
+                    &compiled.source.recipe.color_targets,
+                    target,
+                )
+            }) {
             Ok(pipeline) => compiled.variants[idx] = Some(CachedVariant::Compiled(pipeline)),
             Err(error) => {
                 log::warn!("Sunrise: pipeline modifier variant {label} refused: {error}");
@@ -2908,7 +2904,7 @@ impl ModPipelines {
                 standard_z: false,
                 write_mask: wgpu::ColorWrites::ALL,
             },
-            false,
+            &VariantTarget::World,
             variant,
             slots,
             defs,
@@ -3402,7 +3398,7 @@ impl ModPipelines {
                         device,
                         compiled,
                         offscreen_target_state,
-                        true,
+                        &key.2,
                         variant,
                         slots,
                         modifier_defs,
