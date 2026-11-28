@@ -2348,7 +2348,7 @@ impl Hub {
                 Some(ParticleData::GeyserBase(water_blocks, burst_impulse_base))
             }
             T::Vibration => {
-                use mod_api::client::particles::PositionSource;
+                use mod_api::PositionSource;
                 use sunrise_protocol::entity_data::PositionSource as NetworkPositionSource;
                 let (source, _, ticks) = options.vibration.as_ref()?;
                 let source = match source {
@@ -2453,7 +2453,7 @@ impl Hub {
             ) => Some(ParticleData::GeyserBase(*water_blocks, *burst_impulse_base)),
             (T::GeyserBase | T::GeyserPoof, _) => return None,
             (T::Vibration, D::Vibration { source, ticks }) => {
-                use mod_api::client::particles::PositionSource;
+                use mod_api::PositionSource;
                 use sunrise_protocol::entity_data::PositionSource as NetworkPositionSource;
                 let source = match source {
                     PositionSource::Block(pos) => NetworkPositionSource::Block(*pos),
@@ -3116,7 +3116,9 @@ impl Hub {
         self.native_reload_pending = false;
         let sync = self.sync.clone();
         // broadcastAll(ClientboundUpdateTagsPacket).
-        self.broadcast(&C::UpdateTags(sync.tags.clone()));
+        for guest in self.online_players() {
+            guest.send(&C::UpdateTags(sync.tags_for_brand(&guest.brand)));
+        }
         // For each player: ClientboundUpdateRecipesPacket, then sendInitialRecipeBook.
         for i in 0..self.guests.len() {
             if !self.guests[i].placed {
