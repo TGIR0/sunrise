@@ -295,13 +295,40 @@ mod tests {
 
     #[test]
     fn unregistered_block_key_slot_is_refused_by_fake_host() {
-        let mut host = FakeHost::new();
-        let stone = host.registries.block_state("minecraft:stone");
-        assert_eq!(stone.block().id(&host), Some("minecraft:stone"));
-        assert_eq!(crate::BlockKey(1).id(&host), None);
-        assert_eq!(crate::BlockKey(u32::MAX).id(&host), None);
+        use std::collections::BTreeMap;
+        use sunrise_mod_runtime::block_definitions::BlockDefinition;
 
-        let empty = FakeHost::new();
-        assert_eq!(stone.block().id(&empty), None);
+        crate::testing::with_parts_registration_probe(
+            crate::Mods::default(),
+            |_| (),
+            |_, ()| {
+                crate::parts::install_input(Default::default());
+                let empty_props = BTreeMap::new();
+                // `Names::complete` assigns slots alphabetically: dirt=0, stone=1.
+                crate::content::registry_keys::resolve_block_keys(
+                    ["minecraft:dirt", "minecraft:stone"],
+                    |_| Ok(BlockDefinition::new(&[&empty_props], 0).unwrap()),
+                )
+                .unwrap();
+                let scoped_stone =
+                    crate::content::registry_keys::block_key("minecraft:stone").unwrap();
+                assert_eq!(scoped_stone, crate::BlockKey(1));
+                assert_eq!(
+                    crate::content::registry_keys::block_id(scoped_stone),
+                    Some("minecraft:stone")
+                );
+
+                // FakeHost only registers slot 0; slot 1 exists in the scoped registry, so a
+                // global fallback would return Some("minecraft:stone") instead of None.
+                let mut host = FakeHost::new();
+                let dirt = host.registries.block_state("minecraft:dirt");
+                assert_eq!(dirt.block(), crate::BlockKey(0));
+                assert_eq!(dirt.block().id(&host), Some("minecraft:dirt"));
+                assert_eq!(scoped_stone.id(&host), None);
+
+                let empty = FakeHost::new();
+                assert_eq!(dirt.block().id(&empty), None);
+            },
+        );
     }
 }
