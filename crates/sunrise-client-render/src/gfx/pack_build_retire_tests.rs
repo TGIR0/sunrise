@@ -2,7 +2,8 @@
 //! that already ended goes at once, and the renderer's drop waits for every one but those on a
 //! lost device. Each wait here has a deadline, so a build joined too early fails its test instead
 //! of hanging it.
-use super::{BuildOrigin, PackBuild, Retired, RetiredPackBuilds, pack_post};
+use super::pack_builds::{BuildOrigin, PackBuild, Retired, RetiredPackBuilds};
+use super::pack_post;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
