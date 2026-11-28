@@ -638,53 +638,52 @@ impl NeighborBorders {
     }
 }
 
-/// Pick the parent voxel from eight `children[x << 2 | y << 1 | z]` with a surface-wins rule:
-/// use the upper layer (`y = 1`) unless all four of its children are air. In the chosen layer,
-/// prefer higher `opacity(block_id)` (`Mapper.getBlockStateOpacity`), then the majority block,
-/// breaking ties by higher index.
-///
-/// Unlike Voxy's `Mipper.mip`, which takes the highest opacity across all eight children, this
-/// prioritizes the upper layer because it is what the top-down view of an LOD voxel shows.
-/// Opacity-first across both layers would erase water over a shallow ocean or river floor.
+/// Pick the parent voxel from eight `children[x << 2 | y << 1 | z]`:
+/// each of the four `(x, z)` sub-columns contributes its visible top voxel in this 2×2×2 cell
+/// (the upper child `y = 1` when non-air, otherwise the lower child `y = 0`). First decide
+/// opaque-vs-translucent coverage by column majority (translucent wins only on a strict majority
+/// of active columns so mixed-land 50/50 shorelines stay land, while shallow oceans and rivers
+/// stay water); within the winning class pick the majority `block_id`, breaking ties by higher
+/// `opacity(block_id)` (Voxy's `Mipper.mip` rule), then higher `y`, then higher index.
 pub fn mip_voxels(children: [Voxel; 8], opacity: &dyn Fn(u32) -> u8) -> Voxel {
-    let mut best_op: i32 = -1;
-    let mut best_y: i32 = -1;
-    for (idx, v) in children.iter().enumerate() {
-        if v.is_air() {
+    let mut votes: [(usize, Voxel); 4] = [(0, Voxel::AIR); 4];
+    let mut vote_count = 0usize;
+    let mut opaque_count = 0usize;
+    for xz in 0..4usize {
+        let x = xz >> 1;
+        let z = xz & 1;
+        let hi = (x << 2) | 2 | z;
+        let lo = (x << 2) | z;
+        let chosen = if !children[hi].is_air() {
+            (hi, children[hi])
+        } else if !children[lo].is_air() {
+            (lo, children[lo])
+        } else {
             continue;
+        };
+        if opacity(chosen.1.block_id()) > 1 {
+            opaque_count += 1;
         }
-        let op = opacity(v.block_id()) as i32;
-        let y = ((idx >> 1) & 1) as i32;
-        if y > best_y || (y == best_y && op > best_op) {
-            best_op = op;
-            best_y = y;
-        }
+        votes[vote_count] = chosen;
+        vote_count += 1;
     }
-    if best_op != -1 {
-        // Majority vote among the winning (opacity, y) layer so single-block noise does not
-        // override surrounding terrain; ties break toward higher index.
+    if vote_count > 0 {
+        let active = &votes[..vote_count];
+        let translucent_count = vote_count - opaque_count;
+        let pick_translucent = translucent_count > opaque_count;
         let mut best_idx = 0usize;
-        let mut best_count = 0u8;
-        for (idx, v) in children.iter().enumerate() {
-            if v.is_air()
-                || opacity(v.block_id()) as i32 != best_op
-                || ((idx >> 1) & 1) as i32 != best_y
-            {
+        let mut best_key = (0u8, 0u8, 0u8, 0usize);
+        for &(idx, v) in active {
+            let bid = v.block_id();
+            let op = opacity(bid);
+            if (op <= 1) != pick_translucent {
                 continue;
             }
-            let bid = v.block_id();
-            let count = children
-                .iter()
-                .enumerate()
-                .filter(|(j, u)| {
-                    !u.is_air()
-                        && ((j >> 1) & 1) as i32 == best_y
-                        && opacity(u.block_id()) as i32 == best_op
-                        && u.block_id() == bid
-                })
-                .count() as u8;
-            if count > best_count || (count == best_count && idx >= best_idx) {
-                best_count = count;
+            let count = active.iter().filter(|(_, u)| u.block_id() == bid).count() as u8;
+            let y = ((idx >> 1) & 1) as u8;
+            let key = (count, op, y, idx);
+            if key > best_key {
+                best_key = key;
                 best_idx = idx;
             }
         }
@@ -1002,10 +1001,49 @@ mod tests {
 
     #[test]
     fn mip_preserves_upper_water_over_stone() {
+        // Shallow water directly above floor in the same column stays water.
         let mut kids = [Voxel::AIR; 8];
         kids[0b010] = Voxel::new(WATER, 0, 15, 0);
-        kids[0b101] = Voxel::new(STONE, 0, 15, 0);
+        kids[0b000] = Voxel::new(STONE, 0, 15, 0);
         assert_eq!(mip_voxels(kids, &opacity), kids[0b010]);
+
+        // Four shallow-water columns (water at y=1 over sand at y=0) stay water.
+        let mut shallow = [Voxel::AIR; 8];
+        for xz in 0..4usize {
+            let x = xz >> 1;
+            let z = xz & 1;
+            shallow[(x << 2) | z] = Voxel::new(SAND, 0, 15, 0);
+            shallow[(x << 2) | 2 | z] = Voxel::new(WATER, 0, 15, 0);
+        }
+        assert_eq!(mip_voxels(shallow, &opacity).block_id(), WATER);
+    }
+
+    #[test]
+    fn mip_sparse_water_puddle_does_not_flood_dry_land() {
+        // Three dry columns (land at y=0) + one wet puddle (water at y=1 over floor at y=0):
+        // land majority (3 vs 1) wins instead of the single upper water flooding the cell.
+        let mut swamp = [Voxel::AIR; 8];
+        swamp[0b000] = Voxel::new(STONE, 0, 15, 0);
+        swamp[0b001] = Voxel::new(STONE, 0, 15, 0);
+        swamp[0b100] = Voxel::new(STONE, 0, 15, 0);
+        swamp[0b101] = Voxel::new(SAND, 0, 15, 0);
+        swamp[0b111] = Voxel::new(WATER, 0, 15, 0);
+        assert_eq!(mip_voxels(swamp, &opacity).block_id(), STONE);
+
+        // Two dry columns + two wet columns (even with mixed land blocks like grass + mud):
+        // opaque coverage ties translucent (2 vs 2), so opaque land wins.
+        swamp[0b010] = Voxel::new(WATER, 0, 15, 0);
+        assert_eq!(mip_voxels(swamp, &opacity).block_id(), STONE);
+        let mut mixed_shore = [Voxel::AIR; 8];
+        mixed_shore[0b000] = Voxel::new(STONE, 0, 15, 0);
+        mixed_shore[0b001] = Voxel::new(SAND, 0, 15, 0);
+        mixed_shore[0b110] = Voxel::new(WATER, 0, 15, 0);
+        mixed_shore[0b111] = Voxel::new(WATER, 0, 15, 0);
+        assert_ne!(mip_voxels(mixed_shore, &opacity).block_id(), WATER);
+
+        // Three wet columns + one dry column (river / ocean edge): water majority (3 vs 1) wins.
+        swamp[0b011] = Voxel::new(WATER, 0, 15, 0);
+        assert_eq!(mip_voxels(swamp, &opacity).block_id(), WATER);
     }
 
     #[test]

@@ -288,6 +288,8 @@ struct Pipeline {
     models: BakedModelTable,
     meta_snapshot: Arc<MetaTable>,
     baked: usize,
+    /// `(dimension, mapper.biomes.len())` last uploaded to `BiomeTintBuffer`.
+    uploaded_biomes: Option<(String, usize)>,
     models_dirty: bool,
     dirty: HashMap<String, VecDeque<OctreeSectionPos>>,
     queued: HashMap<String, HashSet<OctreeSectionPos>>,
@@ -329,6 +331,7 @@ impl Pipeline {
         self.meshed.clear();
         self.unsaved.clear();
         self.requested.clear();
+        self.uploaded_biomes = None;
         // Keep next_epoch so a mesh still in flight cannot match a reopened world's section.
     }
 
@@ -458,6 +461,7 @@ impl Pipeline {
         self.dirty.clear();
         self.queued.clear();
         self.models_dirty = true;
+        self.uploaded_biomes = None;
         self.queue_all()
     }
 
@@ -918,25 +922,37 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
         baked_now += 1;
         p.models_dirty = true;
     }
+    let tint_words_for = |host: &dyn ClientHost, biomes: &[String]| -> Vec<u32> {
+        let level = host.level(dim);
+        let names: Vec<&str> = biomes.iter().map(String::as_str).collect();
+        BiomeTintTable::build(&names, |b| {
+            level.and_then(|lv| lv.biome_effects(host, b).map(|e| e.water))
+        })
+        .gpu_rows()
+        .iter()
+        .flat_map(|t| [t.grass, t.foliage, t.water])
+        .collect()
+    };
+    let biome_key = (dim.to_owned(), p.mapper.biomes.len());
     if p.models_dirty && p.baked == p.mapper.states.len() {
         p.models_dirty = false;
+        p.uploaded_biomes = Some(biome_key);
         let mut atlas = vec![0u8; ATLAS_SIDE * ATLAS_SIDE * 4];
         let words: Vec<u32> = (0..p.models.len())
             .filter_map(|i| p.models.model(i as u32).map(|m| (i, m)))
             .flat_map(|(i, m)| model_words(i, m, &mut atlas))
             .collect();
-        let biomes: Vec<&str> = p.mapper.biomes.iter().map(String::as_str).collect();
-        let tints = BiomeTintTable::build(&biomes, |_| 0x3F76E4).gpu_rows();
-        let tint_words: Vec<u32> = tints
-            .iter()
-            .flat_map(|t| [t.grass, t.foliage, t.water])
-            .collect();
+        let tint_words = tint_words_for(host, &p.mapper.biomes);
         let mut metas = Vec::with_capacity(p.mapper.states.len() + 1);
         for id in 0..=p.mapper.states.len() {
             metas.push(p.models.meta_for(id as u32));
         }
         p.meta_snapshot = Arc::new(MetaTable(metas));
         crate::render_bridge::queue_model_tables(words, tint_words, atlas);
+    } else if p.uploaded_biomes.as_ref() != Some(&biome_key) && p.baked == p.mapper.states.len() {
+        p.uploaded_biomes = Some(biome_key);
+        let tint_words = tint_words_for(host, &p.mapper.biomes);
+        crate::render_bridge::queue_biome_tints(tint_words);
     }
     if p.baked == p.mapper.states.len() {
         p.apply_mesh_completions(Some(dim), MESH_WORKER.drain_done(), submit_built_section);

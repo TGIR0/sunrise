@@ -597,11 +597,21 @@ pub struct BiomeTints {
 }
 
 impl BiomeTints {
-    pub fn for_biome(biome_id: &str, water_color_hint: u32) -> Self {
+    /// Uses `water_color` directly when provided (including valid black `Some(0)`), falling back
+    /// to the built-in biome table only when `None`.
+    pub fn for_biome(biome_id: &str, water_color: Option<u32>) -> Self {
+        let water = match water_color {
+            Some(rgb) => [
+                ((rgb >> 16) & 0xFF) as u8,
+                ((rgb >> 8) & 0xFF) as u8,
+                (rgb & 0xFF) as u8,
+            ],
+            None => biome_water_color(biome_id, 0),
+        };
         Self {
             grass: biome_grass_tint(biome_id),
             foliage: biome_foliage_tint(biome_id),
-            water: biome_water_color(biome_id, water_color_hint),
+            water,
         }
     }
 
@@ -728,7 +738,7 @@ mod tint_lightmap_tests {
         );
         assert_eq!(tint_source_for_block("minecraft:water"), TintSource::Water);
         assert_eq!(tint_source_for_block("minecraft:stone"), TintSource::None);
-        let t = BiomeTints::for_biome("minecraft:swamp", 0);
+        let t = BiomeTints::for_biome("minecraft:swamp", None);
         assert_eq!(t.colour_for(TintSource::Water), [97, 123, 100]);
         assert_eq!(t.colour_for(TintSource::None), [255, 255, 255]);
     }

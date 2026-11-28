@@ -328,7 +328,7 @@ pub fn legacy_section_path(world_dir: &Path, dimension: &str, pos: SectionPos) -
 //
 // ```text
 //  0  magic            "DHLOD003"
-//  8  format_version   u8   = 5             local record version
+//  8  format_version   u8   = 6             local record version
 //  9  compression      u8                   DTO compressionModeValue (lines 89, 132); MODE values
 // 10  detail           u8   0..=4           `OctreeSectionPos::detail` (DTO packs it in `pos` long, line 765)
 // 11  x, y, z          i32 each             rest of `OctreeSectionPos`
@@ -355,8 +355,8 @@ pub fn legacy_section_path(world_dir: &Path, dimension: &str, pos: SectionPos) -
 
 /// Leading magic of a compressed octree record.
 pub const MAGIC_V3: &[u8; 8] = b"DHLOD003";
-// Reject v3 and v4 records so cached coarse terrain rebuilds with the surface water rules.
-pub const OCTREE_FORMAT_VERSION: u8 = 5;
+// Reject pre-v6 records so cached coarse terrain rebuilds with the updated mip rules.
+pub const OCTREE_FORMAT_VERSION: u8 = 6;
 const OCTREE_FLAG_COMPLETE: u8 = 1;
 /// Default compressor: `Config.java` line 1688 sets `dataCompression` to `Z_STD_BLOCK` (4).
 pub const DEFAULT_OCTREE_COMPRESSION: DhV2CompressionMode = DhV2CompressionMode::ZstdBlock;
@@ -2275,7 +2275,7 @@ mod tests {
         ] {
             let bytes = encode_octree_section(&sec, &mapping, true, mode).unwrap();
             assert_eq!(&bytes[..8], MAGIC_V3);
-            assert_eq!(bytes[8], 5);
+            assert_eq!(bytes[8], 6);
             assert_eq!(bytes[9], mode as u8);
             let (back, back_map, complete) = decode_octree_section(&bytes).unwrap();
             assert_eq!(back.pos, pos, "{mode:?}");
@@ -2365,7 +2365,7 @@ mod tests {
             v[n..].copy_from_slice(&crc.to_be_bytes());
             v
         };
-        for version in [0, 1, 2, 3, 4, u8::MAX] {
+        for version in [0, 1, 2, 3, 4, 5, u8::MAX] {
             let mut v = good.clone();
             v[8] = version;
             if version == 3 {

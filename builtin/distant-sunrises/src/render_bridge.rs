@@ -433,6 +433,7 @@ struct ArenaState {
 /// Model words, biome tint words and the baked face atlas (RGBA8, `ATLAS_SIDE²`).
 type Tables = (Vec<u32>, Vec<u32>, Vec<u8>);
 static PENDING_TABLES: Mutex<Option<Tables>> = Mutex::new(None);
+static PENDING_BIOME_TINTS: Mutex<Option<Vec<u32>>> = Mutex::new(None);
 static ATLAS_CREATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Id of the dynamic texture holding the baked per-face texels.
@@ -442,6 +443,21 @@ pub const ATLAS_TEXTURE: &str = "distantsunrises:voxy_atlas";
 /// the previous tables, which a resource reload or new block id makes stale).
 pub fn queue_model_tables(model_words: Vec<u32>, biome_tint_words: Vec<u32>, atlas: Vec<u8>) {
     *PENDING_TABLES.lock().unwrap() = Some((model_words, biome_tint_words, atlas));
+    *PENDING_BIOME_TINTS.lock().unwrap() = None;
+}
+
+/// Queues only the biome tint table for the next `upload_pending` without rebuilding models or
+/// the face atlas (used when a newly encountered biome or active level updates water tints).
+/// If a full-table upload is already pending (including an atlas retry), updates its tint words
+/// in place so a retry can never overwrite newer tints.
+pub fn queue_biome_tints(biome_tint_words: Vec<u32>) {
+    let mut tables = PENDING_TABLES.lock().unwrap();
+    if let Some((_, ref mut pending_tints, _)) = *tables {
+        *pending_tints = biome_tint_words;
+        *PENDING_BIOME_TINTS.lock().unwrap() = None;
+    } else {
+        *PENDING_BIOME_TINTS.lock().unwrap() = Some(biome_tint_words);
+    }
 }
 
 /// Queues a mesh. An empty mesh retires old geometry but only resolves its octant with coverage.
@@ -720,6 +736,22 @@ fn try_upload_pending(
                     queued,
                     |state| release_state(host, state),
                 );
+                drop(guard);
+                crate::pipeline::reset_arena_state();
+                return Ok(());
+            }
+        }
+    }
+    if let Some(tint_words) = PENDING_BIOME_TINTS.lock().unwrap().take() {
+        let state = guard.as_ref().unwrap();
+        if let Err(e) = state.arena.write_biome_tints(host, 0, &tint_words) {
+            let lost = is_arena_lost(&e);
+            report_arena::<()>("write biome tints", Err(e));
+            if lost {
+                if let Some(state) = guard.take() {
+                    release_state(host, state);
+                }
+                PENDING_SECTIONS.lock().unwrap().clear();
                 drop(guard);
                 crate::pipeline::reset_arena_state();
                 return Ok(());

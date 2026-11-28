@@ -297,11 +297,11 @@ pub struct BiomeTintTable {
 
 impl BiomeTintTable {
     /// `biomes[i]` is the namespaced biome id with voxel biome id `i`.
-    pub fn build(biomes: &[&str], water_color_hint: impl Fn(&str) -> u32) -> Self {
+    pub fn build(biomes: &[&str], water_color: impl Fn(&str) -> Option<u32>) -> Self {
         Self {
             rows: biomes
                 .iter()
-                .map(|b| crate::colors::BiomeTints::for_biome(b, water_color_hint(b)))
+                .map(|b| crate::colors::BiomeTints::for_biome(b, water_color(b)))
                 .collect(),
         }
     }
@@ -1033,7 +1033,9 @@ mod tests {
 
     #[test]
     fn biome_tint_rows_pack_rgba() {
-        let tab = BiomeTintTable::build(&["minecraft:plains", "minecraft:swamp"], |_| 0);
+        let tab = BiomeTintTable::build(&["minecraft:plains", "minecraft:swamp"], |_| None);
+        let black = BiomeTintTable::build(&["minecraft:swamp"], |_| Some(0)).gpu_rows();
+        assert_eq!(black[0].water, pack_rgba([0, 0, 0, 255]));
         let rows = tab.gpu_rows();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].water, pack_rgba([97, 123, 100, 255]));
