@@ -8647,12 +8647,12 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 .render_assets()
                 .render_pipeline(&Identifier::parse("feat_vis:composite").unwrap())
                 .unwrap();
-            // Bottom-left quadrant only (`x in [-1, 0], y in [-1, 0]`) at reversed-Z 0.5 (128/255).
+            // Bottom-left quadrant only (`x in [-1, 0], y in [-1, 0]`) at reversed-Z 0.2 (51/255).
             let bottom_left_quad: [[f32; 3]; 4] = [
-                [-1.0, -1.0, 0.5],
-                [0.0, -1.0, 0.5],
-                [0.0, 0.0, 0.5],
-                [-1.0, 0.0, 0.5],
+                [-1.0, -1.0, 0.2],
+                [0.0, -1.0, 0.2],
+                [0.0, 0.0, 0.2],
+                [-1.0, 0.0, 0.2],
             ];
             let opaque = event
                 .context
@@ -8714,7 +8714,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
     /// Ruling proof (both plain and terrain+features-owning pack routes):
     /// 1. Read `WorldDepth` once at `AfterOpaqueBlocks` (sees asymmetric top-left vanilla wall and
     ///    sky in the other three quadrants).
-    /// 2. Write a distinct depth (0.5 -> 128/255) into the bottom-left quadrant at
+    /// 2. Write a distinct depth (0.2 -> 51/255) into the bottom-left quadrant at
     ///    `AfterOpaqueFeatures`.
     /// 3. Read `WorldDepth` again at `AfterTranslucentBlocks` and composite the exact green
     ///    verdict pixel, checking all four asymmetric quadrants to catch any row or Z inversion.
@@ -8833,7 +8833,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                     float bl = textureLod(DepthTex, vec2(0.25, 0.75), 0.0).r;\n\
                     float br = textureLod(DepthTex, vec2(0.75, 0.75), 0.0).r;\n\
                     bool r1_ok = r1.r > 0.0 && r1.r < 0.1 && r1.g == 0.0 && r1.b == 0.0 && r1.a == 0.0;\n\
-                    bool r2_ok = tl > 0.0 && tl < 0.1 && tr == 0.0 && bl > 0.48 && bl < 0.52 && br == 0.0;\n\
+                    bool r2_ok = tl > 0.0 && tl < 0.1 && tr == 0.0 && bl > 0.18 && bl < 0.22 && br == 0.0;\n\
                     vec4 verdict = (r1_ok && r2_ok)\n\
                         ? vec4(0.0, 1.0, 0.0, 1.0)\n\
                         : vec4(1.0, 0.0, 0.0, 1.0);\n\
@@ -8859,7 +8859,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
 
             // Asymmetric top-left opaque wall (`x in [8, 16], y in [8, 16], z = 4` -> looking +Z,
             // +X is screen-left): top-left has vanilla terrain (~0.024), top-right and bottom-right
-            // stay sky (0.0), and bottom-left starts as sky at Read 1 then receives 0.5 at
+            // stay sky (0.0), and bottom-left starts as sky at Read 1 then receives 0.2 at
             // `AfterOpaqueFeatures`.
             let mut wall = SectionMesh::default();
             for (pos, uv) in [[8., 8., 4.], [8., 16., 4.], [16., 16., 4.], [16., 8., 4.]]
@@ -8987,8 +8987,8 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             assert_eq!(plain_r1[3], 0, "plain r1 bottom-right must be sky");
             assert_eq!(plain_r2[1][1], 0, "plain r2 top-right must stay sky");
             assert_eq!(
-                plain_r2[1][2], 128,
-                "plain r2 bottom-left must read 0.5 (128/255)"
+                plain_r2[1][2], 51,
+                "plain r2 bottom-left must read 0.2 (51/255)"
             );
             assert_eq!(plain_r2[1][3], 0, "plain r2 bottom-right must stay sky");
 
@@ -9072,8 +9072,8 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             assert_eq!(pack_r1[3], 0, "pack r1 bottom-right must be sky");
             assert_eq!(pack_r2[1][1], 0, "pack r2 top-right must stay sky");
             assert_eq!(
-                pack_r2[1][2], 128,
-                "pack r2 bottom-left must read 0.5 (128/255)"
+                pack_r2[1][2], 51,
+                "pack r2 bottom-left must read 0.2 (51/255)"
             );
             assert_eq!(pack_r2[1][3], 0, "pack r2 bottom-right must stay sky");
 
