@@ -2889,7 +2889,8 @@ impl ModPipelines {
         modified
     }
 
-    /// Lazily compile a modified variant for `(slot, variant id)` if not cached yet.
+    /// Lazily compile a modified variant for `(slot, variant id)` if not cached yet, returning
+    /// the effective [`PipelineState`].
     fn ensure_modifier_variant(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
@@ -2897,9 +2898,9 @@ impl ModPipelines {
         variant: u32,
         slots: &[u32],
         defs: &[mod_api::PipelineModifier],
-    ) {
+    ) -> PipelineState {
         let color_formats = [color_format];
-        let _ = Self::ensure_target_modifier_variant(
+        Self::ensure_target_modifier_variant(
             device,
             compiled,
             TargetState {
@@ -2913,7 +2914,7 @@ impl ModPipelines {
             variant,
             slots,
             defs,
-        );
+        )
     }
 
     /// Lazily compile a modified OIT variant for `(slot, oit_stage, variant id)` if not cached yet.
@@ -3036,17 +3037,12 @@ impl ModPipelines {
                 Some(stacks) => {
                     let slots = stacks.get(run.modifier_stack);
                     let variant = Self::variant_id(&mut self.variant_ids, slots);
-                    Self::ensure_modifier_variant(
+                    let state = Self::ensure_modifier_variant(
                         device,
                         self.color_format,
                         compiled,
                         variant,
                         slots,
-                        modifier_defs,
-                    );
-                    let state = ModifierStacks::apply_slots(
-                        slots,
-                        compiled.source.recipe.state,
                         modifier_defs,
                     );
                     (variant, state.depth_stencil.is_some_and(|ds| ds.write))
@@ -3135,17 +3131,12 @@ impl ModPipelines {
                 Some(stacks) => {
                     let slots = stacks.get(cmd.modifier_stack);
                     let variant = Self::variant_id(&mut self.variant_ids, slots);
-                    Self::ensure_modifier_variant(
+                    let state = Self::ensure_modifier_variant(
                         device,
                         self.color_format,
                         compiled,
                         variant,
                         slots,
-                        modifier_defs,
-                    );
-                    let state = ModifierStacks::apply_slots(
-                        slots,
-                        compiled.source.recipe.state,
                         modifier_defs,
                     );
                     (
