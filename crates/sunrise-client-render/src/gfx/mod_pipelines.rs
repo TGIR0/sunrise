@@ -896,8 +896,6 @@ struct PipelineSource {
     pack_globals_layout: Option<wgpu::BindGroupLayout>,
     pack_globals_group: Option<wgpu::BindGroup>,
     sprite: Option<(wgpu::TextureView, [f32; 4])>,
-    /// The sprite's rect uniform, kept to bind it again in a shader pack's set-0 group.
-    sprite_rect: Option<wgpu::Buffer>,
     vertex_shader: wgpu::ShaderModule,
     fragment_shader: wgpu::ShaderModule,
     /// Unmodified gamma fragment shader when `linear_light` is enabled (`fragment_shader` holds
@@ -2292,7 +2290,6 @@ impl ModPipelines {
             pack_globals_layout,
             pack_globals_group,
             sprite: sprite_binding,
-            sprite_rect: sprite_rect_buf,
             vertex_shader,
             fragment_shader,
             raw_fragment_shader,
