@@ -12,4 +12,5 @@ Adds public test-only fakes under `mod_api::testing` for the existing
   `LevelRef::saved_chunk_reader` work in unit tests.
 - `FakeRegistries::block_state` and `KeysBackend::block_key_id` on `FakeHost`
   so tests can build host-local `BlockState` values and resolve
-  `BlockKey::id(&host)` without touching process-global registries.
+  `BlockKey::id(&host)` in a closed-world table (returning `None` for any slot
+  not registered on that fake, without touching process-global registries).

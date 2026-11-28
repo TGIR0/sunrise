@@ -292,4 +292,16 @@ mod tests {
         assert!(reader.read([9, 9]).unwrap().is_none());
         assert_eq!(reader.region_chunks(0, -1).unwrap(), vec![[3, -2]]);
     }
+
+    #[test]
+    fn unregistered_block_key_slot_is_refused_by_fake_host() {
+        let mut host = FakeHost::new();
+        let stone = host.registries.block_state("minecraft:stone");
+        assert_eq!(stone.block().id(&host), Some("minecraft:stone"));
+        assert_eq!(crate::BlockKey(1).id(&host), None);
+        assert_eq!(crate::BlockKey(u32::MAX).id(&host), None);
+
+        let empty = FakeHost::new();
+        assert_eq!(stone.block().id(&empty), None);
+    }
 }

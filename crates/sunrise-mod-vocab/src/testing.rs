@@ -934,9 +934,7 @@ impl crate::prelude::EntityIdentityBackend for FakeHost {
 }
 impl crate::prelude::KeysBackend for FakeHost {
     fn block_key_id(&self, key: crate::BlockKey) -> Option<&str> {
-        self.registries
-            .block_id(key)
-            .or_else(|| crate::content::registry_keys::block_id(key))
+        self.registries.block_id(key)
     }
 
     fn entity_type_key_id(&self, key: crate::EntityTypeKey) -> Option<crate::RegistryName> {
