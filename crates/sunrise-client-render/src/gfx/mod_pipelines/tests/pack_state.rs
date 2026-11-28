@@ -443,11 +443,21 @@ fn camera_box(color: [u8; 4]) -> Vec<PipelineVertex> {
     vertices
 }
 
-/// A pack of only a `final` showing `colortex0`.
-fn final_pack(folder: &std::path::Path) -> sunrise_shaders::Pack {
+/// A pack owning terrain and `final` so custom-geometry world primitives draw through the
+/// pack's boundary (`prepare_pack_pass` -> `ensure_pack_pipelines`), then `final` shows
+/// `colortex0`.
+fn terrain_and_final_pack(folder: &std::path::Path) -> sunrise_shaders::Pack {
     let shaders = folder.join("shaders");
     std::fs::create_dir_all(&shaders).unwrap();
     for (name, source) in [
+        (
+            "gbuffers_terrain.vsh",
+            "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+        ),
+        (
+            "gbuffers_terrain.fsh",
+            "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(0.0, 0.0, 0.0, 1.0); }\n",
+        ),
         (
             "final.vsh",
             "#version 120\nvarying vec2 uv;\n\
@@ -462,6 +472,44 @@ fn final_pack(folder: &std::path::Path) -> sunrise_shaders::Pack {
         std::fs::write(shaders.join(name), source).unwrap();
     }
     sunrise_shaders::Pack::open(folder).unwrap()
+}
+
+/// Minimal live `FrameHooks` returning a pre-built `world_primitives::Batch` so
+/// `Renderer::render` routes `STAGE_CUSTOM_GEOMETRY` through the pack's boundary when a
+/// terrain-owning pack is active.
+struct BatchHooks<'a>(world_primitives::Batch<'a>);
+
+impl world_primitives::FrameHooks for BatchHooks<'_> {
+    fn wants_after_sky(&self) -> bool {
+        false
+    }
+
+    fn on_custom_geometry(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
+
+    fn on_after_sky(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
+
+    fn on_prepare_render_buffers(
+        &mut self,
+        _: &[mod_api::RenderableSection],
+        _: bool,
+        _: &mut world_primitives::PreparedHookGeometry,
+    ) {
+    }
+
+    fn on_render_stage(
+        &mut self,
+        _: mod_api::RenderLevelStage,
+        _: &[mod_api::RenderableSection],
+        _: bool,
+    ) -> &[world_primitives::DrawRanges] {
+        &[]
+    }
+
+    fn prepared_primitives(&self) -> world_primitives::Batch<'_> {
+        self.0
+    }
+
+    fn on_after_level(&mut self, _: &[mod_api::RenderableSection], _: bool) {}
 }
 
 fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
@@ -522,7 +570,7 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
         let mut frame = crate::gfx::frame_tests::frame(&hud);
         frame.title = false;
         frame.pitch = 0.0;
-        frame.world_primitives = world_primitives::Batch {
+        let batch = world_primitives::Batch {
             pipelines: Batch {
                 set: Some(set),
                 vertices: &vertices,
@@ -531,13 +579,14 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
             },
             ..Default::default()
         };
+        let mut hooks = BatchHooks(batch);
         renderer.screenshot = Some(crate::gfx::ScreenshotRequest {
             path: shots.path().join("frame.png"),
             size: None,
             scaled: false,
             background: false,
         });
-        renderer.render(&frame, None).unwrap();
+        renderer.render(&frame, Some(&mut hooks)).unwrap();
         let shot = renderer
             .screenshot_result
             .take()
@@ -548,7 +597,7 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
         image.rgba[at..at + 4].try_into().unwrap()
     };
     let folder = tempfile::tempdir().unwrap();
-    let pack = final_pack(folder.path());
+    let pack = terrain_and_final_pack(folder.path());
     let post = |renderer: &mut Renderer| {
         let mut macros = sunrise_shaders::Macros::standard();
         renderer.define_pack_macros(&mut macros);
