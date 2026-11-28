@@ -40,6 +40,15 @@ use crate::colors::{
 };
 use crate::commands::DhKeybinds;
 use crate::config::{DhConfig, MOD_ID};
+
+/// Embedded `sunrise-mod.toml` — the single source of truth for `id`, `version`, `side`, and
+/// `default_enabled` passed to `sunrise_game::BuiltInMod`.
+pub const MANIFEST_TOML: &str = include_str!("../sunrise-mod.toml");
+
+/// Entry point passed to `sunrise_game::BuiltInMod { hooks: distantsunrises::mod_hooks, .. }`.
+pub fn mod_hooks() -> Box<dyn mod_api::Hooks> {
+    hooks()
+}
 use crate::gen_worker::GenOutcome;
 use crate::lod::{
     DimensionLodStore, LodColumn, SECTION_CELLS, SECTION_SIZE, SOURCE_DISTANT_SURFACE,

@@ -158,10 +158,16 @@ const LAYERS: &[&dyn hud::Layer] = &[
 static LANG: &lang::Files = &[("en_us", include_str!("../assets/lang/en_us.json"))];
 
 /// Statically linked built-in mods shipped with the official client build.
-pub const BUILTINS: &[sunrise_game::BuiltInMod] = &[sunrise_game::BuiltInMod {
-    manifest_toml: sunrise_controllers::MANIFEST_TOML,
-    hooks: sunrise_controllers::mod_hooks,
-}];
+pub const BUILTINS: &[sunrise_game::BuiltInMod] = &[
+    sunrise_game::BuiltInMod {
+        manifest_toml: sunrise_controllers::MANIFEST_TOML,
+        hooks: sunrise_controllers::mod_hooks,
+    },
+    sunrise_game::BuiltInMod {
+        manifest_toml: distantsunrises::MANIFEST_TOML,
+        hooks: distantsunrises::mod_hooks,
+    },
+];
 
 /// Registers Sunrise's in-game parts with the game. The executable calls it before it runs the
 /// game, and so does the launcher's generated executable for native mods.
