@@ -184,8 +184,25 @@ pub const PACK_UNIFORM_NAMES: &[&str] = &[
     "sunriseWaterPatch29",
     "sunriseWaterPatch30",
     "sunriseWaterPatch31",
+    // Sunrise's own, served only with `SUNRISE_HDR` (#5827): [`DISPLAY_UNIFORM_NAMES`].
+    "sunriseHdr",
+    "sunriseHeadroom",
+    "sunrisePaperWhite",
+    "sunrisePeak",
+    "sunriseBlackLevel",
     "isElytraFlying",
     "cloudHeight",
+];
+
+/// Sunrise's display uniforms (#5827 step 3): a program reads them only in a pack Sunrise serves
+/// its HDR extension to (`SUNRISE_HDR`). Elsewhere a program that declares one gets no value for
+/// it, as before the extension, and a custom uniform of that name binds instead.
+pub const DISPLAY_UNIFORM_NAMES: [&str; 5] = [
+    "sunriseHdr",
+    "sunriseHeadroom",
+    "sunrisePaperWhite",
+    "sunrisePeak",
+    "sunriseBlackLevel",
 ];
 
 /// Built-in Iris/OptiFine pack GLSL sampler, image, and uniform names that mod `PackBinding`
@@ -229,7 +246,9 @@ pub fn reserved_pack_identifier(name: &str) -> Option<&'static str> {
     {
         return Some("built-in shader-pack sampler or image");
     }
-    if PACK_UNIFORM_NAMES.contains(&name) {
+    // The display uniforms bind only in a pack served Sunrise's HDR extension, after a mod's
+    // registration: a mod keeps the names it could use before them.
+    if PACK_UNIFORM_NAMES.contains(&name) && !DISPLAY_UNIFORM_NAMES.contains(&name) {
         return Some("built-in shader-pack uniform");
     }
     None

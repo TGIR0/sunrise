@@ -2183,6 +2183,19 @@ mod tests {
         }
     }
 
+    /// The display uniforms of Sunrise's HDR extension stay names a mod may give its own pack
+    /// uniforms or samplers, as before them; every other built-in stays reserved.
+    #[test]
+    fn a_mod_keeps_the_display_uniforms_names() {
+        use sunrise_render_shaderpack::pack_uniforms::{DISPLAY, NAMES};
+        for name in DISPLAY {
+            assert_eq!(reserved_pack_identifier(name), None, "{name}");
+        }
+        for name in NAMES.iter().filter(|n| !DISPLAY.contains(n)) {
+            assert!(reserved_pack_identifier(name).is_some(), "{name}");
+        }
+    }
+
     const VSH: &str = "\
 #version 330
 #include <minecraft:dynamictransforms.glsl>

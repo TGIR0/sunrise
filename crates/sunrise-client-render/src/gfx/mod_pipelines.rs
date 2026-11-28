@@ -896,16 +896,30 @@ struct PipelineSource {
     pack_globals_layout: Option<wgpu::BindGroupLayout>,
     pack_globals_group: Option<wgpu::BindGroup>,
     sprite: Option<(wgpu::TextureView, [f32; 4])>,
+    /// The sprite's rect uniform, kept to bind it again in a shader pack's set-0 group.
+    sprite_rect: Option<wgpu::Buffer>,
     vertex_shader: wgpu::ShaderModule,
     fragment_shader: wgpu::ShaderModule,
     /// Unmodified gamma fragment shader when `linear_light` is enabled (`fragment_shader` holds
     /// the linear-light decode), reused by offscreen targets and by standard-Z / GL-rows targets
     /// whose fragment stage needs no convention rewrite.
-    raw_fragment_shader: Option<wgpu::ShaderModule>,
+    raw_fragment_shader: RawFragment,
     /// Lazily translated `(vertex, Option<fragment>)` shaders for standard-Z, GL-rows targets
     /// (`VariantTarget::Pack`), populated only when the pipeline first draws into such a target.
     standard_z_shaders: OnceLock<Result<(wgpu::ShaderModule, Option<wgpu::ShaderModule>), String>>,
     vertex_layouts: Vec<OwnedVertexBufferLayout>,
+}
+
+/// The unmodified gamma fragment module under linear light, scoped so a GPU refusal of the
+/// gamma module suppresses only targets that need it while keeping the world slot and
+/// `pack_globals` usable.
+enum RawFragment {
+    /// Linear light is off; `PipelineSource::fragment_shader` is already the gamma module.
+    World,
+    /// Under linear light, the gamma module built cleanly.
+    Gamma(wgpu::ShaderModule),
+    /// Under linear light, the GPU refused the gamma module.
+    Refused(String),
 }
 
 impl PipelineSource {
@@ -955,23 +969,26 @@ impl PipelineSource {
     ) -> Result<(&wgpu::ShaderModule, &wgpu::ShaderModule), String> {
         match target {
             VariantTarget::World => Ok((&self.vertex_shader, &self.fragment_shader)),
-            VariantTarget::Offscreen(..) => Ok((
-                &self.vertex_shader,
-                self.raw_fragment_shader
-                    .as_ref()
-                    .unwrap_or(&self.fragment_shader),
-            )),
+            VariantTarget::Offscreen(..) => match &self.raw_fragment_shader {
+                RawFragment::World => Ok((&self.vertex_shader, &self.fragment_shader)),
+                RawFragment::Gamma(module) => Ok((&self.vertex_shader, module)),
+                RawFragment::Refused(error) => Err(error.clone()),
+            },
             VariantTarget::Pack(..) => {
                 let (vs, fs) = self.standard_z_shaders(device)?;
-                let frag = fs
-                    .or(self.raw_fragment_shader.as_ref())
-                    .unwrap_or(&self.fragment_shader);
+                let frag = match fs {
+                    Some(module) => module,
+                    None => match &self.raw_fragment_shader {
+                        RawFragment::World => &self.fragment_shader,
+                        RawFragment::Gamma(module) => module,
+                        RawFragment::Refused(error) => return Err(error.clone()),
+                    },
+                };
                 Ok((vs, frag))
             }
         }
     }
 }
-
 /// A GPU pipeline built for one sampler layout and one set of attachments.
 struct Compiled {
     source: Arc<PipelineSource>,
@@ -2093,18 +2110,9 @@ impl ModPipelines {
             })
         };
         let vertex_shader = make_module("Mod pipeline (vertex)", &built.program.vertex);
-        let (fragment_shader, raw_fragment_shader) = match &linear_fragment_module {
-            Some(linear_mod) => (
-                make_module("Mod pipeline (fragment, linear)", linear_mod),
-                Some(make_module(
-                    "Mod pipeline (fragment, gamma)",
-                    &built.program.fragment,
-                )),
-            ),
-            None => (
-                make_module("Mod pipeline (fragment)", &built.program.fragment),
-                None,
-            ),
+        let fragment_shader = match &linear_fragment_module {
+            Some(linear_mod) => make_module("Mod pipeline (fragment, linear)", linear_mod),
+            None => make_module("Mod pipeline (fragment)", &built.program.fragment),
         };
 
         let sprite_rect_buf = sprite_binding.as_ref().map(|(_, rect)| {
@@ -2261,6 +2269,22 @@ impl ModPipelines {
         if let Some(error) = internal.or(validation) {
             return Err(error.to_string().into());
         }
+        let raw_fragment_shader = if linear_fragment_module.is_some() {
+            match gpu_scoped(device, || {
+                make_module("Mod pipeline (fragment, gamma)", &built.program.fragment)
+            }) {
+                Ok(module) => RawFragment::Gamma(module),
+                Err(error) => {
+                    log::warn!(
+                        "Sunrise: mod pipeline {} draws nothing on shader-pack targets: its gamma fragment module was refused by the GPU: {error}",
+                        built.id
+                    );
+                    RawFragment::Refused(error)
+                }
+            }
+        } else {
+            RawFragment::World
+        };
         Ok(Arc::new(PipelineSource {
             recipe: Arc::clone(built),
             group,
@@ -2268,12 +2292,21 @@ impl ModPipelines {
             pack_globals_layout,
             pack_globals_group,
             sprite: sprite_binding,
+            sprite_rect: sprite_rect_buf,
             vertex_shader,
             fragment_shader,
             raw_fragment_shader,
             standard_z_shaders: OnceLock::new(),
             vertex_layouts,
         }))
+    }
+
+    /// Drops the pipelines' pack-target variants when no shader pack is selected any more;
+    /// the next pack draw builds them again.
+    pub fn deselect_pack(&mut self) {
+        self.variants
+            .retain(|(_, _, target), _| !matches!(target, VariantTarget::Pack(..)));
+        self.pack_target = None;
     }
 
     /// The sole constructor for GPU render pipeline variants. Pack passes drawing the mod's
@@ -2435,7 +2468,9 @@ impl ModPipelines {
             _ => None,
         };
         let id = source.recipe.id.clone();
-        let result = self.compile(device, source, target, sampler_layout, shared).map_err(|cause| {
+        let result = self
+            .compile(device, source, target, sampler_layout, shared)
+            .map_err(|cause| {
             let error = PipelineDrawError::VariantBuildFailed;
             if self.warned_variants.insert(slot) {
                 log::warn!("Sunrise: mod pipeline {id} {error:?} ({target:?}, nearest sampler ordinals {:?}): {cause}", sampler_layout.ordinals());
@@ -4078,6 +4113,8 @@ impl ModPipelines {
         }
     }
 
+    /// The set-0 group slot's `compiled` pipeline draws with: the world's, or on a shader
+    /// pack's target (`pack`) the pack's while a pack is selected.
     /// Slot's frame-uniform group for a shader pack's target.
     fn pack_globals(&self, slot: usize) -> Option<wgpu::BindGroup> {
         let compiled = self.pipelines.get(slot)?.as_ref()?.world()?;
@@ -5505,6 +5542,19 @@ impl ModPipelines {
     }
 }
 
+/// `create`'s result, or the validation or internal error the GPU raised while it ran.
+fn gpu_scoped<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T, String> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let made = create();
+    let internal = pollster::block_on(internal.pop());
+    let validation = pollster::block_on(validation.pop());
+    match internal.or(validation) {
+        Some(error) => Err(error.to_string()),
+        None => Ok(made),
+    }
+}
+
 fn gpu_refusal(built: &Built, error: &str) -> String {
     format!(
         "render pipeline {} from mod {} refused by the GPU: {error}",
@@ -5540,6 +5590,8 @@ impl super::Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod pack_state;
 
     /// Vanilla's sampler blends between mip levels whenever `maxLod` is above 0.25, an absent
     /// one being 1000 (#6000): `Sampler::new` blends. A texture wgpu cannot filter (a depth

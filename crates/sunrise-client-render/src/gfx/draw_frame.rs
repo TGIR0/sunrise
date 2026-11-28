@@ -178,11 +178,19 @@ impl Renderer {
         let jittered = jitter * view_proj;
         // Prepare the scaled world target before mod frame hooks run so `TextureSource::WorldDepth`
         // publishes the depth attachment this frame's world pass draws into.
-        let scaled = self.world_post.prepare(
-            &self.device,
-            [self.config.width, self.config.height],
-            pack_post || fg,
-        );
+        #[cfg(feature = "test-support")]
+        let failed = self.test_hooks.fail_scaled_target(&mut self.world_post);
+        #[cfg(not(feature = "test-support"))]
+        let failed = false;
+        let scaled = if failed {
+            None
+        } else {
+            self.world_post.prepare(
+                &self.device,
+                [self.config.width, self.config.height],
+                pack_post || fg,
+            )
+        };
         // Active world target dimensions: used for `Globals.ScreenSize` throughout the world phase
         // (including frame-graph offscreen and compute passes) on both plain and shader-pack
         // routes, while GUI/HUD draws use the window size.
@@ -3943,6 +3951,7 @@ impl Renderer {
                 cpu,
                 lifts_world,
                 export_opaque_depth: frame_graph_needs_world_depth || mod_reads_world_depth,
+                display: output.display(),
                 frame_graph,
             },
             if pack_world_runs { hooks } else { None },
