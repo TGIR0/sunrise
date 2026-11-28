@@ -45,6 +45,17 @@ pub fn stage_with_layout(
     mode: Mode,
     build: &Build,
 ) -> Result<Staged, String> {
+    stage_with_features(root, layout, internals_json, mode, build, None)
+}
+
+pub fn stage_with_features(
+    root: &Path,
+    layout: SourceLayout,
+    internals_json: &Path,
+    mode: Mode,
+    build: &Build,
+    enabled_features: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Staged, String> {
     let stamp = root.join(".sunrise-source-staged");
     if stamp.exists() {
         return Err("source tree is already staged; use a fresh copy of the source".into());
@@ -86,7 +97,12 @@ pub fn stage_with_layout(
         &Document::new(build, loops),
     )?;
     let started = Instant::now();
-    let mut internals = internals::stage(root, layout, matches!(mode, Mode::Discovery))?;
+    let mut internals = internals::stage_with_features(
+        root,
+        layout,
+        matches!(mode, Mode::Discovery),
+        enabled_features,
+    )?;
     internals
         .entries
         .extend(crate::crossing::foreign_internals(root)?);

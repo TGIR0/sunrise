@@ -223,6 +223,9 @@ struct Pass {
     /// Every `macro_rules!` name the game crate defines: an import of one stays as written,
     /// since only `#[macro_export]` makes such a macro public.
     game_macros: BTreeMap<String, BTreeSet<String>>,
+    /// Active Cargo features for the staged build (`None` = manifest's `[features].default`;
+    /// `Some(empty)` = `--no-default-features`, e.g. server SDK).
+    enabled_features: Option<BTreeSet<String>>,
 }
 
 /// Crates whose types are the mod API's own: their fields stay private in every build.
@@ -1816,21 +1819,16 @@ impl Pass {
         let manifest = self.layout.runtime.package_path(root).join("Cargo.toml");
         let text = fs::read_to_string(&manifest).map_err(|e| e.to_string())?;
         let manifest: toml::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
-        // The table lives in the game crate. A transitive or optional dependency's name is
-        // not available in every game build, even if an unconditional layout was discovered.
-        let dependencies: BTreeSet<String> = manifest
-            .get("dependencies")
-            .and_then(toml::Value::as_table)
-            .into_iter()
-            .flatten()
-            .filter(|(_, dep)| dep.get("optional").and_then(toml::Value::as_bool) != Some(true))
-            .map(|(name, _)| name.replace('-', "_"))
-            .collect();
+        // The table lives in the game crate. Follow required types through optional engine
+        // dependencies when the staged build's resolved Cargo features enable them (e.g. client
+        // SDK with default `client` feature), and keep them opaque when absent (e.g. server SDK
+        // with `--no-default-features`, #3711 Q2/S5).
+        let dependencies = resolved_dependencies(&manifest, self.enabled_features.as_ref());
         self.reaching = true;
         for path in reached {
             let krate = path.split("::").next().expect("shape path");
             let reason = if !dependencies.contains(krate) {
-                Some("not an unconditional game dependency")
+                Some("not an enabled game dependency for this build")
             } else if self.lower(root, &path, false).is_err() {
                 // A declaration can be discovered through a re-export that lower() cannot
                 // walk. Keep its metadata, but never emit code against an unproven layout.
@@ -1938,10 +1936,95 @@ pub(crate) fn rule_catalog_with_layout(
     Ok(entries)
 }
 
+/// Resolve the Rust crate identifiers enabled in `[dependencies]` for `enabled_features`
+/// (`None` = `[features].default`; `Some(set)` = explicit features, empty for `--no-default-features`).
+fn resolved_dependencies(
+    manifest: &toml::Value,
+    enabled_features: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let deps_table = manifest.get("dependencies").and_then(toml::Value::as_table);
+    let features_table = manifest.get("features").and_then(toml::Value::as_table);
+
+    let mut optional_deps = BTreeSet::new();
+    let mut enabled = BTreeSet::new();
+    if let Some(deps) = deps_table {
+        for (name, spec) in deps {
+            if spec.get("optional").and_then(toml::Value::as_bool) == Some(true) {
+                optional_deps.insert(name.as_str());
+            } else {
+                enabled.insert(name.replace('-', "_"));
+            }
+        }
+    }
+
+    let mut queue = VecDeque::new();
+    match enabled_features {
+        Some(explicit) => {
+            for feat in explicit {
+                queue.push_back(feat.clone());
+            }
+        }
+        None => {
+            if features_table.is_some_and(|table| table.contains_key("default")) {
+                queue.push_back("default".to_owned());
+            }
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    while let Some(feat) = queue.pop_front() {
+        if !visited.insert(feat.clone()) {
+            continue;
+        }
+        if let Some(dep) = feat.strip_prefix("dep:") {
+            if optional_deps.contains(dep) {
+                enabled.insert(dep.replace('-', "_"));
+            }
+            continue;
+        }
+        if let Some((dep, _)) = feat.split_once('/') {
+            // Weak dependency syntax (`dep?/feat`) does not activate `dep`.
+            if !dep.ends_with('?') && optional_deps.contains(dep) {
+                enabled.insert(dep.replace('-', "_"));
+            }
+            continue;
+        }
+        if optional_deps.contains(feat.as_str()) {
+            enabled.insert(feat.replace('-', "_"));
+        }
+        if let Some(items) = features_table
+            .and_then(|table| table.get(&feat))
+            .and_then(toml::Value::as_array)
+        {
+            for item in items.iter().filter_map(toml::Value::as_str) {
+                queue.push_back(item.to_owned());
+            }
+        }
+    }
+
+    enabled
+}
+
 pub(crate) fn stage(root: &Path, layout: SourceLayout, discovery: bool) -> Result<Widened, String> {
+    stage_with_features(root, layout, discovery, None)
+}
+
+pub(crate) fn stage_with_features(
+    root: &Path,
+    layout: SourceLayout,
+    discovery: bool,
+    enabled_features: Option<&BTreeSet<String>>,
+) -> Result<Widened, String> {
     let path = root.join("crates/sunrise-mod-api-gen/internals.txt");
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    collect(root, layout, &[("internals.txt", text)], discovery)?.finish()
+    collect_with_features(
+        root,
+        layout,
+        &[("internals.txt", text)],
+        discovery,
+        enabled_features.cloned(),
+    )?
+    .finish()
 }
 
 /// [`widen`] with each list's file name and text, so an error names the file and line it came from.
@@ -1956,10 +2039,21 @@ fn collect(
     lists: &[(&str, String)],
     discovery: bool,
 ) -> Result<Pass, String> {
+    collect_with_features(root, layout, lists, discovery, None)
+}
+
+fn collect_with_features(
+    root: &Path,
+    layout: SourceLayout,
+    lists: &[(&str, String)],
+    discovery: bool,
+    enabled_features: Option<BTreeSet<String>>,
+) -> Result<Pass, String> {
     let mut pass = Pass {
         layout,
         source_root: root.to_owned(),
         discovery,
+        enabled_features,
         ..Pass::default()
     };
     let mut files = layout.files(root, false)?;
@@ -3479,5 +3573,37 @@ fn caller(_: SubValue) {
             caller.refs["helper"],
             "sunrise_client::game::side::sub::helper"
         );
+    }
+
+    #[test]
+    fn resolved_dependencies_follow_enabled_optional_crates_for_client_and_omit_for_server() {
+        let manifest: toml::Value = toml::from_str(
+            r#"
+[dependencies]
+sunrise-gameplay = { path = "../sunrise-gameplay" }
+sunrise-client-render = { path = "../sunrise-client-render", optional = true }
+sunrise-client-lib = { path = "../sunrise-client-lib", optional = true }
+sunrise-friends = { path = "../sunrise-friends", optional = true }
+
+[features]
+default = ["client"]
+client = ["dep:sunrise-client-render", "dep:sunrise-client-lib"]
+friends = ["sunrise-friends?/extra"]
+"#,
+        )
+        .unwrap();
+
+        // Default (client SDK) enables optional client crates; weak dep syntax does not enable friends.
+        let client = resolved_dependencies(&manifest, None);
+        assert!(client.contains("sunrise_gameplay"));
+        assert!(client.contains("sunrise_client_render"));
+        assert!(client.contains("sunrise_client_lib"));
+        assert!(!client.contains("sunrise_friends"));
+
+        // Server SDK (--no-default-features) omits optional client crates.
+        let server = resolved_dependencies(&manifest, Some(&BTreeSet::new()));
+        assert!(server.contains("sunrise_gameplay"));
+        assert!(!server.contains("sunrise_client_render"));
+        assert!(!server.contains("sunrise_client_lib"));
     }
 }
