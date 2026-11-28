@@ -230,6 +230,11 @@ impl ClientGame {
     fn reset_inventory_clicks(&mut self) {}
     fn restore_held_keys(&mut self) {} // This fixture exercises pointer state, not key mappings.
     fn dialog_open(&self) -> bool { false }
+    fn screen_over_playing(&self) -> bool {
+        self.client.server_packs.0.prompt.is_some() || self.client.command_prompt.0.is_some()
+    }
+    // Remote cases model an open connection after its level has loaded.
+    fn remote_screen_up(&self) -> bool { false }
     fn scripted_run(&self) -> bool { self.scripted }
     fn handle_window_event(&mut self, _: &dyn EventLoopCtl, _: WindowId, event: WindowEvent,
                            _: input_trace::InputOrigin) {
@@ -543,6 +548,7 @@ fn main() {
                                   method(source, "pointer_space") + "\n" +
                                   method(source, "pointer_projection") + "\n" +
                                   method(source, "set_window_cursor") + "\n" +
+                                  method(source, "gameplay_pointer_eligible") + "\n" +
                                   method(source, "capture_loaded_world") + "\n" +
                                   method(source, "regrab_on_refocus") + "\n" +
                                   method(source, "internal_grab") + "\n" +
