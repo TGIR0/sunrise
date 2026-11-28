@@ -75,7 +75,7 @@ fn translate_validated(module: &naga::Module, info: &ModuleInfo) -> Vec<String> 
             )
         });
         // Forced hardware early depth tests (`layout(early_fragment_tests) in;`) are gated at
-        // runtime by `RenderCapabilities::shader_early_depth_test` (Vulkan/OpenGL, non-Adreno), so
+        // runtime by `RenderCapabilities::shader_early_depth_test` (Vulkan, non-Adreno), so
         // skip Metal (MSL) and DirectX 12 (HLSL) backend checks when the entry point uses them.
         let (msl, hlsl) = if e.early_depth_test.is_some() {
             (None, None)

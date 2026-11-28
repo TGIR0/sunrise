@@ -773,7 +773,7 @@ fn check_mod_with_fetch(
         );
         if !shader_report.early_depth_test.is_empty() {
             println!(
-                "note: {} shader(s) require RenderCapabilities::shader_early_depth_test (Vulkan/OpenGL, non-Adreno; Metal and DirectX 12 checks skipped): {}",
+                "note: {} shader(s) require RenderCapabilities::shader_early_depth_test (Vulkan, non-Adreno; Metal and DirectX 12 checks skipped): {}",
                 shader_report.early_depth_test.len(),
                 shader_report.early_depth_test.join(", "),
             );
