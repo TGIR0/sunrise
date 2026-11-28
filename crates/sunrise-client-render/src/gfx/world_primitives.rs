@@ -1025,6 +1025,7 @@ impl WorldPrimitives {
         color: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         draws: &[DrawRanges],
+        mut refresh: Option<&mut super::pack_post::WorldDepthRefresh<'_>>,
     ) -> bool {
         let Some((_, pipelines)) = &self.pack_pipelines else {
             return false;
@@ -1042,35 +1043,130 @@ impl WorldPrimitives {
         {
             return false;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Prepared classic pack world stage"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        self.draw_prepared_ranges(
-            &mut pass,
-            PreparedPass::Pack {
-                pipelines,
+        let reads_world_depth = self.pipelines.unbound_prepared_reads_world_depth(
+            draws.iter().map(|d| d.pipeline_draws.clone()),
+            bound_slots,
+        );
+        if !reads_world_depth {
+            let writes_depth = self.pipelines.unbound_prepared_writes_depth(
+                draws.iter().map(|d| d.pipeline_runs.clone()),
+                draws.iter().map(|d| d.pipeline_draws.clone()),
                 bound_slots,
-            },
-            draws,
-        )
+            );
+            let drew = {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Prepared classic pack world stage"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: writes_depth.then_some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                self.draw_prepared_ranges(
+                    &mut pass,
+                    PreparedPass::Pack {
+                        pipelines,
+                        bound_slots,
+                    },
+                    draws,
+                )
+            };
+            if writes_depth && let Some(r) = refresh.as_deref_mut() {
+                r.mark_stale();
+            }
+            return drew;
+        }
+        let has_primitives_or_runs = draws.iter().any(|draw| {
+            draw.primitives.iter().any(|range| !range.is_empty())
+                || self.pipelines.has_unbound_prepared(
+                    draw.pipeline_runs.clone(),
+                    0..0,
+                    bound_slots,
+                )
+        });
+        let mut drew = false;
+        if has_primitives_or_runs {
+            let runs_write_depth = self.pipelines.unbound_prepared_writes_depth(
+                draws.iter().map(|d| d.pipeline_runs.clone()),
+                std::iter::empty(),
+                bound_slots,
+            );
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Prepared classic pack world stage"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: runs_write_depth.then_some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                drew |= self.draw_prepared_primitives(&mut pass, pipelines, false, draws);
+                let mut runs = draws
+                    .iter()
+                    .map(|draw| draw.pipeline_runs.clone())
+                    .filter(|range| !range.is_empty())
+                    .peekable();
+                if runs.peek().is_some() {
+                    self.pipelines.draw_prepared_runs(
+                        &mut pass,
+                        &self.indices,
+                        runs,
+                        PreparedPass::Pack {
+                            pipelines,
+                            bound_slots,
+                        },
+                    );
+                    drew = true;
+                }
+            }
+            if runs_write_depth && let Some(r) = refresh.as_deref_mut() {
+                r.mark_stale();
+            }
+        }
+        let draw_ranges: Vec<std::ops::Range<u32>> = draws
+            .iter()
+            .filter(|d| !d.pipeline_draws.is_empty())
+            .map(|d| d.pipeline_draws.clone())
+            .collect();
+        if !draw_ranges.is_empty() {
+            drew |= self.pipelines.draw_pack_prepared_draws_split(
+                encoder,
+                color,
+                depth,
+                &self.indices,
+                "Prepared classic pack world stage",
+                &draw_ranges,
+                bound_slots,
+                &mut refresh,
+            );
+        }
+        drew
     }
 
     /// Per-frame shader-pack uniform values uploaded from the latest [`Batch`].
@@ -1101,6 +1197,7 @@ impl WorldPrimitives {
         encoder: &mut wgpu::CommandEncoder,
         color: &wgpu::TextureView,
         depth: &wgpu::TextureView,
+        refresh: Option<&mut super::pack_post::WorldDepthRefresh<'_>>,
     ) -> bool {
         self.draw_pack_stages(
             encoder,
@@ -1108,6 +1205,7 @@ impl WorldPrimitives {
             depth,
             STAGE_CUSTOM_GEOMETRY,
             STAGE_CUSTOM_GEOMETRY,
+            refresh,
         )
     }
 
@@ -1120,6 +1218,7 @@ impl WorldPrimitives {
         depth: &wgpu::TextureView,
         first: usize,
         last: usize,
+        mut refresh: Option<&mut super::pack_post::WorldDepthRefresh<'_>>,
     ) -> bool {
         let Some((_, pipelines)) = &self.pack_pipelines else {
             return false;
@@ -1139,49 +1238,140 @@ impl WorldPrimitives {
         if !has_primitives && !has_pipelines {
             return false;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Classic pack custom geometry"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        if has_primitives {
-            pass.set_bind_group(0, group, &[]);
-            for (through, (quad_range, line_range)) in
-                [(quads, lines), (quads_through, lines_through)]
-                    .into_iter()
-                    .enumerate()
+        let reads_world_depth =
+            self.pipelines
+                .stage_reads_world_depth(first, last, &self.bound_mod_slots);
+        if !reads_world_depth {
+            let writes_depth =
+                self.pipelines
+                    .unbound_stage_writes_depth(first, last, &self.bound_mod_slots);
             {
-                Self::draw_pages(
-                    &mut pass,
-                    &self.indices,
-                    (
-                        &pipelines.quad_pipelines[through],
-                        &pipelines.line_pipelines[through],
-                    ),
-                    (&self.quads, 0, quad_range),
-                    (&self.lines, 0, line_range),
-                );
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Classic pack custom geometry"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: writes_depth.then_some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                if has_primitives {
+                    pass.set_bind_group(0, group, &[]);
+                    for (through, (quad_range, line_range)) in
+                        [(quads, lines), (quads_through, lines_through)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        Self::draw_pages(
+                            &mut pass,
+                            &self.indices,
+                            (
+                                &pipelines.quad_pipelines[through],
+                                &pipelines.line_pipelines[through],
+                            ),
+                            (&self.quads, 0, quad_range),
+                            (&self.lines, 0, line_range),
+                        );
+                    }
+                }
+                if has_pipelines {
+                    self.pipelines.draw_pack(
+                        &mut pass,
+                        &self.indices,
+                        first,
+                        last,
+                        &self.bound_mod_slots,
+                    );
+                }
+            }
+            if writes_depth && let Some(r) = refresh.as_deref_mut() {
+                r.mark_stale();
+            }
+            return true;
+        }
+        let runs_write_depth =
+            self.pipelines
+                .unbound_stage_runs_write_depth(first, last, &self.bound_mod_slots);
+        if has_primitives || has_pipelines {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Classic pack custom geometry"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: runs_write_depth.then_some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                if has_primitives {
+                    pass.set_bind_group(0, group, &[]);
+                    for (through, (quad_range, line_range)) in
+                        [(quads, lines), (quads_through, lines_through)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        Self::draw_pages(
+                            &mut pass,
+                            &self.indices,
+                            (
+                                &pipelines.quad_pipelines[through],
+                                &pipelines.line_pipelines[through],
+                            ),
+                            (&self.quads, 0, quad_range),
+                            (&self.lines, 0, line_range),
+                        );
+                    }
+                }
+                if has_pipelines {
+                    self.pipelines.draw_pack_runs(
+                        &mut pass,
+                        &self.indices,
+                        first,
+                        last,
+                        &self.bound_mod_slots,
+                    );
+                }
+            }
+            if runs_write_depth && let Some(r) = refresh.as_deref_mut() {
+                r.mark_stale();
             }
         }
         if has_pipelines {
-            self.pipelines
-                .draw_pack(&mut pass, &self.indices, first, last, &self.bound_mod_slots);
+            self.pipelines.draw_pack_stage_draws_split(
+                encoder,
+                color,
+                depth,
+                &self.indices,
+                "Classic pack custom geometry",
+                first,
+                last,
+                &self.bound_mod_slots,
+                &mut refresh,
+            );
         }
         true
     }

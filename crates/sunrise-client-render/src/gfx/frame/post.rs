@@ -47,7 +47,6 @@ pub(in crate::gfx) struct PostPassArgs<'a> {
     pub(in crate::gfx) serial: u64,
     pub(in crate::gfx) cpu: [usize; 3],
     pub(in crate::gfx) lifts_world: bool,
-    pub(in crate::gfx) export_opaque_depth: bool,
     /// The display this frame is shown on, for a shader pack's display uniforms
     /// (`EffectiveOutput::display` of the output it is drawn for).
     pub(in crate::gfx) display: sunrise_render_shaderpack::pack_uniforms::Display,
@@ -112,7 +111,6 @@ impl Renderer {
             serial,
             cpu,
             lifts_world,
-            export_opaque_depth,
             display,
             mut frame_graph,
         } = args;
@@ -320,26 +318,37 @@ impl Renderer {
                     translucent_blocks: pack_translucent_blocks,
                     weather: pack_weather,
                     custom_geometry: pack_custom_geometry,
-                    export_opaque_depth: pack_draws_terrain && export_opaque_depth,
+                    post_pack_depth: !frame.title && native_render::world_drawn_hooked(),
                 },
-                |encoder, boundary| {
-                    use pack_post::WorldBoundary;
+                |encoder, ctx| {
+                    use pack_post::{WorldBoundary, WorldBoundaryContext};
+                    let WorldBoundaryContext {
+                        boundary,
+                        mut world_depth,
+                    } = ctx;
                     if let WorldBoundary::CustomGeometry { color, depth } = boundary {
                         return world_primitives
                             .as_ref()
                             .expect("world primitives")
-                            .draw_pack_custom(encoder, color, depth);
+                            .draw_pack_custom(encoder, color, depth, Some(&mut world_depth));
                     }
                     if let Some(hooks) = hooks.as_deref_mut() {
                         let sections = &self.visible_renderable_sections;
                         let (stage, color, depth) = match boundary {
                             WorldBoundary::AfterSky => {
                                 hooks.on_after_sky(sections, false);
+                                let slot = mod_frame_graph::FrameGraphSlot::AfterStage(
+                                    mod_api::RenderLevelStage::AfterSky,
+                                );
+                                if frame_graph
+                                    .as_ref()
+                                    .is_some_and(|fg| fg.slot_reads_world_depth(slot))
+                                {
+                                    world_depth.ensure_current(encoder);
+                                }
                                 execute_pack_fg_slot(
                                     &mut frame_graph,
-                                    mod_frame_graph::FrameGraphSlot::AfterStage(
-                                        mod_api::RenderLevelStage::AfterSky,
-                                    ),
+                                    slot,
                                     &self.device,
                                     &self.queue,
                                     encoder,
@@ -350,11 +359,18 @@ impl Renderer {
                                 return false;
                             }
                             WorldBoundary::AfterLevel => {
+                                let slot = mod_frame_graph::FrameGraphSlot::AfterStage(
+                                    mod_api::RenderLevelStage::AfterLevel,
+                                );
+                                if frame_graph
+                                    .as_ref()
+                                    .is_some_and(|fg| fg.slot_reads_world_depth(slot))
+                                {
+                                    world_depth.ensure_current(encoder);
+                                }
                                 execute_pack_fg_slot(
                                     &mut frame_graph,
-                                    mod_frame_graph::FrameGraphSlot::AfterStage(
-                                        mod_api::RenderLevelStage::AfterLevel,
-                                    ),
+                                    slot,
                                     &self.device,
                                     &self.queue,
                                     encoder,
@@ -391,9 +407,16 @@ impl Renderer {
                             }
                             WorldBoundary::CustomGeometry { .. } => unreachable!(),
                         };
+                        let slot = mod_frame_graph::FrameGraphSlot::AfterStage(stage);
+                        if frame_graph
+                            .as_ref()
+                            .is_some_and(|fg| fg.slot_reads_world_depth(slot))
+                        {
+                            world_depth.ensure_current(encoder);
+                        }
                         execute_pack_fg_slot(
                             &mut frame_graph,
-                            mod_frame_graph::FrameGraphSlot::AfterStage(stage),
+                            slot,
                             &self.device,
                             &self.queue,
                             encoder,
@@ -405,7 +428,13 @@ impl Renderer {
                         return world_primitives
                             .as_ref()
                             .expect("world primitives")
-                            .draw_pack_prepared(encoder, color, depth, draws);
+                            .draw_pack_prepared(
+                                encoder,
+                                color,
+                                depth,
+                                draws,
+                                Some(&mut world_depth),
+                            );
                     }
                     false
                 },

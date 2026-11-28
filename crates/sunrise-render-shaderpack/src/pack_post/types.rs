@@ -419,6 +419,8 @@ pub struct Pass {
     pub shadow_reads: u16,
     /// Buffers written.
     pub written: u16,
+    /// Whether this pass's pipeline writes to its attached depth target (`g.depth_write`).
+    pub writes_depth: bool,
     /// Buffers whose mip chain is regenerated right before it (6.1.7).
     pub mipmaps: u16,
     /// Reads the per-draw block (`DrawUniforms`).

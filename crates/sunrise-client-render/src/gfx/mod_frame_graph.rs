@@ -889,6 +889,23 @@ impl FrameGraphRunner {
             .is_some_and(|v| !v.is_empty())
     }
 
+    /// Whether any kept pass scheduled at `slot` binds [`mod_api::TextureSource::WorldDepth`].
+    pub fn slot_reads_world_depth(&self, slot: FrameGraphSlot) -> bool {
+        let Some(positions) = self.compiled.by_slot.get(&slot) else {
+            return false;
+        };
+        positions.iter().any(|&order_pos| {
+            let pass = &self.recorded.passes[self.compiled.order[order_pos]];
+            pass.draws
+                .iter()
+                .any(|draw| draw.bindings.as_ref().is_some_and(|b| b.reads_world_depth))
+                || pass
+                    .dispatches
+                    .as_ref()
+                    .is_some_and(|dispatches| dispatches.iter().any(|d| d.reads_world_depth))
+        })
+    }
+
     /// Whether any kept pass is scheduled in a mid-world slot that ends the active world render
     /// pass and resumes it with `LoadOp::Load` in the same frame, requiring prior world passes
     /// to store depth even when no pass declares a read of [`FrameTarget::MainDepth`].

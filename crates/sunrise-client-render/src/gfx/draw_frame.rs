@@ -3952,7 +3952,6 @@ impl Renderer {
                 serial,
                 cpu,
                 lifts_world,
-                export_opaque_depth: frame_graph_needs_world_depth || mod_reads_world_depth,
                 display: output.display(),
                 frame_graph,
             },

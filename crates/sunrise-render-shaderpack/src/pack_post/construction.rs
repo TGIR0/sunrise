@@ -1695,6 +1695,7 @@ pub fn build_pass(
         shadow_reads: shadow_reads | shadow_own | shadow_before,
         shadow_copies: shadow_copies(p.group, reads, shadow_reads, &images),
         written,
+        writes_depth: geometry.is_some_and(|g| g.depth_write),
         mipmaps: p.mipmaps,
         draw,
         atlas: geometry.and_then(|g| g.atlas.clone()),
@@ -1755,6 +1756,7 @@ fn no_draw(device: &wgpu::Device, name: String, group: Group, flip: u16, storage
         shadow_reads: 0,
         shadow_copies: 0,
         written: 0,
+        writes_depth: false,
         mipmaps: 0,
         draw: false,
         atlas: None,
@@ -1922,6 +1924,7 @@ pub fn build_compute(
         reads: reads | written,
         shadow_reads: shadow_reads | shadow_own | shadow_before,
         written,
+        writes_depth: false,
         mipmaps: 0,
         draw: false,
         atlas: None,
@@ -2164,6 +2167,9 @@ pub struct PackPost {
     pub export_depth: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
     /// Cached bind group for `export_depth`, keyed by the pack's `targets.depth` view.
     pub export_depth_group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// Whether a pass in this frame wrote to `targets.depth` (`depthtex0`) since `world_depth`
+    /// was last blitted from or exported to it.
+    pub world_depth_stale: bool,
     /// The picture `final` draws while the world's size is not the window's.
     pub final_target: Option<FinalTarget>,
     pub screen: wgpu::TextureFormat,
@@ -3654,6 +3660,7 @@ impl PackPost {
             upscale,
             export_depth,
             export_depth_group: None,
+            world_depth_stale: false,
             final_target: None,
             screen,
             uniforms: {

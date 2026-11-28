@@ -264,12 +264,19 @@ fn render_stage_quads(inside_pack: bool, quads: &[Vertex]) -> [[u8; 3]; 3] {
         },
         WorldBoundaries {
             opaque_blocks: inside_pack,
+            post_pack_depth: !inside_pack,
             ..Default::default()
         },
-        |enc, boundary| {
-            if let WorldBoundary::AfterOpaqueBlocks { color, depth } = boundary {
+        |enc, mut ctx| {
+            if let WorldBoundary::AfterOpaqueBlocks { color, depth } = ctx.boundary {
                 boundary_called = true;
-                return primitives.draw_pack_prepared(enc, color, depth, &draws);
+                return primitives.draw_pack_prepared(
+                    enc,
+                    color,
+                    depth,
+                    &draws,
+                    Some(&mut ctx.world_depth),
+                );
             }
             false
         },
@@ -512,9 +519,9 @@ fn pack_boundaries_fire_in_order_and_draw_pack_custom_depth_tests_mod_pipelines(
             translucent_blocks: true,
             weather: true,
             custom_geometry: true,
-            export_opaque_depth: false,
+            post_pack_depth: false,
         },
-        |enc, boundary| match boundary {
+        |enc, mut ctx| match ctx.boundary {
             WorldBoundary::AfterSky => {
                 seen.push("AfterSky");
                 false
@@ -537,7 +544,8 @@ fn pack_boundaries_fire_in_order_and_draw_pack_custom_depth_tests_mod_pipelines(
             }
             WorldBoundary::CustomGeometry { color, depth } => {
                 seen.push("CustomGeometry");
-                custom_drew = primitives.draw_pack_custom(enc, color, depth);
+                custom_drew =
+                    primitives.draw_pack_custom(enc, color, depth, Some(&mut ctx.world_depth));
                 custom_drew
             }
             WorldBoundary::AfterLevel => {
@@ -746,8 +754,8 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
             custom_geometry: true,
             ..Default::default()
         },
-        |enc, boundary| {
-            if let WorldBoundary::CustomGeometry { color, depth } = boundary {
+        |enc, mut ctx| {
+            if let WorldBoundary::CustomGeometry { color, depth } = ctx.boundary {
                 draw_count += 1;
                 return primitives.draw_pack_stages(
                     enc,
@@ -755,6 +763,7 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
                     depth,
                     0,
                     world_primitives::STAGE_CUSTOM_GEOMETRY,
+                    Some(&mut ctx.world_depth),
                 );
             }
             false
@@ -985,10 +994,16 @@ fn render_plain_and_pack(
             features: !after_features.is_empty(),
             ..Default::default()
         },
-        |enc, boundary| match boundary {
+        |enc, mut ctx| match ctx.boundary {
             WorldBoundary::AfterOpaqueBlocks { color, depth } => {
                 opaque_called = true;
-                primitives.draw_pack_prepared(enc, color, depth, after_opaque)
+                primitives.draw_pack_prepared(
+                    enc,
+                    color,
+                    depth,
+                    after_opaque,
+                    Some(&mut ctx.world_depth),
+                )
             }
             WorldBoundary::Features {
                 translucent: false,
@@ -996,7 +1011,13 @@ fn render_plain_and_pack(
                 depth,
             } if !after_features.is_empty() => {
                 features_called = true;
-                primitives.draw_pack_prepared(enc, color, depth, after_features)
+                primitives.draw_pack_prepared(
+                    enc,
+                    color,
+                    depth,
+                    after_features,
+                    Some(&mut ctx.world_depth),
+                )
             }
             _ => false,
         },
@@ -1742,9 +1763,15 @@ void main() {
             opaque_blocks: true,
             ..Default::default()
         },
-        |enc, boundary| {
-            if let WorldBoundary::AfterOpaqueBlocks { color, depth } = boundary {
-                return primitives.draw_pack_prepared(enc, color, depth, &early_ranges);
+        |enc, mut ctx| {
+            if let WorldBoundary::AfterOpaqueBlocks { color, depth } = ctx.boundary {
+                return primitives.draw_pack_prepared(
+                    enc,
+                    color,
+                    depth,
+                    &early_ranges,
+                    Some(&mut ctx.world_depth),
+                );
             }
             false
         },
@@ -2084,7 +2111,7 @@ void main() {
             features: true,
             ..Default::default()
         },
-        |enc, boundary| match boundary {
+        |enc, mut ctx| match ctx.boundary {
             WorldBoundary::AfterOpaqueBlocks { color, depth } => {
                 opaque_called = true;
                 runner.execute_slot(
@@ -2096,7 +2123,13 @@ void main() {
                     &targets,
                     &mut transient_pool,
                 );
-                primitives.draw_pack_prepared(enc, color, depth, &after_opaque)
+                primitives.draw_pack_prepared(
+                    enc,
+                    color,
+                    depth,
+                    &after_opaque,
+                    Some(&mut ctx.world_depth),
+                )
             }
             WorldBoundary::Features {
                 translucent: false,
@@ -2104,7 +2137,13 @@ void main() {
                 depth,
             } => {
                 features_called = true;
-                primitives.draw_pack_prepared(enc, color, depth, &after_features)
+                primitives.draw_pack_prepared(
+                    enc,
+                    color,
+                    depth,
+                    &after_features,
+                    Some(&mut ctx.world_depth),
+                )
             }
             _ => false,
         },

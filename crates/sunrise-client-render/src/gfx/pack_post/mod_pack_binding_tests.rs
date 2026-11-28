@@ -155,7 +155,7 @@ fn run_frame_and_sample(
         &[[SIZE[0] / 2, SIZE[1] / 2]],
         (
             WorldBoundaries::default(),
-            |_: &mut wgpu::CommandEncoder, _: WorldBoundary<'_>| false,
+            |_: &mut wgpu::CommandEncoder, _: WorldBoundaryContext<'_>| false,
         ),
     )[0]
 }
@@ -170,7 +170,7 @@ fn run_frame_and_sample_at(
     points: &[[u32; 2]],
     (boundaries, boundary): (
         WorldBoundaries,
-        impl FnMut(&mut wgpu::CommandEncoder, WorldBoundary<'_>) -> bool,
+        impl FnMut(&mut wgpu::CommandEncoder, WorldBoundaryContext<'_>) -> bool,
     ),
 ) -> Vec<[u8; 4]> {
     let screen = gpu.texture(T::Rgba8Unorm);
@@ -406,12 +406,12 @@ fn pack_owned_feature_stages_draw_only_unbound_prepared_mod_pipelines() {
                 features: true,
                 ..Default::default()
             },
-            |encoder: &mut wgpu::CommandEncoder, boundary: WorldBoundary<'_>| {
+            |encoder: &mut wgpu::CommandEncoder, mut ctx: WorldBoundaryContext<'_>| {
                 let WorldBoundary::Features {
                     translucent,
                     color,
                     depth,
-                } = boundary
+                } = ctx.boundary
                 else {
                     return false;
                 };
@@ -428,9 +428,20 @@ fn pack_owned_feature_stages_draw_only_unbound_prepared_mod_pipelines() {
                         }
                     }
                 };
-                assert!(!primitives.draw_pack_prepared(encoder, color, depth, &[ranges(1..2)]));
-                let rendered =
-                    primitives.draw_pack_prepared(encoder, color, depth, &[ranges(0..2)]);
+                assert!(!primitives.draw_pack_prepared(
+                    encoder,
+                    color,
+                    depth,
+                    &[ranges(1..2)],
+                    Some(&mut ctx.world_depth),
+                ));
+                let rendered = primitives.draw_pack_prepared(
+                    encoder,
+                    color,
+                    depth,
+                    &[ranges(0..2)],
+                    Some(&mut ctx.world_depth),
+                );
                 drew[usize::from(translucent)] = rendered;
                 rendered
             },
@@ -1685,7 +1696,7 @@ fn mod_pack_prelude_frag_coord_is_standard_z_and_gl_rows() {
             &[[2, 1], [13, 14]],
             (
                 WorldBoundaries::default(),
-                |_: &mut wgpu::CommandEncoder, _: WorldBoundary<'_>| false,
+                |_: &mut wgpu::CommandEncoder, _: WorldBoundaryContext<'_>| false,
             ),
         );
         assert_eq!(
@@ -1860,7 +1871,7 @@ fn mod_pack_prelude_fragment_discard_samples_mod_depth_and_skips_shadow() {
         &[[4, 2], [4, 13]],
         (
             WorldBoundaries::default(),
-            |_: &mut wgpu::CommandEncoder, _: WorldBoundary<'_>| false,
+            |_: &mut wgpu::CommandEncoder, _: WorldBoundaryContext<'_>| false,
         ),
     );
     // Top half `[4, 2]` is discarded (keeps `Gpu::clear`'s 0.0625 -> 16/255); bottom half `[4, 13]`
@@ -2074,7 +2085,7 @@ fn mod_pack_indirect_draw_with_a_count_buffer_draws_only_the_counted_commands() 
             &[[SIZE[0] / 4, SIZE[1] / 2], [SIZE[0] * 3 / 4, SIZE[1] / 2]],
             (
                 WorldBoundaries::default(),
-                |_: &mut wgpu::CommandEncoder, _: WorldBoundary<'_>| false,
+                |_: &mut wgpu::CommandEncoder, _: WorldBoundaryContext<'_>| false,
             ),
         )
     };
@@ -2095,5 +2106,486 @@ fn mod_pack_indirect_draw_with_a_count_buffer_draws_only_the_counted_commands() 
         counted[1],
         [16, 16, 16, 255],
         "command 1 is past the count of 1: {counted:?}"
+    );
+}
+
+/// On-demand `WorldDepth` refresh under a terrain-owning shader pack:
+/// - pack main-depth writers (`gbuffers_terrain`, `gbuffers_water`) mark `world_depth` stale and
+///   refresh it on the next real reader;
+/// - a clean reread with no `depthtex0` write between reads does not re-run `export_depth`
+///   (proven via a sentinel clear on `world_depth`, with no production counters);
+/// - an auxiliary mod depth writer (`modDepth0`) updates its own sampled depth without invalidating
+///   or changing `world_depth`;
+/// - a frame with no `WorldDepth` reader runs no export at all.
+#[test]
+#[ignore = "daily"]
+fn world_depth_refreshes_on_main_depth_write_skips_clean_reread_and_ignores_aux_depth() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let gpu = Gpu::new().expect("graphics adapter required");
+
+    let color = gpu.texture(T::Rgba8Unorm);
+    let build_pack = |with_water: bool| -> PackPost {
+        let mut files = vec![
+            (
+                "gbuffers_terrain.vsh".to_owned(),
+                "#version 120\nvoid main(){gl_Position=vec4(gl_Vertex.xy,0.0,1.0);}".to_owned(),
+            ),
+            (
+                "gbuffers_terrain.fsh".to_owned(),
+                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main(){gl_FragData[0]=vec4(0.0,1.0,0.0,1.0);}"
+                    .to_owned(),
+            ),
+            (
+                "mod_aux.vsh".to_owned(),
+                "#version 120\nvoid main(){gl_Position=gl_Vertex;}".to_owned(),
+            ),
+            (
+                "mod_aux.fsh".to_owned(),
+                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main(){gl_FragData[0]=vec4(1.0,1.0,0.0,1.0);}"
+                    .to_owned(),
+            ),
+            ("final.vsh".to_owned(), VERTEX.to_owned()),
+            (
+                "final.fsh".to_owned(),
+                "#version 120\n\
+                 uniform sampler2D modDepth0;\n\
+                 varying vec2 uv;\n\
+                 void main() {\n\
+                     float d = texture2D(modDepth0, uv).r;\n\
+                     gl_FragColor = vec4(d < 0.3 ? 1.0 : 0.0, 0.0, 0.0, 1.0);\n\
+                 }"
+                .to_owned(),
+            ),
+        ];
+        if with_water {
+            files.push((
+                "gbuffers_water.vsh".to_owned(),
+                "#version 120\nvoid main(){gl_Position=vec4(gl_Vertex.xy,-0.5,1.0);}".to_owned(),
+            ));
+            files.push((
+                "gbuffers_water.fsh".to_owned(),
+                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main(){gl_FragData[0]=vec4(0.0,0.0,1.0,1.0);}"
+                    .to_owned(),
+            ));
+        }
+
+        let terrain_inputs = sunrise_shaders::GbuffersInputs {
+            declarations: "layout(location=0)in vec3 fixture_position;\n\
+                           layout(location=2)in uint hz_v_layer;\n\
+                           layout(location=3)in vec4 hz_v_color;\n"
+                .into(),
+            body: "hz_Vertex=vec4(fixture_position,1.0);hz_Color=vec4(1.0);hz_MultiTexCoord0=vec4(0.0);\
+                   hz_MultiTexCoord1=vec4(240.0);hz_MultiTexCoord2=vec4(240.0);hz_Normal=vec3(0.0,0.0,1.0);\n"
+                .into(),
+            ..Default::default()
+        };
+        let mut inputs = crate::gfx::pack_atlas::game_terrain(Some(terrain_inputs), &[]);
+        inputs.mod_programs = vec![sunrise_shaders::ModPackProgramRequest {
+            slot: 0,
+            programs: vec!["mod_aux".into()],
+            group: sunrise_shaders::Group::Gbuffers,
+            inputs: mod_gbuffers_inputs(),
+            default_blend: None,
+        }];
+        let runtime = OwnedModPackRuntime {
+            depth_targets: vec![ModDepthTargetDecl {
+                label: "refresh_test:aux_depth".into(),
+                depth_samplers: vec!["modDepth0".into()],
+                opaque_depth_samplers: Vec::new(),
+            }],
+            uniforms: Vec::new(),
+            pipelines: vec![ModPipelinePackSpec {
+                slot: 0,
+                pass_slot: ModPassSlot::AfterOpaqueGbuffers,
+                depth_target: Some(0),
+                depth_write: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                depth_bias: Default::default(),
+                cull: false,
+            }],
+        };
+
+        use std::io::{Cursor, Write};
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, contents) in files {
+            zip.start_file(
+                format!("shaders/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(contents.as_bytes()).unwrap();
+        }
+        let pack = sunrise_shaders::Pack::from_zip_bytes(
+            "world-depth-refresh-fixture",
+            zip.finish().unwrap().into_inner(),
+        )
+        .unwrap();
+        let mut macros = sunrise_shaders::Macros::standard();
+        let (props, _) = sunrise_shaders::read_properties(&pack, &mut macros);
+        let post_spec = sunrise_shaders::load_post(&pack, "", &props, &macros, &inputs);
+
+        const ATTRS: [wgpu::VertexAttribute; 3] =
+            wgpu::vertex_attr_array![0=>Float32x3,2=>Uint32,3=>Unorm8x4];
+        let terrain_layouts = [Some(wgpu::VertexBufferLayout {
+            array_stride: 20,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &ATTRS,
+        })];
+        let world = World {
+            atlas: None,
+            material_maps: None,
+            lightmap: color.clone(),
+            terrain: Some(Geometry {
+                buffers: &terrain_layouts,
+                table: None,
+                depth_write: true,
+                atlas: None,
+                material_maps: false,
+                ids: None,
+            }),
+            block_ids: &[],
+            sprite_rects: &[],
+            celestial: None,
+            gui_size: SIZE,
+            clouds: None,
+            weather: false,
+            hand: false,
+        };
+        let mod_buffers = [Some(PipelineVertex::buffer_layout())];
+        let built = PackPost::new_with_mods(
+            (&gpu.device, &gpu.queue, &gpu.adapter),
+            post_spec,
+            T::Rgba8Unorm,
+            world,
+            runtime.as_runtime(&mod_buffers),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .expect("pack with terrain and aux mod depth must build");
+        assert!(built.is_mod_pipeline_bound(0));
+        built
+    };
+
+    let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("world_depth refresh test"),
+        size: wgpu::Extent3d {
+            width: SIZE[0],
+            height: SIZE[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: T::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let depth = depth_tex.create_view(&Default::default());
+    let mut post = build_pack(false);
+
+    #[repr(C)]
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    struct TerrainVert {
+        pos: [f32; 3],
+        layer: u32,
+        color: u32,
+    }
+    let full_verts = [
+        [-1.0f32, -1.0],
+        [-1.0, 1.0],
+        [1.0, 1.0],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        [1.0, -1.0],
+    ]
+    .map(|[x, y]| TerrainVert {
+        pos: [x, y, 0.0],
+        layer: 0,
+        color: u32::MAX,
+    });
+    let terrain_buf = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("world_depth refresh terrain"),
+            contents: bytemuck::cast_slice(&full_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+    let (aux_vbuf, aux_ibuf) = mod_quad_buffers(&gpu.device, -0.5);
+
+    let stride = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let make_depth_read = |label: &str| {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: u64::from(stride * SIZE[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    };
+    let copy_depth = |encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer| {
+        encoder.copy_texture_to_buffer(
+            depth_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: dst,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: SIZE[0],
+                height: SIZE[1],
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    let clear_depth = |encoder: &mut wgpu::CommandEncoder, value: f32| {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("world_depth sentinel clear"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(value),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+    };
+    let read_center_f32 = |buf: &wgpu::Buffer| -> f32 {
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let data = slice.get_mapped_range().unwrap();
+        let at = (SIZE[1] / 2 * stride + SIZE[0] / 2 * 4) as usize;
+        let v = f32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        drop(data);
+        buf.unmap();
+        v
+    };
+
+    const SENTINEL: f32 = 0.875;
+    let screen = gpu.texture(T::Rgba8Unorm);
+    let screen_read = make_depth_read("screen readback");
+
+    // Frame 1: terrain writes 0.5, Read 1 sees 0.5, sentinel clear to 0.875, clean reread stays
+    // 0.875 (no export), aux writer writes 0.25 to modDepth0, AfterLevel reread stays 0.875 (aux
+    // did not invalidate WorldDepth), and final observes aux depth < 0.3 as red [255, 0, 0, 255].
+    gpu.clear(&color, &depth, 0.0);
+    post.set_mod_draws(vec![ModDrawChunk::quads(
+        0,
+        aux_vbuf.clone(),
+        aux_ibuf.clone(),
+        0..1,
+    )]);
+    let read_after_terrain = make_depth_read("after terrain");
+    let read_clean_reread = make_depth_read("clean reread");
+    let read_after_aux = make_depth_read("after aux");
+    {
+        let hud = HudBatch::scratch(SIZE);
+        let frame = fixture_frame(&hud);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        post.run(
+            &gpu.device,
+            &gpu.queue,
+            &mut encoder,
+            &color,
+            &depth,
+            &screen,
+            &frame,
+            &Default::default(),
+            Default::default(),
+            SIZE,
+            SIZE,
+            &[],
+            &mut |rp, list, _, _| {
+                if list == TerrainList::Solid {
+                    rp.set_vertex_buffer(0, terrain_buf.slice(..));
+                    rp.draw(0..6, 0..1);
+                }
+            },
+            WorldBoundaries {
+                opaque_blocks: true,
+                post_pack_depth: false,
+                ..Default::default()
+            },
+            |encoder, mut ctx| {
+                match ctx.boundary {
+                    WorldBoundary::AfterOpaqueBlocks { .. } => {
+                        ctx.world_depth.ensure_current(encoder);
+                        copy_depth(encoder, &read_after_terrain);
+                        clear_depth(encoder, SENTINEL);
+                        ctx.world_depth.ensure_current(encoder);
+                        copy_depth(encoder, &read_clean_reread);
+                    }
+                    WorldBoundary::AfterLevel => {
+                        ctx.world_depth.ensure_current(encoder);
+                        copy_depth(encoder, &read_after_aux);
+                    }
+                    _ => {}
+                }
+                false
+            },
+            &std::sync::atomic::AtomicBool::new(false),
+            super::super::in_flight::poll_live,
+        )
+        .unwrap();
+        encoder.copy_texture_to_buffer(
+            screen.texture().as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &screen_read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: SIZE[0],
+                height: SIZE[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([encoder.finish()]);
+    }
+    assert_eq!(
+        read_center_f32(&read_after_terrain),
+        0.5,
+        "pack solid terrain write (GL z=0.0 -> 0.5) must refresh WorldDepth on first read"
+    );
+    assert_eq!(
+        read_center_f32(&read_clean_reread),
+        SENTINEL,
+        "clean reread with no depthtex0 write must not re-run export_depth"
+    );
+    assert_eq!(
+        read_center_f32(&read_after_aux),
+        SENTINEL,
+        "auxiliary modDepth0 write must not invalidate or overwrite WorldDepth"
+    );
+    {
+        let slice = screen_read.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let data = slice.get_mapped_range().unwrap();
+        let at = (SIZE[1] / 2 * stride + SIZE[0] / 2 * 4) as usize;
+        let px: [u8; 4] = data[at..at + 4].try_into().unwrap();
+        drop(data);
+        screen_read.unmap();
+        assert_eq!(
+            px,
+            [255, 0, 0, 255],
+            "auxiliary writer must update its own sampled modDepth0"
+        );
+    }
+
+    // Frame 2: pack main-depth writer `gbuffers_water` writes GL z=-0.5 (standard-Z 0.25 ->
+    // reversed-Z 0.75) to `depthtex0`, invalidating `world_depth` over the sentinel 0.875.
+    let mut post_with_water = build_pack(true);
+    gpu.clear(&color, &depth, 0.0);
+    let read_after_water = make_depth_read("after water");
+    {
+        let hud = HudBatch::scratch(SIZE);
+        let frame = fixture_frame(&hud);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        post_with_water
+            .run(
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                &color,
+                &depth,
+                &screen,
+                &frame,
+                &Default::default(),
+                Default::default(),
+                SIZE,
+                SIZE,
+                &[],
+                &mut |rp, list, _, _| {
+                    if matches!(list, TerrainList::Solid | TerrainList::Translucent) {
+                        rp.set_vertex_buffer(0, terrain_buf.slice(..));
+                        rp.draw(0..6, 0..1);
+                    }
+                },
+                WorldBoundaries {
+                    opaque_blocks: true,
+                    translucent_blocks: true,
+                    post_pack_depth: false,
+                    ..Default::default()
+                },
+                |encoder, mut ctx| {
+                    match ctx.boundary {
+                        WorldBoundary::AfterOpaqueBlocks { .. } => {
+                            ctx.world_depth.ensure_current(encoder);
+                            clear_depth(encoder, SENTINEL);
+                        }
+                        WorldBoundary::AfterTranslucentBlocks { .. } => {
+                            ctx.world_depth.ensure_current(encoder);
+                            copy_depth(encoder, &read_after_water);
+                        }
+                        _ => {}
+                    }
+                    false
+                },
+                &std::sync::atomic::AtomicBool::new(false),
+                super::super::in_flight::poll_live,
+            )
+            .unwrap();
+        gpu.queue.submit([encoder.finish()]);
+    }
+    assert_eq!(
+        read_center_f32(&read_after_water),
+        0.75,
+        "pack main-depth writer gbuffers_water (GL z=-0.5 -> reversed-Z 0.75) must refresh WorldDepth"
+    );
+
+    // Frame 3: no reader at all (`post_pack_depth: false`, no boundary calls `ensure_current`) ->
+    // `world_depth` keeps its pre-cleared sentinel 0.875 (zero exports).
+    let read_no_reader = make_depth_read("no reader");
+    {
+        let hud = HudBatch::scratch(SIZE);
+        let frame = fixture_frame(&hud);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        clear_depth(&mut encoder, SENTINEL);
+        post.run(
+            &gpu.device,
+            &gpu.queue,
+            &mut encoder,
+            &color,
+            &depth,
+            &screen,
+            &frame,
+            &Default::default(),
+            Default::default(),
+            SIZE,
+            SIZE,
+            &[],
+            &mut |rp, list, _, _| {
+                if list == TerrainList::Solid {
+                    rp.set_vertex_buffer(0, terrain_buf.slice(..));
+                    rp.draw(0..6, 0..1);
+                }
+            },
+            WorldBoundaries::default(),
+            |_, _| false,
+            &std::sync::atomic::AtomicBool::new(false),
+            super::super::in_flight::poll_live,
+        )
+        .unwrap();
+        copy_depth(&mut encoder, &read_no_reader);
+        gpu.queue.submit([encoder.finish()]);
+    }
+    assert_eq!(
+        read_center_f32(&read_no_reader),
+        SENTINEL,
+        "with no WorldDepth reader there must be no export_depth pass"
     );
 }
