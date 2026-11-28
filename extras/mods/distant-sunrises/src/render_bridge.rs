@@ -432,8 +432,16 @@ struct ArenaState {
 
 /// Model words, biome tint words and the baked face atlas (RGBA8, `ATLAS_SIDE²`).
 type Tables = (Vec<u32>, Vec<u32>, Vec<u8>);
-static PENDING_TABLES: Mutex<Option<Tables>> = Mutex::new(None);
-static PENDING_BIOME_TINTS: Mutex<Option<Vec<u32>>> = Mutex::new(None);
+
+/// Queued table upload held under one mutex so full-table retries and tint-only updates never
+/// nest locks or overwrite newer tints.
+#[derive(Debug, PartialEq, Eq)]
+enum PendingTables {
+    Full(Tables),
+    TintsOnly(Vec<u32>),
+}
+
+static PENDING_TABLES: Mutex<Option<PendingTables>> = Mutex::new(None);
 static ATLAS_CREATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Id of the dynamic texture holding the baked per-face texels.
@@ -442,8 +450,17 @@ pub const ATLAS_TEXTURE: &str = "distantsunrises:voxy_atlas";
 /// Queues the baked model words and biome tint words for the next `upload_pending` (they replace
 /// the previous tables, which a resource reload or new block id makes stale).
 pub fn queue_model_tables(model_words: Vec<u32>, biome_tint_words: Vec<u32>, atlas: Vec<u8>) {
-    *PENDING_TABLES.lock().unwrap() = Some((model_words, biome_tint_words, atlas));
-    *PENDING_BIOME_TINTS.lock().unwrap() = None;
+    *PENDING_TABLES.lock().unwrap() =
+        Some(PendingTables::Full((model_words, biome_tint_words, atlas)));
+}
+
+fn enqueue_biome_tints(slot: &mut Option<PendingTables>, biome_tint_words: Vec<u32>) {
+    match slot {
+        Some(PendingTables::Full((_, pending_tints, _))) => {
+            *pending_tints = biome_tint_words;
+        }
+        _ => *slot = Some(PendingTables::TintsOnly(biome_tint_words)),
+    }
 }
 
 /// Queues only the biome tint table for the next `upload_pending` without rebuilding models or
@@ -451,13 +468,7 @@ pub fn queue_model_tables(model_words: Vec<u32>, biome_tint_words: Vec<u32>, atl
 /// If a full-table upload is already pending (including an atlas retry), updates its tint words
 /// in place so a retry can never overwrite newer tints.
 pub fn queue_biome_tints(biome_tint_words: Vec<u32>) {
-    let mut tables = PENDING_TABLES.lock().unwrap();
-    if let Some((_, ref mut pending_tints, _)) = *tables {
-        *pending_tints = biome_tint_words;
-        *PENDING_BIOME_TINTS.lock().unwrap() = None;
-    } else {
-        *PENDING_BIOME_TINTS.lock().unwrap() = Some(biome_tint_words);
-    }
+    enqueue_biome_tints(&mut PENDING_TABLES.lock().unwrap(), biome_tint_words);
 }
 
 /// Queues a mesh. An empty mesh retires old geometry but only resolves its octant with coverage.
@@ -583,10 +594,18 @@ fn prepared_frame_counts(
     (prepared_terrain_draws > 0).then_some((section_high_water as u64, live_sections as u64))
 }
 
-/// Puts `tables` back in the queue unless newer ones were queued meanwhile.
-fn restore_tables_if_empty(slot: &mut Option<Tables>, tables: Tables) {
-    if slot.is_none() {
-        *slot = Some(tables);
+/// Puts `tables` back in the queue unless newer ones were queued meanwhile. If a tint-only
+/// refresh arrived while a full-table upload was in flight, fold the newer tints into the
+/// restored full-table retry so neither the retry nor the fresher tints are lost.
+fn restore_tables_if_empty(slot: &mut Option<PendingTables>, tables: PendingTables) {
+    match (&*slot, tables) {
+        (None, queued) => *slot = Some(queued),
+        (Some(PendingTables::TintsOnly(_)), PendingTables::Full((models, _, atlas))) => {
+            if let Some(PendingTables::TintsOnly(newer_tints)) = slot.take() {
+                *slot = Some(PendingTables::Full((models, newer_tints, atlas)));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -600,9 +619,9 @@ fn purge_pending_dimension(pending: &mut Vec<(SectionKey, BuiltSection)>, dimens
 /// before the replacement exists, and the replacement is re-filled from the stores).
 fn apply_arena_loss<T>(
     arena_slot: &mut Option<T>,
-    tables_slot: &mut Option<Tables>,
+    tables_slot: &mut Option<PendingTables>,
     pending: &mut Vec<(SectionKey, BuiltSection)>,
-    queued: Tables,
+    queued: PendingTables,
     teardown_state: impl FnOnce(T),
 ) {
     restore_tables_if_empty(tables_slot, queued);
@@ -630,38 +649,52 @@ fn is_arena_lost(err: &ArenaError) -> bool {
 enum Published {
     Done,
     /// The atlas was refused; keep the arena and try again next tick.
-    Retry(Tables),
+    Retry(PendingTables),
     /// A write found the arena dead; the tables are kept for the replacement.
-    ArenaLost(Tables),
+    ArenaLost(PendingTables),
 }
 
-/// Writes the tables through the given writers. Write failures go to `on_error` with their
+/// Writes the queued tables through the given writers. Write failures go to `on_error` with their
 /// site; only a lost arena stops the publication.
 fn publish_tables_with(
-    tables: Tables,
+    queued: PendingTables,
     mut on_error: impl FnMut(&'static str, ArenaError),
     mut write_models: impl FnMut(&[u32]) -> Result<(), ArenaError>,
     mut write_tints: impl FnMut(&[u32]) -> Result<(), ArenaError>,
     mut write_atlas: impl FnMut(&[u8]) -> bool,
 ) -> Published {
-    if let Err(e) = write_models(&tables.0) {
-        let lost = is_arena_lost(&e);
-        on_error("write models", e);
-        if lost {
-            return Published::ArenaLost(tables);
+    match queued {
+        PendingTables::Full(tables) => {
+            if let Err(e) = write_models(&tables.0) {
+                let lost = is_arena_lost(&e);
+                on_error("write models", e);
+                if lost {
+                    return Published::ArenaLost(PendingTables::Full(tables));
+                }
+            }
+            if let Err(e) = write_tints(&tables.1) {
+                let lost = is_arena_lost(&e);
+                on_error("write biome tints", e);
+                if lost {
+                    return Published::ArenaLost(PendingTables::Full(tables));
+                }
+            }
+            if write_atlas(&tables.2) {
+                Published::Done
+            } else {
+                Published::Retry(PendingTables::Full(tables))
+            }
         }
-    }
-    if let Err(e) = write_tints(&tables.1) {
-        let lost = is_arena_lost(&e);
-        on_error("write biome tints", e);
-        if lost {
-            return Published::ArenaLost(tables);
+        PendingTables::TintsOnly(tints) => {
+            if let Err(e) = write_tints(&tints) {
+                let lost = is_arena_lost(&e);
+                on_error("write biome tints", e);
+                if lost {
+                    return Published::ArenaLost(PendingTables::TintsOnly(tints));
+                }
+            }
+            Published::Done
         }
-    }
-    if write_atlas(&tables.2) {
-        Published::Done
-    } else {
-        Published::Retry(tables)
     }
 }
 
@@ -736,22 +769,6 @@ fn try_upload_pending(
                     queued,
                     |state| release_state(host, state),
                 );
-                drop(guard);
-                crate::pipeline::reset_arena_state();
-                return Ok(());
-            }
-        }
-    }
-    if let Some(tint_words) = PENDING_BIOME_TINTS.lock().unwrap().take() {
-        let state = guard.as_ref().unwrap();
-        if let Err(e) = state.arena.write_biome_tints(host, 0, &tint_words) {
-            let lost = is_arena_lost(&e);
-            report_arena::<()>("write biome tints", Err(e));
-            if lost {
-                if let Some(state) = guard.take() {
-                    release_state(host, state);
-                }
-                PENDING_SECTIONS.lock().unwrap().clear();
                 drop(guard);
                 crate::pipeline::reset_arena_state();
                 return Ok(());
@@ -2255,8 +2272,8 @@ mod tests {
         assert!(st.dimensions[active].sections.contains_key(&pos));
     }
 
-    fn tables() -> Tables {
-        (vec![1, 2], vec![3], vec![4, 5, 6])
+    fn tables() -> PendingTables {
+        PendingTables::Full((vec![1, 2], vec![3], vec![4, 5, 6]))
     }
 
     fn buffer_err(e: BufferError) -> Result<(), ArenaError> {
@@ -2400,10 +2417,92 @@ mod tests {
         let mut slot = None;
         restore_tables_if_empty(&mut slot, tables());
         assert_eq!(slot, Some(tables()));
-        let newer = (vec![9], vec![], vec![]);
-        let mut slot = Some(newer.clone());
+        let newer = PendingTables::Full((vec![9], vec![], vec![]));
+        let mut slot = Some(PendingTables::Full((vec![9], vec![], vec![])));
         restore_tables_if_empty(&mut slot, tables());
         assert_eq!(slot, Some(newer));
+    }
+
+    #[test]
+    fn atlas_refusal_fresh_tint_and_retry_uploads_newer_tints() {
+        // Case 1: full upload refuses atlas, restores into slot, fresh tint arrives before retry.
+        let mut slot = Some(PendingTables::Full((
+            vec![1, 2],
+            vec![0x3F76E4],
+            vec![4, 5, 6],
+        )));
+        let mut errors = Vec::new();
+        let first = publish_tables_with(
+            slot.take().unwrap(),
+            |what, e| errors.push((what, e)),
+            |_| Ok(()),
+            |_| Ok(()),
+            |_| false,
+        );
+        let Published::Retry(retrying) = first else {
+            panic!("expected Retry, got {first:?}");
+        };
+        restore_tables_if_empty(&mut slot, retrying);
+        enqueue_biome_tints(&mut slot, vec![0x617B64]);
+
+        let mut uploaded_tints = Vec::new();
+        let retry = publish_tables_with(
+            slot.take().unwrap(),
+            |what, e| errors.push((what, e)),
+            |_| Ok(()),
+            |words| {
+                uploaded_tints = words.to_vec();
+                Ok(())
+            },
+            |_| true,
+        );
+        assert_eq!(retry, Published::Done);
+        assert_eq!(uploaded_tints, [0x617B64]);
+        assert!(errors.is_empty());
+
+        // Case 2: fresh tint arrives while the full upload is in flight (slot empty) before
+        // restore runs; restore folds the newer tints into the retrying full upload.
+        let mut slot = None;
+        enqueue_biome_tints(&mut slot, vec![0x3A7A6A]);
+        restore_tables_if_empty(
+            &mut slot,
+            PendingTables::Full((vec![1, 2], vec![0x3F76E4], vec![4, 5, 6])),
+        );
+        assert_eq!(
+            slot,
+            Some(PendingTables::Full((
+                vec![1, 2],
+                vec![0x3A7A6A],
+                vec![4, 5, 6],
+            )))
+        );
+
+        // Case 3: tint-only upload hitting a lost arena uses the same ArenaLost recovery path.
+        let mut arena_slot = Some(7u32);
+        let mut pending = vec![(key("minecraft:overworld"), mesh())];
+        let mut released = Vec::new();
+        let lost = publish_tables_with(
+            PendingTables::TintsOnly(vec![0x617B64]),
+            |what, e| errors.push((what, e)),
+            |_| unreachable!("tint-only upload must not write models"),
+            |_| buffer_err(BufferError::Stale),
+            |_| unreachable!("tint-only upload must not write atlas"),
+        );
+        let Published::ArenaLost(queued) = lost else {
+            panic!("expected ArenaLost, got {lost:?}");
+        };
+        let mut tables_slot = None;
+        apply_arena_loss(
+            &mut arena_slot,
+            &mut tables_slot,
+            &mut pending,
+            queued,
+            |s| released.push(s),
+        );
+        assert!(arena_slot.is_none());
+        assert_eq!(released, [7]);
+        assert!(pending.is_empty());
+        assert_eq!(tables_slot, Some(PendingTables::TintsOnly(vec![0x617B64])));
     }
 
     #[test]
@@ -2436,7 +2535,7 @@ mod tests {
     #[test]
     fn arena_loss_and_dimension_unload_leave_no_stale_meshes_for_recovery() {
         let mut arena_slot = Some(1u32);
-        let mut tables_slot: Option<Tables> = None;
+        let mut tables_slot: Option<PendingTables> = None;
         let mut pending = vec![(key("dim_a"), mesh()), (key("dim_b"), mesh())];
         let mut released = Vec::new();
         let mut errors = Vec::new();
