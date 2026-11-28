@@ -1,17 +1,42 @@
 use super::*;
 use crate::game::native_hooks::base::screen_widgets_tests::input_routing::Cancel;
 use crate::game::native_hooks::base::screen_widgets_tests::input_routing::Seen;
+use crate::game::native_hooks::base::screen_widgets_tests::input_routing::State;
 use crate::game::native_hooks::base::screen_widgets_tests::input_routing::key;
 use crate::game::native_hooks::base::screen_widgets_tests::input_routing::send;
 use crate::game::native_hooks::base::screen_widgets_tests::input_routing::take;
 use crate::game::native_hooks::base::screen_widgets_tests::input_routing::with_input_game;
 use crate::game::native_hooks::base::screen_widgets_tests::input_routing::with_input_game_as;
+use crate::game::native_hooks::base::screen_widgets_tests::input_routing::with_input_game_at;
 use mod_api::{PointerGrabMode, prelude::ScreensClientHost};
 use sunrise_client::{keybinds::VanillaMappingSlot, preedit, widgets};
 use sunrise_client_gameplay::game::{ClientGame, WindowKeyInput};
 use sunrise_gameplay_common::game::Screen;
 use sunrise_items::items::ItemStack;
-use winit::{dpi::PhysicalPosition, event::Ime, keyboard::PhysicalKey};
+use winit::{dpi::PhysicalPosition, event::Ime, keyboard::PhysicalKey, window::WindowId};
+
+/// Resolve the prepared root in the parent, before the exact-test child changes to its scratch directory.
+fn with_fresh_input_game_as(
+    test_name: &str,
+    caller: &'static str,
+    test: impl FnOnce(&mut ClientGame<'_>, WindowId, &Mutex<State>),
+) {
+    use sunrise_core::prepared_test_support::{SERVER_INPUTS, STREAMING_INPUTS};
+    use sunrise_gameplay_common::game::test_fixtures::run_fresh_case_with_root;
+
+    const CHILD: &str = "SUNRISE_PREPARED_SCREEN_INPUT_CHILD";
+    if let Some(root) = std::env::var_os(CHILD) {
+        with_input_game_at(root.into(), |game, id, state| {
+            let _scope = mod_api::__private::enter(caller, "test");
+            test(game, id, state);
+        });
+    } else {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::{test_name}");
+        let root = crate::prepared_test_root::prepared_root(&[STREAMING_INPUTS, SERVER_INPUTS]);
+        run_fresh_case_with_root(&name, CHILD, &root);
+    }
+}
 
 fn window_key(game: &mut ClientGame<'_>, input: WindowKeyInput<'_>) {
     game.dispatch_window_key(&NoLoop, input, |_| false);
@@ -424,20 +449,8 @@ fn release_drag_and_wheel_cancellation_preserve_input_bookkeeping() {
 #[test]
 #[ignore = "daily"]
 fn hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen() {
-    if run_fresh_cases(
-        concat!(
-            module_path!(),
-            "::hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen"
-        )
-        .split_once("::")
-        .unwrap()
-        .1,
-        "SUNRISE_SCREEN_POINTER_GRAB_CHILD",
-        &["grab"],
-    ) {
-        return;
-    }
-    with_input_game_as("input_route", |game, id, state| {
+    let name = "hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen";
+    with_fresh_input_game_as(name, "input_route", |game, id, state| {
         state.lock().unwrap().record_pointer = true;
         // No screen: nothing fires.
         move_mouse(game, id, 20.0, 20.0);
@@ -553,22 +566,10 @@ fn hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen() {
 #[test]
 #[ignore = "daily"]
 fn camera_look_replays_the_gameplay_mouse_turn_with_screen_input() {
-    use crate::game::native_hooks::base::screen_widgets_tests::input_routing::with_input_game_at;
-    use sunrise_core::prepared_test_support::{SERVER_INPUTS, STREAMING_INPUTS};
-    use sunrise_gameplay_common::game::test_fixtures::run_fresh_cases_with_root;
     use sunrise_level::camera_math::CameraType;
 
-    let root = crate::prepared_test_root::prepared_root(&[STREAMING_INPUTS, SERVER_INPUTS]);
-    if run_fresh_cases_with_root(
-        "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::input_routing::camera_look_replays_the_gameplay_mouse_turn_with_screen_input",
-        "SUNRISE_SCREEN_CAMERA_LOOK_CHILD",
-        &["look"],
-        &root,
-    ) {
-        return;
-    }
-    with_input_game_at(root, |game, _, state| {
-        let _scope = mod_api::__private::enter("input_route", "test");
+    let name = "camera_look_replays_the_gameplay_mouse_turn_with_screen_input";
+    with_fresh_input_game_as(name, "input_route", |game, _, state| {
         {
             let mut state = state.lock().unwrap();
             state.record_pointer = true;
@@ -842,20 +843,8 @@ fn a_drop_reaches_its_screen_before_a_click_that_closes_it() {
 #[test]
 #[ignore = "daily"]
 fn a_pointer_grab_is_refused_on_another_mods_screen() {
-    if run_fresh_cases(
-        concat!(
-            module_path!(),
-            "::a_pointer_grab_is_refused_on_another_mods_screen"
-        )
-        .split_once("::")
-        .unwrap()
-        .1,
-        "SUNRISE_SCREEN_GRAB_OTHER_MOD_CHILD",
-        &["grab"],
-    ) {
-        return;
-    }
-    with_input_game_as("someone_else", |game, _, _| {
+    let name = "a_pointer_grab_is_refused_on_another_mods_screen";
+    with_fresh_input_game_as(name, "someone_else", |game, _, _| {
         assert!(game.mod_screen_open("input_route"));
         assert!(!game.test_set_pointer_grab(PointerGrabMode::Raw));
         assert!(!game.test_pointer_grabbed());
@@ -871,20 +860,8 @@ fn a_pointer_grab_is_refused_on_another_mods_screen() {
 #[test]
 #[ignore = "daily"]
 fn a_pointer_grab_is_refused_with_no_screen_open() {
-    if run_fresh_cases(
-        concat!(
-            module_path!(),
-            "::a_pointer_grab_is_refused_with_no_screen_open"
-        )
-        .split_once("::")
-        .unwrap()
-        .1,
-        "SUNRISE_SCREEN_GRAB_NO_SCREEN_CHILD",
-        &["grab"],
-    ) {
-        return;
-    }
-    with_input_game_as("input_route", |game, _, _| {
+    let name = "a_pointer_grab_is_refused_with_no_screen_open";
+    with_fresh_input_game_as(name, "input_route", |game, _, _| {
         assert_eq!(game.mod_screen(), None);
         assert!(!game.test_set_pointer_grab(PointerGrabMode::Raw));
         assert!(!game.test_pointer_grabbed());
@@ -896,20 +873,8 @@ fn a_pointer_grab_is_refused_with_no_screen_open() {
 #[test]
 #[ignore = "daily"]
 fn a_pointer_grab_is_refused_while_the_window_is_unfocused() {
-    if run_fresh_cases(
-        concat!(
-            module_path!(),
-            "::a_pointer_grab_is_refused_while_the_window_is_unfocused"
-        )
-        .split_once("::")
-        .unwrap()
-        .1,
-        "SUNRISE_SCREEN_GRAB_UNFOCUSED_CHILD",
-        &["grab"],
-    ) {
-        return;
-    }
-    with_input_game_as("input_route", |game, id, _| {
+    let name = "a_pointer_grab_is_refused_while_the_window_is_unfocused";
+    with_fresh_input_game_as(name, "input_route", |game, id, _| {
         assert!(game.mod_screen_open("input_route"));
         send(game, id, WindowEvent::Focused(false));
         assert!(!game.test_set_pointer_grab(PointerGrabMode::Raw));
@@ -1618,14 +1583,8 @@ fn context_menu_tracks_mouse_key_and_controller_press_ownership() {
 fn context_menu_and_pointer_grab_refuse_each_other_in_both_orders() {
     use mod_api::client::widgets::ContextMenuEntry;
 
-    if run_fresh_cases(
-        "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::input_routing::context_menu_and_pointer_grab_refuse_each_other_in_both_orders",
-        "SUNRISE_CONTEXT_MENU_GRAB_CHILD",
-        &["grab"],
-    ) {
-        return;
-    }
-    with_input_game_as("input_route", |game, _, _| {
+    let name = "context_menu_and_pointer_grab_refuse_each_other_in_both_orders";
+    with_fresh_input_game_as(name, "input_route", |game, _, _| {
         assert!(game.mod_screen_open("input_route"));
 
         // Order 1: pending or active pointer grab refuses context menu and disposes its entries.
