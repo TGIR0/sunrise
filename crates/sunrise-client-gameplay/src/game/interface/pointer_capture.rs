@@ -18,12 +18,18 @@ impl crate::game::ClientGame<'_> {
     /// `MouseHandler.handleAccumulatedMovement` and `Entity.turn`, once per frame.
     /// An agent moving the mouse (`mouse-move`) counts as a grabbed pointer in
     /// an active window, as it cannot grab the real one.
-    pub(in crate::game::client_side) fn apply_mouse_look(&mut self) {
+    pub(in crate::game::client_side) fn apply_mouse_look(&mut self, time: f64) {
         let mut look = self.look_options();
-        let time = self.client.started.elapsed().as_secs_f64();
-        let pointer = self.client.captured || self.client.agent_pointer;
-        let grabbed =
-            pointer && self.client.screen == Screen::Playing && self.common.player.is_some();
+        let grabbed = self.common.player.is_some()
+            && match self.client.screen {
+                Screen::Playing => self.client.captured || self.client.agent_pointer,
+                Screen::Mod => {
+                    self.client.captured
+                        && self.client.focused
+                        && self.client.screen_grab == PointerGrabMode::CameraLook
+                }
+                _ => false,
+            };
         let active = self.client.focused || self.client.agent_pointer;
         if active
             && grabbed
@@ -193,12 +199,13 @@ impl crate::game::ClientGame<'_> {
         }
         // The real pointer takes over from an agent's.
         self.client.agent_pointer = false;
-        if !capture {
-            self.client.screen_grab = false;
+        if !capture && self.client.screen_grab != PointerGrabMode::Off {
+            self.client.screen_grab = PointerGrabMode::Off;
+            self.client.mouse.discard_look_motion();
         }
         if capture
             && !self.client.captured
-            && !self.client.screen_grab
+            && self.client.screen_grab == PointerGrabMode::Off
             && !cfg!(target_os = "macos")
         {
             // MouseHandler.grabMouse: KeyMapping.setAll unless
@@ -290,21 +297,25 @@ impl crate::game::ClientGame<'_> {
     }
 
     /// The open mod screen holds the pointer (`ScreensClientHost::set_pointer_grab`) and the
-    /// window has it: the device's motion is the screen's.
+    /// window has it: the screen receives the device's raw motion in either grabbed mode.
     pub(super) fn mod_screen_grabs_pointer(&self) -> bool {
-        self.client.screen_grab && self.client.captured && self.client.screen == Screen::Mod
+        self.client.screen_grab != PointerGrabMode::Off
+            && self.client.captured
+            && self.client.screen == Screen::Mod
     }
 
-    /// The device's motion with the pointer grabbed (`MouseHandler.onMove`, applied once per
-    /// frame): a grabbing mod screen's `screen_pointer_motion`, otherwise the camera's.
+    /// The device's motion with the pointer grabbed (`MouseHandler.onMove`). The screen sees
+    /// its raw event before the camera consumes the accumulated motion on the frame path.
     pub(in crate::game) fn grabbed_pointer_motion(&mut self, [x, y]: [f64; 2]) {
         self.note_input(
             input_trace::InputOrigin::User,
             input_trace::TraceKind::Motion { x, y },
         );
-        if self.mod_screen_grabs_pointer() {
+        let screen_grabbed = self.mod_screen_grabs_pointer();
+        if screen_grabbed {
             self.screen_pointer_motion([x, y]);
-        } else {
+        }
+        if !screen_grabbed || self.client.screen_grab == PointerGrabMode::CameraLook {
             self.client.mouse.on_move(0.0, 0.0, x, y, true, true);
         }
         self.client.last_input = Instant::now();
@@ -338,18 +349,13 @@ impl crate::game::ClientGame<'_> {
         if !self.calling_mod_owns_screen() {
             return false;
         }
-        if mode == PointerGrabMode::Off {
-            if self.pointer_grabbed() {
-                self.client.pointer_grab_request.set(Some(false));
-            }
-            return true;
-        }
-        if !(self.client.focused || self.client.unclaimed_window || self.scripted_run())
-            || self.has_live_context_menu()
+        if mode != PointerGrabMode::Off
+            && (!(self.client.focused || self.client.unclaimed_window || self.scripted_run())
+                || self.has_live_context_menu())
         {
             return false;
         }
-        self.client.pointer_grab_request.set(Some(true));
+        self.client.pointer_grab_request.set(Some(mode));
         true
     }
 
@@ -357,11 +363,10 @@ impl crate::game::ClientGame<'_> {
     /// asked for if the request is still waiting.
     pub(in crate::game) fn pointer_grabbed(&self) -> bool {
         self.calling_mod_owns_screen()
-            && self
-                .client
-                .pointer_grab_request
-                .get()
-                .unwrap_or_else(|| self.mod_screen_grabs_pointer())
+            && self.client.pointer_grab_request.get().map_or_else(
+                || self.mod_screen_grabs_pointer(),
+                |mode| mode != PointerGrabMode::Off,
+            )
     }
 
     /// Applies what `set_pointer_grab` asked for, and ends a grab whose screen's mod is off.
@@ -379,18 +384,25 @@ impl crate::game::ClientGame<'_> {
                 mod_api::__private::mod_index(owner)
                     .is_some_and(|i| !mod_api::__private::mod_index_on(i))
             });
-        if self.client.screen_grab && (owner_off || request == Some(false)) {
-            self.capture(false);
-        } else if request == Some(true)
-            && !owner_off
+        if owner_off || request == Some(PointerGrabMode::Off) {
+            if self.client.screen_grab != PointerGrabMode::Off {
+                self.capture(false);
+            }
+        } else if let Some(mode) = request
             && self.client.screen == Screen::Mod
             && !self.live_context_menu()
         {
-            self.client.screen_grab = true;
-            self.client.screen_state.0.answered.set(false);
-            self.capture(true);
-            if !self.client.captured {
-                self.client.screen_grab = false;
+            let held = self.mod_screen_grabs_pointer();
+            if mode != self.client.screen_grab || !held {
+                self.client.mouse.discard_look_motion();
+                self.client.screen_grab = mode;
+                if !held {
+                    self.client.screen_state.0.answered.set(false);
+                    self.capture(true);
+                    if !self.client.captured {
+                        self.client.screen_grab = PointerGrabMode::Off;
+                    }
+                }
             }
         }
     }

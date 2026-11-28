@@ -338,7 +338,7 @@ impl crate::game::ClientGame<'_> {
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     pub(in crate::game) fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
         self.client.pointer_grab_request.set(None);
-        if self.client.screen_grab {
+        if self.client.screen_grab != mod_api::PointerGrabMode::Off {
             self.capture(false);
         }
         // `before` may already have closed it. Overlays that keep Inventory
