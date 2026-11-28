@@ -212,6 +212,16 @@ impl crate::game::ClientGame<'_> {
             // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
             self.restore_held_keys();
         }
+        let was_grabbed = self.client.captured;
+        let internal = self.internal_grab();
+        if internal {
+            // An internal grab doesn't need a system cursor. A grab the window already
+            // held when a scripted run began stays the system's until `settle_after_run`.
+            if capture {
+                self.client.mouse.set_ignore_first_move();
+            }
+            self.client.captured = capture;
+        }
         let Some(window) = &self.client.window.0 else {
             return;
         };
@@ -224,16 +234,7 @@ impl crate::game::ClientGame<'_> {
         let warp = |window: &Window| {
             let _ = window.set_cursor_position(centre);
         };
-        let was_grabbed = self.client.captured;
-        if self.internal_grab() {
-            // Its grab is internal (an agent turns the view with `mouse-move`). A grab the
-            // window already held when a scripted run began stays the system's until the
-            // run ends (`settle_after_run`).
-            if capture {
-                self.client.mouse.set_ignore_first_move();
-            }
-            self.client.captured = capture;
-        } else if capture {
+        if !internal && capture {
             self.client.mouse.set_ignore_first_move();
             // macOS warps by re-associating the mouse with the pointer,
             // which undoes a Locked grab and leaves the pointer free: warp
@@ -261,7 +262,7 @@ impl crate::game::ClientGame<'_> {
             if self.client.captured && self.client.focused {
                 warp(window);
             }
-        } else {
+        } else if !internal {
             if self.client.captured {
                 // Wayland moves a pointer only as the locked pointer's
                 // position hint, which the compositor applies as the lock
@@ -285,7 +286,7 @@ impl crate::game::ClientGame<'_> {
         // the window's centre whenever the pointer's grab state changes, so
         // a screen opened from gameplay starts with the cursor in the middle
         // and the game starts with it away from the screen's last spot.
-        if !self.internal_grab() {
+        if !internal {
             window.set_cursor_visible(!self.client.captured);
         }
         if let Some(pos) = projection
@@ -434,15 +435,16 @@ impl crate::game::ClientGame<'_> {
         if self.client.screen == Screen::Inventory {
             self.close_container_client();
         }
-        self.set_screen(Screen::Playing);
-        if self.client.screen == Screen::Playing
-            && self.client.title.0.is_none()
-            && !self.screen_over_playing()
-        {
-            self.capture(true);
-            if self.client.captured {
-                self.common.clicks.miss_time = 10000;
+        if self.client.screen == Screen::Playing {
+            // With no transition, a grab request must still take the pointer.
+            if self.client.title.0.is_none() && !self.screen_over_playing() {
+                self.capture(true);
             }
+        } else {
+            self.set_screen(Screen::Playing);
+        }
+        if self.client.captured {
+            self.common.clicks.miss_time = 10000;
         }
     }
     /// The game's pointer grab leaves the system pointer where the person at the computer has
@@ -569,10 +571,18 @@ impl crate::game::ClientGame<'_> {
         }
         self.client.cursor_icon = effective;
     }
+    /// `Gui.setScreen(null)` grabs only when no screen covers gameplay.
+    pub(in crate::game) fn gameplay_pointer_eligible(&self) -> bool {
+        self.client.screen == Screen::Playing
+            && self.client.title.0.is_none()
+            && !self.screen_over_playing()
+            && !self.remote_screen_up()
+    }
+
     /// LevelLoadingScreen.onClose -> Gui.setScreen(null) -> grabMouse.
     pub(in crate::game::client_side) fn capture_loaded_world(&mut self) {
         // Loading may finish after focus was lost or another screen opened.
-        if self.client.title.0.is_none() && self.client.screen == Screen::Playing {
+        if self.gameplay_pointer_eligible() {
             self.capture(true);
         }
     }
