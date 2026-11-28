@@ -183,6 +183,14 @@ impl Renderer {
             [self.config.width, self.config.height],
             pack_post || fg,
         );
+        // Active world target dimensions: used for `Globals.ScreenSize` throughout the world phase
+        // (including frame-graph offscreen and compute passes) on both plain and shader-pack
+        // routes, while GUI/HUD draws use the window size.
+        let world_size = self
+            .world_post
+            .size()
+            .filter(|_| scaled.is_some())
+            .unwrap_or([self.config.width, self.config.height]);
         self.mod_gpu
             .publish_world_depth(scaled.as_ref().map_or(&self.depth, |(_, depth)| depth));
         if frame.title {
@@ -1012,7 +1020,7 @@ impl Renderer {
             frame.weather_time,
         );
         let live_hooks = !frame.title && hooks.is_some();
-        let pack = self.pack_blocks(frame, fog, globals.fog_ends);
+        let pack = self.pack_blocks(frame, world_size, fog, globals.fog_ends);
         // Vanilla's four blocks as the pack's world text and GPU particles read them (the block
         // outline's layout), made once a frame and only when one of them asks.
         let vanilla_blocks = std::cell::OnceCell::new();
@@ -1292,7 +1300,7 @@ impl Renderer {
                     &mut |buffer, bytes| self.uploads.buffer(&mut encoder, buffer, 0, bytes),
                     &batch,
                     jittered,
-                    [self.config.width, self.config.height],
+                    world_size,
                     &self.entity_atlas,
                     mod_blocks.as_ref(),
                 );

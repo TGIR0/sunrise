@@ -958,7 +958,6 @@ fn render_plain_and_pack(
 
     // 2. Pack route: GL rows, standard-Z (`colortex0` + `depthtex0` -> pass-through `final`).
     primitives.prepare_pack_pass(&gpu.device, post.formats[0], post.rgb & 1 != 0, false);
-    primitives.set_pack_target_size(&gpu.queue, SIZE);
     let hud = HudBatch::scratch(SIZE);
     let frame = fixture_frame(&hud);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -1712,7 +1711,6 @@ void main() {
         None,
     ));
     primitives.prepare_pack_pass(&gpu.device, post.formats[0], post.rgb & 1 != 0, false);
-    primitives.set_pack_target_size(&gpu.queue, SIZE);
 
     let early_ranges = [DrawRanges {
         pipeline_draws: 0..3,

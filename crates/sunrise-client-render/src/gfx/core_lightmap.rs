@@ -560,7 +560,7 @@ impl super::Renderer {
         let globals = self
             .core_lightmap
             .is_some()
-            .then(|| self.pack_globals(frame));
+            .then(|| self.pack_globals(frame, [self.config.width, self.config.height]));
         if let Some(globals) = globals
             && let Some(core) = self.core_lightmap.as_mut()
         {
