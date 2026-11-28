@@ -383,10 +383,7 @@ impl crate::game::ClientGame<'_> {
         }
         // Gui.setScreen releases the mouse for a screen and grabs it only
         // for the world, not for a title or overlay backed by Playing.
-        let grab_for_play = screen == Screen::Playing
-            && self.client.title.0.is_none()
-            && !self.screen_over_playing()
-            && !self.remote_screen_up();
+        let grab_for_play = self.gameplay_pointer_eligible();
         if grab_for_play || !released_screen_grab {
             self.capture(grab_for_play);
         }
