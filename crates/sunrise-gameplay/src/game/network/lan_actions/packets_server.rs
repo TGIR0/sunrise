@@ -650,78 +650,61 @@ impl crate::game::ServerGame<'_> {
                     // so a UseItemOn sent behind it in the same tick (both buttons
                     // at once, #3006) replaces the air it left. A survival START
                     // attacks the block at once, so a tap released in the same tick
-                    // still plays a note. The dig is marked begun for tick_mining.
+                    // still plays a note.
                     let pos = a.pos;
                     enum StartDig {
-                        Creative,
-                        Restricted,
-                        Air,
-                        Accepted,
+                        Finished,
+                        Instant,
+                        Continuing { air: bool },
                     }
                     let start = self.as_guest(conn, |g| {
                         if g.creative {
                             let _ = g.break_block(pos);
-                            return StartDig::Creative;
+                            return StartDig::Finished;
                         }
                         if g.block_action_restricted(pos) {
-                            return StartDig::Restricted;
+                            return StartDig::Finished;
                         }
-                        if g.res.facts().is_air(g.world.block(pos[0], pos[1], pos[2])) {
-                            g.mining = Some(Mining {
-                                pos,
-                                progress: 0.0,
-                                per_tick: 0.0,
-                                ticks: 0,
-                            });
-                            return StartDig::Air;
+                        let air = g.res.facts().is_air(g.world.block(pos[0], pos[1], pos[2]));
+                        let per_tick = if air {
+                            0.0
+                        } else {
+                            let _ = g.attack_block(pos);
+                            g.destroy_progress(pos)
+                        };
+                        if !air && per_tick >= 1.0 {
+                            return StartDig::Instant;
                         }
-                        let _ = g.attack_block(pos);
                         g.mining = Some(Mining {
                             pos,
                             progress: 0.0,
-                            per_tick: 0.0,
+                            per_tick,
                             ticks: 0,
                         });
-                        StartDig::Accepted
+                        StartDig::Continuing { air }
                     });
-                    if matches!(start, Some(StartDig::Accepted | StartDig::Air)) {
-                        let Some(host) = self.server.lan.as_mut() else {
-                            return;
-                        };
-                        let play = host.play.entry(conn).or_default();
-                        play.digging = Some((pos, face));
-                        play.dig_start = host.hub.ticks;
-                        play.last_progress = -1;
-                        // The pause between blocks is the client's destroyDelay.
-                        play.destroy_delay = 0;
-                        if matches!(start, Some(StartDig::Air)) {
-                            play.destroy_pos = Some(pos);
-                        }
-                    }
-                    // ServerPlayerGameMode.handleBlockBreakAction writes `destroyPos`
-                    // only for a dig that takes more than one hit: a creative START
-                    // and an instant one leave no block behind for a later STOP.
-                    if matches!(start, Some(StartDig::Accepted)) {
-                        let one_hit = self
-                            .as_guest(conn, |g| {
-                                let per_tick = g.destroy_progress(pos);
-                                if let Some(mining) = g.mining.as_mut() {
-                                    mining.per_tick = per_tick;
-                                }
-                                per_tick >= 1.0
-                            })
-                            .unwrap_or(false);
-                        if one_hit {
-                            // Vanilla's START decides an instant break and destroys the
-                            // block now; the active dig's tick never breaks one.
+                    let Some(host) = self.server.lan.as_mut() else {
+                        return;
+                    };
+                    match start {
+                        None | Some(StartDig::Finished) => {}
+                        Some(StartDig::Instant) => {
+                            // START sets the clock, but its instant branch never arms
+                            // a new target, even if destroyBlock refuses the break.
+                            host.play.entry(conn).or_default().dig_start = host.hub.ticks;
                             let _ = self.guest_destroy_at(gi, conn, pos);
-                        } else {
-                            if let Some(host) = self.server.lan.as_mut()
-                                && let Some(play) = host.play.get_mut(&conn)
-                            {
-                                play.destroy_pos = Some(pos);
+                        }
+                        Some(StartDig::Continuing { air }) => {
+                            let play = host.play.entry(conn).or_default();
+                            play.dig_start = host.hub.ticks;
+                            play.destroy_pos = Some(pos);
+                            play.digging = Some((pos, face));
+                            play.last_progress = -1;
+                            // The pause between blocks is the client's destroyDelay.
+                            play.destroy_delay = 0;
+                            if !air {
+                                self.guest_dig_feedback(conn);
                             }
-                            self.guest_dig_feedback(conn);
                         }
                     }
                 }

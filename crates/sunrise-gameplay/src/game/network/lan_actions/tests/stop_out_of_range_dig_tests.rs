@@ -19,7 +19,7 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
     if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(
         TEST,
         CASE,
-        &["keep", "creative"],
+        &["keep", "creative", "instant"],
     ) {
         return;
     }
@@ -47,7 +47,11 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
         .chunks
         .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
     let pos = [2, 64, 0];
-    game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+    let case = std::env::var(CASE).unwrap();
+    let instant = case == "instant";
+    game.world
+        .set(pos[0], pos[1], pos[2], if instant { torch } else { stone })
+        .unwrap();
 
     game.lan_guest_packet(
         1,
@@ -58,6 +62,24 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
             sequence: 1,
         }),
     );
+    if instant {
+        // ServerPlayerGameMode.handleBlockBreakAction destroys at START without
+        // taking the branch that records an active target.
+        let host = game.server.lan.as_ref().unwrap();
+        let play = host
+            .play
+            .get(&1)
+            .expect("the instant START ran for the guest");
+        assert!(play.digging.is_none() && play.mining.is_none());
+        let air = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:air")
+            .unwrap();
+        assert_eq!(game.world.block(pos[0], pos[1], pos[2]), air);
+        return;
+    }
     let start_tick = {
         let host = game.server.lan.as_ref().unwrap();
         let play = host.play.get(&1).expect("the START ran for the guest");
@@ -115,7 +137,7 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
         g.position = [0.5, 64.0, 0.5];
         g.yaw = -90.0;
         g.pitch = 30.0;
-        if matches!(std::env::var(CASE).as_deref(), Ok("creative")) {
+        if case == "creative" {
             g.game_mode = sunrise_sim::lan::guest::CREATIVE;
         }
     });
