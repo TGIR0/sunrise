@@ -537,7 +537,20 @@ fn hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen() {
         game.test_apply_pointer_grab_request();
         assert!(!game.client.captured && !game.test_screen_grab());
         assert!(mod_api::__private::set_mod_enabled("input_route", true));
+        // Another mod's replacement must not inherit either the active grab
+        // or a queued grab request from the outgoing screen.
+        assert!(game.test_set_pointer_grab(true));
+        game.test_apply_pointer_grab_request();
+        assert!(game.test_mod_screen_grabs_pointer());
+        assert!(game.test_set_pointer_grab(true));
+        assert!(game.mod_screen_open("someone_else"));
+        assert_eq!(game.mod_screen(), Some("someone_else"));
+        assert!(!game.client.captured && !game.test_screen_grab());
+        game.test_apply_pointer_grab_request();
+        assert!(!game.client.captured && !game.test_screen_grab());
+
         // Closing the screen releases it.
+        assert!(game.mod_screen_open("input_route"));
         assert!(game.test_set_pointer_grab(true));
         game.test_apply_pointer_grab_request();
         game.mod_screen_close("input_route");

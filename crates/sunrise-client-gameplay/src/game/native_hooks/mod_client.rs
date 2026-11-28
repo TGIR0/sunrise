@@ -338,7 +338,10 @@ impl crate::game::ClientGame<'_> {
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     pub(in crate::game) fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
         self.client.pointer_grab_request.set(None);
-        if screen == Screen::Playing && self.client.screen_grab {
+        // End the outgoing screen's grab before replacing its owner, even
+        // when the incoming screen is also Screen::Mod.
+        let released_screen_grab = self.client.screen_grab;
+        if released_screen_grab {
             self.capture(false);
         }
         // `before` may already have closed it. Overlays that keep Inventory
@@ -380,12 +383,13 @@ impl crate::game::ClientGame<'_> {
         }
         // Gui.setScreen releases the mouse for a screen and grabs it only
         // for the world, not for a title or overlay backed by Playing.
-        self.capture(
-            screen == Screen::Playing
-                && self.client.title.0.is_none()
-                && !self.screen_over_playing()
-                && !self.remote_screen_up(),
-        );
+        let grab_for_play = screen == Screen::Playing
+            && self.client.title.0.is_none()
+            && !self.screen_over_playing()
+            && !self.remote_screen_up();
+        if grab_for_play || !released_screen_grab {
+            self.capture(grab_for_play);
+        }
         self.commit_screen_transition();
     }
     /// Runs close cleanup for any screen or overlay being replaced by
