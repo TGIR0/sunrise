@@ -377,7 +377,7 @@ impl PackPost {
         encoder: &mut wgpu::CommandEncoder,
         world_depth: &wgpu::TextureView,
         boundary: &mut impl FnMut(&mut wgpu::CommandEncoder, WorldBoundaryContext<'_>) -> bool,
-        event: WorldBoundary<'_>,
+        event: WorldBoundary<'static>,
     ) {
         self.run_boundary(device, encoder, world_depth, boundary, |_, _| event);
     }

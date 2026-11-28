@@ -9180,12 +9180,12 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             .unwrap();
             std::fs::write(
                 post_core_dir.join("quad.vsh"),
-                "#version 330\nlayout(location = 0) out vec2 texCoord;\nvoid main() {\n  vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n  gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n  texCoord = vec2(uv.x, 1.0 - uv.y);\n}\n",
+                "#version 330\nlayout(location = 0) out vec2 texCoord;\nvoid main() {\n  vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n  gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n  texCoord = uv;\n}\n",
             )
             .unwrap();
             std::fs::write(
                 post_frag_dir.join("depth_probe.fsh"),
-                "#version 330\nuniform sampler2D DepthSampler;\nlayout(location = 0) in vec2 texCoord;\nlayout(location = 0) out vec4 fragColor;\nvoid main() {\n  float d = texture(DepthSampler, texCoord).r;\n  if (d > 0.0 && d < 0.1) {\n    fragColor = vec4(0.0, 1.0, 0.0, 1.0);\n  } else if (d == 0.0) {\n    fragColor = vec4(0.0, 0.0, 1.0, 1.0);\n  } else {\n    fragColor = vec4(1.0, 0.0, 0.0, 1.0);\n  }\n}\n",
+                "#version 330\nuniform sampler2D DepthSampler;\nlayout(std140) uniform SamplerInfo { vec2 OutSize; vec2 DepthSize; };\nlayout(location = 0) in vec2 texCoord;\nlayout(location = 0) out vec4 fragColor;\nvoid main() {\n  float d = texture(DepthSampler, texCoord).r;\n  float hit_wall = (d > 0.0 && d < 0.1) ? 1.0 : 0.0;\n  float hit_sky = (d == 0.0) ? 1.0 : 0.0;\n  fragColor = vec4(hit_wall, hit_sky, DepthSize.x / 255.0, 1.0);\n}\n",
             )
             .unwrap();
             let post_source = sunrise_assets::resource_source::ResourceSource::directory(
@@ -9193,9 +9193,13 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             );
             let effects = vec!["minecraft:depth_probe".to_owned()];
 
-            let make_frame = |hud: &sunrise_client::hud::HudBatch,
-                              with_post: bool|
-             -> sunrise_client::gfx::Frame<'_> {
+            fn make_frame<'a>(
+                hud: &'a sunrise_client::hud::HudBatch,
+                post: Option<(
+                    &'a sunrise_assets::resource_source::ResourceSource,
+                    &'a [String],
+                )>,
+            ) -> sunrise_client::gfx::Frame<'a> {
                 let mut frame = crate::game::loading_window::loading_frame(hud);
                 frame.title = false;
                 frame.distance = 64.0;
@@ -9204,12 +9208,12 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 frame.eye = frame.camera;
                 frame.pitch = 0.0;
                 frame.eye_rotation = [0.0, 0.0];
-                if with_post {
-                    frame.post_effects.root = &post_source;
-                    frame.post_effects.effects = &effects;
+                if let Some((root, effects)) = post {
+                    frame.post_effects.root = root;
+                    frame.post_effects.effects = effects;
                 }
                 frame
-            };
+            }
 
             // Warm-up frame so the arena follows the pack layout before uploading the wall.
             {
@@ -9217,7 +9221,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                     renderer.config.width,
                     renderer.config.height,
                 ]);
-                let frame = make_frame(&hud, false);
+                let frame = make_frame(&hud, None);
                 assert!(renderer.render(&frame, None).unwrap());
                 renderer.wait_submissions();
                 if renderer.take_dropped_sections() {
@@ -9226,7 +9230,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 }
             }
 
-            // Render with the depth-reading post effect active under the terrain-owning pack.
+            // 1. Native resolution (64x64): DepthSize == 64, wall in upper half, sky in lower half.
             renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
                 path: "unused.png".into(),
                 size: None,
@@ -9237,33 +9241,73 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 renderer.config.width,
                 renderer.config.height,
             ]);
-            let frame = make_frame(&hud, true);
+            let frame = make_frame(&hud, Some((&post_source, &effects)));
             assert!(renderer.render(&frame, None).unwrap());
             assert_eq!(
                 renderer.drawn_sections, 1,
-                "pack terrain wall section must draw"
+                "pack terrain wall section must draw (native)"
             );
             renderer.wait_submissions();
 
             let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
             let image = pending.image_mut();
-            let px = |x: usize, y: usize| -> [u8; 4] {
-                let at = (y * image.width as usize + x) * 4;
-                image.rgba[at..at + 4].try_into().unwrap()
+            let px = |rgba: &[u8], width: usize, x: usize, y: usize| -> [u8; 4] {
+                let at = (y * width + x) * 4;
+                rgba[at..at + 4].try_into().unwrap()
             };
+            let w = image.width as usize;
             assert_eq!(
-                px(32, 16),
-                [0, 255, 0, 255],
-                "post effect must read exported pack terrain depth in upper half (got {:?}, bottom {:?})",
-                px(32, 16),
-                px(32, 48),
+                px(&image.rgba, w, 32, 16),
+                [255, 0, 64, 255],
+                "native: post effect must read exported pack terrain depth and DepthSize.x=64 in upper half (top {:?}, bottom {:?})",
+                px(&image.rgba, w, 32, 16),
+                px(&image.rgba, w, 32, 48),
             );
             assert_eq!(
-                px(32, 48),
-                [0, 0, 255, 255],
-                "post effect must read sky depth 0.0 in lower half (got {:?}, top {:?})",
-                px(32, 48),
-                px(32, 16),
+                px(&image.rgba, w, 32, 48),
+                [0, 255, 64, 255],
+                "native: post effect must read sky depth 0.0 and DepthSize.x=64 in lower half (bottom {:?}, top {:?})",
+                px(&image.rgba, w, 32, 48),
+                px(&image.rgba, w, 32, 16),
+            );
+
+            // 2. Scaled frame (0.5 -> 32x32 world/pack depth, 64x64 window): DepthSize == 32,
+            //    and the post effect still samples the scaled exported terrain and sky depth.
+            renderer.set_world_post(0.5, false, false, 1.0, 0.0);
+            renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
+                path: "unused.png".into(),
+                size: None,
+                scaled: false,
+                background: false,
+            });
+            let hud = sunrise_client::hud::HudBatch::scratch([
+                renderer.config.width,
+                renderer.config.height,
+            ]);
+            let frame = make_frame(&hud, Some((&post_source, &effects)));
+            assert!(renderer.render(&frame, None).unwrap());
+            assert_eq!(
+                renderer.drawn_sections, 1,
+                "pack terrain wall section must draw (scaled)"
+            );
+            renderer.wait_submissions();
+
+            let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
+            let image = pending.image_mut();
+            let w = image.width as usize;
+            assert_eq!(
+                px(&image.rgba, w, 32, 16),
+                [255, 0, 32, 255],
+                "scaled 0.5x: post effect must read exported pack terrain depth and DepthSize.x=32 in upper half (top {:?}, bottom {:?})",
+                px(&image.rgba, w, 32, 16),
+                px(&image.rgba, w, 32, 48),
+            );
+            assert_eq!(
+                px(&image.rgba, w, 32, 48),
+                [0, 255, 32, 255],
+                "scaled 0.5x: post effect must read sky depth 0.0 and DepthSize.x=32 in lower half (bottom {:?}, top {:?})",
+                px(&image.rgba, w, 32, 48),
+                px(&image.rgba, w, 32, 16),
             );
 
             drop(renderer);
