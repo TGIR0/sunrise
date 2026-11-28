@@ -7950,4 +7950,498 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             );
         });
     }
+
+    struct DepthVisibilityProbe {
+        target: std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>,
+        opaque_draw: Mutex<Option<mod_api::PreparedWorldDraw>>,
+        composite_draw: Mutex<Option<mod_api::PreparedWorldDraw>>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for DepthVisibilityProbe {
+        fn register_render_pipelines(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+        ) {
+            let pos_fmt = mod_api::VertexFormat::builder(mod_api::VertexStepMode::Vertex)
+                .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
+                .build()
+                .unwrap();
+            event.register(
+                mod_api::RenderPipeline::new(
+                    Identifier::parse("depth_vis:opaque_writer").unwrap(),
+                    Identifier::parse("depth_vis:core/opaque_writer").unwrap(),
+                    mod_api::PipelineBlend::Opaque,
+                    mod_api::WorldDepth::Tested,
+                )
+                .cull(false)
+                .vertex_binding(0, pos_fmt.clone()),
+            );
+            let comp_layout = mod_api::BindGroupLayout::builder()
+                .sampler(
+                    "AoTex",
+                    mod_api::Sampler::new(
+                        mod_api::SamplerFilter::Nearest,
+                        mod_api::SamplerAddress::ClampToEdge,
+                    ),
+                )
+                .build()
+                .unwrap();
+            event.register(
+                mod_api::RenderPipeline::new(
+                    Identifier::parse("depth_vis:composite").unwrap(),
+                    Identifier::parse("depth_vis:core/composite").unwrap(),
+                    mod_api::PipelineBlend::Opaque,
+                    mod_api::WorldDepth::ThroughWalls,
+                )
+                .cull(false)
+                .vertex_binding(0, pos_fmt)
+                .bind_group_layout(comp_layout),
+            );
+            let sample_id = Identifier::parse("depth_vis:sample_depth").unwrap();
+            let sample_layout = mod_api::BindGroupLayout::builder()
+                .entry(mod_api::BindEntry::new(
+                    "OutImage",
+                    mod_api::BindingKind::StorageImage {
+                        access: mod_api::StorageImageAccess::WriteOnly,
+                    },
+                ))
+                .sampler(
+                    "DepthTex",
+                    mod_api::Sampler::new(
+                        mod_api::SamplerFilter::Nearest,
+                        mod_api::SamplerAddress::ClampToEdge,
+                    ),
+                )
+                .build()
+                .unwrap();
+            event.compute_pipeline(
+                mod_api::ComputePipeline::builder(sample_id.clone(), sample_id)
+                    .bind_group_layout(sample_layout)
+                    .build(),
+            );
+        }
+
+        fn frame_graph_setup(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut mod_api::FrameGraphSetupEvent<'_>,
+        ) {
+            let target = *self.target.lock().unwrap().get_or_insert_with(|| {
+                host.create_render_target(
+                    &mod_api::RenderTargetDescriptor::rgba8(
+                        [2, 1],
+                        mod_api::RenderTargetDepth::None,
+                    )
+                    .storage(mod_api::StorageImageAccess::WriteOnly),
+                )
+                .unwrap()
+            });
+            let pipeline = host
+                .render_assets()
+                .compute_pipeline(&Identifier::parse("depth_vis:sample_depth").unwrap())
+                .unwrap();
+            event
+                .graph
+                .add_compute_pass(
+                    mod_api::ComputePassDescriptor::new("sample world depth after opaque mod draw")
+                        .after_stage(RenderLevelStage::AfterTranslucentBlocks)
+                        .reads(mod_api::FrameTarget::MainDepth)
+                        .writes(mod_api::FrameTarget::Mod(target)),
+                    &mut |node| {
+                        let bindings = mod_api::DrawBindings::default()
+                            .storage_image(
+                                "OutImage",
+                                mod_api::StorageImageBinding::new(target, 0, 0),
+                            )
+                            .texture("DepthTex", mod_api::TextureSource::WorldDepth);
+                        node.dispatch(pipeline, &bindings, [1, 1, 1]).unwrap();
+                    },
+                )
+                .unwrap();
+        }
+
+        fn prepare_render_buffers(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        ) {
+            let target = self
+                .target
+                .lock()
+                .unwrap()
+                .expect("frame_graph_setup ran before prepare_render_buffers");
+            let opaque_pipe = host
+                .render_assets()
+                .render_pipeline(&Identifier::parse("depth_vis:opaque_writer").unwrap())
+                .unwrap();
+            let comp_pipe = host
+                .render_assets()
+                .render_pipeline(&Identifier::parse("depth_vis:composite").unwrap())
+                .unwrap();
+            // Bottom-half opaque mod quad at distinct reversed-Z depth 0.25 (sky is 0.0;
+            // upper-half vanilla wall is ~0.025).
+            let bottom_quad: [[f32; 3]; 4] = [
+                [-1.0, -1.0, 0.25],
+                [1.0, -1.0, 0.25],
+                [1.0, 0.0, 0.25],
+                [-1.0, 0.0, 0.25],
+            ];
+            let opaque = event
+                .context
+                .draw_vertices(
+                    RenderLevelStage::AfterOpaqueBlocks,
+                    opaque_pipe,
+                    &[bytemuck::cast_slice(&bottom_quad)],
+                    None,
+                    mod_api::MeshDraw::vertices(0..4),
+                    &mod_api::DrawBindings::default(),
+                )
+                .unwrap();
+            let full_quad: [[f32; 3]; 4] = [
+                [-1.0, -1.0, 0.5],
+                [1.0, -1.0, 0.5],
+                [1.0, 1.0, 0.5],
+                [-1.0, 1.0, 0.5],
+            ];
+            let comp_bindings = mod_api::DrawBindings::default().texture(
+                "AoTex",
+                mod_api::TextureSource::RenderTargetColor(target, 0),
+            );
+            let composite = event
+                .context
+                .draw_vertices(
+                    RenderLevelStage::AfterTranslucentBlocks,
+                    comp_pipe,
+                    &[bytemuck::cast_slice(&full_quad)],
+                    None,
+                    mod_api::MeshDraw::vertices(0..4),
+                    &comp_bindings,
+                )
+                .unwrap();
+            *self.opaque_draw.lock().unwrap() = Some(opaque);
+            *self.composite_draw.lock().unwrap() = Some(composite);
+        }
+
+        fn render_level_stage(
+            &self,
+            _: &dyn ClientHost,
+            event: &mut mod_api::RenderLevelStageEvent<'_>,
+        ) {
+            match event.stage {
+                RenderLevelStage::AfterOpaqueBlocks => {
+                    if let Some(draw) = self.opaque_draw.lock().unwrap().take() {
+                        event.context.world_pass().unwrap().draw(draw).unwrap();
+                    }
+                }
+                RenderLevelStage::AfterTranslucentBlocks => {
+                    if let Some(draw) = self.composite_draw.lock().unwrap().take() {
+                        event.context.world_pass().unwrap().draw(draw).unwrap();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn opaque_mod_depth_visible_to_later_slot_world_depth_and_composite() {
+        use super::super::native_entity_refs::tests::{test_window, with_client_game};
+        use crate::game::loading_window::loading_renderer;
+        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
+        use std::sync::Arc;
+        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
+        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
+        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
+
+        if run_fresh_cases_with_env(
+            "game::client_side::native_custom_geometry::tests::opaque_mod_depth_visible_to_later_slot_world_depth_and_composite",
+            "SUNRISE_STEP13_DEPTH_VIS_CHILD",
+            &["run"],
+            1,
+            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
+        ) {
+            return;
+        }
+        with_client_game(|game| {
+            let (_event_loop, window) = test_window([64, 64]);
+            let mut renderer =
+                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
+            renderer.set_section_cull(false).unwrap();
+            game.set_renderer(Box::new(renderer));
+            game.client.title.0 = None;
+            game.client.screen = Screen::Playing;
+
+            let target = Arc::new(Mutex::new(None));
+            mod_platform::__private::install(
+                vec![ModEntry::new(
+                    "depth_vis",
+                    Box::new(DepthVisibilityProbe {
+                        target: target.clone(),
+                        opaque_draw: Mutex::new(None),
+                        composite_draw: Mutex::new(None),
+                    }),
+                )]
+                .into(),
+            );
+            let _ = take_hook_panics();
+            let mut pipelines = Vec::new();
+            let mut compute = Vec::new();
+            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
+                &mod_api::RegistrationContext::new(),
+                &mut pipelines,
+                &mut Vec::new(),
+                &mut compute,
+            );
+            let vanilla = tempfile::tempdir().unwrap();
+            std::fs::write(
+                vanilla.path().join("render-pipelines.json"),
+                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
+            )
+            .unwrap();
+            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
+            sunrise_client_render::mod_compute::register(compute).unwrap();
+
+            let shaders = tempfile::tempdir().unwrap();
+            let core = shaders.path().join("assets/depth_vis/shaders/core");
+            let comp = shaders.path().join("assets/depth_vis/shaders/compute");
+            std::fs::create_dir_all(&core).unwrap();
+            std::fs::create_dir_all(&comp).unwrap();
+            let vsh = "#version 330\n\
+                in vec3 Pos;\n\
+                void main() { gl_Position = vec4(Pos, 1.0); }\n";
+            std::fs::write(core.join("opaque_writer.vsh"), vsh).unwrap();
+            std::fs::write(
+                core.join("opaque_writer.fsh"),
+                "#version 330\n\
+                out vec4 fragColor;\n\
+                void main() { fragColor = vec4(0.0, 0.0, 0.5, 1.0); }\n",
+            )
+            .unwrap();
+            std::fs::write(core.join("composite.vsh"), vsh).unwrap();
+            std::fs::write(
+                core.join("composite.fsh"),
+                "#version 330\n\
+                uniform sampler2D AoTex;\n\
+                out vec4 fragColor;\n\
+                void main() { fragColor = texture(AoTex, vec2(0.25, 0.5)); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                comp.join("sample_depth.csh"),
+                "#version 450\n\
+                layout(local_size_x = 1) in;\n\
+                layout(rgba8) writeonly uniform image2D OutImage;\n\
+                uniform sampler2D DepthTex;\n\
+                void main() {\n\
+                    float top_depth = textureLod(DepthTex, vec2(0.5, 0.25), 0.0).r;\n\
+                    float bottom_depth = textureLod(DepthTex, vec2(0.5, 0.75), 0.0).r;\n\
+                    vec4 verdict = (bottom_depth > 0.2 && top_depth > 0.0 && top_depth < 0.1)\n\
+                        ? vec4(0.0, 1.0, 0.0, 1.0)\n\
+                        : vec4(1.0, 0.0, 0.0, 1.0);\n\
+                    imageStore(OutImage, ivec2(0, 0), verdict);\n\
+                    imageStore(OutImage, ivec2(1, 0), vec4(bottom_depth, top_depth, 0.0, 1.0));\n\
+                }\n",
+            )
+            .unwrap();
+
+            let mut assets = RenderAssets::unpublished();
+            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
+                &sunrise_assets::resource_source::ResourceSource::directory(
+                    shaders.path().to_owned(),
+                ),
+                12,
+            )
+            .unwrap();
+            let mut renderer = game.client.renderer.0.take().unwrap();
+            renderer
+                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
+                .unwrap();
+            game.client.client_pack.render = Arc::new(assets);
+
+            // Upper-half opaque wall (same geometry as PackWorldDepthProbe): top (0.5, 0.25)
+            // hits vanilla terrain (~0.025), bottom (0.5, 0.75) has sky (0.0) until
+            // `depth_vis:opaque_writer` writes 0.25 at `AfterOpaqueBlocks`.
+            let mut wall = SectionMesh::default();
+            for (pos, uv) in [[0., 8., 4.], [0., 16., 4.], [16., 16., 4.], [16., 8., 4.]]
+                .into_iter()
+                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
+            {
+                wall.solid
+                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
+            }
+            wall.sort_solid();
+            renderer.load_column(0, 0);
+            renderer.upload((0, 10, 0), &wall);
+
+            fn make_frame(hud: &sunrise_client::hud::HudBatch) -> sunrise_client::gfx::Frame<'_> {
+                let mut frame = crate::game::loading_window::loading_frame(hud);
+                frame.title = false;
+                frame.distance = 64.0;
+                frame.detail_distance = 64.0;
+                frame.camera = glam::DVec3::new(8.0, 104.0, 2.0);
+                frame.eye = frame.camera;
+                frame.pitch = 0.0;
+                frame.eye_rotation = [0.0, 0.0];
+                frame
+            }
+
+            let render_and_read = |renderer: &mut sunrise_client::gfx::Renderer,
+                                   game: &mut ClientGame<'_>,
+                                   route: &str|
+             -> ([u8; 4], [[u8; 4]; 2]) {
+                renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
+                    path: "unused.png".into(),
+                    size: None,
+                    scaled: false,
+                    background: false,
+                });
+                let hud = sunrise_client::hud::HudBatch::scratch([
+                    renderer.config.width,
+                    renderer.config.height,
+                ]);
+                let frame = make_frame(&hud);
+                let camera = test_camera(
+                    frame.camera.to_array(),
+                    sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
+                );
+                let mut draw = WorldGeometry::default();
+                draw.reset(
+                    camera.position,
+                    Mat4::from_cols_array(&camera.view),
+                    [0.0; 2],
+                );
+                let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
+                assert_eq!(
+                    renderer.drawn_sections, 1,
+                    "the opaque wall section must draw ({route})"
+                );
+                drop(hooks);
+                renderer.wait_submissions();
+                let panics = take_hook_panics();
+                assert!(panics.is_empty(), "{panics:?}");
+
+                let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
+                let image = pending.image_mut();
+                let at = (48 * image.width as usize + 32) * 4;
+                let marked_px: [u8; 4] = image.rgba[at..at + 4].try_into().unwrap();
+
+                let rt = target.lock().unwrap().expect("frame_graph_setup ran");
+                let (_, view, _) = renderer
+                    .mod_gpu()
+                    .resolve_mod_render_target_color(Some("depth_vis"), rt, 0)
+                    .unwrap();
+                let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("step13 depth visibility readback"),
+                    size: 256,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(
+                    view.texture().as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(256),
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: 2,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                renderer.queue.submit([encoder.finish()]);
+                let slice = readback.slice(..);
+                slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+                renderer
+                    .device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                let mapped = slice.get_mapped_range().unwrap();
+                let ao_texels = [
+                    <[u8; 4]>::try_from(&mapped[0..4]).unwrap(),
+                    <[u8; 4]>::try_from(&mapped[4..8]).unwrap(),
+                ];
+                (marked_px, ao_texels)
+            };
+
+            // 1. Plain route: opaque mod draw at AfterOpaqueBlocks writes 0.25, later slot
+            //    samples it via WorldDepth, stage composite draws green.
+            let (plain_px, plain_ao) = render_and_read(&mut renderer, game, "plain");
+            assert_eq!(
+                plain_px,
+                [0, 255, 0, 255],
+                "plain route: later slot must see opaque mod depth via WorldDepth and composite green (ao_texels={plain_ao:?})"
+            );
+
+            // 2. Terrain-owning shader-pack route (gbuffers_terrain + final).
+            let pack_dir = tempfile::tempdir().unwrap();
+            let pack_shaders = pack_dir.path().join("shaders");
+            std::fs::create_dir_all(&pack_shaders).unwrap();
+            std::fs::write(
+                pack_shaders.join("gbuffers_terrain.vsh"),
+                "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("gbuffers_terrain.fsh"),
+                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(0.0, 0.0, 1.0, 1.0); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("final.vsh"),
+                "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("final.fsh"),
+                "#version 120\nuniform sampler2D colortex0;\nvarying vec2 texcoord;\nvoid main() { gl_FragColor = texture2D(colortex0, texcoord); }\n",
+            )
+            .unwrap();
+            let pack = sunrise_shaders::Pack::open(pack_dir.path()).unwrap();
+            let mut macros = sunrise_shaders::Macros::standard();
+            renderer.define_pack_macros(&mut macros);
+            let (properties, _) = sunrise_shaders::read_properties(&pack, &mut macros);
+            let inputs = renderer.pack_inputs();
+            let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
+            assert!(post.terrain.is_some(), "gbuffers_terrain must translate");
+            assert!(
+                renderer
+                    .set_shader_pack(0, Some(post), &[])
+                    .unwrap()
+                    .is_some(),
+                "terrain-owning shader pack must install"
+            );
+            {
+                let hud = sunrise_client::hud::HudBatch::scratch([
+                    renderer.config.width,
+                    renderer.config.height,
+                ]);
+                let frame = make_frame(&hud);
+                assert!(renderer.render(&frame, None).unwrap());
+                renderer.wait_submissions();
+                if renderer.take_dropped_sections() {
+                    renderer.load_column(0, 0);
+                    renderer.upload((0, 10, 0), &wall);
+                }
+            }
+
+            let (pack_px, pack_ao) = render_and_read(&mut renderer, game, "terrain pack");
+            assert_eq!(
+                pack_px,
+                [0, 255, 0, 255],
+                "terrain-owning pack route: later slot must see opaque mod depth via WorldDepth and composite green (ao_texels={pack_ao:?}, plain_ao={plain_ao:?})"
+            );
+
+            drop(game.client.mod_gpu.take());
+            drop(renderer);
+        });
+    }
 }
