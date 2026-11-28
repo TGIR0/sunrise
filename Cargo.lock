@@ -4682,7 +4682,6 @@ dependencies = [
  "ab_glyph",
  "bytemuck",
  "chrono",
- "gilrs",
  "glam",
  "indexmap",
  "log",
@@ -4698,7 +4697,6 @@ dependencies = [
  "sunrise-client-render",
  "sunrise-command",
  "sunrise-core",
- "sunrise-dualsense",
  "sunrise-friends",
  "sunrise-game-data",
  "sunrise-gameplay-common",
@@ -4893,6 +4891,18 @@ dependencies = [
 [[package]]
 name = "sunrise-connected"
 version = "0.1.0"
+
+[[package]]
+name = "sunrise-controllers"
+version = "0.1.0"
+dependencies = [
+ "gilrs",
+ "log",
+ "serde_json",
+ "sunrise-dualsense",
+ "sunrise-mod-api",
+ "sunrise-theme",
+]
 
 [[package]]
 name = "sunrise-core"
@@ -5459,10 +5469,12 @@ version = "0.1.0"
 dependencies = [
  "log",
  "sunrise-addresses",
+ "sunrise-controllers",
  "sunrise-discord",
  "sunrise-friends",
  "sunrise-game",
  "sunrise-heartbeat",
+ "sunrise-mod-api",
  "sunrise-perf-overlay",
  "sunrise-perf-share",
  "sunrise-platform",

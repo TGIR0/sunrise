@@ -11,16 +11,18 @@ static BUILT: [BuiltMod; 1] = [BuiltMod {
     id: bench::ID,
     version: bench::VERSION,
     side: Side::Client,
+    builtin: false,
 }];
 
 fn main() {
     let startup = sunrise_client::entry::prepare();
     if std::env::var_os("SUNRISE_PIPELINE_BENCH").is_some_and(|value| value == "off") {
-        sunrise_mod_host::main_with(Vec::new(), &[], startup);
+        sunrise_mod_host::main_with(Vec::new(), &[], &[], startup);
     } else {
         sunrise_mod_host::main_with(
             vec![ModEntry::new(bench::ID, Box::<bench::Bench>::default())],
             &BUILT,
+            &[],
             startup,
         );
     }

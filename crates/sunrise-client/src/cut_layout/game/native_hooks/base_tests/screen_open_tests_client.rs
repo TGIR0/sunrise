@@ -385,10 +385,8 @@ fn replacing_a_title_screen_opens_the_mods_screen_over_the_title() {
         game.player = None;
         game.client.title.0 = Some(game.new_title(saves));
         game.settle_title_mode();
-        let back: [fn(&mut sunrise_client_gameplay::game::ClientGame<'_>); 2] = [
-            |game| game.key_pressed(KeyCode::Escape, KeyCode::Escape).unwrap(),
-            |game| game.pad_back().unwrap(),
-        ];
+        let back: [fn(&mut sunrise_client_gameplay::game::ClientGame<'_>); 1] =
+            [|game| game.key_pressed(KeyCode::Escape, KeyCode::Escape).unwrap()];
         for back in back {
             *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
             game.client

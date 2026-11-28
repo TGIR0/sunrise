@@ -320,7 +320,7 @@ impl crate::game::ClientGame<'_> {
             (left..left + width).contains(&anchor[0]) && (top..top + height).contains(&anchor[1])
         };
         let focused = if self.key_focus_driving() {
-            self.pad_focus_rect()
+            self.screen_focus_rect()
                 .map(|rect| rect.map(|value| value as i32))
         } else {
             None

@@ -38,10 +38,9 @@ workspace = true
 
 [features]
 alloc-count = ["sunrise-client/alloc-count"]
-default = ["client", "audio", "controllers", "sunrise-extras"]
+default = ["client", "audio", "sunrise-extras"]
 client = ["sunrise-client/client", "dep:mod-render"]
 audio = ["client", "sunrise-client/audio"]
-controllers = ["client", "sunrise-client/controllers"]
 sunrise-extras = ["client", "sunrise-client/sunrise-extras"]
 testing = ["sunrise-client/testing"]
 friends = ["sunrise-client/friends"]

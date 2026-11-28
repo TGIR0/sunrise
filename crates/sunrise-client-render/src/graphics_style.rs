@@ -608,12 +608,6 @@ mod tests {
                 &atlas,
                 in_world,
             );
-            frame(
-                &mut Shell::<crate::controller_ui::ControllerScreen>::default(),
-                &s,
-                &atlas,
-                in_world,
-            );
         }
         assert_eq!(take_gui_sprite_misses(), Vec::<String>::new());
     }

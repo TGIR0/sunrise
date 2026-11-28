@@ -29,7 +29,6 @@ impl crate::game::ClientGame<'_> {
         self.common.resident_entities.local_player.renew();
         self.common.player = Some(player);
         self.bind_local_player_residency();
-        self.input_player_replaced();
         self.client.sway = Default::default();
         self.apply_equipment();
         self.common.eye = 1.62;

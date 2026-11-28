@@ -229,19 +229,6 @@ impl ClientGame<'_> {
         }
     }
 
-    /// The dialog itself shows, with a text input to start on.
-    pub(in crate::game::client_side) fn dialog_starts_typing(&self) -> bool {
-        !self.client.dialogs.0.warning
-            && self.client.dialogs.0.waiting.is_none()
-            && self.dialog_has_text_field()
-    }
-    /// The dialog's focus is a text input of many lines, where Enter is a new line.
-    pub(in crate::game::client_side) fn dialog_typing_lines(&self) -> bool {
-        self.client.dialogs.0.open.as_ref().is_some_and(|o| {
-            let field = o.focus.and_then(|f| o.fields.get(f));
-            matches!(field, Some(Some(Field::Multi(_))))
-        })
-    }
     /// Whether the dialog's focus is one of its text inputs, which takes the
     /// keys.
     pub fn dialog_typing(&self) -> bool {
@@ -1315,9 +1302,6 @@ impl ClientGame<'_> {
             return false;
         };
         let cursor = self.client.cursor;
-        let stick_scroll = self.pad_stick_scroll();
-        // A focus step past the body's edge scrolls the body, not a box it's leaving.
-        let step_scroll = self.pad_step_scroll();
         if let Some(open) = self.client.dialogs.0.open.as_mut() {
             let [_, ay, _, ah] = layout.area;
             if delta != 0.0 && cursor.1 >= ay && cursor.1 < ay + ah {
@@ -1331,7 +1315,7 @@ impl ClientGame<'_> {
                             } if ui::hovered(cursor, x, y, w, h) => Some(input),
                             _ => None,
                         });
-                if let Some(input) = hovered_cycle.filter(|_| !stick_scroll) {
+                if let Some(input) = hovered_cycle {
                     // CycleButton.mouseScrolled: up goes back.
                     cycle(open, input, if delta > 0.0 { -1 } else { 1 });
                     return true;
@@ -1356,16 +1340,13 @@ impl ClientGame<'_> {
                         },
                         _ => None,
                     });
-                if let Some(Some(Field::Multi(edit))) = text
-                    .filter(|_| !step_scroll)
-                    .and_then(|i| open.fields.get_mut(i))
-                {
+                if let Some(Some(Field::Multi(edit))) = text.and_then(|i| open.fields.get_mut(i)) {
                     edit.wheel(delta);
                     return true;
                 }
             }
             let [ax, _, aw, _] = layout.area;
-            if stick_scroll || step_scroll || ui::hovered(cursor, ax, ay, aw, ah) {
+            if ui::hovered(cursor, ax, ay, aw, ah) {
                 open.scroll.wheel(delta, 10.0, ay, ay + ah, layout.content);
                 return true;
             }
@@ -1634,16 +1615,6 @@ impl ClientGame<'_> {
             return Ok(true);
         }
         Ok(edit.key(font, key, ctrl, shift))
-    }
-
-    /// Whether the open dialog has a text input.
-    pub(in crate::game::client_side) fn dialog_has_text_field(&self) -> bool {
-        self.client
-            .dialogs
-            .0
-            .open
-            .as_ref()
-            .is_some_and(|open| open.fields.iter().any(Option::is_some))
     }
 
     /// `type TEXT` with a dialog open: into the focused text input, or the

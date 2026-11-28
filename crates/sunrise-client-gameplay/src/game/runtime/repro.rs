@@ -28,7 +28,7 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
-use sunrise_client::{gamepad::Button, keybinds, title::world_management};
+use sunrise_client::{keybinds, title::world_management};
 use sunrise_core::geometry::Vec3;
 use sunrise_game_data::{Result, text::Text};
 use sunrise_gameplay_common::game::owner_link::{ControlRequest, OwnerRequest};
@@ -86,7 +86,6 @@ pub(in crate::game) const REPLAY_COMMANDS: &[&str] = &[
     "mouse-move",
     "move",
     "open-inventory",
-    "pad",
     "release",
     "respawn",
     "scroll",
@@ -1340,13 +1339,7 @@ impl crate::game::ClientGame<'_> {
                 self.client.last_input = Instant::now();
                 true
             }
-            TraceKind::Pad { button, action } => {
-                let Some(button) = Button::ALL.into_iter().find(|b| b.name() == button) else {
-                    return false;
-                };
-                self.client.pad.0.inject_button(button, action == "down");
-                true
-            }
+            TraceKind::Pad { .. } => false,
         }
     }
 
@@ -1359,7 +1352,6 @@ impl crate::game::ClientGame<'_> {
         self.set_mapping_held("key.use", false);
         self.client.modifiers = winit::keyboard::ModifiersState::empty();
         self.client.debug_keys.modifier_down = false;
-        self.client.pad.0.clear_injected();
     }
 
     pub(in crate::game::client_side) fn finish_replay(&mut self, timed_out: bool) {
@@ -1963,7 +1955,7 @@ pub(in crate::game) mod tests {
 
     #[test]
     fn only_input_commands_replay() {
-        for name in ["key", "mouse", "look", "click-slot", "goto", "pad"] {
+        for name in ["key", "mouse", "look", "click-slot", "goto"] {
             assert!(REPLAY_COMMANDS.contains(&name), "{name}");
         }
         for name in [

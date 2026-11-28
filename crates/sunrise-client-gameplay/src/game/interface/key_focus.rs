@@ -9,10 +9,10 @@
 //! The focus lands on what the controller's focus mode reaches: the targets
 //! each screen registers (`widgets::target_as`, docs/controllers.md). This
 //! module is the pure part: which key does what, the tab order, the slider
-//! rules. `pad_menu.rs` applies it in the game (it shares the controller's
-//! focus), `startup_menu.rs` on the title shown while resources load.
+//! rules. `menu_focus.rs` applies it in the game, `startup_menu.rs` on
+//! the title shown while resources load.
 use sunrise_client::{
-    gamepad::{self, Button, Rect},
+    focus_nav::{self, FocusDir, Rect},
     hud::{HudAtlas, HudBatch, rgba},
     widgets::{self, Kind, Target},
 };
@@ -23,8 +23,8 @@ use winit::keyboard::KeyCode;
 pub(in crate::game) enum Nav {
     /// Tab (forward) or Shift+Tab (`FocusNavigationEvent.TabNavigation`).
     Tab { forward: bool },
-    /// An arrow (`ArrowNavigation`), as the D-pad direction it steps.
-    Arrow(Button),
+    /// An arrow (`ArrowNavigation`), as the cardinal direction it steps.
+    Arrow(FocusDir),
     /// Enter, Space or keypad Enter (`InputWithModifiers.isSelection`).
     Select,
 }
@@ -33,10 +33,10 @@ pub(in crate::game) enum Nav {
 pub(in crate::game) fn nav_of(key: KeyCode, shift: bool) -> Option<Nav> {
     Some(match key {
         KeyCode::Tab => Nav::Tab { forward: !shift },
-        KeyCode::ArrowUp => Nav::Arrow(Button::DPadUp),
-        KeyCode::ArrowDown => Nav::Arrow(Button::DPadDown),
-        KeyCode::ArrowLeft => Nav::Arrow(Button::DPadLeft),
-        KeyCode::ArrowRight => Nav::Arrow(Button::DPadRight),
+        KeyCode::ArrowUp => Nav::Arrow(FocusDir::Up),
+        KeyCode::ArrowDown => Nav::Arrow(FocusDir::Down),
+        KeyCode::ArrowLeft => Nav::Arrow(FocusDir::Left),
+        KeyCode::ArrowRight => Nav::Arrow(FocusDir::Right),
         KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => Nav::Select,
         _ => return None,
     })
@@ -50,8 +50,8 @@ pub(in crate::game) enum Act {
     Pass,
     /// Focus `targets[i]` (Tab, or an arrow from no focus).
     Focus(usize),
-    /// Move the focus that way (the controller's step, which scrolls lists).
-    Step(Button),
+    /// Move the focus that way (spatial step, scrolling lists when needed).
+    Step(FocusDir),
     /// Press the focused widget (a click on it).
     Press,
     /// Enter on a focused slider: whether the arrows change its value flips.
@@ -76,8 +76,8 @@ pub(in crate::game) struct Context {
     pub gui: (f32, f32),
 }
 
-fn horizontal(button: Button) -> bool {
-    matches!(button, Button::DPadLeft | Button::DPadRight)
+fn horizontal(dir: FocusDir) -> bool {
+    dir.is_horizontal()
 }
 
 /// What `nav` does, `focus` being the focused target (the one a click
@@ -117,14 +117,14 @@ pub(in crate::game) fn act_with_tab_groups(
                 ..
             }),
         ) if horizontal(b) && ctx.slider_edit => {
-            Act::Nudge(if b == Button::DPadLeft { -1.0 } else { 1.0 })
+            Act::Nudge(if b == FocusDir::Left { -1.0 } else { 1.0 })
         }
         (Nav::Arrow(b), Some(_)) => Act::Step(b),
         // No focus: from the screen's edge behind the arrow
         // (`getBorderForArrowNavigation(direction.getOpposite())`).
         (Nav::Arrow(b), None) => {
             let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
-            gamepad::focus_step_rect(edge(ctx.gui, b), b, &rects).map_or(Act::Pass, Act::Focus)
+            focus_nav::focus_step_rect(edge(ctx.gui, b), b, &rects).map_or(Act::Pass, Act::Focus)
         }
         // A focused `EditBox` is the screen's focus (`Screen.setFocused`), so
         // Space and Enter are the box's `charTyped` (a space, say) — never a
@@ -142,12 +142,12 @@ pub(in crate::game) fn act_with_tab_groups(
 }
 
 /// The strip just outside the screen on the side an arrow comes from.
-fn edge((w, h): (f32, f32), button: Button) -> Rect {
-    match button {
-        Button::DPadUp => [0.0, h, w, 1.0],
-        Button::DPadLeft => [w, 0.0, 1.0, h],
-        Button::DPadRight => [-1.0, 0.0, 1.0, h],
-        _ => [0.0, -1.0, w, 1.0],
+fn edge((w, h): (f32, f32), dir: FocusDir) -> Rect {
+    match dir {
+        FocusDir::Up => [0.0, h, w, 1.0],
+        FocusDir::Left => [w, 0.0, 1.0, h],
+        FocusDir::Right => [-1.0, 0.0, 1.0, h],
+        FocusDir::Down => [0.0, -1.0, w, 1.0],
     }
 }
 
@@ -213,46 +213,9 @@ fn grouped_tab_step(
 }
 
 /// What the last drawn frame's screen can focus, paired with each target's collector identity and
-/// `tab_order_group`.
+/// `tab_order_group`, in draw order.
 pub(in crate::game) fn drawn_targets_with_meta() -> Vec<(Target, widgets::TargetMeta)> {
-    let mut targets: Vec<(Target, widgets::TargetMeta)> = widgets::last_with_meta()
-        .into_iter()
-        .filter(|(w, _)| w.enabled && !matches!(w.kind, Kind::Mounted { .. }))
-        .map(|(w, meta)| {
-            (
-                Target {
-                    rect: [w.x, w.y, w.w, w.h],
-                    kind: Kind::Button,
-                },
-                meta,
-            )
-        })
-        .collect();
-    for (t, meta) in widgets::last_targets_with_meta() {
-        if matches!(t.kind, Kind::Mounted { .. }) {
-            continue;
-        }
-        // A button can be both a labelled button and a target. Match by collector identity when
-        // present, falling back to exact rect only for unkeyed non-engine targets.
-        let existing = if let Some(key) = &meta.key {
-            targets
-                .iter_mut()
-                .find(|(_, m)| m.key.as_ref() == Some(key))
-        } else {
-            targets
-                .iter_mut()
-                .find(|(o, m)| m.key.is_none() && o.rect == t.rect)
-        };
-        if let Some((same, same_meta)) = existing {
-            same.kind = t.kind;
-            if same_meta.key.is_none() {
-                *same_meta = meta;
-            }
-        } else {
-            targets.push((t, meta));
-        }
-    }
-    targets
+    widgets::last_drawn_targets_with_meta()
 }
 
 /// What the last drawn frame's screen can focus: its enabled buttons and
@@ -293,7 +256,7 @@ pub(in crate::game) fn keyboard_targets(targets: Vec<Target>, inventory: bool) -
 /// starts again on the first widget (`Screen.setInitialFocus` after a key).
 pub(in crate::game) fn follow(focus: Target, targets: &[Target]) -> Option<Target> {
     let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
-    gamepad::refind(focus.rect, &rects, 12.0)
+    focus_nav::refind(focus.rect, &rects, 12.0)
         .or_else(|| tab_step(targets, None, true))
         .map(|i| targets[i])
 }
@@ -378,11 +341,11 @@ mod tests {
         );
         assert_eq!(
             nav_of(KeyCode::ArrowUp, false),
-            Some(Nav::Arrow(Button::DPadUp))
+            Some(Nav::Arrow(FocusDir::Up))
         );
         assert_eq!(
             nav_of(KeyCode::ArrowRight, true),
-            Some(Nav::Arrow(Button::DPadRight))
+            Some(Nav::Arrow(FocusDir::Right))
         );
         // isSelection: Enter (40), Space (44), keypad Enter (88).
         for key in [KeyCode::Enter, KeyCode::Space, KeyCode::NumpadEnter] {
@@ -397,7 +360,7 @@ mod tests {
     #[test]
     fn changing_focus_is_distinct_from_activating_the_child() {
         assert!(moves_focus(Act::Focus(0)));
-        assert!(moves_focus(Act::Step(Button::DPadDown)));
+        assert!(moves_focus(Act::Step(FocusDir::Down)));
         assert!(!moves_focus(Act::Press));
         assert!(!moves_focus(Act::ToggleSlider));
         assert!(!moves_focus(Act::Nudge(1.0)));
@@ -533,11 +496,11 @@ mod tests {
     #[test]
     fn slider_arrows_change_the_value_only_once_allowed() {
         let s = slider();
-        let left = Nav::Arrow(Button::DPadLeft);
-        let right = Nav::Arrow(Button::DPadRight);
+        let left = Nav::Arrow(FocusDir::Left);
+        let right = Nav::Arrow(FocusDir::Right);
         assert_eq!(
             act(left, Some(s), &[s], CTX),
-            Act::Step(Button::DPadLeft),
+            Act::Step(FocusDir::Left),
             "focused by an arrow: left moves the focus"
         );
         let edit = Context {
@@ -548,12 +511,12 @@ mod tests {
         assert_eq!(act(right, Some(s), &[s], edit), Act::Nudge(1.0));
         // Up and down always move the focus.
         assert_eq!(
-            act(Nav::Arrow(Button::DPadDown), Some(s), &[s], edit),
-            Act::Step(Button::DPadDown)
+            act(Nav::Arrow(FocusDir::Down), Some(s), &[s], edit),
+            Act::Step(FocusDir::Down)
         );
         assert!(slider_edit_on_focus(Nav::Tab { forward: true }));
         assert!(slider_edit_on_focus(Nav::Tab { forward: false }));
-        assert!(!slider_edit_on_focus(Nav::Arrow(Button::DPadDown)));
+        assert!(!slider_edit_on_focus(Nav::Arrow(FocusDir::Down)));
     }
 
     /// EditBox.keyPressed consumes left and right, not Tab, up or down.
@@ -562,12 +525,12 @@ mod tests {
         let f = field();
         let b = button(0.0, 40.0);
         let targets = [f, b];
-        for b in [Button::DPadLeft, Button::DPadRight] {
+        for b in [FocusDir::Left, FocusDir::Right] {
             assert_eq!(act(Nav::Arrow(b), Some(f), &targets, CTX), Act::Pass);
         }
         assert_eq!(
-            act(Nav::Arrow(Button::DPadDown), Some(f), &targets, CTX),
-            Act::Step(Button::DPadDown)
+            act(Nav::Arrow(FocusDir::Down), Some(f), &targets, CTX),
+            Act::Step(FocusDir::Down)
         );
         assert_eq!(
             act(Nav::Tab { forward: true }, Some(f), &targets, CTX),
@@ -579,7 +542,7 @@ mod tests {
             ..CTX
         };
         assert_eq!(
-            act(Nav::Arrow(Button::DPadLeft), None, &targets, typing),
+            act(Nav::Arrow(FocusDir::Left), None, &targets, typing),
             Act::Pass
         );
     }
@@ -591,11 +554,11 @@ mod tests {
             button(164.0, 84.0),
             button(10.0, 200.0),
         ];
-        let down = act(Nav::Arrow(Button::DPadDown), None, &targets, CTX);
+        let down = act(Nav::Arrow(FocusDir::Down), None, &targets, CTX);
         assert_eq!(down, Act::Focus(0));
-        let up = act(Nav::Arrow(Button::DPadUp), None, &targets, CTX);
+        let up = act(Nav::Arrow(FocusDir::Up), None, &targets, CTX);
         assert_eq!(up, Act::Focus(2));
-        let right = act(Nav::Arrow(Button::DPadRight), None, &targets, CTX);
+        let right = act(Nav::Arrow(FocusDir::Right), None, &targets, CTX);
         assert_eq!(right, Act::Focus(2));
     }
 

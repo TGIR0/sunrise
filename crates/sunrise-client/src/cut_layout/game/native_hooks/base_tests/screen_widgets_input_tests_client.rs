@@ -309,9 +309,9 @@ fn release_drag_and_wheel_cancellation_preserve_input_bookkeeping() {
                 Seen::ScreenWheelPost([0.25, -0.75])
             ]
         );
-        game.client.pad.0.menu.synthetic = true;
+        game.client.menu_focus.synthetic = true;
         send_scroll(game, id, 0.25, -0.75);
-        game.client.pad.0.menu.synthetic = false;
+        game.client.menu_focus.synthetic = false;
         assert!(take(state).is_empty());
         game.mod_screen_close("input_route");
         assert_eq!(game.client.screen, Screen::Playing);
@@ -474,10 +474,10 @@ fn hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen() {
         state.lock().unwrap().cancel = Cancel::None;
         take(state);
 
-        // The pad's pointer is not the mouse.
-        game.client.pad.0.menu.synthetic = true;
+        // Internal menu-focus synthetic pointer moves are not real mouse input.
+        game.client.menu_focus.synthetic = true;
         move_mouse(game, id, 330.0, 130.0);
-        game.client.pad.0.menu.synthetic = false;
+        game.client.menu_focus.synthetic = false;
         assert!(take(state).is_empty());
 
         // The grab: raw motion goes to the screen, not the camera or the moved hook.
@@ -1054,64 +1054,6 @@ fn context_menu_blocks_pointer_motion_drag_wheel_keyboard_ime_and_socket() {
             "base"
         );
 
-        // With the chat on-screen keyboard already open, right-stick input and OSK output
-        // stay gated while the context menu is active and do not change chat history/suggestions
-        // even on the first closed-menu poll after dismissing with a controller button.
-        game.client.settings.controller.enabled = true;
-        game.client.pad.0.test_set_in_use(true);
-        game.client.pad.0.menu.osk = Some(sunrise_client::osk::Keyboard::new(false));
-        let tall: Vec<_> = (0..12)
-            .map(|i| ContextMenuEntry::action(ApiText::literal(format!("Row {i}")), |_| {}))
-            .collect();
-        assert!(ScreensClientHost::open_context_menu(
-            game,
-            [20.0, 20.0],
-            tall
-        ));
-        game.client.pad.0.state.right = [0.0, 1.0];
-        game.test_pad_menu_frame(&NoLoop);
-        game.pad_osk_output(sunrise_client::osk::Output::Previous);
-        assert_eq!(
-            game.chat_ui_for_test()
-                .chat_screen
-                .as_ref()
-                .unwrap()
-                .value(),
-            "base"
-        );
-        // Dismiss via controller button while still holding the right stick up: the wheel
-        // accumulator resets and the first closed-menu poll must not trigger OSK Previous.
-        game.pad_menu_button(&NoLoop, sunrise_client::gamepad::Button::East, true)
-            .unwrap();
-        game.pad_menu_button(&NoLoop, sunrise_client::gamepad::Button::East, false)
-            .unwrap();
-        assert!(!game.test_context_menu_open());
-        assert_eq!(game.client.pad.0.menu.test_wheel(), [0.0, 0.0]);
-        game.test_pad_menu_frame(&NoLoop);
-        assert_eq!(
-            game.chat_ui_for_test()
-                .chat_screen
-                .as_ref()
-                .unwrap()
-                .value(),
-            "base",
-            "held right stick stays suppressed until neutral after menu dismissal"
-        );
-        game.client.pad.0.state.right = [0.0, 0.0];
-        game.test_pad_menu_frame(&NoLoop);
-        game.client.pad.0.state.right = [0.0, 1.0];
-        game.test_pad_menu_frame(&NoLoop);
-        assert_eq!(
-            game.chat_ui_for_test()
-                .chat_screen
-                .as_ref()
-                .unwrap()
-                .value(),
-            "older"
-        );
-        game.client.pad.0.state.right = [0.0, 0.0];
-        game.client.pad.0.menu.osk = None;
-
         // Releasing an F3+C crash chord while a context menu is open still cancels the
         // countdown and clears modifier_down without firing debug overlay or screen actions.
         game.test_close_chat_done();
@@ -1184,7 +1126,6 @@ fn context_menu_blocks_pointer_motion_drag_wheel_keyboard_ime_and_socket() {
 #[ignore = "daily"]
 fn context_menu_tracks_mouse_key_and_controller_press_ownership() {
     use mod_api::client::widgets::ContextMenuEntry;
-    use sunrise_client::gamepad::Button as PadButton;
 
     if run_fresh_cases(
         "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::input_routing::context_menu_tracks_mouse_key_and_controller_press_ownership",
@@ -1253,133 +1194,6 @@ fn context_menu_tracks_mouse_key_and_controller_press_ownership() {
             "Escape repeat must not close screen"
         );
         key(game, KeyCode::Escape, ElementState::Released);
-        assert_eq!(game.client.screen, Screen::Mod);
-
-        // Controller focus mode with an armed mounted widget underneath: D-pad + South selects
-        // menu action without activating the armed widget, and East/Start dismisses without
-        // closing the screen or firing the armed widget.
-        let targets = game.mounted_widget_targets();
-        let mounted_button = *targets.last().expect("mounted button target");
-        game.client.pad.0.menu.focus = Some(mounted_button);
-        *game.client.pad.0.menu.test_armed_mut() = Some(mounted_button);
-        take(state);
-        let ran = Arc::new(AtomicBool::new(false));
-        let ran_c = ran.clone();
-        assert!(ScreensClientHost::open_context_menu(
-            game,
-            [100.0, 100.0],
-            vec![ContextMenuEntry::action(
-                ApiText::literal("PadAct"),
-                move |_| {
-                    ran_c.store(true, Ordering::SeqCst);
-                }
-            )],
-        ));
-        assert!(game.client.pad.0.menu.test_armed_mut().is_none());
-        game.pad_menu_button(&NoLoop, PadButton::DPadDown, true)
-            .unwrap();
-        game.pad_menu_button(&NoLoop, PadButton::DPadDown, false)
-            .unwrap();
-        game.pad_menu_button(&NoLoop, PadButton::South, true)
-            .unwrap();
-        game.pad_menu_button(&NoLoop, PadButton::South, false)
-            .unwrap();
-        assert!(ran.load(Ordering::SeqCst));
-        assert!(!game.test_context_menu_open());
-        assert!(
-            !take(state).iter().any(|s| matches!(s, Seen::Activation(_))),
-            "armed mounted widget underneath must not activate"
-        );
-
-        // Dismissing the menu via keyboard while a controller direction is held clears the
-        // menu's pending repeat and suppresses the held stick until neutral.
-        game.client.settings.controller.enabled = true;
-        game.client.pad.0.test_set_in_use(true);
-        game.client.pad.0.menu.focus = Some(mounted_button);
-        game.client
-            .pad
-            .0
-            .menu
-            .test_set_pos(Some(mounted_button.center()));
-        game.client.cursor = mounted_button.center();
-        assert!(ScreensClientHost::open_context_menu(
-            game,
-            [100.0, 100.0],
-            vec![ContextMenuEntry::action(
-                ApiText::literal("HoldDir"),
-                |_| {}
-            )],
-        ));
-        game.pad_menu_button(&NoLoop, PadButton::DPadDown, true)
-            .unwrap();
-        key(game, KeyCode::Escape, ElementState::Pressed);
-        key(game, KeyCode::Escape, ElementState::Released);
-        assert!(!game.test_context_menu_open());
-        game.test_pad_menu_frame(&NoLoop);
-        assert_eq!(game.client.pad.0.menu.focus, Some(mounted_button));
-        game.pad_menu_button(&NoLoop, PadButton::DPadDown, false)
-            .unwrap();
-
-        // Socket `release` while holding D-pad Down in the menu keeps controller ownership so
-        // dismissing via socket still clears `pad.menu.repeat` and never steps the screen underneath.
-        assert!(ScreensClientHost::open_context_menu(
-            game,
-            [100.0, 100.0],
-            vec![ContextMenuEntry::action(
-                ApiText::literal("SocketRel"),
-                |_| {}
-            )],
-        ));
-        game.pad_menu_button(&NoLoop, PadButton::DPadDown, true)
-            .unwrap();
-        send_key_control(game, "release");
-        send_key_control(game, "key escape tap");
-        assert!(!game.test_context_menu_open());
-        assert!(
-            game.client.pad.0.menu.test_repeat().is_none(),
-            "controller repeat must not remain armed after socket release + socket dismiss"
-        );
-        game.test_pad_menu_frame(&NoLoop);
-        assert_eq!(game.client.pad.0.menu.focus, Some(mounted_button));
-        game.pad_menu_button(&NoLoop, PadButton::DPadDown, false)
-            .unwrap();
-
-        assert!(ScreensClientHost::open_context_menu(
-            game,
-            [100.0, 100.0],
-            vec![ContextMenuEntry::action(
-                ApiText::literal("StickDir"),
-                |_| {}
-            )],
-        ));
-        game.client.pad.0.state.left = [0.0, -1.0];
-        game.test_pad_menu_frame(&NoLoop);
-        assert!(ScreensClientHost::close_context_menu(game));
-        game.test_pad_menu_frame(&NoLoop);
-        assert_eq!(
-            game.client.pad.0.menu.focus,
-            Some(mounted_button),
-            "held stick stays suppressed until neutral after dismissal"
-        );
-        game.client.pad.0.state.left = [0.0, 0.0];
-        game.test_pad_menu_frame(&NoLoop);
-
-        // East/Start dismisses menu without closing the mod screen underneath.
-        game.client.pad.0.menu.focus = Some(mounted_button);
-        *game.client.pad.0.menu.test_armed_mut() = Some(mounted_button);
-        assert!(ScreensClientHost::open_context_menu(
-            game,
-            [100.0, 100.0],
-            vec![ContextMenuEntry::action(
-                ApiText::literal("CloseMe"),
-                |_| {}
-            )],
-        ));
-        game.pad_menu_button(&NoLoop, PadButton::East, true)
-            .unwrap();
-        game.pad_menu_button(&NoLoop, PadButton::East, false)
-            .unwrap();
-        assert!(!game.test_context_menu_open());
         assert_eq!(game.client.screen, Screen::Mod);
 
         // Space-selected menu action that closes the mod screen and recaptures the pointer

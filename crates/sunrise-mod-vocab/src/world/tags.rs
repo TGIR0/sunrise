@@ -274,6 +274,14 @@ pub trait Tags {
     fn world_clocks(&self, _tag: TagKey<WorldClockKey>) -> TagMembers<WorldClockKey> {
         TagMembers::Unavailable
     }
+    /// Read a tag's member identifiers in vanilla's order from any registry by registry and tag
+    /// identifier (`HolderLookup.RegistryLookup.get(TagKey)`), including client-synced dynamic
+    /// registries such as `minecraft:dialog` / `minecraft:quick_actions`. Returns `Unavailable`
+    /// when that registry's tags are not loaded on this side, and `Missing` when the registry's
+    /// tags are loaded and do not contain `tag`.
+    fn registry_tag(&self, _registry: &Identifier, _tag: &Identifier) -> TagMembers<Identifier> {
+        TagMembers::Unavailable
+    }
     // hidden: typed custom-registry tag reads live on `dyn Tags`; this object-safe method is plumbing.
     #[doc(hidden)]
     fn custom_tag_entries(&self, _registry: &str, _tag: TagKey) -> TagMembers<Identifier> {

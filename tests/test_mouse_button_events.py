@@ -32,7 +32,7 @@ struct ClientState { physical_buttons: HashSet<i32>, modifiers: u32, container_o
 struct Game { client: ClientState, synthetic: bool, cancel: bool,
               early: bool, calls: Vec<&'static str>, press_millis: Option<u64> }
 impl Game {
-    fn pad_synthetic_input(&self) -> bool { self.synthetic }
+    fn menu_focus_synthetic_pointer(&self) -> bool { self.synthetic }
     // A container hook's press latch: retired at a real button-up, before the raw Pre.
     fn container_button_up(&mut self, button: i32) -> bool {
         assert!(!self.client.physical_buttons.contains(&button));

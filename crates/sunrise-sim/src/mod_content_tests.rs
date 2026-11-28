@@ -12,6 +12,8 @@ mod jar_tests;
 #[path = "mod_content_waterlogged_tests.rs"]
 mod waterlogged_tests;
 
+const CONTENT_PLAN_INPUTS: &[&str] = &["facts.json", "gameplay-facts.json", "items.json"];
+
 /// An absent original refuses publication before either the tables or the
 /// decoded pack root exists.
 #[test]
@@ -1203,10 +1205,9 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn refuses_unknown_templates_and_vanilla_ids() {
-    let Some(base) = prepared() else {
-        return;
-    };
+    let base = crate::prepared_test_root::prepared_root(&[CONTENT_PLAN_INPUTS]);
     let scratch = std::env::temp_dir().join(format!("sunrise-mod-refuse-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     let mut m = ruby_mod(&scratch.join("ruby"));
@@ -1267,10 +1268,9 @@ fn refuses_unknown_templates_and_vanilla_ids() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn refuses_more_states_than_a_world_holds() {
-    let Some(base) = prepared() else {
-        return;
-    };
+    let base = crate::prepared_test_root::prepared_root(&[CONTENT_PLAN_INPUTS]);
     let scratch = std::env::temp_dir().join(format!("sunrise-mod-states-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     let mut m = ruby_mod(&scratch.join("ruby"));
@@ -1299,10 +1299,9 @@ fn refuses_more_states_than_a_world_holds() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn builds_past_sixteen_bit_states() {
-    let Some(base) = prepared() else {
-        return;
-    };
+    let base = crate::prepared_test_root::prepared_root(&[CONTENT_PLAN_INPUTS]);
     let scratch = std::env::temp_dir().join(format!("sunrise-mod-wide-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     let mut m = ruby_mod(&scratch.join("ruby"));
@@ -2539,10 +2538,9 @@ fn content_root_registers_a_mod_menu_type() {
 /// A mod whose files sit under namespaces besides its id (Towns and Towers'
 /// `kaisyn`): they join the root, and loaders read those namespaces.
 #[test]
+#[ignore = "daily"]
 fn listed_namespaces_join_the_root() {
-    let Some(base) = prepared() else {
-        return;
-    };
+    let base = crate::prepared_test_root::prepared_root(&[CONTENT_PLAN_INPUTS]);
     let scratch = std::env::temp_dir().join(format!("sunrise-mod-ns-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     let toml = manifest("towers", "\"kaisyn\"");
@@ -2620,13 +2618,12 @@ mod more;
 /// the worldgen loader's biome tags, and the root keeps the warning for the
 /// starts that reuse it.
 #[test]
+#[ignore = "daily"]
 fn a_replacing_mod_tag_reaches_the_root() {
-    let Some(base) = prepared() else {
-        return;
-    };
+    let file = "data/minecraft/tags/worldgen/biome/has_structure/village_plains.json";
+    let base = crate::prepared_test_root::prepared_root(&[CONTENT_PLAN_INPUTS, &[file]]);
     let scratch = std::env::temp_dir().join(format!("sunrise-mod-replace-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
-    let file = "data/minecraft/tags/worldgen/biome/has_structure/village_plains.json";
     let adds = folder_mod(
         &scratch.join("adds"),
         &[
@@ -3045,8 +3042,9 @@ fn content_block_default_state_is_validated_and_overlaid() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn shapes_reject_unknown_or_missing_template_values() {
-    let Some(base) = prepared() else { return };
+    let base = crate::prepared_test_root::prepared_root(&[CONTENT_PLAN_INPUTS]);
     let scratch =
         std::env::temp_dir().join(format!("sunrise-shape-invalid-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);

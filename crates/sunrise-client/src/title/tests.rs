@@ -845,21 +845,20 @@ fn only_the_vertical_wheel_cycles_a_create_world_button() {
 }
 
 #[test]
-fn stick_scroll_moves_the_world_list_with_the_pointer_outside_it() {
+fn wheel_at_scroll_area_moves_the_world_list() {
     let mut f = Fixture::new();
     for i in 0..10 {
         f.world(&format!("World{i}"), &format!("World {i}"));
     }
     f.select();
     let (outside, size) = ((10.0, 2.0), (480.0, 262.0));
-    f.title.scroll_worlds(-1.0, outside, size);
+    assert!(!f.title.scroll_worlds(-1.0, outside, size));
     assert_eq!(f.title.scroll.get().amount, 0.0);
-    f.title.step_scroll(-1.0, outside, size);
-    assert_eq!(f.title.scroll.get().amount, 0.0);
-    // The stick goes by the list the last frame drew.
-    crate::widgets::scroll_area([0.0, 32.0, 400.0, 166.0], 0.0, 100.0);
-    crate::widgets::end_frame(u64::MAX);
-    f.title.stick_scroll(-1.0, outside, size);
+    // Aiming the wheel at a registered scroll area scrolls the world list via
+    // vanilla mouse-wheel dispatch.
+    let area = [0.0, 32.0, 400.0, 166.0];
+    let at = sunrise_client_input::focus_nav::scroll_point(area, &[]);
+    assert!(f.title.scroll_worlds(-1.0, at, size));
     assert_eq!(f.title.scroll.get().amount, 18.0);
 }
 
@@ -1049,6 +1048,29 @@ fn classic_world_selection_is_silent_until_the_entry_launches() {
     let mut f = Fixture::new();
     f.world("World", "World");
     f.title.enter_singleplayer();
+    assert_eq!(
+        f.title.click(240.0, 60.0, (480.0, 262.0)),
+        (Action::None, false)
+    );
+    assert_eq!(
+        f.title.click(240.0, 60.0, (480.0, 262.0)),
+        (
+            Action::Play {
+                folder: "World".into()
+            },
+            true
+        )
+    );
+}
+
+#[test]
+fn focusing_a_world_row_does_not_turn_a_single_click_into_a_join() {
+    let mut f = Fixture::new();
+    f.world("World", "World");
+    f.title.enter_singleplayer();
+    assert!(f.title.focus_world_row((240.0, 60.0), (480.0, 262.0)));
+    // First mouse click after keyboard/controller focus stays on the selector; a
+    // second quick mouse click joins, matching vanilla's 250 ms double-click.
     assert_eq!(
         f.title.click(240.0, 60.0, (480.0, 262.0)),
         (Action::None, false)

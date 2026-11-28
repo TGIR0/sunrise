@@ -55,7 +55,7 @@ a dispenser placing a shulker box). A directional context's `replace_clicked` is
 read from the clicked block. Where vanilla's directional context throws, as for a
 pointed dripstone's vertical look, ordinary placement refuses: answer for your block
 to place it anyway.
-Code with a `ServerHost` can also call `LevelRef::state_for_placement` to ask
+Code with a `Host` (either side) can also call `LevelRef::state_for_placement` to ask
 for a candidate without placing anything. The Part still receives only its
 `LevelHost` through `LevelSide`; the context carries an item key, not a stack.
 Answer only for your own blocks: `Some(Some(state))` selects a registered

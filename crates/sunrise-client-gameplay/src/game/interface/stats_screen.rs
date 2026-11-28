@@ -849,16 +849,17 @@ impl crate::game::ClientGame<'_> {
     /// `StatsScreen.keyPressed`: the tab bar sees the key first
     /// (`MenuTabBar.keyPressed`), and the rest of `Screen.keyPressed` is
     /// Escape, which the screens' keys already handle.
-    pub(in crate::game::client_side) fn stats_key(&mut self, key: KeyCode) {
+    pub(in crate::game::client_side) fn stats_key(&mut self, key: KeyCode) -> bool {
         let active = [true, self.stats_tab_active(1), self.stats_tab_active(2)];
         let ctrl = self.has_control_down_with_quirk();
         let shift = self.has_shift_down();
         let before = self.client.stats_ui.tab;
-        if self.client.stats_ui.key(key, ctrl, shift, active) && self.client.stats_ui.tab != before
-        {
+        let handled = self.client.stats_ui.key(key, ctrl, shift, active);
+        if handled && self.client.stats_ui.tab != before {
             // TabManager.setCurrentTab(.., true): the click of a tab press.
             self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
         }
+        handled
     }
     pub(in crate::game::client_side) fn stats_click(&mut self, size: [u32; 2]) -> bool {
         // A press on the scrollbar holds it and clicks nothing else.

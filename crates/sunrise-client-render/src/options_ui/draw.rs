@@ -6,11 +6,10 @@ pub(super) enum FrameDraw {
     Error,
     Calibration(crate::hdr_calibration::Layout),
     Shell(Page),
-    RadialName,
     Mods,
     Packs,
     Standard(std::sync::Arc<OptionsLayout>),
-    Tooltip(Option<Vec<Text>>, Option<[f32; 4]>),
+    Tooltip(Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner)>),
     Draws(Vec<Draw>, Option<usize>),
     Complete,
 }
@@ -20,9 +19,6 @@ impl OptionsUi {
         if let Some(FrameDraw::Shell(page)) = self.frame_draw.take() {
             let hosted: &mut dyn shell::Hosted = match page {
                 page if Self::sunrise_tab(page).is_some() => &mut self.sunrise,
-                Page::ControllerRadial => &mut self.radial,
-                Page::ControllerRadialPick => &mut self.radial_pick,
-                page if Self::controller_page(page).is_some() => &mut self.controller,
                 page if Self::shader_page(page).is_some() => &mut self.shader,
                 Page::PackOptions => &mut self.pack_options,
                 _ => unreachable!("prepared shell page"),
@@ -58,14 +54,10 @@ impl OptionsUi {
         });
         let waiting = self.waiting();
         let in_world = self.in_world;
-        self.radial.screen.glyphs = self.pad_glyphs;
         let frame = if page == Page::HdrCalibration
             && let Some(calibration) = self.calibration.as_ref()
         {
             FrameDraw::Calibration(calibration.draw_background(batch, atlas))
-        } else if page == Page::ControllerRadialName && self.radial.screen.naming.is_some() {
-            ui::menu_background(batch, atlas, 0.0, 0.0, w.ceil(), h.ceil(), in_world);
-            FrameDraw::RadialName
         } else if let Some(shell) = self.shell_mut() {
             shell.draw_background(s, batch, atlas, in_world, waiting);
             self.size = (w, h);
@@ -108,10 +100,6 @@ impl OptionsUi {
             {
                 let layout = calibration.draw_background(batch, atlas);
                 calibration.draw_contents(batch, atlas, cursor, layout);
-            } else if page == Page::ControllerRadialName
-                && let Some(naming) = self.radial.screen.naming.as_ref()
-            {
-                naming.collect_widgets(batch, atlas, cursor);
             } else if let Some(shell) = self.shell() {
                 shell.collect_widgets(s, batch, atlas, cursor);
             } else if matches!(page, Page::Mods | Page::Packs) {
@@ -190,15 +178,6 @@ impl OptionsUi {
                     .draw_contents(batch, atlas, cursor);
                 FrameDraw::Complete
             }
-            FrameDraw::RadialName => {
-                self.radial
-                    .screen
-                    .naming
-                    .as_mut()
-                    .expect("name entry remains open")
-                    .draw_contents(batch, atlas, cursor);
-                FrameDraw::Complete
-            }
             kind @ (FrameDraw::Mods | FrameDraw::Packs) => {
                 let size = (batch.width, batch.height);
                 let blink = self.pack_focus.elapsed().as_millis() as u64;
@@ -236,17 +215,10 @@ impl OptionsUi {
             .expect("options contents before overlays")
         {
             FrameDraw::Complete => {}
-            FrameDraw::Tooltip(lines, rect) => {
-                if let Some(lines) = lines {
-                    match rect {
-                        Some(rect) if self.pad_driving => {
-                            ui::tooltip_under(batch, atlas, &lines, rect)
-                        }
-                        Some(rect) => ui::tooltip_menu(batch, atlas, &lines, cursor, rect),
-                        None => ui::tooltip(batch, atlas, &lines, cursor),
-                    }
-                }
+            FrameDraw::Tooltip(Some((lines, rect, positioner))) => {
+                ui::tooltip_widget_styled(batch, atlas, &lines, None, positioner, cursor, rect);
             }
+            FrameDraw::Tooltip(None) => {}
             FrameDraw::Draws(draws, tooltip) => {
                 crate::screen_draw::paint_tooltip(batch, atlas, &draws, tooltip)
             }
@@ -338,10 +310,7 @@ impl OptionsUi {
         if list {
             self.narrate_list(widgets, list_key, (top, bottom), w, cursor);
         }
-        let mut tooltip = None;
-        // The widget a keyboard-focused tooltip belongs to: `MenuTooltipPositioner`
-        // keeps it against that widget, not at the pointer.
-        let mut tooltip_rect: Option<[f32; 4]> = None;
+        let mut tooltip: Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner, bool)> = None;
         for (wd_idx, wd) in widgets.iter().enumerate() {
             if !visible(wd) {
                 continue;
@@ -354,12 +323,6 @@ impl OptionsUi {
             let pointer_over = ui::hovered(cursor, wd.x, wd.y, wd.w, wd.h)
                 && (!wd.list || cursor.1 >= top && cursor.1 < bottom);
             let hover = pointer_over || is_focused;
-            // The tooltip is the pointer's (`setTooltip`, drawn while hovered);
-            // a keyboard-focused widget keeps it against the widget
-            // (`MenuTooltipPositioner`). Focus a mouse click leaves behind
-            // does not: the description goes when the mouse leaves, like
-            // vanilla's.
-            let tip_hover = pointer_over || (is_focused && self.focus_from_keyboard);
             let tip_overridden = match &wd.kind {
                 WKind::Button { label, .. } => {
                     crate::widgets::active_tooltip_overridden(&crate::widgets::EngineWidgetKey {
@@ -377,11 +340,13 @@ impl OptionsUi {
                 }
                 _ => false,
             };
-            if tip_hover
+            if let Some(positioner) =
+                ui::widget_tooltip_display(pointer_over, is_focused, self.focus_from_keyboard)
                 && !tip_overridden
+                && (is_focused || tooltip.as_ref().is_none_or(|t| !t.3))
                 && let Some(tip) = tooltip_text(s, wd)
             {
-                tooltip = Some(match &wd.kind {
+                let lines = match &wd.kind {
                     // The duplicate keybinds tooltip keeps its own lines.
                     WKind::Button {
                         act: Act::Key(_), ..
@@ -391,9 +356,8 @@ impl OptionsUi {
                         .map(|l| Text::literal(l.to_owned()))
                         .collect::<Vec<_>>(),
                     _ => atlas.font.split(&tip, 170.0),
-                });
-                tooltip_rect =
-                    (!pointer_over || self.pad_driving).then_some([wd.x, wd.y, wd.w, wd.h]);
+                };
+                tooltip = Some((lines, [wd.x, wd.y, wd.w, wd.h], positioner, is_focused));
             }
             match &wd.kind {
                 WKind::Button { label, active, act } => {
@@ -560,6 +524,6 @@ impl OptionsUi {
                 self.settings_search = search;
             }
         }
-        FrameDraw::Tooltip(tooltip, tooltip_rect)
+        FrameDraw::Tooltip(tooltip.map(|(lines, rect, pos, _)| (lines, rect, pos)))
     }
 }

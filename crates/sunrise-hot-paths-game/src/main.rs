@@ -24,6 +24,7 @@ const BUILT: &[BuiltMod] = &[BuiltMod {
     id: ID,
     version: "1.0.0",
     side: Side::Both,
+    builtin: false,
 }];
 
 struct Listener;
@@ -125,6 +126,7 @@ fn main() -> sunrise_client::Result<()> {
                     id: Box::leak(format!("hot_paths_fanout_{index}").into_boxed_str()),
                     version: "1.0.0",
                     side: Side::Both,
+                    builtin: false,
                 })
                 .collect();
             let entries = built
@@ -135,6 +137,6 @@ fn main() -> sunrise_client::Result<()> {
             (entries, Box::leak(built.into_boxed_slice()))
         }
     };
-    sunrise_mod_host::main_with(entries, built, startup);
+    sunrise_mod_host::main_with(entries, built, &[], startup);
     Ok(())
 }

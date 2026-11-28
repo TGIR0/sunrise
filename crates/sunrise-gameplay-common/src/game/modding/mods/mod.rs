@@ -892,7 +892,7 @@ pub(in crate::game) fn content_overlay_with_refusals(
                 .any(|missing| missing.owners.contains(&source.manifest.id))
         })
         .filter(|source| {
-            let code = source.manifest.native.is_some();
+            let code = source.manifest.is_code();
             !code || seen.insert(source.manifest.id.as_str())
         })
         .collect();
@@ -937,8 +937,12 @@ pub(in crate::game) fn content_overlay_with_refusals(
                 continue;
             }
         };
-        // What every client must have refuses a server package outright, code or content alone.
-        if let Some(e) = content.server_only_refusal(m) {
+        // What every client must have refuses a server package outright, code or content alone,
+        // and a side = "client" built-in must not declare registry content (`content_identity`).
+        if let Some(e) = content
+            .server_only_refusal(m)
+            .or_else(|| content.client_builtin_registry_refusal(m))
+        {
             return Err(e.into());
         }
         let known = match &mut known {
@@ -1035,13 +1039,20 @@ pub(in crate::game) fn content_overlay_with_refusals(
                         .chain(batch.fluids.iter().map(|f| ("fluid", f.id.as_str())))
                 });
         let registrar_declarations = mod_api::__private::client_required_declarations(&m.id);
-        let all_declarations = batch_declarations.chain(
-            registrar_declarations
-                .iter()
-                .map(|(kind, id)| (*kind, id.as_str())),
-        );
-        if let Some(refusal) = m.server_only_declaration_for(&suppliers, all_declarations) {
+        let all_declarations: Vec<(&str, &str)> = batch_declarations
+            .chain(
+                registrar_declarations
+                    .iter()
+                    .map(|(kind, id)| (*kind, id.as_str())),
+            )
+            .collect();
+        if let Some(refusal) =
+            m.server_only_declaration_for(&suppliers, all_declarations.iter().copied())
+        {
             return Err(Box::new(refusal));
+        }
+        if let Some(refusal) = m.client_builtin_declaration_for(all_declarations.iter().copied()) {
+            return Err(refusal.into());
         }
         if m.side == sunrise_mod_package::manifest::Side::Server
             && let Some(requirement) = mod_api::__private::client_requirement(&m.id)
@@ -1771,7 +1782,7 @@ pub fn live_switch_of(
     content_ids: &mut std::collections::BTreeSet<String>,
     live_ids: &mut std::collections::BTreeSet<String>,
 ) {
-    if package.is_native() {
+    if package.is_code() {
         return;
     }
     let id = &package.manifest.id;
@@ -2049,6 +2060,7 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         // A mod with a native version built in says so instead, and isn't news.
         // The switches first: a row's config screen is offered only while its mod is on.
         self.sync_native_switches();
+        self.side_list_native_mods();
         let built = self.mods.native.built();
         let built_mods = native_mods_detail(built);
         if let Some(list) = built_mods {
@@ -2412,6 +2424,51 @@ pub(in crate::game) mod server_side_tests {
             );
             assert_eq!(mod_api::__private::client_requirement("quiet"), None);
         });
+    }
+
+    #[test]
+    fn builtin_live_switch_uses_apply_code_switches_not_live_switch_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_dir = dir.path().join("sunrise_live");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("sunrise-mod.toml"),
+            "id='sunrise_live'\nname='Live'\nversion='0.1.0'\nside='client'\nbuiltin=true\n",
+        )
+        .unwrap();
+        let package = sunrise_mod_package::Package::read(&pkg_dir).unwrap();
+        assert!(package.is_code());
+        let (mut content_ids, mut live_ids) = Default::default();
+        super::live_switch_of(&pkg_dir, &package, false, &mut content_ids, &mut live_ids);
+        assert!(content_ids.is_empty());
+        assert!(live_ids.is_empty());
+
+        let mods_list: Mods = vec![ModEntry::new("sunrise_live", Box::new(Quiet))].into();
+        mod_platform::testing::with_mods(mods_list, || {
+            let state = super::ModsState::default();
+            assert!(state.code_owner_enabled("sunrise_live"));
+            state.apply_code_switches(&["sunrise_live".to_owned()].into());
+            assert!(!state.code_owner_enabled("sunrise_live"));
+            state.apply_code_switches(&Default::default());
+            assert!(state.code_owner_enabled("sunrise_live"));
+            // A built-in omitted at startup is absent from installed code and cannot turn on live.
+            assert!(!state.code_owner_enabled("sunrise_started_off"));
+        });
+    }
+
+    #[test]
+    fn client_builtin_on_or_off_leaves_server_join_unaffected() {
+        use sunrise_protocol::mod_list;
+        let shared = super::announced_entry("shared_mod", "1.0.0", Side::Both, None);
+        let builtin = super::announced_entry("sunrise_probe", "0.1.0", Side::Client, None);
+        for server in [vec![], vec![shared.clone()]] {
+            let mut client_on = server.clone();
+            client_on.push(builtin.clone());
+            let client_off = server.clone();
+            assert_eq!(mod_list::encode(&client_on), mod_list::encode(&client_off));
+            assert!(mod_list::compare(&server, &client_on).is_empty());
+            assert!(mod_list::compare(&server, &client_off).is_empty());
+        }
     }
 }
 

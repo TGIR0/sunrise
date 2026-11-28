@@ -956,65 +956,45 @@ fn the_arrow_keys_never_land_on_a_page_out_of_view() {
     assert_eq!(shell.focused(), Some(Target::Undo));
 }
 
-/// A controller's focus on the last page in a scrolled page list's view scrolls the next page in,
-/// the list moving up a place; on the first, the one before scrolls in, the list moving down.
+/// A page list that scrolls registers its scroll area so focus navigation and pointer wheel
+/// input reach every page to both ends, clearing `up`/`down` at the limits.
 #[test]
-fn a_controllers_focus_at_a_page_lists_end_scrolls_the_next_page_in() {
-    let s = Settings::default();
+fn a_scrolling_page_list_registers_its_scroll_area_and_wheels_to_both_ends() {
+    let mut s = Settings::default();
     let mut shell = Shell::<Flat>::default();
     let size = drawn(&mut shell, &s, SHORT_WINDOW);
+    crate::widgets::end_frame(1);
     let places = shell.page_places();
     let room = places.len();
-    let (_, last, _) = places[room - 1];
-    assert_eq!(Hosted::reveal(&mut shell, &s, size, last), Some(-PAGE_STEP));
+    let areas = crate::widgets::last_scroll_areas();
+    let area = areas
+        .iter()
+        .find(|a| a.holds(&places[0].1))
+        .copied()
+        .expect("scrolling page sidebar registers a ScrollArea");
+    assert!(!area.up);
+    assert!(area.down);
+    let over_tabs = (
+        area.rect[0] + area.rect[2] / 2.0,
+        area.rect[1] + area.rect[3] / 2.0,
+    );
+    shell.wheel(&mut s, size, over_tabs, -1.0);
     drawn(&mut shell, &s, SHORT_WINDOW);
+    crate::widgets::end_frame(2);
     let shown: Vec<u8> = shell.page_places().iter().map(|p| p.0).collect();
     assert_eq!(shown, (1..=room as u8).collect::<Vec<_>>());
-    let (_, first, _) = shell.page_places()[0];
-    assert_eq!(Hosted::reveal(&mut shell, &s, size, first), Some(PAGE_STEP));
-    drawn(&mut shell, &s, SHORT_WINDOW);
-    assert_eq!(shell.page_places()[0].0, 0);
-    // At the list's top there is nothing before it: the focus stays, nothing moves.
-    let (_, first, _) = shell.page_places()[0];
-    assert_eq!(Hosted::reveal(&mut shell, &s, size, first), None);
-}
-
-/// A controller's bumpers on a page list that scrolls step through every page in list order,
-/// those out of view too, each scrolled into view where the returned tab is, and wrap: RB from
-/// the first round to it, LB the other way.
-#[test]
-#[ignore = "daily"]
-fn the_bumpers_walk_every_page_of_a_scrolling_list_and_wrap() {
-    let s = Settings::default();
-    let mut shell = Shell::<Flat>::default();
-    let size = drawn(&mut shell, &s, SHORT_WINDOW);
-    let all: Vec<u8> = (HOME..=PAGES).collect();
-    for (next, order) in [
-        (
-            true,
-            all.iter()
-                .skip(1)
-                .chain([&HOME])
-                .copied()
-                .collect::<Vec<_>>(),
-        ),
-        (false, all.iter().rev().copied().collect()),
-    ] {
-        let mut walked = Vec::new();
-        for _ in 0..all.len() {
-            let rect = Hosted::step_page(&mut shell, &s, size, next).expect("a scrolling list");
-            drawn(&mut shell, &s, SHORT_WINDOW);
-            let page = shell.open_page().unwrap();
-            walked.push(page);
-            let place = shell.page_places().into_iter().find(|p| p.0 == page);
-            assert_eq!(
-                place.map(|p| p.1),
-                Some(rect),
-                "page {page} where it was said to be"
-            );
-        }
-        assert_eq!(walked, order, "next {next}");
+    for _ in 0..=PAGES {
+        shell.wheel(&mut s, size, over_tabs, -1.0);
     }
+    drawn(&mut shell, &s, SHORT_WINDOW);
+    crate::widgets::end_frame(3);
+    let bottom = crate::widgets::last_scroll_areas()
+        .into_iter()
+        .find(|a| a.holds(&shell.page_places()[0].1))
+        .expect("bottom scroll area");
+    assert!(bottom.up);
+    assert!(!bottom.down);
+    assert_eq!(shell.page_places().last().unwrap().0, PAGES);
 }
 
 /// Up (or Shift Tab) from the first page in view of a scrolled list goes on to the page before
@@ -1054,31 +1034,19 @@ fn a_focused_page_the_wheel_scrolls_away_hands_the_focus_on() {
     assert_eq!(shell.focused(), Some(Target::Page(first)));
 }
 
-/// While searching, the bumpers pass over the pages with no matches, wrapping; and the wheel
-/// hands a focused page it scrolls away to the nearest page in view with matches, not the
-/// nearest one.
+/// While searching, the wheel hands a focused page it scrolls away to the nearest page in view
+/// with matches, not the nearest one.
 #[test]
-fn while_searching_the_bumpers_and_the_wheel_pass_over_pages_without_matches() {
+fn while_searching_the_wheel_passes_over_pages_without_matches() {
     let mut s = Settings::default();
     let mut shell = Shell::<Flat>::default();
     // "Row 1", "Row 10", "Row 11" and "Row 12".
     shell.set_search("Row 1");
     let size = drawn(&mut shell, &s, SHORT_WINDOW);
     assert_eq!(shell.lit_page(), Some(1));
-    let mut walked = Vec::new();
-    for _ in 0..4 {
-        Hosted::step_page(&mut shell, &s, size, true).unwrap();
-        drawn(&mut shell, &s, SHORT_WINDOW);
-        walked.push(shell.lit_page().unwrap());
-    }
-    assert_eq!(walked, [10, 11, 12, 1]);
     // Page 10 focused, the list at its top: one notch down shows pages 1 to 6, of which only
     // page 1 has matches.
     let over_tabs = middle(Columns::of(size.0, size.1).page(0));
-    while shell.page_places()[0].0 != 0 {
-        shell.wheel(&mut s, size, over_tabs, 1.0);
-        drawn(&mut shell, &s, SHORT_WINDOW);
-    }
     shell.set_focus(Some(Target::Page(10)));
     shell.wheel(&mut s, size, over_tabs, -1.0);
     drawn(&mut shell, &s, SHORT_WINDOW);

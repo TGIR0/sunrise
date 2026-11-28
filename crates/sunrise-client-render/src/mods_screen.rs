@@ -265,7 +265,7 @@ pub struct ModsScreen {
     pub icons: HashMap<String, Arc<[u8]>>,
     search: TextField,
     descending: bool,
-    /// Indices into `entries` that the search keeps, in the order shown.
+    /// Indices into `entries` that the search keeps, in the current sort order.
     shown: Vec<usize>,
     selected: Option<usize>,
     list: Scroll,
@@ -508,6 +508,9 @@ impl ModsScreen {
 
     pub fn search_focused(&self) -> bool {
         self.search.focused
+    }
+    pub fn blur_search(&mut self) {
+        self.search.focused = false;
     }
     /// Typed text, when the search box has the focus.
     pub fn type_text(&mut self, m: &Measure, s: &str) {
@@ -1065,6 +1068,14 @@ impl ModsScreen {
                 }
             }
             out.push(Draw::NoScissor);
+            let panel_max = Scroll::max(content, view);
+            if panel_max > 0 {
+                crate::widgets::scroll_area(
+                    [fx as f32, py as f32, frame_w as f32, view as f32],
+                    self.panel.amount as f32,
+                    panel_max as f32,
+                );
+            }
             let [track_x, track_y, _, track_h] = g.panel_track(pinned);
             self.panel
                 .draw(&mut out, track_x, track_y, content - pinned, track_h);
@@ -1141,8 +1152,8 @@ impl ModsScreen {
         let scrollable = Scroll::max(content, h) > 0;
         let row_w = w - 6 - if scrollable { SCROLLBAR_W } else { 0 };
         let left = x + 3;
-        for (position, &i) in self.shown.iter().enumerate() {
-            let top = y + 2 - amount + position as i32 * ROW_H;
+        for (row, &i) in self.shown.iter().enumerate() {
+            let top = y + 2 + row as i32 * ROW_H - amount;
             if top + ROW_H < y || top > y + h {
                 continue;
             }
@@ -1166,20 +1177,19 @@ impl ModsScreen {
                 text_left += ICON + 4;
             }
             let room = row_w - (text_left - cx) - 4;
-            if room <= 0 {
-                continue;
-            }
-            d::string_widget(
-                out,
-                m,
-                &Text::literal(e.name.clone()),
-                text_left,
-                cy + 4,
-                room,
-            );
-            if !e.version.is_empty() {
-                let version = Text::colored(e.version.clone(), d::GRAY);
-                d::string_widget(out, m, &version, text_left, cy + 4 + 9, room);
+            if room > 0 {
+                d::string_widget(
+                    out,
+                    m,
+                    &Text::literal(e.name.clone()),
+                    text_left,
+                    cy + 4,
+                    room,
+                );
+                if !e.version.is_empty() {
+                    let version = Text::colored(e.version.clone(), d::GRAY);
+                    d::string_widget(out, m, &version, text_left, cy + 4 + 9, room);
+                }
             }
         }
         out.push(Draw::NoScissor);
@@ -1203,6 +1213,14 @@ impl ModsScreen {
             2,
             [32, 2],
         );
+        let list_max = Scroll::max(content, h);
+        if list_max > 0 {
+            crate::widgets::scroll_area(
+                [x as f32, y as f32, w as f32, h as f32],
+                self.list.amount as f32,
+                list_max as f32,
+            );
+        }
         self.list.draw(out, x + w - SCROLLBAR_W, y, content, h);
     }
 }
@@ -1772,5 +1790,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn builtin_mod_is_an_ordinary_flat_row_with_its_config_page() {
+        let atlas = atlas();
+        let m = Measure(&atlas.font);
+        let (user_row, user_info) = installed("zoom", "Zoom", None);
+        let page = NativePage {
+            settings: vec![crate::mod_list::NativeSetting {
+                key: "enabled".into(),
+                label: "Enabled".into(),
+                tooltip: None,
+                value: crate::mod_list::NativeSettingValue::Toggle(true),
+                category: None,
+                visible_when: None,
+            }],
+            own_screen: true,
+            ..NativePage::default()
+        };
+        let (built_row, mut built_info) = installed("sunrise_probe", "Alpha Probe", Some(page));
+        built_info.builtin = true;
+        let list = mods(&[(user_row, user_info), (built_row, built_info)]);
+        assert_eq!(list.title_count(), 1);
+        let mut screen = ModsScreen::with_rows(427, 240, false, &list, &[]);
+        // Flat NeoForge-style sort: built-in entries sort alphabetically with ordinary rows.
+        assert_eq!(names(&screen), ["Alpha Probe", "Minecraft", "Zoom"]);
+        let g = screen.geo();
+        let first_y = g.list[1] + 2 + ROW_H / 2;
+        screen.click(&m, f64::from(g.list[0] + 20), f64::from(first_y));
+        assert_eq!(
+            screen.current().map(|e| e.id.as_str()),
+            Some("sunrise_probe")
+        );
+        let (cx, cy) = centre(g.buttons[2]);
+        assert_eq!(screen.click(&m, cx, cy), (Action::Config(1), true));
     }
 }

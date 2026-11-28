@@ -91,11 +91,11 @@ fn translate_gives_the_text_of_a_defined_key_and_none_otherwise() {
     sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
         let (got, _) = scoped(Language::load(&[&Empty], "en_us"), || {
             (
-                game.translate("sunrise.options.controller"),
+                game.translate("sunrise.pages.extras"),
                 game.translate("missing.key"),
             )
         });
-        assert_eq!(got, (Some("Controller".to_owned()), None));
+        assert_eq!(got, (Some("Sunrise Extras".to_owned()), None));
     });
 }
 

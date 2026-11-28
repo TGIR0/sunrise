@@ -45,6 +45,10 @@ pub(crate) mod highlight_tip_tests;
 pub(crate) mod initial_client_models_tests_client;
 #[cfg(feature = "client")]
 #[cfg(test)]
+#[path = "interface/menu_focus_tests.rs"]
+pub(crate) mod menu_focus_tests;
+#[cfg(feature = "client")]
+#[cfg(test)]
 #[path = "modding/mod_menu_decisions_tests.rs"]
 pub(crate) mod mod_menu_decisions_tests;
 #[cfg(feature = "client")]
@@ -367,10 +371,6 @@ pub(crate) mod pointer_capture;
 #[cfg(feature = "client")]
 #[path = "interface/play_keys.rs"]
 pub(crate) mod play_keys;
-
-#[cfg(feature = "client")]
-#[path = "interface/pad/mod.rs"]
-pub(crate) mod pad;
 
 #[path = "interface/options.rs"]
 pub(crate) mod options;

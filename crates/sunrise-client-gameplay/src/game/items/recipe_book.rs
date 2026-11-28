@@ -1124,143 +1124,69 @@ impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn recipe_book_known(&self) -> usize {
         self.client.recipe_ui.0.client.displays().len()
     }
-    /// The next or previous page, as the arrows turn it: nothing past either end, or with a
-    /// pointer button held.
-    pub(in crate::game::client_side) fn pad_recipe_page(&mut self, next: bool) {
-        if self.client.pad.0.menu.held != [false; 2] {
-            return;
-        }
-        if self.native_screen_shown() {
-            if self.mod_book_open() && !self.common.spectator() {
-                self.client.recipe_ui.0.custom.turn_page(next);
-            }
-            return;
-        }
-        let pages = self.client.recipe_ui.0.view.buttons.len().div_ceil(20);
-        let page = self.client.recipe_ui.0.page;
-        let Some(to) = (if next {
-            (page + 1 < pages).then_some(page + 1)
-        } else {
-            page.checked_sub(1)
-        }) else {
-            return;
-        };
-        self.client.recipe_ui.0.page = to;
-        self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-    }
-    /// The crafting book's entry of the recipe button under the pointer, in its overlay if open.
-    pub(in crate::game::client_side) fn recipe_under_pointer(&self) -> Option<usize> {
-        let batch = self.batch_for_size()?;
+    /// `RecipeBookComponent.isVisible`, `RecipeBookPage.hoveredButton`, and
+    /// `RecipeButton.getCollection` / `getCurrentRecipe` for the typed client mod API.
+    /// `None` when the open screen has no vanilla recipe book.
+    pub(in crate::game) fn recipe_book(&self) -> Option<mod_api::RecipeBookView> {
+        use sunrise_gameplay_common::game::api_values::TryIntoApi;
         let book_type = self.active_book()?;
         if !self.book_open(book_type) || self.common.spectator() {
-            return None;
+            return Some(mod_api::RecipeBookView::new(false, None));
         }
+        let hovered =
+            self.hovered_recipe_entry()
+                .and_then(|(entry_index, craftable, alternatives)| {
+                    let entry = self
+                        .client
+                        .recipe_ui
+                        .0
+                        .book
+                        .as_ref()?
+                        .entries
+                        .get(entry_index)?;
+                    let results = entry
+                        .results()
+                        .iter()
+                        .filter_map(|stack| stack.try_into_api().ok())
+                        .collect();
+                    Some(mod_api::RecipeEntry::new(
+                        entry.id.clone(),
+                        entry.display_id,
+                        craftable,
+                        alternatives,
+                        results,
+                    ))
+                });
+        Some(mod_api::RecipeBookView::new(true, hovered))
+    }
+    /// The hovered recipe button or overlay entry under the pointer: `(entry_index, craftable, alternatives)`.
+    fn hovered_recipe_entry(&self) -> Option<(usize, bool, usize)> {
+        let batch = self.batch_for_size()?;
         let cursor = self.client.cursor;
         if let Some(overlay) = &self.client.recipe_ui.0.overlay {
             let maxrow = if overlay.entries.len() <= 16 { 4 } else { 5 };
-            return overlay.entries.iter().enumerate().find_map(|(n, e)| {
-                let x = overlay.x + 4.0 + 25.0 * (n % maxrow) as f32;
-                let y = overlay.y + 5.0 + 25.0 * (n / maxrow) as f32;
-                inside(cursor, x, y, 24.0, 24.0).then_some(e.0)
-            });
+            return overlay
+                .entries
+                .iter()
+                .enumerate()
+                .find_map(|(n, &(idx, craftable))| {
+                    let x = overlay.x + 4.0 + 25.0 * (n % maxrow) as f32;
+                    let y = overlay.y + 5.0 + 25.0 * (n / maxrow) as f32;
+                    inside(cursor, x, y, 24.0, 24.0).then_some((idx, craftable, 1))
+                });
         }
         let (xo, yo) = self.book_origin(&batch);
         let first = self.client.recipe_ui.0.page * 20;
         (0..20).find_map(|n| {
             let button = self.client.recipe_ui.0.view.buttons.get(first + n)?;
             let (x, y) = Self::button_pos(xo, yo, n);
-            inside(cursor, x, y, 25.0, 25.0)
-                .then(|| button.entries[self.swap_index() % button.entries.len()].0)
+            inside(cursor, x, y, 25.0, 25.0).then(|| {
+                let &(idx, craftable) = &button.entries[self.swap_index() % button.entries.len()];
+                (idx, craftable, button.entries.len())
+            })
         })
     }
-    /// The recipe button under the pointer has others to show (`gui.recipebook.moreRecipes`).
-    pub(in crate::game::client_side) fn recipe_has_alternatives_under_pointer(&self) -> bool {
-        let Some(batch) = self.batch_for_size() else {
-            return false;
-        };
-        if self.client.recipe_ui.0.overlay.is_some() {
-            return false;
-        }
-        let (xo, yo) = self.book_origin(&batch);
-        let first = self.client.recipe_ui.0.page * 20;
-        (0..20).any(|n| {
-            let (x, y) = Self::button_pos(xo, yo, n);
-            inside(self.client.cursor, x, y, 25.0, 25.0)
-                && self
-                    .client
-                    .recipe_ui
-                    .0
-                    .view
-                    .buttons
-                    .get(first + n)
-                    .is_some_and(|button| button.entries.len() > 1)
-        })
-    }
-    /// The pointer is on one of the book's own controls, a recipe or not.
-    pub(in crate::game::client_side) fn recipe_book_under_pointer(&self) -> bool {
-        self.recipe_book_targets().iter().any(|t| {
-            let [x, y, w, h] = t.rect;
-            inside(self.client.cursor, x, y, w, h)
-        })
-    }
-    /// Whether the crafting book's entry can be crafted from what the menu holds now.
-    pub(in crate::game::client_side) fn recipe_craftable(&mut self, entry_index: usize) -> bool {
-        let available = self.book_available(BookType::Crafting);
-        self.client.recipe_ui.0.book.as_ref().is_some_and(|book| {
-            book.entries
-                .get(entry_index)
-                .is_some_and(|entry| book.can_craft(entry, &available))
-        })
-    }
-    /// The crafting book's entry by what a rebuilt book keeps of it (`pad_craft::RecipeKey`).
-    pub(in crate::game::client_side) fn recipe_stable_key(
-        &self,
-        entry_index: usize,
-    ) -> Option<super::pad_craft::RecipeKey> {
-        let entry = self
-            .client
-            .recipe_ui
-            .0
-            .book
-            .as_ref()?
-            .entries
-            .get(entry_index)?;
-        Some(super::pad_craft::RecipeKey {
-            id: entry.id.clone(),
-            display: entry.display_id,
-        })
-    }
-    /// Where the crafting book holds the recipe now: none once the book has it no more.
-    pub(in crate::game::client_side) fn recipe_entry_index(
-        &self,
-        key: &super::pad_craft::RecipeKey,
-    ) -> Option<usize> {
-        self.client
-            .recipe_ui
-            .0
-            .book
-            .as_ref()?
-            .entries
-            .iter()
-            .position(|e| e.id == key.id && e.display_id == key.display)
-    }
-    /// What the crafting book's entry makes: none when the book has no such entry.
-    pub(in crate::game::client_side) fn recipe_results(&self, entry_index: usize) -> &[ItemStack] {
-        self.client
-            .recipe_ui
-            .0
-            .book
-            .as_ref()
-            .and_then(|book| book.entries.get(entry_index))
-            .map_or(&[], Entry::results)
-    }
-    /// Places one set of the crafting book's entry, as a click on its button places it.
-    pub(in crate::game::client_side) fn recipe_place_once(&mut self, entry_index: usize) {
-        self.client.recipe_ui.0.ghost.clear();
-        self.client.recipe_ui.0.overlay = None;
-        self.place_book_recipe(BookType::Crafting, entry_index, false);
-    }
-    /// The recipe book's buttons a controller can focus: the book button,
+    /// The recipe book's buttons keyboard/controller focus can reach: the book button,
     /// recipes, page arrows, the craftable filter and the tabs (GUI pixels;
     /// the search box registers itself as a field).
     pub(in crate::game::client_side) fn recipe_book_targets(
@@ -1861,8 +1787,6 @@ impl crate::game::ClientGame<'_> {
         }) {
             self.client.recipe_ui.0.ghost = map_ghost_slots(book_type, slots);
         }
-        // The server is missing an item the client counted: nothing was placed.
-        self.direct_craft_refused();
     }
 
     #[cfg(any(test, feature = "test-support"))]

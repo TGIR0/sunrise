@@ -1,25 +1,11 @@
-//! The HUD's `Room` this frame (`docs/ui-kit.md`): what vanilla's HUD shows that Sunrise's own
-//! overlays keep clear of. `hud` empties it each frame and `hud_layers` fills it in before the
-//! world's HUD draws, into `ui.room`; the controller notice and radial menu read it. With it, the frame's `motion::Clock` (`hud_clock`), and whether an
-//! overlay holds the view (`overlay_holds_view`), which what vanilla draws there gives way to.
+//! The HUD's `Room` this frame (`docs/ui-kit.md`): what vanilla's HUD shows that overlays keep
+//! clear of. `hud` empties it each frame and `hud_layers` fills it in before the world's HUD
+//! draws, into `ui.room`.
 use crate::game::ClientGame;
-use sunrise_client::hud_kit::motion::Clock;
 use sunrise_client::hud_kit::room::{Keep, Room};
 use sunrise_client::{boss_overlay, hud_layout, hud_overlays};
 
 impl ClientGame<'_> {
-    /// The HUD's clock this frame (`hud_kit::motion`): still, so overlays show their motion
-    /// settled, while the game is paused, frame-stepped (`SUNRISE_STILL`, a screenshot
-    /// sequence) or a repro recording or replay runs.
-    pub(in crate::game::client_side) fn hud_clock(&self) -> Clock {
-        let still = self.common.pause
-            || self.common.clock.still()
-            || self.client.screenshot_sequence.0.is_some()
-            || self.client.repro.0.recording_active()
-            || self.client.repro.0.replaying();
-        Clock::new(std::time::Instant::now(), still)
-    }
-
     /// What the HUD shows on a `w` x `h` GUI px view this frame, as keep-outs: the boss bars
     /// while the HUD shows (`show_hud`: not F1), as wide as the bar or its
     /// widest name.
@@ -68,11 +54,10 @@ impl ClientGame<'_> {
         }
     }
 
-    /// An overlay holds the middle of the view (the radial menu, once it shows: a quick tap of
-    /// its opener draws nothing, so nothing blinks). The 2D and F3 crosshairs, the chat's lines,
+    /// An overlay holds the middle of the view. The 2D and F3 crosshairs, the chat's lines,
     /// the toasts and the first-person hands give way to it.
     pub(in crate::game::client_side) fn overlay_holds_view(&self) -> bool {
-        self.pad_radial_shown()
+        false
     }
 
     /// The hands drawn in first person this frame: none while an overlay holds the view, as the

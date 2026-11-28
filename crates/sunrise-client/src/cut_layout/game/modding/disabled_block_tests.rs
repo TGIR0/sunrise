@@ -266,11 +266,13 @@ pub(crate) mod tests {
                 id: "inert_test",
                 version: "1.0.0",
                 side: mod_api::Side::Both,
+                builtin: false,
             },
             BuiltMod {
                 id: "namespace_claimant",
                 version: "1.0.0",
                 side: mod_api::Side::Both,
+                builtin: false,
             },
         ];
         let dir = tempfile::tempdir().unwrap();

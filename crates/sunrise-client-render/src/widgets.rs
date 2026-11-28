@@ -3,7 +3,7 @@
 //! click-button Respawn`) or any widget by its id in [`tree`] (`sunrise-ctl
 //! click done`), whatever screen drew it. Also the mouse cursor the widget
 //! under the mouse asks for.
-use crate::gamepad::ScrollArea;
+use crate::focus_nav::ScrollArea;
 use std::cell::{Cell, RefCell};
 
 mod widgets_override;
@@ -166,14 +166,16 @@ pub struct TargetMeta {
 }
 
 thread_local! {
+    /// Per-frame monotonic sequence shared by `WIDGETS` and `TARGETS` to preserve draw order.
+    static DRAW_ORDER: Cell<u32> = const { Cell::new(0) };
     /// Buttons drawn since the last `end_frame`, and the last frame's.
-    static WIDGETS: RefCell<(Vec<Widget>, Vec<Widget>, u64)> = const { RefCell::new((Vec::new(), Vec::new(), 0)) };
+    static WIDGETS: RefCell<(Vec<(Widget, u32)>, Vec<(Widget, u32)>, u64)> = const { RefCell::new((Vec::new(), Vec::new(), 0)) };
     /// Parallel identity and tab-order metadata for `WIDGETS`.
     static WIDGET_META: RefCell<(Vec<TargetMeta>, Vec<TargetMeta>)> = const { RefCell::new((Vec::new(), Vec::new())) };
     /// Every interactive rectangle (sliders, fields, list rows, the
     /// on-screen keyboard's keys), labelled or not: where a controller can move focus. Drawn since
     /// `end_frame`, the last frame's, and how many frames rotated.
-    static TARGETS: RefCell<(Vec<Target>, Vec<Target>, u64)> = const { RefCell::new((Vec::new(), Vec::new(), 0)) };
+    static TARGETS: RefCell<(Vec<(Target, u32)>, Vec<(Target, u32)>, u64)> = const { RefCell::new((Vec::new(), Vec::new(), 0)) };
     /// Parallel identity and tab-order metadata for `TARGETS`.
     static TARGET_META: RefCell<(Vec<TargetMeta>, Vec<TargetMeta>)> = const { RefCell::new((Vec::new(), Vec::new())) };
     /// The buttons drawn since the last `end_frame` that declared their job, and the last frame's.
@@ -191,17 +193,24 @@ thread_local! {
     static STEPPERS: RefCell<(Vec<[f32; 4]>, Vec<[f32; 4]>)> = const { RefCell::new((Vec::new(), Vec::new())) };
 }
 
+fn next_draw_order() -> u32 {
+    let n = DRAW_ORDER.get();
+    DRAW_ORDER.set(n.wrapping_add(1));
+    n
+}
+
 /// A local view's widget and focus state, saved and restored with [`take`] and [`put`].
 #[derive(Default)]
 pub struct Saved(
-    (Vec<Widget>, Vec<Widget>, u64),
-    (Vec<Target>, Vec<Target>, u64),
+    (Vec<(Widget, u32)>, Vec<(Widget, u32)>, u64),
+    (Vec<(Target, u32)>, Vec<(Target, u32)>, u64),
     (Vec<DeclaredAction>, Vec<DeclaredAction>),
     bool,
     (u64, u64),
     (Vec<ScrollArea>, Vec<ScrollArea>),
     (Vec<FocusLink>, Vec<FocusLink>),
     (Vec<[f32; 4]>, Vec<[f32; 4]>),
+    u32,
     (Vec<TargetMeta>, Vec<TargetMeta>),
     (Vec<TargetMeta>, Vec<TargetMeta>),
 );
@@ -217,6 +226,7 @@ pub fn take() -> Saved {
         SCROLL_AREAS.take(),
         FOCUS_LINKS.take(),
         STEPPERS.take(),
+        DRAW_ORDER.take(),
         TARGET_META.take(),
         WIDGET_META.take(),
     )
@@ -226,14 +236,15 @@ pub fn take() -> Saved {
 pub fn put(saved: Saved) {
     WIDGETS.set(saved.0);
     TARGETS.set(saved.1);
-    SCROLL_AREAS.set(saved.5);
-    FOCUS_LINKS.set(saved.6);
-    STEPPERS.set(saved.7);
-    TARGET_META.set(saved.8);
-    WIDGET_META.set(saved.9);
     ACTIONS.set(saved.2);
     ACTION_GLYPHS.set(saved.3);
     ACTION_SCREENS.set(saved.4);
+    SCROLL_AREAS.set(saved.5);
+    FOCUS_LINKS.set(saved.6);
+    STEPPERS.set(saved.7);
+    DRAW_ORDER.set(saved.8);
+    TARGET_META.set(saved.9);
+    WIDGET_META.set(saved.10);
 }
 
 /// A button's job on its screen. A screen declares it ([`crate::ui::action_button`]) and the
@@ -301,14 +312,10 @@ pub fn set_action_glyphs(on: bool) {
     ACTION_GLYPHS.set(on);
 }
 
-/// How much of a declared button's left the glyph takes from its label: a face button's, the only
-/// kind declared buttons show, and no family's is wider than its art.
+/// How much of a declared button's left an action glyph takes from its label.
+/// Mods now inject glyph padding via `ScreenWidgets::set_message`, so the engine reserves 0.
 pub fn action_glyph_room() -> f32 {
-    if ACTION_GLYPHS.get() {
-        crate::pad_glyph::FACE_WIDTH + 3.0
-    } else {
-        0.0
-    }
+    0.0
 }
 
 /// An interactive rectangle (GUI pixels) a controller can focus and click.
@@ -322,9 +329,10 @@ pub fn target_as(rect: [f32; 4], kind: Kind) {
     if !rect.iter().all(|v| v.is_finite()) || rect[2] <= 0.0 || rect[3] <= 0.0 {
         return;
     }
+    let order = next_draw_order();
     TARGETS.with_borrow_mut(|(current, _, _)| {
         if current.len() < 1024 {
-            current.push(Target { rect, kind });
+            current.push((Target { rect, kind }, order));
             TARGET_META.with_borrow_mut(|(meta, _)| {
                 meta.push(TargetMeta {
                     key,
@@ -347,7 +355,7 @@ pub fn clip_targets(mark: usize, y0: f32, y1: f32) {
         TARGET_META.with_borrow_mut(|(meta, _)| {
             let mut i = mark.min(current.len());
             while i < current.len() {
-                let [_, y, _, h] = current[i].rect;
+                let [_, y, _, h] = current[i].0.rect;
                 if y < y0 - 0.5 || y + h > y1 + 0.5 {
                     current.remove(i);
                     if i < meta.len() {
@@ -371,12 +379,12 @@ pub fn frame_mark() -> (usize, usize) {
 pub fn mark_mounted((labelled, targets): (usize, usize), id: u64, field: bool) {
     let kind = Kind::Mounted { id, field };
     WIDGETS.with_borrow_mut(|(current, _, _)| {
-        for widget in current.iter_mut().skip(labelled) {
+        for (widget, _) in current.iter_mut().skip(labelled) {
             widget.kind = kind;
         }
     });
     TARGETS.with_borrow_mut(|(current, _, _)| {
-        for target in current.iter_mut().skip(targets) {
+        for (target, _) in current.iter_mut().skip(targets) {
             target.kind = kind;
         }
     });
@@ -390,7 +398,7 @@ pub fn clip_frame((labelled, targets): (usize, usize), y0: f32, y1: f32) {
         WIDGET_META.with_borrow_mut(|(meta, _)| {
             let mut i = labelled.min(current.len());
             while i < current.len() {
-                if shown(current[i].y, current[i].h) {
+                if shown(current[i].0.y, current[i].0.h) {
                     i += 1;
                 } else {
                     current.remove(i);
@@ -405,7 +413,7 @@ pub fn clip_frame((labelled, targets): (usize, usize), y0: f32, y1: f32) {
         TARGET_META.with_borrow_mut(|(meta, _)| {
             let mut i = targets.min(current.len());
             while i < current.len() {
-                if shown(current[i].rect[1], current[i].rect[3]) {
+                if shown(current[i].0.rect[1], current[i].0.rect[3]) {
                     i += 1;
                 } else {
                     current.remove(i);
@@ -421,6 +429,7 @@ pub fn clip_frame((labelled, targets): (usize, usize), y0: f32, y1: f32) {
 /// A prompt comes up over what the frame drew so far: what it covers can't be reached, by the
 /// pointer or a controller, so its widgets, targets, declared buttons and lists go.
 pub fn cover_frame() {
+    DRAW_ORDER.set(0);
     WIDGETS.with_borrow_mut(|(current, _, _)| current.clear());
     WIDGET_META.with_borrow_mut(|(current, _)| current.clear());
     TARGETS.with_borrow_mut(|(current, _, _)| current.clear());
@@ -436,9 +445,11 @@ pub fn cover_frame() {
 /// of `max`: a focus step goes through its hidden rows before it leaves
 /// (`gamepad::list_step`).
 pub fn scroll_area(rect: [f32; 4], amount: f32, max: f32) {
+    let max = max.max(0.0);
     let area = ScrollArea {
         rect,
         amount,
+        max,
         up: amount > 0.5,
         down: amount < max - 0.5,
     };
@@ -448,19 +459,6 @@ pub fn scroll_area(rect: [f32; 4], amount: f32, max: f32) {
 /// The lists the last drawn frame could scroll.
 pub fn last_scroll_areas() -> Vec<ScrollArea> {
     SCROLL_AREAS.with_borrow(|(_, last)| last.clone())
-}
-
-/// A point the open screen's list scrolls under: `at` when it is over one, else
-/// the same column at the list's middle. For the right stick, which scrolls the
-/// list wherever the hidden pointer is.
-pub fn over_scroll_area(at: (f32, f32)) -> (f32, f32) {
-    SCROLL_AREAS.with_borrow(|(_, last)| {
-        let over = |a: &ScrollArea| (a.rect[1]..a.rect[1] + a.rect[3]).contains(&at.1);
-        match last.first() {
-            Some(area) if !last.iter().any(over) => (at.0, area.rect[1] + area.rect[3] / 2.0),
-            _ => at,
-        }
-    })
 }
 
 /// A step the arrows and the D-pad take that the rectangles don't show: `down` (else up) from
@@ -509,7 +507,72 @@ pub fn last_steps_value(focus: [f32; 4]) -> bool {
 
 /// The focus targets of the last drawn frame.
 pub fn last_targets() -> Vec<Target> {
-    TARGETS.with_borrow(|(_, last, _)| last.clone())
+    TARGETS.with_borrow(|(_, last, _)| last.iter().map(|(t, _)| *t).collect())
+}
+
+/// Enabled buttons and non-mounted focus targets of the last drawn frame merged
+/// in exact draw order (preserving vanilla `Screen.children()` tab order across
+/// buttons, text fields, sliders, tabs, and list rows), paired with their
+/// collector identity and `tab_order_group`.
+pub fn last_drawn_targets_with_meta() -> Vec<(Target, TargetMeta)> {
+    let mut merged: Vec<(Target, TargetMeta, u32)> = WIDGETS.with_borrow(|(_, last, _)| {
+        WIDGET_META.with_borrow(|(_, last_meta)| {
+            last.iter()
+                .enumerate()
+                .filter(|(_, (w, _))| w.enabled && !matches!(w.kind, Kind::Mounted { .. }))
+                .map(|(i, (w, order))| {
+                    (
+                        Target {
+                            rect: [w.x, w.y, w.w, w.h],
+                            kind: Kind::Button,
+                        },
+                        last_meta.get(i).cloned().unwrap_or_default(),
+                        *order,
+                    )
+                })
+                .collect()
+        })
+    });
+    TARGETS.with_borrow(|(_, last, _)| {
+        TARGET_META.with_borrow(|(_, last_meta)| {
+            for (i, &(t, order)) in last.iter().enumerate() {
+                if matches!(t.kind, Kind::Mounted { .. }) {
+                    continue;
+                }
+                let meta = last_meta.get(i).cloned().unwrap_or_default();
+                let existing = if let Some(key) = &meta.key {
+                    merged
+                        .iter_mut()
+                        .find(|(_, m, _)| m.key.as_ref() == Some(key))
+                } else {
+                    merged
+                        .iter_mut()
+                        .find(|(o, m, _)| m.key.is_none() && o.rect == t.rect)
+                };
+                if let Some((same, same_meta, same_order)) = existing {
+                    same.kind = t.kind;
+                    if same_meta.key.is_none() {
+                        *same_meta = meta;
+                    }
+                    *same_order = (*same_order).min(order);
+                } else {
+                    merged.push((t, meta, order));
+                }
+            }
+        });
+    });
+    merged.sort_by_key(|(_, _, order)| *order);
+    merged.into_iter().map(|(t, meta, _)| (t, meta)).collect()
+}
+
+/// Enabled buttons and non-mounted focus targets of the last drawn frame merged
+/// in exact draw order (preserving vanilla `Screen.children()` tab order across
+/// buttons, text fields, sliders, tabs, and list rows).
+pub fn last_drawn_targets() -> Vec<Target> {
+    last_drawn_targets_with_meta()
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect()
 }
 
 /// The focus targets of the last drawn frame paired with their collector identity and
@@ -519,9 +582,8 @@ pub fn last_targets_with_meta() -> Vec<(Target, TargetMeta)> {
         TARGET_META.with_borrow(|(_, last_meta)| {
             last_targets
                 .iter()
-                .copied()
                 .enumerate()
-                .map(|(i, target)| (target, last_meta.get(i).cloned().unwrap_or_default()))
+                .map(|(i, &(target, _))| (target, last_meta.get(i).cloned().unwrap_or_default()))
                 .collect()
         })
     })
@@ -534,9 +596,13 @@ pub fn last_with_meta() -> Vec<(Widget, TargetMeta)> {
         WIDGET_META.with_borrow(|(_, last_meta)| {
             last_widgets
                 .iter()
-                .cloned()
                 .enumerate()
-                .map(|(i, widget)| (widget, last_meta.get(i).cloned().unwrap_or_default()))
+                .map(|(i, (widget, _))| {
+                    (
+                        widget.clone(),
+                        last_meta.get(i).cloned().unwrap_or_default(),
+                    )
+                })
                 .collect()
         })
     })
@@ -559,17 +625,21 @@ pub fn record_as(label: &str, [x, y, w, h]: [f32; 4], enabled: bool, kind: Kind)
         return;
     }
     let (key, tab_order_group) = widgets_override::peek_last_resolved_target_meta();
+    let order = next_draw_order();
     WIDGETS.with_borrow_mut(|(current, _, _)| {
         if current.len() < 512 {
-            current.push(Widget {
-                label: label.to_owned(),
-                x,
-                y,
-                w,
-                h,
-                enabled,
-                kind,
-            });
+            current.push((
+                Widget {
+                    label: label.to_owned(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    enabled,
+                    kind,
+                },
+                order,
+            ));
             WIDGET_META.with_borrow_mut(|(meta, _)| {
                 meta.push(TargetMeta {
                     key,
@@ -631,6 +701,7 @@ pub fn end_frame(frames: u64) {
     WIDGETS.with_borrow_mut(|(current, last, seen)| {
         if *seen != frames {
             *seen = frames;
+            DRAW_ORDER.set(0);
             *last = std::mem::take(current);
             WIDGET_META.with_borrow_mut(|(current, last)| {
                 *last = std::mem::take(current);
@@ -666,15 +737,15 @@ pub fn end_frame(frames: u64) {
 pub fn last() -> Vec<Widget> {
     WIDGETS.with_borrow(|(_, last, _)| {
         last.iter()
-            .filter(|w| w.kind == Kind::Button)
-            .cloned()
+            .filter(|(w, _)| w.kind == Kind::Button)
+            .map(|(w, _)| w.clone())
             .collect()
     })
 }
 
 /// Every labelled widget of the last drawn frame, sliders and tabs included.
 pub fn last_labelled() -> Vec<Widget> {
-    WIDGETS.with_borrow(|(_, last, _)| last.clone())
+    WIDGETS.with_borrow(|(_, last, _)| last.iter().map(|(w, _)| w.clone()).collect())
 }
 
 // Screen narration: what a frame's screen and widgets would narrate

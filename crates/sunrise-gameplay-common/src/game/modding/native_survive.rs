@@ -397,6 +397,40 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
         );
         inert
     }
+    #[allow(clippy::option_option)]
+    fn before_state_for_placement(
+        &self,
+        _ticks: &Ticks,
+        _preview: Option<&sunrise_world::level::PreviewBlocks>,
+        state: BlockStateId,
+        context: &sunrise_world::level::PlacementContext,
+        fluid: sunrise_world::fluid::FluidState,
+        answer: &mut Option<Option<BlockStateId>>,
+    ) {
+        if let Some(fluid) = crate::game::native_world_read_common::api_fluid_state(fluid) {
+            LevelView::new(self, self.read.world()).native_state_for_placement(
+                self.read.dimension(),
+                state,
+                context,
+                fluid,
+                answer,
+            );
+        }
+    }
+    fn fence_gate_in_wall(&self, state: BlockStateId) -> Option<bool> {
+        let mut answer = None;
+        if mod_api::__private::listened(mod_api::HookId::FenceGateInWall)
+            && let Ok(api_state) = state.try_into_api()
+        {
+            let side = if self.client_side() {
+                mod_api::LevelSide::Client(self)
+            } else {
+                mod_api::LevelSide::Server(self)
+            };
+            mod_api::dispatch_fence_gate_in_wall(side, api_state, &mut answer);
+        }
+        answer
+    }
 }
 
 pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
@@ -466,6 +500,82 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
             .res
             .behaviours()
             .can_survive_read_only(&mut query, ticks, pos, state))
+    }
+
+    /// `Block.getStateForPlacement(BlockPlaceContext)` without placing anything, on either side.
+    fn native_level_state_for_placement(
+        &self,
+        level: LevelRef,
+        block: mod_api::BlockKey,
+        context: &mod_api::PlacementContext,
+    ) -> Result<Option<BlockStateId>, mod_api::PlacementStateError> {
+        use mod_api::PlacementStateError;
+        let world = self.native_level_read_world(level).ok_or_else(|| {
+            if self.level_handle_current(level) {
+                PlacementStateError::Unavailable
+            } else {
+                PlacementStateError::Stale
+            }
+        })?;
+        if level.dimension() != self.native_level_key() {
+            return Err(PlacementStateError::Unavailable);
+        }
+        let ticks = self
+            .native_level_read_ticks(level)
+            .ok_or(PlacementStateError::Unavailable)?;
+        let BlockPos { x, y, z } = context.pos;
+        let Some(source) = crate::game::api_values::placement_source_into_engine(context.source)
+        else {
+            return Ok(None);
+        };
+        if !context.hit.iter().all(|n| n.is_finite())
+            || !(-30_000_000..30_000_000).contains(&x)
+            || !(-30_000_000..30_000_000).contains(&z)
+            || !world.is_loaded_at(x, y, z)
+        {
+            return Ok(None);
+        }
+        let Some(block) = crate::game::api_values::behavior_block(block, self.res.behaviours())
+        else {
+            return Ok(None);
+        };
+        let item = match context.item {
+            Some(key) => {
+                let Some(item) = mod_api::__private::item_key_id(key) else {
+                    return Ok(None);
+                };
+                item
+            }
+            None => "",
+        };
+        let read = ReadLevel::new(self, level, world);
+        let mut query = SurvivalReadLevel {
+            read,
+            signal_ticks: ticks,
+            random: (*world.random).clone(),
+        };
+        self.res
+            .behaviours()
+            .state_for_resolved_placement(
+                &mut query,
+                ticks,
+                block,
+                &sunrise_world::level::PlacementContext {
+                    pos: context.pos,
+                    hit_pos: context.hit_pos,
+                    face: context.face,
+                    hit: sunrise_core::geometry::Vec3::new(
+                        context.hit[0],
+                        context.hit[1],
+                        context.hit[2],
+                    ),
+                    inside: context.inside,
+                    source,
+                    item: item.to_owned(),
+                    replace_clicked: context.replace_clicked,
+                },
+            )
+            .map_err(crate::game::api_values::placement_refusal_into_api)
     }
 
     /// `FireBlock.getIgniteOdds` and `getBurnOdds` of `state` at `pos` from its side `face`, as

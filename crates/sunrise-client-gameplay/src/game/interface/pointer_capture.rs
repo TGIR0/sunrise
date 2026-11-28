@@ -47,7 +47,7 @@ impl crate::game::ClientGame<'_> {
     /// The tutorial hears the mouse or controller's turn before the player applies it.
     pub(in crate::game::client_side) fn look_turn(&mut self, x: f64, y: f64) {
         self.client.tutorial.mouse(x, y);
-        self.turn_player(x, y);
+        self.apply_player_turn(x, y);
     }
     /// `Minecraft.pause`: a single-player game with a pausing screen open.
     pub(in crate::game::client_side) fn pauses_game(&self) -> bool {
@@ -92,7 +92,6 @@ impl crate::game::ClientGame<'_> {
             && self.common.player.is_some()
             && !self.common.options.no_pause
             && self.client.settings.file.bool("pauseOnLostFocus")
-            && !self.pad_keeps_playing_unfocused()
             && self.client.book.is_none()
             && self.client.sign_edit.is_none()
             && self.client.server_packs.0.prompt.is_none()
@@ -278,7 +277,7 @@ impl crate::game::ClientGame<'_> {
         // a screen opened from gameplay starts with the cursor in the middle
         // and the game starts with it away from the screen's last spot.
         if !self.internal_grab() {
-            window.set_cursor_visible(!self.client.captured);
+            window.set_cursor_visible(!self.client.captured && !self.client.os_cursor_hidden);
         }
         if let Some(pos) = projection
             .window
@@ -525,7 +524,7 @@ impl crate::game::ClientGame<'_> {
                 None
             };
             self.client.captured = self.client.capture_mode.is_some();
-            window.set_cursor_visible(!self.client.captured);
+            window.set_cursor_visible(!self.client.captured && !self.client.os_cursor_hidden);
         }
     }
     /// `GuiGraphicsExtractor.applyCursor` -> `Window.selectCursor` at the end

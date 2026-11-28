@@ -1966,6 +1966,16 @@ impl Screen {
             })
             .collect()
     }
+    /// Whether a text field currently has focus on this screen.
+    pub fn has_focused_text(&self) -> bool {
+        match self {
+            Self::Page(form) => form.has_focused_text(),
+            Self::Edit { focus, .. } => matches!(*focus, 0 | 1),
+            Self::Direct { .. } => true,
+            Self::Friend { focus, .. } => matches!(*focus, 0 | 1),
+            _ => false,
+        }
+    }
     /// The focused text field, its id and maximum length (copy and paste).
     pub fn focused_text(&mut self) -> Option<(crate::clipboard::FieldId, &mut String, usize)> {
         if let Self::Page(form) = self {

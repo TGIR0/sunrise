@@ -85,6 +85,9 @@ RUNTIME = "bin"
 INPUTS = ROOT / "crates/sunrise-mod-package/src/sdk/inputs.json"
 # The game libraries outside the API closure, in the runtime archive.
 GAME_LIBRARIES = ("sunrise_mod_host", "sunrise_official")
+# Statically linked built-in mod packages shipped beside the executable in the runtime slice.
+BUILTIN_MODS_SRC = "extras"
+BUILTIN_MODS_DIR = "sunrise-native-mods"
 # The lowest of the libraries the prebuilt game is split into: every other one links it.
 SDK_BASE = "sunrise-core"
 # Source files the folder carries besides compiler outputs.
@@ -474,8 +477,24 @@ def api_closure(metadata: dict) -> set[str]:
     return closure
 
 
-def slices(metadata: dict, copied: dict[str, list[str]], api_route: list[str]) -> dict[str, list[str]]:
-    """Inventory the runtime dynamic libraries and API metadata from Cargo's build records.
+def copy_builtins(staged: Path, out: Path, server: bool) -> list[str]:
+    """Validate and copy statically linked built-in mod packages into `out/sunrise-native-mods/<id>/`
+    via xtask's single Rust validator and copier, returning their relative POSIX paths for the
+    runtime slice."""
+    source_root = staged / BUILTIN_MODS_SRC
+    if not source_root.is_dir():
+        return []
+    side = "server" if server else "client"
+    output = run(
+        ["cargo", "run", "--locked", "-q", "-p", "xtask", "--",
+         "stage-builtins", side, str(out), "--source", str(source_root)],
+        cwd=ROOT,
+    )
+    return sorted(line for line in output.splitlines() if line)
+
+
+def slices(metadata: dict, copied: dict[str, list[str]], api_route: list[str], builtin_mods: list[str] = ()) -> dict[str, list[str]]:
+    """Inventory the runtime dynamic libraries, built-in mod packages and API metadata from Cargo's build records.
     All remaining files belong to the engine slice."""
     names = {package["id"]: package["name"] for package in metadata["packages"]}
     libraries = {crate.replace("_", "-") for crate in GAME_LIBRARIES}
@@ -485,7 +504,7 @@ def slices(metadata: dict, copied: dict[str, list[str]], api_route: list[str]) -
     if inside:
         sys.exit(f"the API closure holds game libraries {inside}, which the api slice cannot carry")
     dynamic = lambda file: file.endswith((".so", ".dylib", ".dll", ".dll.a"))
-    runtime = [IDENTITY, *api_route] + [file for package_id, files in copied.items()
+    runtime = [IDENTITY, *api_route, *builtin_mods] + [file for package_id, files in copied.items()
                 if package_id in closure or names.get(package_id) in libraries
                 for file in files if dynamic(file) and not file.startswith("host/")]
     api = [file for package_id in closure for file in copied.get(package_id, [])
@@ -801,7 +820,8 @@ def _build_locked(out: Path, server: bool, target_dir: Path) -> None:
         shutil.copy2(staged / manifest, out / manifest)
     if official and dylib(deps, "sunrise_official") is None:
         sys.exit("prebuilt client is missing the sunrise-official dylib")
-    sliced = slices(metadata, copied, api_route(out, host))
+    builtin_mods = copy_builtins(staged, out, server)
+    sliced = slices(metadata, copied, api_route(out, host), builtin_mods)
     files = {str(path.relative_to(out).as_posix()): sha256(path) for path in sorted(out.rglob("*")) if path.is_file()}
     identity = {
         "package_format": layout,
@@ -1164,10 +1184,15 @@ def check(out: Path) -> None:
         path = out / name
         if not name.startswith("patches/") or ".." in Path(name).parts or not path.is_file() or sha256(path) != digest:
             sys.exit(f"prebuilt patch inventory mismatch: {name}")
+    runtime_builtins = {
+        name for name in identity.get("slices", {}).get("runtime", [])
+        if name.startswith(f"{BUILTIN_MODS_DIR}/")
+    }
     stray = [
         path for path in out.rglob("*")
         if path.is_file() and not (path.parent == out and (path.name in CARRIED or path.name in BUILD_DATA))
         and str(path.relative_to(out).as_posix()) not in patch_files
+        and str(path.relative_to(out).as_posix()) not in runtime_builtins
         and not (path.parent == out / "deps" and path.name.endswith(SUFFIXES))
         and not (path.parent == out / "host" and path.name.endswith((".so", ".dll", ".dylib", ".dll.a")))
         and not (path.parent == out / NATIVE and path.name.endswith(NATIVE_SUFFIXES))
@@ -1242,7 +1267,7 @@ def smoke(out: Path) -> None:
             linked = ",".join(f"{m}={hashlib.sha256(recorded[m].encode()).hexdigest()}" for m in links) or "none"
             build = f"{identity['commit']} {mod} 0.1.0 {release} {hashlib.sha256(source.encode()).hexdigest()} {linked}"
             rows = {"NATIVE_BUILD": build, "MOD_ENTRIES": f'"{mod}" => crate::hooks,',
-                    "BUILT_MODS": f'mod_api::__private::native::BuiltMod {{ id: "{mod}", version: "0.1.0", side: mod_api::Side::Both }},',
+                    "BUILT_MODS": f'mod_api::__private::native::BuiltMod {{ id: "{mod}", version: "0.1.0", side: mod_api::Side::Both, builtin: false }},',
                     "MOD_REDIRECTS": ""}
             entry = template
             for marker, value in rows.items():
@@ -1261,15 +1286,13 @@ def smoke(out: Path) -> None:
     (installed / "native-mods.json").write_text(json.dumps({"libraries": records}))
     if holder_mark() not in (installed / EXECUTABLE).read_bytes():
         sys.exit("smoke: holder capability missing from the executable")
-    for library in runtime_libraries(out):
-        shutil.copy2(library, installed / library.name)
+    stage_runtime_files(out, installed)
     # The same executable as shipped, with no native libraries selected.
     api = out.parent / SMOKE_API
     if api.exists():
         shutil.rmtree(api)
     shutil.copytree(out / RUNTIME, api)
-    for library in runtime_libraries(out):
-        shutil.copy2(library, api / library.name)
+    stage_runtime_files(out, api)
     print(f"smoke: two starter mods, one calling the other, and the game executable built against {out} alone, "
           f"installed in {installed}")
 
@@ -1308,15 +1331,37 @@ def install_package(folder: Path, mod: str, source: str, dependencies: str) -> N
     (folder / "src/lib.rs").write_text(source)
 
 
-def runtime_libraries(out: Path) -> list[Path]:
-    """What is installed beside the executable: every shared library the identity's `runtime` slice records under
-    `deps/` (sunrise-native-build's `runtime_libraries` rule), and std and the MinGW runtime from the slice's own `bin/`
-    ([`runtime_support`]; the build tool takes the toolchain's copies of the same files). So `start` fails when the
-    slice misses a library the game loads, and the game it starts needs no Rust toolchain."""
+def runtime_slice_files(out: Path) -> tuple[list[Path], list[tuple[Path, Path]]]:
+    """The runtime-slice payloads staged beside the executable: flat shared libraries from
+    `deps/` and `bin/` (`runtime_support`), and built-in mod package files under
+    `sunrise-native-mods/` keeping their relative paths."""
     runtime = json.loads((out / IDENTITY).read_text())["slices"]["runtime"]
-    return [out / name for name in runtime
-            if (name.startswith("deps/") and name.endswith((".so", ".dll", ".dylib")))
-            or (name.startswith(f"{RUNTIME}/") and runtime_support_file(Path(name).name))]
+    libraries: list[Path] = []
+    packages: list[tuple[Path, Path]] = []
+    for name in runtime:
+        if (name.startswith("deps/") and name.endswith((".so", ".dll", ".dylib"))) or (
+            name.startswith(f"{RUNTIME}/") and runtime_support_file(Path(name).name)
+        ):
+            libraries.append(out / name)
+        elif name.startswith(f"{BUILTIN_MODS_DIR}/"):
+            packages.append((out / name, Path(name)))
+    return libraries, packages
+
+
+def stage_runtime_files(out: Path, destination: Path) -> None:
+    """Copy every runtime-slice library and built-in package file into `destination`."""
+    libraries, packages = runtime_slice_files(out)
+    for source in libraries:
+        shutil.copy2(source, destination / source.name)
+    for source, rel in packages:
+        target = destination / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def runtime_libraries(out: Path) -> list[Path]:
+    """Flat runtime libraries from [`runtime_slice_files`]."""
+    return runtime_slice_files(out)[0]
 
 
 def start(out: Path) -> None:

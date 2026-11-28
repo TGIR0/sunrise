@@ -202,7 +202,9 @@ and a `rect`, `[x, y, width, height]` in GUI pixels from the window's top left, 
 
 A region that's hidden, folded or too narrow to show isn't in the list, and a screen with none has an empty list.
 The list is what was drawn: `screen_render_post` sees this frame's drawing (none when `screen_render_pre` cancelled
-it). Render Pre, Background and Foreground, like input hooks, see the last published draw for that screen.
+it). Gameplay overlay screens (`dialog`, `server_pack_prompt`, `command_prompt`, `link_prompt`, `code_of_conduct`,
+`book_view`, `book_edit`, `sign_editor`) also fire `screen_render_post` once a frame with the full window as `rect`,
+suppressing `screen_render_post` on any screen covered underneath. Render Pre, Background and Foreground, like input hooks, see the last published draw for that screen.
 The hooks that come before a screen's layout (`screen_opening`,
 `screen_closing`, `screen_init_post`, `screen_room`, `render_inventory_mob_effects`) see an empty list.
 A mod that lays out its own panel beside a screen (a recipe viewer's item list, an overlay) keeps clear of

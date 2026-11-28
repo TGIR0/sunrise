@@ -499,7 +499,7 @@ fn hidden_player_slots_are_no_target_and_come_back_on_reopen() {
             assert!(!game.slots().contains(&9) && !game.slots().contains(&0));
             assert_eq!(game.slot_count(), 36);
             let pad: Vec<[f32; 4]> = game
-                .pad_slot_targets(&batch)
+                .inventory_slot_targets(&batch)
                 .iter()
                 .map(|t| t.rect)
                 .collect();
@@ -687,7 +687,7 @@ fn a_moved_slot_takes_its_place_for_drawing_and_input_from_the_next_frame() {
 
             // The controller's slot targets read the same committed position.
             let pad: Vec<[f32; 4]> = game
-                .pad_slot_targets(&batch)
+                .inventory_slot_targets(&batch)
                 .iter()
                 .map(|t| t.rect)
                 .collect();

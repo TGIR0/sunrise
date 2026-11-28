@@ -1,4 +1,7 @@
 //! Registered raw custom-payload vocabulary.
+#[path = "payload/bundle.rs"]
+mod bundle;
+pub use bundle::{PAYLOAD_BUNDLE_LIMIT, PayloadBundle, bundled_payloads};
 #[path = "payload/codec.rs"]
 mod codec;
 pub use codec::{
@@ -30,6 +33,21 @@ pub struct PayloadBytes(pub Vec<u8>);
 #[derive(Clone, Debug, PartialEq, Eq, Hash, sunrise_mod_api_macros::Wire)]
 // exhaustive: the single public field is the channel constructor contract; registration owns validation.
 pub struct PayloadId(pub String);
+
+/// Whether a connection completed Sunrise's `sunrise:payloads` negotiation (`Sunrise`) or
+/// did not (`Other`, such as a vanilla or third-party peer).
+///
+/// Mirrors NeoForge's `ConnectionType` (`NEOFORGE` / `OTHER`). Unlike
+/// [`PlayerRef::client_brand`], which reports the self-declared `minecraft:brand` string,
+/// `Sunrise` is reported only when Sunrise's negotiation ran and matched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sunrise_mod_api_macros::Wire)]
+// exhaustive: NeoForge callers match exhaustively, and a third kind would change every caller's meaning.
+pub enum ConnectionType {
+    /// The peer completed Sunrise's `sunrise:payloads` negotiation.
+    Sunrise,
+    /// The peer did not complete Sunrise's `sunrise:payloads` negotiation.
+    Other,
+}
 
 /// The protocols occupied by a registration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sunrise_mod_api_macros::Wire)]
@@ -212,6 +230,17 @@ pub enum PayloadSendError {
     NotDroppable(PayloadId),
     /// The current side, phase or world view cannot supply tracking recipients.
     Unavailable,
+    /// A bundle has more entries than vanilla's per-bundle packet limit
+    /// (`BundlerInfo.BUNDLE_SIZE_LIMIT`, [`PAYLOAD_BUNDLE_LIMIT`]).
+    BundleTooLarge {
+        /// Number of payloads in the bundle.
+        count: u64,
+        /// Inclusive vanilla limit.
+        limit: u64,
+    },
+    /// A `Droppable` channel cannot be sent inside a bundle, because its queue drops frames
+    /// independently of the bundle.
+    DroppableInBundle(PayloadId),
 }
 
 impl crate::NoBackend for PayloadSendError {
@@ -298,6 +327,10 @@ pub trait IPayloadContext {
     fn flow(&self) -> PayloadDirection;
     /// The current protocol, never Common.
     fn protocol(&self) -> PayloadProtocol;
+    /// Whether this connection completed Sunrise's `sunrise:payloads` negotiation (`Sunrise`)
+    /// or did not (`Other`), mirroring NeoForge's `ICommonPacketListener.getConnectionType()`.
+    /// Available during both configuration and play.
+    fn connection_type(&self) -> ConnectionType;
     /// The server host on the server main thread.
     fn server_host(&mut self) -> Result<&mut dyn ServerHost, PayloadContextError>;
     /// The client host on the client main thread.

@@ -390,13 +390,12 @@ impl crate::game::ClientGame<'_> {
     /// The mouse wheel over the screen: the text scrolls 10 a step.
     pub(in crate::game::client_side) fn code_of_conduct_scroll(&mut self, delta: f32) -> bool {
         let size = self.gui_size();
-        let stick_scroll = self.pad_stick_scroll() || self.pad_step_scroll();
         let Some(prompt) = self.client.code_of_conduct.as_mut() else {
             return false;
         };
         let layout = prompt.layout(&self.client.gui.atlas.font, size);
         let [_, ay, _, ah] = layout.area;
-        if !(ay..ay + ah).contains(&self.client.cursor.1) && !stick_scroll {
+        if !(ay..ay + ah).contains(&self.client.cursor.1) {
             return false;
         }
         prompt

@@ -305,7 +305,11 @@ impl crate::game::ServerGame<'_> {
             .is_some()
     }
 
-    fn player_handle_turn(&self, player: PlayerRef, require_living: bool) -> Option<PlayerTurn> {
+    pub(in crate::game) fn player_handle_turn(
+        &self,
+        player: PlayerRef,
+        require_living: bool,
+    ) -> Option<PlayerTurn> {
         match self.player_handle_read(player)? {
             PlayerRead::Acting { body, .. } => {
                 if require_living {
@@ -1183,6 +1187,16 @@ impl crate::game::ServerGame<'_> {
             return Some(guest.sender.announced.list());
         }
         (self.native_acting_player() == Some(player)).then(|| Arc::clone(&EMPTY))
+    }
+
+    pub(in crate::game) fn player_connection_type(
+        &self,
+        player: PlayerRef,
+    ) -> Option<mod_api::ConnectionType> {
+        self.player_connection_record(player)?
+            .sender
+            .payload_transport()
+            .connection_type()
     }
 
     pub(in crate::game) fn message_player_uuid(&self, player: PlayerRef) -> Option<u128> {

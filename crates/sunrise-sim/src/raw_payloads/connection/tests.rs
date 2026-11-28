@@ -203,3 +203,64 @@ fn game_bound_player_can_be_replaced_but_not_revived_after_close() {
     connection.bind_player(player(3));
     assert!(connection.player().is_none());
 }
+
+#[test]
+fn connection_type_tracks_negotiation_resets_on_reconfiguration_and_survives_close() {
+    let mut manifest = Manifest::builder();
+    manifest
+        .register(
+            RegistrationPhase::Play,
+            "test:raw",
+            Flow::ToClient,
+            "1",
+            true,
+        )
+        .unwrap();
+    let local = Arc::new(Local::new(manifest.finish().unwrap(), None));
+    let connection = Connection::new(local.clone(), Side::Server, TEST_RECORD_OVERHEAD);
+    assert_eq!(connection.connection_type(), None);
+
+    let epoch = connection
+        .accept_peer(local.manifest.entries(), mod_api::ConnectionType::Sunrise)
+        .unwrap();
+    assert_eq!(
+        connection.connection_type(),
+        Some(mod_api::ConnectionType::Sunrise)
+    );
+    assert_eq!(
+        epoch.peer.connection_type(),
+        mod_api::ConnectionType::Sunrise
+    );
+    connection.finish_configuration().unwrap();
+    assert_eq!(
+        connection.connection_type(),
+        Some(mod_api::ConnectionType::Sunrise)
+    );
+    assert_eq!(
+        connection.epoch().unwrap().peer.connection_type(),
+        mod_api::ConnectionType::Sunrise
+    );
+
+    // Reconfiguration clears the previous peer kind until the new negotiation finishes.
+    connection.begin_configuration();
+    assert_eq!(connection.connection_type(), None);
+
+    let other = connection
+        .accept_peer(&[], mod_api::ConnectionType::Other)
+        .unwrap();
+    assert_eq!(
+        connection.connection_type(),
+        Some(mod_api::ConnectionType::Other)
+    );
+    assert_eq!(other.peer.connection_type(), mod_api::ConnectionType::Other);
+
+    // Closing ends the epoch but keeps the last negotiated kind for disconnect hooks.
+    connection.close();
+    assert!(connection.epoch().is_none());
+    assert_eq!(
+        connection.connection_type(),
+        Some(mod_api::ConnectionType::Other)
+    );
+    // An empty transport has no negotiated peer.
+    assert_eq!(Transport::empty().connection_type(), None);
+}

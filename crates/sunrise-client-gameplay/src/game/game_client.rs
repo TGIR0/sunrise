@@ -454,7 +454,7 @@ impl crate::game::ClientGame<'_> {
             !self.is_logical_server(),
             "close_container_client called on Server role"
         );
-        self.pad_clear_focus();
+        self.clear_screen_focus();
         self.mod_browser_closed();
         self.reset_inventory_clicks();
         self.close_station_client();
@@ -543,9 +543,6 @@ impl crate::game::ClientGame<'_> {
         before_screen: impl FnOnce(&mut Self) -> bool,
     ) -> bool {
         let pressed = input.state == ElementState::Pressed;
-        if pressed && !input.repeat && !self.client.pad.0.menu.synthetic {
-            self.pad_radial_cancel();
-        }
         if let PhysicalKey::Code(key) = input.physical {
             if pressed {
                 // Only a press that finds no field focused can open one.
@@ -1468,17 +1465,10 @@ impl crate::game::ClientGame<'_> {
                             return Ok(());
                         }
                         let overlay = self.observed_overlay_now();
-                        let button = if self.pad_synthetic_input() {
-                            if self.client.pad.0.menu.held[0] {
-                                Some(MouseButton::Left)
-                            } else {
-                                self.client.pad.0.menu.held[1].then_some(MouseButton::Right)
-                            }
-                        } else {
-                            self.client
-                                .drag_button
-                                .filter(|b| self.client.physical_buttons.contains(b))
-                        };
+                        let button = self
+                            .client
+                            .drag_button
+                            .filter(|b| self.client.physical_buttons.contains(b));
                         if self.screen_mouse_moved(delta) {
                             return Ok(());
                         }
@@ -1554,7 +1544,7 @@ impl crate::game::ClientGame<'_> {
                     // keyboard's focus made up is not the mouse: it fires
                     // nothing.
                     let scroll = [scaled(raw_x), scaled(raw_y)];
-                    if !self.pad_synthetic_input() {
+                    if !self.menu_focus_synthetic_pointer() {
                         let modifiers = glfw_modifiers(self.client.modifiers);
                         if let Some(receiver) = self.observed_input_screen() {
                             let mut canceled = false;
@@ -1621,8 +1611,6 @@ impl crate::game::ClientGame<'_> {
                         return Ok(());
                     }
                     let mut screen_scrolled = false;
-                    let stick_scroll = self.pad_stick_scroll();
-                    let step_scroll = self.pad_step_scroll();
                     if self.client.screen == Screen::Playing
                         && let Some(title) = &mut self.client.title.0
                     {
@@ -1638,13 +1626,7 @@ impl crate::game::ClientGame<'_> {
                             self.client.settings.gui_scale_inputs(),
                         );
                         let gui = (batch.width, batch.height);
-                        if step_scroll {
-                            title.step_scroll(d, self.client.cursor, gui);
-                        } else if stick_scroll {
-                            title.stick_scroll(d, self.client.cursor, gui);
-                        } else {
-                            screen_scrolled = title.scroll_worlds(d, self.client.cursor, gui);
-                        }
+                        screen_scrolled = title.scroll_worlds(d, self.client.cursor, gui);
                     }
                     // MouseHandler.onScroll: the hotbar (or the spectator
                     // menu) takes the wheel only when no screen is open; a
@@ -1725,7 +1707,7 @@ impl crate::game::ClientGame<'_> {
                     let pressed = state == ElementState::Pressed;
                     let code = glfw_button(button);
                     let modifiers = glfw_modifiers(self.client.modifiers);
-                    let synthetic = self.pad_synthetic_input();
+                    let synthetic = self.menu_focus_synthetic_pointer();
                     let mouse_source = if synthetic {
                         context_menu::MouseSource::Game
                     } else {
@@ -1967,7 +1949,7 @@ impl crate::game::ClientGame<'_> {
                         let pitch = (turn(KeyCode::ArrowDown) - turn(KeyCode::ArrowUp)) * 90.0;
                         if yaw != 0.0 || pitch != 0.0 {
                             // 90 degrees a second, as `Entity.turn` degrees.
-                            self.turn_player(
+                            self.apply_player_turn(
                                 f64::from(yaw * secs / 0.15),
                                 f64::from(pitch * secs / 0.15),
                             );
@@ -2004,7 +1986,6 @@ impl crate::game::ClientGame<'_> {
                     self.extras_frame(elapsed);
                     self.follow_retry()?;
                     self.apply_mouse_look();
-                    self.input_look(elapsed.as_secs_f32());
                     self.advance_flight();
                     self.tick_world_icon();
                     let ticked = Instant::now();
@@ -2260,7 +2241,6 @@ impl crate::game::ClientGame<'_> {
 
         self.client.hud_status_heights = Default::default();
         self.client.hud_status_heights_set.set(None);
-        self.input_hud_begin();
         self.client.subtitles.deferred.set(false);
         let mut batch = HudBatch::new(size, self.client.settings.gui_scale_inputs());
         // GlobalSettingsUniform's GameTime, for a resource pack's text shader.
@@ -2288,7 +2268,6 @@ impl crate::game::ClientGame<'_> {
             return batch;
         }
         if self.client.screen == Screen::Options && self.client.title.0.is_some() {
-            self.sync_options_controller_context();
             let drawn = self.draw_screen_with_pre_hook(&mut batch);
             self.draw_options(&mut batch, drawn);
             if drawn {
@@ -2336,12 +2315,22 @@ impl crate::game::ClientGame<'_> {
             // resource-reload failure still shows on the title (#4428).
             // The buttons crates add show by what is installed now: the Mods
             // page's list changes while the title is open.
-            let mods = self.client.settings.mods.installed.len();
+            let mods = self.client.settings.mods.title_count();
             if let Some(title) = &mut self.client.title.0 {
                 title.mods = mods;
             }
             let drawn = self.draw_title_screen_with_pre_hook(&mut batch);
             if drawn && let Some(title) = &self.client.title.0 {
+                let tooltip_focus = sunrise_client::title::TooltipFocus {
+                    nav: self.screen_focus_rect().and_then(|r| {
+                        title.nav_focus_at(
+                            batch.width.ceil(),
+                            batch.height.ceil(),
+                            (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5),
+                        )
+                    }),
+                    keyboard_input: self.client.narration.input_type().is_keyboard(),
+                };
                 title.draw_with_items(
                     &self.client.gui.atlas,
                     Some(&self.client.client_pack.item_renderer),
@@ -2349,6 +2338,7 @@ impl crate::game::ClientGame<'_> {
                     self.client.cursor,
                     self.client.settings.file.bool("hideSplashTexts"),
                     self.client.settings.file.bool("hideServerAddress"),
+                    tooltip_focus,
                     &mut |phase, batch| self.draw_screen_phase(batch, phase),
                 );
                 self.draw_preset_editor(&mut batch);
@@ -2393,11 +2383,9 @@ impl crate::game::ClientGame<'_> {
         let dispatch_hud = !gui_canceled;
         self.client.hud_layer_next = dispatch_hud.then_some(0);
         self.client.chat_ui.room = self.hud_room(w, h, show_hud);
-        let mut guide_from = 0;
         if dispatch_hud {
             if show_hud {
                 self.draw_spyglass(&mut batch);
-                guide_from = batch.vertices.len();
             }
             let indicator = if show_hud {
                 self.client.settings.attack_indicator
@@ -2727,7 +2715,6 @@ impl crate::game::ClientGame<'_> {
         if screen == Screen::Options {
             self.flush_skin_slots();
             self.update_remote_skins();
-            self.sync_options_controller_context();
         }
         let drawn = self.draw_screen_with_pre_hook(&mut batch);
         let mut region_screen = None;
@@ -2783,26 +2770,22 @@ impl crate::game::ClientGame<'_> {
             Screen::BlockEditor => self.draw_block_editor(&mut batch),
             Screen::DebugOptions => self.draw_debug_options(&mut batch),
             Screen::Inventory => {
-                let from = batch.vertices.len();
                 if self.draw_inventory(&mut batch) {
                     region_screen = Some(Screen::Inventory);
                 }
-                self.draw_pad_menu_guide(&mut batch, from);
             }
             Screen::Creative => {
-                let from = batch.vertices.len();
                 if self.draw_creative(&mut batch) {
                     region_screen = Some(Screen::Creative);
                 }
-                self.draw_pad_menu_guide(&mut batch, from);
             }
             Screen::Chat => self.draw_chat_screen(&mut batch),
             Screen::Playing | Screen::Win => {}
         }
         // ScreenEvent.Render.Post: the open screen has drawn itself and its
-        // tooltips, so a native mod draws over it here. Never `Playing`: the
-        // prompts, books and sign editors drawn over gameplay keep it, draw
-        // after this point and so over what a mod drew.
+        // tooltips, so a native mod draws over it here. Overlays drawn over
+        // gameplay (books, sign editors, dialogs, prompts) draw after this
+        // point and fire `draw_overlay_screen_with_post_hook` in `hud_with_reload`.
         self.publish_screen_regions(&batch, region_screen);
         self.draw_screen_with_post_hook(&mut batch);
         self.draw_saving_indicator(&mut batch);
@@ -2810,9 +2793,6 @@ impl crate::game::ClientGame<'_> {
             self.remote_hud(&mut batch);
             self.draw_sign_editor(&mut batch);
             self.draw_book(&mut batch);
-        }
-        if show_hud {
-            self.draw_pad_guide(&mut batch, guide_from);
         }
         batch
     }
@@ -2855,6 +2835,7 @@ impl crate::game::ClientGame<'_> {
             batch
         });
         self.draw_pending_widget_tooltip(&mut batch);
+        self.draw_overlay_screen_with_post_hook(&mut batch);
         self.draw_context_menu(&mut batch);
         if let Some((bar, fade)) = reload_overlay {
             self.draw_reload_overlay(&mut batch, bar, fade);
@@ -2872,7 +2853,7 @@ impl crate::game::ClientGame<'_> {
             &mut batch,
             &self.client.gui.atlas,
         );
-        self.draw_pad_over_hud(&mut batch);
+        self.draw_menu_focus(&mut batch);
         if let Some(pointer) = pointer {
             debug_assert_eq!(
                 self.client.cursor,
@@ -2950,7 +2931,7 @@ impl crate::game::ClientGame<'_> {
     /// Window bookkeeping, shortcuts and overlays before dispatching to the screen. Returns
     /// `true` when an early handler consumed the event.
     fn screen_mouse_moved(&mut self, delta: [f32; 2]) -> bool {
-        if self.pad_synthetic_input()
+        if self.menu_focus_synthetic_pointer()
             || delta == [0.0; 2]
             || self.client.screen_grab
             || !mod_api::__private::listened(mod_api::HookId::ScreenMouseMovedPre)
@@ -2996,16 +2977,6 @@ impl crate::game::ClientGame<'_> {
         ) {
             self.client.window_pointer_space.take();
         }
-        if matches!(
-            event,
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                ..
-            }
-        ) && !self.client.pad.0.menu.synthetic
-        {
-            self.pad_radial_cancel();
-        }
         if let WindowEvent::Focused(false) = event {
             self.client.modifiers = winit::keyboard::ModifiersState::empty();
             self.client.physical_keys.clear();
@@ -3030,19 +3001,6 @@ impl crate::game::ClientGame<'_> {
             }
         }
         // Fullscreen is a window shortcut, before screens consume keyboard input.
-        // Not Alt or Super on their own: leaving the window isn't playing with the keyboard.
-        if let WindowEvent::KeyboardInput { event, .. } = event
-            && event.state == ElementState::Pressed
-            && !event.repeat
-            && !matches!(
-                event.physical_key,
-                PhysicalKey::Code(
-                    KeyCode::AltLeft | KeyCode::AltRight | KeyCode::SuperLeft | KeyCode::SuperRight
-                )
-            )
-        {
-            self.client.pad.0.keyboard_took_over = true;
-        }
         if let WindowEvent::KeyboardInput { event, .. } = event
             && event.state == ElementState::Pressed
             && let PhysicalKey::Code(key) = event.physical_key
@@ -3110,7 +3068,7 @@ impl crate::game::ClientGame<'_> {
             event,
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
         ) {
-            if !self.pad_synthetic_input() {
+            if !self.menu_focus_synthetic_pointer() {
                 self.reassert_pointer_capture();
             }
             // A click can arrive before the first redraw at a changed GUI size.
@@ -5321,7 +5279,7 @@ impl crate::game::ClientGame<'_> {
         if let Some(overlay) = overlay {
             return Ok(left && overlay == "dialog" && self.dialog_drag());
         }
-        if !self.pad_synthetic_input() && self.container_drag() {
+        if !self.menu_focus_synthetic_pointer() && self.container_drag() {
             return Ok(true);
         }
         if self.client.screen == Screen::Playing
@@ -5483,6 +5441,7 @@ impl crate::game::ClientGame<'_> {
                 return self.pause_key(key);
             }
             Screen::Dead => return self.death_key(key),
+            Screen::Stats if key != KeyCode::Escape => return Ok(self.stats_key(key)),
             _ => {}
         }
         if container {

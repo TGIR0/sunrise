@@ -49,6 +49,8 @@ pub struct ModInfo {
     pub issues: Option<String>,
     /// The PNG bytes of `icon.png`.
     pub icon: Option<std::sync::Arc<[u8]>>,
+    /// Whether this mod is a statically linked built-in shipped with the game (`builtin = true`).
+    pub builtin: bool,
     /// Registration and dependency-policy warnings: translation key and literal arguments.
     pub warnings: Vec<(String, Vec<String>)>,
 }
@@ -64,6 +66,7 @@ impl ModInfo {
             homepage: manifest.homepage.clone(),
             issues: manifest.issues.clone(),
             icon: icon.map(|icon| icon.bytes().into()),
+            builtin: manifest.builtin,
             warnings: Vec::new(),
         }
     }
@@ -437,6 +440,15 @@ impl ModList {
         let text = self.serialize();
         crate::durable::write_with(&path, |file| write(file, text.as_bytes()))
     }
+    /// Installed third-party mods counted for the title screen's Mods button (excludes built-ins,
+    /// so a fresh install keeps vanilla's title).
+    pub fn title_count(&self) -> usize {
+        self.installed
+            .iter()
+            .filter(|row| !self.info.get(&row.id).is_some_and(|info| info.builtin))
+            .count()
+    }
+
     pub fn is_on(&self, i: usize) -> bool {
         self.installed.get(i).is_some_and(|m| {
             m.dev
@@ -660,6 +672,39 @@ mod tests {
         list.toggle(2);
         assert!(list.is_on(2));
         assert_eq!(list.serialize(), "mod.c:true\n");
+    }
+
+    #[test]
+    fn title_count_excludes_builtin_mods() {
+        let row = |id: &str| Installed {
+            id: id.into(),
+            title: id.into(),
+            description: String::new(),
+            problem: None,
+            dev: false,
+            native: Some(NativePage::default()),
+        };
+        let mut list = ModList::default();
+        list.installed.push(row("sunrise_probe"));
+        list.info.insert(
+            "sunrise_probe".into(),
+            ModInfo {
+                name: "Probe".into(),
+                builtin: true,
+                ..ModInfo::default()
+            },
+        );
+        assert_eq!(list.title_count(), 0);
+        list.installed.push(row("third_party"));
+        list.info.insert(
+            "third_party".into(),
+            ModInfo {
+                name: "Third Party".into(),
+                builtin: false,
+                ..ModInfo::default()
+            },
+        );
+        assert_eq!(list.title_count(), 1);
     }
 }
 

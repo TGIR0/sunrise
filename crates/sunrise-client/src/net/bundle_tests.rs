@@ -461,3 +461,63 @@ fn bundled_large_simple_particles_stay_compact_in_memory() {
     writer.lock().unwrap().take().unwrap().shutdown();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn bundled_custom_payloads_and_empty_bundles_assemble_in_order() {
+    let (root, data) = empty_item_data("bundled-custom-payloads");
+    let (client, server) = Pipe::pair();
+    let (reader, writer) = Connection::local(client).split();
+    let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
+    let (send, events) = event_channel();
+    let mut server = Connection::local(server);
+    let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
+    let payloads = [
+        cfg::CustomPayload {
+            channel: "example:first".into(),
+            data: vec![1, 2],
+        },
+        cfg::CustomPayload {
+            channel: "example:second".into(),
+            data: vec![3],
+        },
+        cfg::CustomPayload {
+            channel: "example:third".into(),
+            data: vec![4, 5, 6],
+        },
+    ];
+    let reader = play_reader(reader, writer.clone(), send, data, Transport::empty());
+    // Empty vanilla bundle followed by a three-payload bundle.
+    server.send(&delimiter).unwrap();
+    server.send(&delimiter).unwrap();
+    server.send(&delimiter).unwrap();
+    for payload in &payloads {
+        server
+            .send(&play::Clientbound::CustomPayload(payload.clone()).encode())
+            .unwrap();
+    }
+    server.send(&delimiter).unwrap();
+    drop(server);
+
+    let timeout = Duration::from_secs(5);
+    let Event::Bundle(empty) = events.recv_timeout_owned(timeout).unwrap().into_parts().0 else {
+        panic!("expected empty bundle");
+    };
+    assert!(empty.packets.is_empty());
+
+    let Event::Bundle(bundle) = events.recv_timeout_owned(timeout).unwrap().into_parts().0 else {
+        panic!("expected payload bundle");
+    };
+    let received: Vec<_> = bundle
+        .packets
+        .into_iter()
+        .map(|member| match bundle.io.bundle_member(member) {
+            BundleStep::Payload(payload) => payload,
+            _ => panic!("expected custom payload bundle step"),
+        })
+        .collect();
+    assert_eq!(received, payloads);
+    assert_eq!(events.stats().reserved_bytes, 0);
+    reader.join().unwrap().unwrap_err();
+    writer.lock().unwrap().take().unwrap().shutdown();
+    std::fs::remove_dir_all(root).unwrap();
+}

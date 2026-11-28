@@ -701,21 +701,6 @@ impl crate::game::ClientGame<'_> {
             None => (),
         }
     }
-    /// A QUICK_MOVE on the server's open menu with nothing predicted: the
-    /// client's slots stay as they are and every slot it moved comes back from
-    /// the server (`broadcastChanges`), the answer the next step waits for.
-    /// A prediction the server agrees with gets no answer at all.
-    pub(in crate::game::client_side) fn remote_quick_move_unpredicted(
-        &mut self,
-        internal: usize,
-    ) -> bool {
-        let (container, menu) = self.remote_menu();
-        let Some(slot) = Self::menu_slot_index(&menu, internal) else {
-            return false;
-        };
-        self.send_unpredicted_clicks(container, [(slot as i16, 0, Input::QuickMove)]);
-        true
-    }
     pub fn remote_reject_container(&mut self, container: i32) {
         self.remote_close_local();
         if self.client.screen == Screen::Inventory {
@@ -974,7 +959,7 @@ impl crate::game::ClientGame<'_> {
         // `Gui.setScreen` clears the focus of the screen it takes down: the
         // container's keyboard focus must not outlive it (a Tab bound to the
         // inventory moves the focus and closes the container in one press).
-        self.pad_clear_focus();
+        self.clear_screen_focus();
         self.client.recipe_ui.0.reset_screen();
         if self.client.mod_screen.0.take().is_some() {
             self.clear_mod_book_placement_screen();

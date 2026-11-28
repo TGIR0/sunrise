@@ -79,7 +79,6 @@ impl ClientGame<'_> {
                 _ => {}
             }
         }
-        self.draw_controller_notice(batch, clock);
         self.draw_music_toast(batch, hidden, clock);
     }
 }

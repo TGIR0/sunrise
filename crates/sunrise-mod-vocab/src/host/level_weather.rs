@@ -18,11 +18,11 @@ pub trait LevelWeatherBackend {
     /// Whether it rains (`Level.isRaining`: a rain level above the double value `0.2`,
     /// in a dimension that can have weather). This includes a strength of `0.2_f32`.
     fn level_is_raining(&self, level: LevelRef) -> Option<bool>;
-    /// Side: server.
-    /// `Level.isRainingAt(pos)` in the level a handle names, the one in place or a parked one:
-    /// it rains there and `pos` is under open sky in a biome that rains. None for a stale
-    /// handle, on a client, and where `pos` is not loaded or outside the world's height; a
-    /// read never loads a chunk.
+    /// Side: both.
+    /// `Level.isRainingAt(pos)` in the level a handle names, a server's current or parked level
+    /// or the client's current synchronized level: it rains there and `pos` is under open sky
+    /// in a biome that rains. None for a stale handle, an unavailable level, or where `pos` is
+    /// not loaded or outside the world's height; a read never loads a chunk.
     fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
     /// Whether it thunders in the named server level (`Level.isThundering`): its

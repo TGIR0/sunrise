@@ -253,7 +253,7 @@ fn opening_prompt_replaces_stale_destructive_focus_with_cancel() {
 
 #[test]
 fn controller_down_past_visible_rows_scrolls_then_reaches_cancel_at_end() {
-    use crate::gamepad::{Button, ScrollArea, list_step};
+    use crate::focus_nav::{FocusDir, ScrollArea, list_step};
     let mut f = Fixture::new();
     f.title.ask_missing_mods("Gone", vec![gone(); 30]);
     f.title.message_lines.set(100);
@@ -265,17 +265,18 @@ fn controller_down_past_visible_rows_scrolls_then_reaches_cancel_at_end() {
     let mut area = ScrollArea {
         rect: [0.0, top, 236.0, bottom - top],
         amount: 0.0,
+        max: 100.0,
         up: false,
         down: true,
     };
-    assert_eq!(list_step(row, Button::DPadDown, &targets, &[area]), None);
-    // The existing pad focus path emits this step-wheel when list_step returns None.
-    f.title.step_scroll(-1.0, (120.0, bottom - 4.0), size);
+    assert_eq!(list_step(row, FocusDir::Down, &targets, &[area]), None);
+    // Focus navigation aims the wheel at the scroll area when list_step returns None.
+    f.title.scroll_worlds(-1.0, (120.0, bottom - 4.0), size);
     assert_eq!(f.title.scroll.get().amount, 18.0);
     area.down = false;
     let mut from = row;
     for expected_id in [102, 103, 101] {
-        let next = list_step(from, Button::DPadDown, &targets, &[area]).unwrap();
+        let next = list_step(from, FocusDir::Down, &targets, &[area]).unwrap();
         assert_eq!(buttons[next].id, expected_id);
         from = targets[next];
     }

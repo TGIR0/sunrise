@@ -263,4 +263,19 @@ pub trait ScreensClientHost {
     /// before it draws, if it is canceled, or outside the HUD pass (including screen render hooks).
     /// Returns `Err(LevelReadError::Unavailable)` outside a client window.
     fn hud_layer_bounds(&self, layer: &str) -> Result<Option<[f32; 4]>, LevelReadError>;
+    /// Side: client.
+    /// Whether the open screen currently captures keyboard typing in a focused text field or
+    /// input-capturing widget (`Screen.isInputCaptured` / `EditBox.capturesInput`). False when no
+    /// screen is open or while a context menu is open.
+    fn is_input_captured(&self) -> bool;
+    /// Side: client.
+    /// The currently focused widget rectangle and slider-edit state on the open screen
+    /// (`ContainerEventHandler.getCurrentFocusPath` + `AbstractSliderButton.canChangeValue`), or
+    /// `None` when no screen widget has focus.
+    fn screen_focus(&self) -> Option<ScreenFocus>;
+    /// Side: client.
+    /// Container slot rectangles and scrollable regions drawn on the open screen
+    /// (`AbstractContainerMenu.slots`, `AbstractScrollArea`). Empty when no screen is open or
+    /// before the current screen has drawn its first frame.
+    fn screen_targets(&self) -> ScreenTargets;
 }

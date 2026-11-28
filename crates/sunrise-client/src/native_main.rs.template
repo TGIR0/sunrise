@@ -10,6 +10,11 @@ fn main() {
     std::hint::black_box(&HOLDER_CAPABILITY);
     std::hint::black_box(&GAME_IDENTITY);
     #[cfg(feature = "official")]
-    sunrise_official::register();
-    sunrise_mod_host::main();
+    let builtins = {
+        sunrise_official::register();
+        sunrise_official::BUILTINS
+    };
+    #[cfg(not(feature = "official"))]
+    let builtins = &[];
+    sunrise_mod_host::main(builtins);
 }

@@ -20,7 +20,9 @@ rng-count = ["sunrise-game/rng-count"]
 net-trace = ["sunrise-game/net-trace"]
 
 [dependencies]
-sunrise-game = { path = "../sunrise-game", default-features = false, features = ["audio", "controllers"] }
+mod-api = { package = "sunrise-mod-api", path = "../sunrise-mod-api" }
+sunrise-controllers = { path = "../../extras/mods/controllers" }
+sunrise-game = { path = "../sunrise-game", default-features = false, features = ["audio"] }
 sunrise-platform = { path = "../sunrise-platform" }
 sunrise-heartbeat = { path = "../sunrise-heartbeat" }
 sunrise-friends = { path = "../sunrise-friends", features = ["game"] }

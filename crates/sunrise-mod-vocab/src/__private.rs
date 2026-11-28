@@ -26,12 +26,13 @@ pub mod native {
         pub installs: fn() -> Vec<(&'static str, &'static [&'static str], bool)>,
     }
 
-    /// One native mod supplied by a library, with its manifest's `side`.
+    /// One native or built-in mod supplied by a binary or library, with its manifest's `side`.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub struct BuiltMod {
         pub id: &'static str,
         pub version: &'static str,
         pub side: crate::Side,
+        pub builtin: bool,
     }
 }
 

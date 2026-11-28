@@ -14,7 +14,7 @@ pub use crate::settings::Opt;
 #[path = "options_ui_widgets.rs"]
 mod widgets;
 use crate::{
-    gamepad::{self, GlyphStyle},
+    focus_nav::FocusDir,
     hdr_calibration::Picture,
     hud::{HudAtlas, HudBatch, rgba},
     keybinds::{self, CATEGORIES, KeyBinds, MAPPINGS},
@@ -343,31 +343,6 @@ impl Opt {
             Opt::HighContrastBlockOutlines => "options.accessibility.high_contrast_block_outline",
             Opt::ForceUnicode => "options.forceUnicodeFont",
             Opt::JapaneseGlyphs => "options.japaneseGlyphVariants",
-            // Sunrise's own options: vanilla has no keys for them, so they read
-            // the namespace the client bundles (assets/sunrise/lang).
-            Opt::PadEnabled => "sunrise.options.controller",
-            Opt::PadVibration => "sunrise.options.vibration",
-            Opt::PadPlayInBackground => "sunrise.options.play_in_background",
-            Opt::PadAdaptiveTriggers => "sunrise.options.adaptive_triggers",
-            Opt::PadLightbar => "sunrise.options.lightbar",
-            Opt::PadLookSensitivity => "sunrise.options.look_sensitivity",
-            Opt::PadPointerSpeed => "sunrise.options.pointer_speed",
-            Opt::PadScrollSpeed => "sunrise.options.scroll_speed",
-            Opt::PadRepeatDelay => "sunrise.options.repeat_delay",
-            Opt::PadRepeatInterval => "sunrise.options.repeat_interval",
-            Opt::PadInvertX => "sunrise.options.invert_x",
-            Opt::PadInvertY => "sunrise.options.invert_y",
-            Opt::PadCraftOnServers => "sunrise.options.craft_on_servers",
-            Opt::PadToggleSneak => "sunrise.options.sneak_button",
-            Opt::PadMoveDeadzone => "sunrise.options.move_deadzone",
-            Opt::PadLookDeadzone => "sunrise.options.look_deadzone",
-            Opt::PadTriggerThreshold => "sunrise.options.trigger_threshold",
-            Opt::PadGlyphs => "sunrise.options.button_glyphs",
-            Opt::PadNintendoButtons => "sunrise.options.nintendo_buttons",
-            Opt::PadKeyboard => "sunrise.options.on_screen_keyboard",
-            Opt::PadGameplayGuide => "sunrise.options.gameplay_guide",
-            Opt::PadRadialMode => "sunrise.options.radial_mode",
-            Opt::PadRadialStick => "sunrise.options.radial_stick",
             Opt::ModelPart(i) => [
                 "options.modelPart.cape",
                 "options.modelPart.jacket",
@@ -452,14 +427,6 @@ impl Opt {
             Opt::ChatHeightFocused => Kind::Slider(s.chat_height_focused),
             Opt::ChatHeightUnfocused => Kind::Slider(s.chat_height_unfocused),
             Opt::ChatLineSpacing => Kind::Slider(s.chat_line_spacing),
-            Opt::PadLookSensitivity => Kind::Slider(f64::from(s.controller.look_sensitivity)),
-            Opt::PadPointerSpeed => unit(f64::from(s.controller.pointer_speed), 0.25, 3.0),
-            Opt::PadScrollSpeed => unit(f64::from(s.controller.scroll_speed), 1.0, 36.0),
-            Opt::PadRepeatDelay => unit(f64::from(s.controller.repeat_delay), 0.1, 1.0),
-            Opt::PadRepeatInterval => unit(f64::from(s.controller.repeat_interval), 0.03, 0.3),
-            Opt::PadMoveDeadzone => unit(f64::from(s.controller.move_deadzone), 0.0, 0.5),
-            Opt::PadLookDeadzone => unit(f64::from(s.controller.look_deadzone), 0.0, 0.5),
-            Opt::PadTriggerThreshold => unit(f64::from(s.controller.trigger_threshold), 0.1, 0.9),
             Opt::SprintWindow => unit(s.sprint_window as f64, 0.0, 10.0),
             Opt::Page(page, row) => pages::slider_kind(page, row),
             _ => Kind::Cycle,
@@ -531,8 +498,6 @@ impl Opt {
             Opt::ChunkFade => Some(40),
             Opt::MenuBlur => Some(10),
             Opt::NotificationDisplayTime => Some(95),
-            Opt::PadMoveDeadzone | Opt::PadLookDeadzone => Some(50),
-            Opt::PadTriggerThreshold => Some(80),
             Opt::SprintWindow => Some(10),
             _ => None,
         }
@@ -730,38 +695,6 @@ impl Opt {
                     )],
                 ),
             ),
-            Opt::PadLookSensitivity => percent(c, f64::from(2.0 * s.controller.look_sensitivity)),
-            Opt::PadPointerSpeed => percent(c, f64::from(s.controller.pointer_speed)),
-            Opt::PadScrollSpeed => percent(c, f64::from(s.controller.scroll_speed / 12.0)),
-            Opt::PadRepeatDelay | Opt::PadRepeatInterval => generic(
-                c,
-                Text::tr(
-                    "sunrise.options.milliseconds",
-                    &[&format!(
-                        "{:.0}",
-                        1000.0
-                            * if self == Opt::PadRepeatDelay {
-                                s.controller.repeat_delay
-                            } else {
-                                s.controller.repeat_interval
-                            }
-                    )],
-                ),
-            ),
-            Opt::PadMoveDeadzone | Opt::PadLookDeadzone | Opt::PadTriggerThreshold => {
-                let v = match self {
-                    Opt::PadMoveDeadzone => s.controller.move_deadzone,
-                    Opt::PadLookDeadzone => s.controller.look_deadzone,
-                    _ => s.controller.trigger_threshold,
-                };
-                Text::translate(
-                    "options.percent_value",
-                    &[
-                        tr(c),
-                        Text::literal(((v * 100.0).round() as i32).to_string()),
-                    ],
-                )
-            }
             _ => generic(c, self.value_text(s)),
         }
     }
@@ -908,45 +841,6 @@ impl Opt {
             ][s.file.int("musicFrequency").clamp(0, 2) as usize]),
             Opt::ForceUnicode => on_off(s.force_unicode),
             Opt::JapaneseGlyphs => on_off(s.japanese_glyphs),
-            Opt::PadEnabled => on_off(s.controller.enabled),
-            Opt::PadVibration => on_off(s.controller.vibration),
-            Opt::PadPlayInBackground => on_off(s.controller.play_in_background),
-            Opt::PadAdaptiveTriggers => on_off(s.controller.adaptive_triggers),
-            Opt::PadGameplayGuide => tr(match s.controller.guide_detail {
-                gamepad::GuideDetail::Full => "sunrise.options.gameplay_guide.full",
-                gamepad::GuideDetail::Basic => "sunrise.options.gameplay_guide.basic",
-                gamepad::GuideDetail::Off => "sunrise.options.gameplay_guide.off",
-            }),
-            Opt::PadInvertX => on_off(s.controller.invert_x),
-            Opt::PadInvertY => on_off(s.controller.invert_y),
-            Opt::PadCraftOnServers => on_off(s.controller.craft_on_servers),
-            Opt::PadToggleSneak => tr(if s.controller.toggle_sneak {
-                "options.key.toggle"
-            } else {
-                "options.key.hold"
-            }),
-            Opt::PadLightbar => tr(match s.controller.lightbar {
-                gamepad::Lightbar::Health => "sunrise.options.lightbar.health",
-                gamepad::Lightbar::Dimension => "sunrise.options.lightbar.dimension",
-                gamepad::Lightbar::Off => "options.off",
-            }),
-            Opt::PadGlyphs => tr(match s.controller.glyphs {
-                GlyphStyle::Auto => "sunrise.options.glyphs.auto",
-                GlyphStyle::Xbox => "sunrise.options.glyphs.xbox",
-                GlyphStyle::PlayStation => "sunrise.options.glyphs.playstation",
-                GlyphStyle::Nintendo => "sunrise.options.glyphs.nintendo",
-            }),
-            Opt::PadNintendoButtons => tr(if s.controller.nintendo_letters {
-                "sunrise.options.nintendo_buttons.letter"
-            } else {
-                "sunrise.options.nintendo_buttons.position"
-            }),
-            Opt::PadKeyboard => tr(match s.controller.keyboard {
-                gamepad::TextKeyboard::Auto => "sunrise.options.keyboard.auto",
-                gamepad::TextKeyboard::Sunrise => "sunrise.options.keyboard.sunrise",
-                gamepad::TextKeyboard::Steam => "sunrise.options.keyboard.steam",
-            }),
-            Opt::PadRadialMode | Opt::PadRadialStick => self.radial_text(s),
             Opt::Page(page, row) => pages::slider_text(page, row),
             _ => Text::empty(),
         }
@@ -1037,20 +931,6 @@ impl Opt {
             Opt::ChatHeightFocused => s.chat_height_focused = v,
             Opt::ChatHeightUnfocused => s.chat_height_unfocused = v,
             Opt::ChatLineSpacing => s.chat_line_spacing = v,
-            Opt::PadLookSensitivity => s.controller.look_sensitivity = v as f32,
-            Opt::PadPointerSpeed => s.controller.pointer_speed = (step(25.0, 300.0) / 100.0) as f32,
-            Opt::PadScrollSpeed => s.controller.scroll_speed = step(1.0, 36.0) as f32,
-            Opt::PadRepeatDelay => {
-                s.controller.repeat_delay = (step(100.0, 1000.0) / 1000.0) as f32
-            }
-            Opt::PadRepeatInterval => {
-                s.controller.repeat_interval = (step(30.0, 300.0) / 1000.0) as f32
-            }
-            Opt::PadMoveDeadzone => s.controller.move_deadzone = (step(0.0, 50.0) / 100.0) as f32,
-            Opt::PadLookDeadzone => s.controller.look_deadzone = (step(0.0, 50.0) / 100.0) as f32,
-            Opt::PadTriggerThreshold => {
-                s.controller.trigger_threshold = (step(10.0, 90.0) / 100.0) as f32
-            }
             Opt::SprintWindow => s.sprint_window = step(0.0, 10.0) as i32,
             Opt::Page(page, row) => pages::slide(page, row, v as f32),
             _ => {}
@@ -1250,55 +1130,6 @@ impl Opt {
             }
             Opt::ForceUnicode => s.force_unicode = !s.force_unicode,
             Opt::JapaneseGlyphs => s.japanese_glyphs = !s.japanese_glyphs,
-            Opt::PadEnabled => s.controller.enabled = !s.controller.enabled,
-            Opt::PadVibration => s.controller.vibration = !s.controller.vibration,
-            Opt::PadPlayInBackground => {
-                s.controller.play_in_background = !s.controller.play_in_background
-            }
-            Opt::PadAdaptiveTriggers => {
-                s.controller.adaptive_triggers = !s.controller.adaptive_triggers
-            }
-            Opt::PadInvertX => s.controller.invert_x = !s.controller.invert_x,
-            Opt::PadInvertY => s.controller.invert_y = !s.controller.invert_y,
-            Opt::PadCraftOnServers => {
-                s.controller.craft_on_servers = !s.controller.craft_on_servers
-            }
-            Opt::PadToggleSneak => s.controller.toggle_sneak = !s.controller.toggle_sneak,
-            Opt::PadNintendoButtons => {
-                s.controller.nintendo_letters = !s.controller.nintendo_letters
-            }
-            Opt::PadLightbar => {
-                let all = gamepad::Lightbar::ALL;
-                let i = all
-                    .iter()
-                    .position(|l| *l == s.controller.lightbar)
-                    .unwrap_or(0) as u8;
-                s.controller.lightbar = all[usize::from(next(i, 3))];
-            }
-            Opt::PadGlyphs => {
-                let i = GlyphStyle::ALL
-                    .iter()
-                    .position(|g| *g == s.controller.glyphs)
-                    .unwrap_or(0) as u8;
-                s.controller.glyphs = GlyphStyle::ALL[usize::from(next(i, 4))];
-            }
-            Opt::PadGameplayGuide => {
-                let all = gamepad::GuideDetail::ALL;
-                let i = all
-                    .iter()
-                    .position(|d| *d == s.controller.guide_detail)
-                    .unwrap_or(0) as u8;
-                s.controller.guide_detail = all[usize::from(next(i, 3))];
-            }
-            Opt::PadKeyboard => {
-                let all = gamepad::TextKeyboard::ALL;
-                let i = all
-                    .iter()
-                    .position(|k| *k == s.controller.keyboard)
-                    .unwrap_or(0) as u8;
-                s.controller.keyboard = all[usize::from(next(i, 3))];
-            }
-            Opt::PadRadialMode | Opt::PadRadialStick => self.radial_step(s, back),
             _ => {}
         }
         if self.affects_preset() {
@@ -1553,14 +1384,6 @@ pub enum Page {
     GraphicsHdr,
     /// HDR calibration, full screen (`calibration`).
     HdrCalibration,
-    /// Sunrise's controller settings and button binds.
-    Controller,
-    PadBinds,
-    /// The radial menu's pages (`radial_editor`), on the settings shell, and a page's name.
-    ControllerRadial,
-    ControllerRadialName,
-    /// The list of every action for one of its slots.
-    ControllerRadialPick,
     /// Sunrise Settings at its Gameplay page (the extras, `extras_ui`).
     Extras,
     /// CreditsAndAttributionScreen.
@@ -1805,13 +1628,7 @@ pub struct OptionsUi {
     /// The open registered page's rows its layout was made from (`refresh_added_rows`).
     added_seen: Vec<sunrise_hooks::pages::Row>,
     pending_mod_key: Option<winit::keyboard::KeyCode>,
-    /// Bindings: the action waiting for a pad button.
-    pub selected_pad_action: Option<&'static str>,
-    /// The glyphs menus show (`Glyphs::of`: the setting, else the pad's family, and a Nintendo
-    /// pad's letters when it goes by them). The game sets it each frame.
-    pub pad_glyphs: crate::pad_glyph::Glyphs,
-    /// The pad's focus drives the page: its hidden pointer sits mid-widget, so a tooltip goes
-    /// under the widget instead of beside the pointer.
+    /// The keyboard's focus drives the page: tooltips go under the widget instead of beside the pointer.
     pub pad_driving: bool,
     pub languages: Vec<LanguageInfo>,
     language_choice: Option<String>,
@@ -1851,12 +1668,6 @@ pub struct OptionsUi {
     /// Sunrise Settings, on the settings shell: the graphics screen's pages, the extras and
     /// the ways to Sunrise's other pages (`sunrise_ui`).
     sunrise: shell::Shell<crate::sunrise_ui::SunriseScreen>,
-    /// Controller Settings, on the settings shell.
-    controller: shell::Shell<crate::controller_ui::ControllerScreen>,
-    /// The radial menu's pages, on the settings shell.
-    radial: shell::Shell<crate::radial_editor::RadialScreen>,
-    /// The list of actions for one of the radial menu's slots.
-    radial_pick: shell::Shell<crate::radial_editor::PickScreen>,
     /// Shaders: the shader packs and the picked one's options, on the settings shell.
     shader: shell::Shell<crate::shader_ui::ShaderScreen>,
     /// Pack Options, on the settings shell, and the packs' Polytone config entries by pack id
@@ -1923,8 +1734,6 @@ impl Default for OptionsUi {
             selected_page_key: None,
             added_seen: Vec::new(),
             pending_mod_key: None,
-            selected_pad_action: None,
-            pad_glyphs: crate::pad_glyph::Glyphs::default(),
             pad_driving: false,
             languages: Vec::new(),
             language_choice: None,
@@ -1946,9 +1755,6 @@ impl Default for OptionsUi {
             center_language: false,
             output: crate::gfx::EffectiveOutput::NONE,
             sunrise: Default::default(),
-            controller: Default::default(),
-            radial: Default::default(),
-            radial_pick: Default::default(),
             shader: Default::default(),
             pack_options: Default::default(),
             pack_configs: Default::default(),
@@ -2240,6 +2046,49 @@ impl OptionsUi {
             shell.blur_search();
         }
     }
+    /// Focus moved off a text field onto another widget: release edit-box
+    /// capture (`EditBox.setFocused(false)`).
+    pub fn blur_field(&mut self) {
+        self.settings_search.focused = false;
+        self.language_search.focused = false;
+        if let Some(shell) = self.shell_mut() {
+            shell.blur_search();
+        }
+        if let Some(p) = self.pack_screen.as_mut() {
+            p.blur_search();
+        }
+        if let Some(m) = self.mods_screen.as_mut() {
+            m.blur_search();
+        }
+    }
+    /// Synchronize `OptionsUi`'s own focus identity with game-level keyboard/controller navigation.
+    pub fn sync_navigation_focus(
+        &mut self,
+        s: &Settings,
+        size: (f32, f32),
+        pos: Option<(f32, f32)>,
+        keyboard: bool,
+    ) {
+        let Some((x, y)) = pos else {
+            return;
+        };
+        let layout = self.built_layout(s, size.0, size.1);
+        let (widgets, top, bottom, _) = layout.parts();
+        let visible = |wd: &Widget| !wd.list || (wd.y < bottom && wd.y + wd.h > top);
+        if let Some((idx, wd)) = widgets.iter().enumerate().find(|(_, wd)| {
+            visible(wd)
+                && ui::hovered((x, y), wd.x, wd.y, wd.w, wd.h)
+                && (!wd.list || y >= top && y < bottom)
+        }) {
+            self.focus = Some(focus_id(idx, wd));
+            self.focus_from_keyboard = keyboard;
+        }
+    }
+    /// Clear keyboard/controller navigation focus on this options screen.
+    pub fn clear_navigation_focus(&mut self) {
+        self.focus = None;
+        self.focus_from_keyboard = false;
+    }
     /// A switch from `sunrise-extras.txt` on the AI Agent page: "Caption: On".
     fn extra_button(&self, s: &Settings, item: crate::extras::Item) -> Widget {
         let label = Text::option_name_value(
@@ -2282,7 +2131,6 @@ impl OptionsUi {
                     .mods_screen
                     .as_ref()
                     .is_some_and(|p| p.search_focused()),
-                Page::ControllerRadialName => self.radial_name_typing(),
                 _ => match self.shell() {
                     Some(shell) => shell.typing(),
                     None => self.settings_search_active(),
@@ -2424,9 +2272,6 @@ impl OptionsUi {
         if let Some(at) = Self::sunrise_tab(page) {
             self.sunrise.show(at);
         }
-        if let Some(at) = Self::controller_page(page) {
-            self.controller.show(at);
-        }
     }
     /// A controller's or the keyboard's focus landed on `rect`: a row of a shell screen's list
     /// that is partly hidden scrolls all into view. How far it moved down, when it moved.
@@ -2437,16 +2282,6 @@ impl OptionsUi {
     #[cfg(any(test, feature = "test-support"))]
     pub fn shell_page_name(&self) -> Option<String> {
         self.shell()?.open_page_name()
-    }
-    /// A controller's bumper on a shell screen whose page list scrolls: the next page (or the one
-    /// before) opens, in list order and wrapping, scrolled into view. Where its tab is now; `None`
-    /// where the pages are all tabs on the screen, which the bumpers pick among.
-    pub fn step_page(&mut self, s: &Settings, size: (f32, f32), next: bool) -> Option<[f32; 4]> {
-        // A failed resource reload's message takes every input until it is dismissed.
-        if self.resource_error.is_some() {
-            return None;
-        }
-        self.shell_mut()?.step_page(s, size, next)
     }
     /// Capture `(textureFiltering, maxAnisotropyBit, mipmapLevels)` when entering video settings.
     pub fn capture_video_atlas(&mut self, s: &Settings) {
@@ -2505,10 +2340,6 @@ impl OptionsUi {
             Page::ShaderOptions => "sunrise.pages.shader_options",
             Page::PackOptions => "sunrise.pack.options.title",
             Page::HdrCalibration => "options.videoTitle",
-            Page::Controller | Page::PadBinds => "sunrise.pages.controller",
-            Page::ControllerRadial => "sunrise.pages.controller_radial",
-            Page::ControllerRadialName => "sunrise.radial.name_title",
-            Page::ControllerRadialPick => "sunrise.radial.pick_title",
             Page::Credits => "credits_and_attribution.screen.title",
             // `sunrise-ctl options` names some of its pages by what they were before.
             Page::Sunrise
@@ -2812,17 +2643,6 @@ impl OptionsUi {
                 )];
                 let controls = vanilla_control_options();
                 rows.extend(pairs(&controls));
-                // Sunrise's controller page, after vanilla's rows.
-                rows.push(Row::Buttons(
-                    button(
-                        0.0,
-                        0.0,
-                        310.0,
-                        tr("sunrise.pages.open.controller"),
-                        Act::Push(Page::Controller),
-                    ),
-                    None,
-                ));
                 self.filter_option_rows(rows)
             }
             Page::Mouse => pairs(MOUSE_OPTIONS),
@@ -3061,9 +2881,6 @@ impl OptionsUi {
         if self.resource_error.is_some() {
             return (false, Vec::new());
         }
-        if self.page() == Page::ControllerRadialName {
-            return (false, Vec::new());
-        }
         if self.page() == Page::HdrCalibration
             && let Some(calibration) = &mut self.calibration
         {
@@ -3160,14 +2977,7 @@ impl OptionsUi {
                 outcome != crate::hdr_calibration::Outcome::Nothing,
             );
         }
-        if self.page() == Page::ControllerRadialName {
-            return self.click_radial_name(s, atlas, (x, y), size, right);
-        }
         if self.shell().is_some() {
-            // Waiting on a controller button: a click cancels the wait.
-            if self.selected_pad_action.take().is_some() {
-                return (Vec::new(), true);
-            }
             // Waiting on a key: a mouse button binds, as on Key Binds.
             self.end_stale_page_key();
             if self.selected_key.is_some() {
@@ -3737,28 +3547,6 @@ impl OptionsUi {
             None => (false, Vec::new()),
         }
     }
-    /// The mouse wheel at the cursor.
-    pub fn scroll_at(&mut self, s: &Settings, size: (f32, f32), cursor: (f32, f32), amount: f32) {
-        if self.resource_error.is_some() {
-            return;
-        }
-        if let Some(shell) = self.shell_mut() {
-            shell.scroll(s, size, amount);
-            return;
-        }
-        if self.page() == Page::Mods {
-            if let Some(p) = &mut self.mods_screen {
-                p.scroll(cursor.0 as f64, cursor.1 as f64, amount as f64);
-            }
-            return;
-        }
-        match &mut self.pack_screen {
-            Some(p) if self.stack.last() == Some(&Page::Packs) => {
-                p.scroll(cursor.0 as f64, cursor.1 as f64, amount as f64);
-            }
-            _ => self.scroll(s, size, amount),
-        }
-    }
     /// `VideoSettingsScreen.mouseScrolled`: with Ctrl held the wheel steps the GUI scale
     /// (auto counts as one past the maximum) and the list goes back to the top.
     pub fn video_wheel_gui_scale(
@@ -3901,7 +3689,6 @@ impl OptionsUi {
         self.slider_value = None;
         self.selected_key = None;
         self.pending_mod_key = None;
-        self.selected_pad_action = None;
         self.focus = None;
         self.focus_from_keyboard = false;
         self.settings_search.focused = false;
@@ -3992,8 +3779,6 @@ impl OptionsUi {
             self.language_search.insert_text(text);
             self.scroll = 0.0;
             self.relayout();
-        } else if self.page() == Page::ControllerRadialName {
-            self.type_radial_name(text);
         } else if let Some(shell) = self.shell_mut() {
             if shell.typing() {
                 shell.type_text(text);
@@ -4034,9 +3819,6 @@ impl OptionsUi {
             // Select all, copy, paste and cut: the box's text is a layout input.
             self.relayout();
             return true;
-        }
-        if self.page() == Page::ControllerRadialName {
-            return self.radial_name_shortcut(shortcut, clipboard);
         }
         if let Some(shell) = self.shell_mut() {
             return shell.shortcut(shortcut, clipboard);
@@ -4210,13 +3992,6 @@ impl OptionsUi {
                 _ => {}
             }
         }
-        if let Some(action) = self.selected_pad_action.take() {
-            // As on Key Binds, Escape unbinds; other keys cancel.
-            if key == K::Escape {
-                s.controller.bind(action, None);
-            }
-            return (true, vec![Event::Changed]);
-        }
         self.end_stale_page_key();
         if self.selected_key.is_some() {
             // KeyBindsScreen.keyPressed: Escape unbinds.
@@ -4242,10 +4017,6 @@ impl OptionsUi {
                     .to_owned()
             };
             return (true, self.bind_key(s, value));
-        }
-        if self.page() == Page::ControllerRadialName {
-            let events = self.radial_name_key(s, key, text);
-            return (!events.is_empty(), events);
         }
 
         // The size it was drawn at; before the first draw, one its keys can lay out at.
@@ -4477,11 +4248,11 @@ impl OptionsUi {
                     let from = focusables[cur_pos].1;
                     let rects: Vec<[f32; 4]> = focusables.iter().map(|f| f.1).collect();
                     let dir = if forward {
-                        gamepad::Button::DPadRight
+                        FocusDir::Right
                     } else {
-                        gamepad::Button::DPadLeft
+                        FocusDir::Left
                     };
-                    if let Some(next_idx) = gamepad::focus_step_rect(from, dir, &rects) {
+                    if let Some(next_idx) = crate::focus_nav::focus_step_rect(from, dir, &rects) {
                         let (next_id, rect, in_list, _) = &focusables[next_idx];
                         self.focus = Some(next_id.clone());
                         self.focus_from_keyboard = true;
@@ -4511,13 +4282,9 @@ impl OptionsUi {
                 if let Some(cur_pos) = focusables.iter().position(|(id, ..)| id == fid) {
                     let from = focusables[cur_pos].1;
                     let rects: Vec<[f32; 4]> = focusables.iter().map(|f| f.1).collect();
-                    let dir = if down {
-                        gamepad::Button::DPadDown
-                    } else {
-                        gamepad::Button::DPadUp
-                    };
-                    let step = gamepad::focus_step_strict(from, dir, &rects)
-                        .or_else(|| gamepad::focus_step_vague(from, dir, &rects));
+                    let dir = if down { FocusDir::Down } else { FocusDir::Up };
+                    let step = crate::focus_nav::focus_step_strict(from, dir, &rects)
+                        .or_else(|| crate::focus_nav::focus_step_vague(from, dir, &rects));
                     if let Some(next_idx) = step {
                         let (next_id, rect, in_list, _) = &focusables[next_idx];
                         self.focus = Some(next_id.clone());
@@ -5396,20 +5163,24 @@ mod tests {
             vec![Event::ButtonClick]
         );
         assert!(ui.resource_error.is_none());
-        // A controller's bumper on Sunrise Settings, whose page list scrolls at this size, is
-        // blocked too: the page stays.
+        // Wheel input on Sunrise Settings is blocked too while the error is shown.
         ui.show(Page::Sunrise);
         ui.resource_error = Some("broken pack".into());
         let short = (427.0, 240.0);
-        assert_eq!(ui.step_page(&settings, short, true), None);
+        let over_sidebar = (32.0, 80.0);
+        assert!(
+            !ui.wheel_input(&mut settings, short, over_sidebar, [1280, 720], -1.0)
+                .0
+        );
         assert_eq!(
             ui.sunrise.open_page(),
             Some(Tab::Graphics(crate::graphics_ui::Page::General))
         );
         ui.resource_error = None;
         assert!(
-            ui.step_page(&settings, short, true).is_some(),
-            "it steps once dismissed"
+            ui.wheel_input(&mut settings, short, over_sidebar, [1280, 720], -1.0)
+                .0,
+            "the wheel scrolls once dismissed"
         );
     }
 
@@ -5457,9 +5228,6 @@ mod tests {
                         _ => {}
                     }
                 }
-                if ui.controller_open() {
-                    texts.extend(ui.controller.row_names(&s));
-                }
                 // Sunrise Settings: every page's name, then every page's rows.
                 if OptionsUi::sunrise_tab(ui.page()).is_some() {
                     let sheets = crate::settings_shell::Screen::sheets(&ui.sunrise.screen, &s);
@@ -5475,16 +5243,14 @@ mod tests {
         })
     }
 
-    /// Settings and controller labels follow the selected language (#1927).
+    /// Settings labels follow the selected language (#1927).
     #[test]
     fn sunrise_option_pages_follow_the_language() {
-        let (texts, missed) = page_texts("de_de", &[Page::Sunrise, Page::Extras, Page::PadBinds]);
+        let (texts, missed) = page_texts("de_de", &[Page::Sunrise, Page::Extras]);
         for want in [
             "Weicher Chat: Aus",
             "Nachrichtenmarkierung: An",
             "Kanäle für UI-Töne: Aus",
-            "Schnellzugriffsleiste: Vorheriger Platz",
-            "Schnellzugriffsleiste: Nächster Platz",
         ] {
             assert!(texts.iter().any(|t| t == want), "{want:?} not in {texts:?}");
         }
@@ -5518,13 +5284,9 @@ mod tests {
             !texts.iter().any(|t| t.starts_with("sunrise.")),
             "{texts:?}"
         );
-        let (texts, _) = page_texts("pl_pl", &[Page::Extras, Page::PadBinds]);
-        for want in [
-            "Płynny czat: Wył.",
-            "Pasek szybkiego wyboru: poprzednie pole",
-        ] {
-            assert!(texts.iter().any(|t| t == want), "{want:?} not in {texts:?}");
-        }
+        let (texts, _) = page_texts("pl_pl", &[Page::Extras]);
+        let want = "Płynny czat: Wył.";
+        assert!(texts.iter().any(|t| t == want), "{want:?} not in {texts:?}");
     }
 
     /// The Mods page is NeoForge's list screen: no switches, a footer of folder and
@@ -6214,8 +5976,6 @@ mod tests {
             Page::Video,
             Page::Language,
             Page::Graphics,
-            Page::Controller,
-            Page::ControllerRadial,
             Page::Extras,
             Page::ShaderOptions,
             Page::PackOptions,
@@ -7209,57 +6969,26 @@ mod tests {
         assert_eq!(ui.page(), Page::Main);
     }
 
-    /// A Bindings row pressed waits for a controller button: the next click or key cancels the
-    /// wait, Escape unbinds the action as on Key Binds, and none of them leaves the screen.
+    /// Wheeling over the shell's list or scrollbar strip scrolls the same page.
     #[test]
-    fn a_controller_binding_waits_and_a_click_or_a_key_ends_the_wait() {
-        use crate::controller_ui::Item;
-        use winit::keyboard::KeyCode as K;
-        let atlas = atlas();
+    fn the_wheel_scrolls_a_page_on_the_shell_including_over_its_scrollbar() {
         let mut s = Settings::default();
-        let mut ui = OptionsUi::default();
-        ui.show(Page::PadBinds);
-        let size = (854.0, 480.0);
-        ui.size = size;
-        let jump = Item::Bind("key.jump");
-        let (x, y) = ui.controller.point_at(&s, size, jump);
-        let press = |ui: &mut OptionsUi, s: &mut Settings| {
-            ui.click(s, &atlas, x, y, size, [1708, 960], false, false)
-        };
-        assert_eq!(press(&mut ui, &mut s), vec![Event::ButtonClick]);
-        assert_eq!(ui.selected_pad_action, Some("key.jump"));
-        assert!(press(&mut ui, &mut s).is_empty());
-        assert_eq!(ui.selected_pad_action, None);
-        press(&mut ui, &mut s);
-        assert_eq!(ui.key(&mut s, &atlas, K::KeyQ, None), vec![Event::Changed]);
-        assert_eq!(
-            (ui.selected_pad_action, s.controller.is_default("key.jump")),
-            (None, true)
-        );
-        press(&mut ui, &mut s);
-        assert_eq!(
-            ui.key(&mut s, &atlas, K::Escape, None),
-            vec![Event::Changed]
-        );
-        assert_eq!(s.controller.binding("key.jump"), None);
-        assert_eq!(ui.page(), Page::PadBinds);
-    }
-
-    /// The wheel and stick scroll the same settings list.
-    #[test]
-    fn the_wheel_and_the_stick_scroll_a_page_on_the_shell_alike() {
-        let mut s = Settings::default();
+        s.extras.wheel_cycles_settings = true;
         let mut ui = OptionsUi::default();
         ui.show(Page::Extras);
         // Too short for the page.
         let short = (480.0, 180.0);
-        let inside = (240.0, 90.0);
-        ui.wheel(&mut s, short, inside, [960, 360], -1.0);
+        let cols = crate::settings_shell::Columns::of(short.0, short.1);
+        let scrollbar_strip = (cols.bar_x() + 3.0, (cols.top + cols.bottom) / 2.0);
+        let (handled, _) = ui.wheel_input(&mut s, short, scrollbar_strip, [960, 360], -1.0);
+        assert!(handled);
         let one = ui.sunrise.scroll_amount();
         assert!(one > 0.0);
-        ui.scroll_at(&s, short, inside, -1.0);
+        let (handled, _) = ui.wheel_input(&mut s, short, scrollbar_strip, [960, 360], -1.0);
+        assert!(handled);
         assert_eq!(ui.sunrise.scroll_amount(), 2.0 * one);
-        ui.scroll_at(&s, short, inside, 2.0);
+        let (handled, _) = ui.wheel_input(&mut s, short, scrollbar_strip, [960, 360], 2.0);
+        assert!(handled);
         assert_eq!(ui.sunrise.scroll_amount(), 0.0);
     }
 
@@ -7678,7 +7407,7 @@ mod tests {
 
     #[test]
     fn classic_scroll_stops_at_both_limits_before_layout() {
-        let s = Settings::default();
+        let mut s = Settings::default();
         let size = (480.0, 120.0);
         for page in [Page::KeyBinds, Page::Chat, Page::Sound, Page::Language] {
             let mut ui = OptionsUi {
@@ -7690,17 +7419,17 @@ mod tests {
             let max = content - (bottom - top);
             assert!(max > 4.5, "{page:?}");
             for _ in 0..3 {
-                ui.scroll_at(&s, size, (240.0, 60.0), 1000.0);
+                let _ = ui.wheel_input(&mut s, size, (2.0, 60.0), [960, 240], 1000.0);
                 assert_eq!(ui.scroll, 0.0, "{page:?}");
             }
             for _ in 0..3 {
-                ui.scroll_at(&s, size, (240.0, 60.0), -1000.0);
+                let _ = ui.wheel_input(&mut s, size, (2.0, 60.0), [960, 240], -1000.0);
                 assert_eq!(ui.scroll, max, "{page:?}");
             }
-            ui.scroll_at(&s, size, (240.0, 60.0), 0.25);
+            let _ = ui.wheel_input(&mut s, size, (2.0, 60.0), [960, 240], 0.25);
             assert_eq!(ui.scroll, max - 4.5, "{page:?}");
-            ui.scroll_at(&s, size, (240.0, 60.0), 1000.0);
-            ui.scroll_at(&s, size, (240.0, 60.0), -0.25);
+            let _ = ui.wheel_input(&mut s, size, (2.0, 60.0), [960, 240], 1000.0);
+            let _ = ui.wheel_input(&mut s, size, (2.0, 60.0), [960, 240], -0.25);
             assert_eq!(ui.scroll, 4.5, "{page:?}");
         }
     }
@@ -8399,8 +8128,6 @@ mod tests {
             .collect();
         assert!(acts.contains(&&Act::Extra(crate::extras::Item::AgentControl)));
         assert!(acts.contains(&&Act::CopyAgentDetails));
-        ui.stack = vec![Page::Main, Page::Controls];
-        assert!(pushes(&mut ui).contains(&Page::Controller));
     }
 
     #[test]
@@ -8774,9 +8501,6 @@ mod tests {
             Opt::ChunkFade,
             Opt::MenuBlur,
             Opt::NotificationDisplayTime,
-            Opt::PadMoveDeadzone,
-            Opt::PadLookDeadzone,
-            Opt::PadTriggerThreshold,
             Opt::SprintWindow,
         ];
         for opt in stepped_opts {
@@ -9774,80 +9498,6 @@ mod tests {
             Page::Main,
             "Escape must remain a page cancel action"
         );
-
-        // 2. RadialName: focused field consumes Space; hidden Done blocks Enter; Escape goes Back;
-        // moved Done over Cancel applies Done and does not Cancel.
-        ui.radial.screen.naming = Some(crate::radial_editor::NameEntry::new(0, "Alpha"));
-        ui.push(Page::ControllerRadialName);
-        let rn_widgets = ui.collect_page_widgets(&s, &atlas, size);
-        let rn_done = rn_widgets
-            .iter()
-            .find(|w| w.key.key == lang::get("gui.done"))
-            .expect("RadialName exposes Done button");
-        let rn_cancel = rn_widgets
-            .iter()
-            .find(|w| w.key.key == lang::get("gui.cancel"))
-            .expect("RadialName exposes Cancel button");
-
-        let mut rn_maps = crate::widgets::EngineOverrideMaps::default();
-        rn_maps.overrides.insert(
-            rn_done.key.clone(),
-            crate::widgets::EngineWidgetOverride {
-                visible: Some(false),
-                ..Default::default()
-            },
-        );
-        let (_, space_events) = crate::widgets::with_input_overrides(&mut rn_maps, || {
-            ui.key_input(
-                &mut s,
-                &atlas,
-                winit::keyboard::KeyCode::Space,
-                Some(" "),
-                false,
-            )
-        });
-        assert!(space_events.is_empty());
-        assert_eq!(
-            ui.radial.screen.naming.as_ref().unwrap().value(),
-            "Alpha ",
-            "focused RadialName field must consume Space"
-        );
-        let (enter_handled, enter_events) =
-            crate::widgets::with_input_overrides(&mut rn_maps, || {
-                ui.key_input(&mut s, &atlas, winit::keyboard::KeyCode::Enter, None, false)
-            });
-        assert!(!enter_handled, "hidden RadialName Done must block Enter");
-        assert!(enter_events.is_empty());
-        assert_eq!(ui.page(), Page::ControllerRadialName);
-
-        // Move Done over Cancel: clicking overlap fires Done (Event::Changed + pops back).
-        let mut rn_overlap = crate::widgets::EngineOverrideMaps::default();
-        rn_overlap.overrides.insert(
-            rn_done.key.clone(),
-            crate::widgets::EngineWidgetOverride {
-                rect: Some(rn_cancel.rect),
-                ..Default::default()
-            },
-        );
-        let (events, handled) = crate::widgets::with_input_overrides(&mut rn_overlap, || {
-            ui.click_with_outcome(
-                &mut s,
-                &atlas,
-                rn_cancel.rect[0] + rn_cancel.rect[2] * 0.5,
-                rn_cancel.rect[1] + rn_cancel.rect[3] * 0.5,
-                size,
-                fb,
-                false,
-                false,
-            )
-        });
-        assert!(handled);
-        assert!(
-            ui.radial.screen.naming.is_none(),
-            "moved Done over Cancel must apply Done (taking naming), not Cancel"
-        );
-        assert!(events.contains(&Event::Changed));
-        assert_eq!(ui.page(), Page::Main);
     }
 }
 

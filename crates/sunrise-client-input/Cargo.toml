@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "The client's input layer: key bindings and their names, mouse, controllers, clipboard and window options"
+description = "The client's input layer: key bindings and their names, mouse, clipboard and window options"
 
 [dependencies]
 sunrise-mod-api-macros = { path = "../sunrise-mod-api-macros" }
@@ -18,9 +18,6 @@ arboard = { version = "3.6.1", default-features = false, features = ["wayland-da
 [dev-dependencies]
 # The window icon test decodes Sunrise's icon.
 sunrise-theme = { path = "../sunrise-theme" }
-
-[features]
-controllers = []
 
 [lints]
 workspace = true

@@ -292,7 +292,7 @@ pub fn load(folder: &Path) -> Result<Vec<&'static mod_api::__private::native::Na
 }
 
 /// Start the fixed executable, registering checked native libraries before the engine seal.
-pub fn main() {
+pub fn main(builtins: &[crate::BuiltInMod]) {
     let startup = sunrise_client::entry::prepare();
     let result = std::env::current_exe()
         .map_err(|e| e.to_string())
@@ -315,7 +315,12 @@ pub fn main() {
         entries.extend((library.entries)());
         built.extend_from_slice(library.built);
     }
-    crate::main_with(entries, Box::leak(built.into_boxed_slice()), startup);
+    crate::main_with(
+        entries,
+        Box::leak(built.into_boxed_slice()),
+        builtins,
+        startup,
+    );
 }
 
 #[cfg(test)]

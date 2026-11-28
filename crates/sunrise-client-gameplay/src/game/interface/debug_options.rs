@@ -136,7 +136,7 @@ impl crate::game::ClientGame<'_> {
                 self.capture(true);
             }
             Screen::Creative => {
-                self.pad_clear_focus();
+                self.clear_screen_focus();
                 self.common.carried = None;
                 self.set_screen_with(Screen::Playing, |g| g.close_creative_menu());
                 self.capture(true);
@@ -554,9 +554,7 @@ impl crate::game::ClientGame<'_> {
     /// The mouse wheel over the list (`scrollRate`: half a row).
     pub(in crate::game::client_side) fn debug_options_scroll(&mut self, delta: f32) -> bool {
         let (_, h) = self.gui_size();
-        let scroll = self.pad_stick_scroll()
-            || self.pad_step_scroll()
-            || (HEADER..h - FOOTER).contains(&self.client.cursor.1);
+        let scroll = (HEADER..h - FOOTER).contains(&self.client.cursor.1);
         if scroll && let Some(s) = &mut self.client.debug_options {
             let content = content_height(
                 rows(&self.client.registered_debug_entries.0, &s.search.value).len(),
@@ -615,14 +613,6 @@ impl crate::game::ClientGame<'_> {
             true
         } else {
             s.search.key(key, ctrl, shift)
-        }
-    }
-    /// One character off the search box, for the controller's on-screen keyboard.
-    pub(in crate::game::client_side) fn debug_options_backspace(&mut self) {
-        if let Some(s) = &mut self.client.debug_options
-            && s.search.focused
-        {
-            s.search.key(KeyCode::Backspace, false, false);
         }
     }
     /// Characters typed into the search box (`EditBox.charTyped`).

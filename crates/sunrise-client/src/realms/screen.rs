@@ -1444,42 +1444,78 @@ impl Screen {
         }
     }
 
+    fn focused_text_meta(&self) -> Option<(crate::clipboard::FieldId, usize)> {
+        match &self.subscreen {
+            // `RealmsJoinRealmWithCodeScreen`: `setEditable(false)` while validating.
+            SubScreen::JoinCode { job, .. } => job.is_none().then_some((REALMS_INVITE_CODE, 32)),
+            // `profileName.setEditable(false)` while the invite is in flight.
+            SubScreen::Invite { job, .. } => job.is_none().then_some((REALMS_PLAYER_NAME, 32)),
+            SubScreen::CreateRealm { on_description, .. } => Some((
+                if *on_description {
+                    REALMS_CREATE_DESC
+                } else {
+                    REALMS_CREATE_NAME
+                },
+                32,
+            )),
+            SubScreen::SlotOptions { .. } => Some((REALMS_SLOT_NAME, 32)),
+            // `RealmsSelectFileToUploadScreen`'s search box (`EditBox` default 32).
+            SubScreen::UploadSelect { .. } => Some((REALMS_UPLOAD_SEARCH, 32)),
+            SubScreen::Configure {
+                tab: ConfigureTab::Settings,
+                settings: Some(draft),
+                ..
+            } => Some((
+                if draft.on_description {
+                    REALMS_SETTINGS_DESC
+                } else {
+                    REALMS_SETTINGS_NAME
+                },
+                32,
+            )),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_focused_text(&self) -> bool {
+        self.focused_text_meta().is_some()
+    }
+
     pub(crate) fn focused_text(
         &mut self,
     ) -> Option<(crate::clipboard::FieldId, &mut String, usize)> {
-        match &mut self.subscreen {
-            // `RealmsJoinRealmWithCodeScreen`: `setEditable(false)` while validating.
-            SubScreen::JoinCode { code, job, .. } => {
-                job.is_none().then_some((REALMS_INVITE_CODE, code, 32))
-            }
-            // `profileName.setEditable(false)` while the invite is in flight.
-            SubScreen::Invite { name, job, .. } => {
-                job.is_none().then_some((REALMS_PLAYER_NAME, name, 32))
-            }
+        let (id, max) = self.focused_text_meta()?;
+        let text = match &mut self.subscreen {
+            SubScreen::JoinCode { code, .. } => code,
+            SubScreen::Invite { name, .. } => name,
             SubScreen::CreateRealm {
                 name,
                 description,
                 on_description,
                 ..
-            } => Some(if *on_description {
-                (REALMS_CREATE_DESC, description, 32)
-            } else {
-                (REALMS_CREATE_NAME, name, 32)
-            }),
-            SubScreen::SlotOptions { name, .. } => Some((REALMS_SLOT_NAME, name, 32)),
-            // `RealmsSelectFileToUploadScreen`'s search box (`EditBox` default 32).
-            SubScreen::UploadSelect { query, .. } => Some((REALMS_UPLOAD_SEARCH, query, 32)),
+            } => {
+                if *on_description {
+                    description
+                } else {
+                    name
+                }
+            }
+            SubScreen::SlotOptions { name, .. } => name,
+            SubScreen::UploadSelect { query, .. } => query,
             SubScreen::Configure {
                 tab: ConfigureTab::Settings,
                 settings: Some(draft),
                 ..
-            } => Some(if draft.on_description {
-                (REALMS_SETTINGS_DESC, &mut draft.description, 32)
-            } else {
-                (REALMS_SETTINGS_NAME, &mut draft.name, 32)
-            }),
-            _ => None,
-        }
+            } => {
+                if draft.on_description {
+                    &mut draft.description
+                } else {
+                    &mut draft.name
+                }
+            }
+            _ => return None,
+        };
+        Some((id, text, max))
     }
 
     pub fn tab(&mut self) {}

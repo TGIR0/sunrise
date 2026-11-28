@@ -99,6 +99,7 @@ impl Drop for MainTask {
 struct Current {
     closed: bool,
     epoch: Option<Arc<Epoch>>,
+    connection_type: Option<mod_api::ConnectionType>,
     player: Option<PlayerRef>,
 }
 /// Physical-connection retained ingress capacity. Moving this lease between queues
@@ -187,6 +188,7 @@ impl Connection {
             current: Mutex::new(Current {
                 closed: false,
                 epoch: None,
+                connection_type: None,
                 player: None,
             }),
         })
@@ -243,9 +245,19 @@ impl Connection {
     pub fn epoch(&self) -> Option<Arc<Epoch>> {
         self.current.lock().unwrap().epoch.clone()
     }
+    /// The last negotiated peer kind for this connection (cleared on reconfiguration, kept on
+    /// close so disconnect hooks still read it).
+    pub fn connection_type(&self) -> Option<mod_api::ConnectionType> {
+        self.current.lock().unwrap().connection_type
+    }
     /// The I/O executor starts a fresh configuration before accepting application bytes.
     pub fn begin_configuration(&self) {
-        if let Some(old) = self.current.lock().unwrap().epoch.take() {
+        let old = {
+            let mut current = self.current.lock().unwrap();
+            current.connection_type = None;
+            current.epoch.take()
+        };
+        if let Some(old) = old {
             old.invalidate();
         }
         self.clear_payloads();
@@ -253,8 +265,18 @@ impl Connection {
             queue.clear();
         }
     }
+    #[cfg(test)]
     pub(super) fn accept(&self, entries: &[Entry]) -> Result<Arc<Epoch>, String> {
-        let mut peer = self.local.freeze(entries, self.side)?;
+        self.accept_peer(entries, mod_api::ConnectionType::Sunrise)
+    }
+    pub(super) fn accept_peer(
+        &self,
+        entries: &[Entry],
+        connection_type: mod_api::ConnectionType,
+    ) -> Result<Arc<Epoch>, String> {
+        let mut peer = self
+            .local
+            .freeze_peer(entries, self.side, connection_type)?;
         let bytes = peer.owned_snapshot_bytes();
         let physical = self
             .reserve_ingress(bytes)
@@ -273,6 +295,7 @@ impl Connection {
             return Err("payload connection disconnected".into());
         }
         let epoch = Epoch::new(peer, Phase::Configuration);
+        current.connection_type = Some(connection_type);
         if let Some(old) = current.epoch.replace(epoch.clone()) {
             old.invalidate();
         }

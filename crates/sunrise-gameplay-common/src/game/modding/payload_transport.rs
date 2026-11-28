@@ -2,13 +2,15 @@
 
 use mod_api::{
     __private::game::CallbackFailure, ConfigurationTaskError, HandlerThread, IPayloadContext,
-    Identifier, PayloadAccepted, PayloadBytes, PayloadContextError, PayloadDirection, PayloadId,
-    PayloadProtocol, PayloadSendError, PayloadWork, PayloadWorkStatus, PlayerRef, Text,
-    TransactionContext, TransactionScopeError, TransactionUnavailable,
+    Identifier, PayloadAccepted, PayloadBundle, PayloadBytes, PayloadContextError,
+    PayloadDirection, PayloadId, PayloadProtocol, PayloadSendError, PayloadWork, PayloadWorkStatus,
+    PlayerRef, Text, TransactionContext, TransactionScopeError, TransactionUnavailable,
 };
 use std::sync::Arc;
 use sunrise_protocol::payload_negotiation::Phase;
-use sunrise_sim::raw_payloads::{Body, Endpoint, Incoming, Prepared, Side, connection::Epoch};
+use sunrise_sim::raw_payloads::{
+    Body, Endpoint, Incoming, Prepared, Side, ValidatedBundle, connection::Epoch,
+};
 
 /// Fits the journal-growth allowance already charged by each prepared operation.
 pub struct Deferred {
@@ -48,6 +50,53 @@ pub trait PayloadTransportGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     .is_ok()
             })
             .count() as u32
+    }
+    fn player_send_bundled_payloads(
+        &mut self,
+        player: PlayerRef,
+        bundle: &PayloadBundle,
+    ) -> Result<PayloadAccepted, PayloadSendError> {
+        let validated = ValidatedBundle::validate(bundle)?;
+        self.queue_checked_bundle_to_player(player, &validated)
+    }
+    /// Validate `bundle` once at the engine boundary, then queue it atomically on each of
+    /// `players`, skipping any player who fails per-connection checks.
+    fn send_bundled_payloads(
+        &mut self,
+        players: &[PlayerRef],
+        bundle: &PayloadBundle,
+    ) -> Result<u32, PayloadSendError> {
+        let validated = ValidatedBundle::validate(bundle)?;
+        if players.is_empty() {
+            return Ok(0);
+        }
+        Ok(players
+            .iter()
+            .filter(|player| {
+                self.queue_checked_bundle_to_player(**player, &validated)
+                    .is_ok()
+            })
+            .count() as u32)
+    }
+    fn queue_checked_bundle_to_player(
+        &mut self,
+        player: PlayerRef,
+        bundle: &ValidatedBundle<'_>,
+    ) -> Result<PayloadAccepted, PayloadSendError> {
+        let sender = self
+            .side_online_player_sender(player)
+            .ok_or(PayloadSendError::StaleEpoch)?;
+        let endpoint = Endpoint::server(sender);
+        let epoch = endpoint
+            .transport()
+            .epoch()
+            .ok_or(PayloadSendError::NotNegotiated)?;
+        let prepared = endpoint.prepare_bundle(&epoch, bundle)?;
+        self.after_commit(super::transactions::After::Payload(Deferred {
+            epoch,
+            prepared,
+        }));
+        Ok(PayloadAccepted::Queued)
     }
     fn queue_current_payload(
         &mut self,
@@ -176,6 +225,9 @@ impl<'__carrier, S: crate::game::SideGame<'__carrier>> IPayloadContext
             Phase::Configuration => PayloadProtocol::Configuration,
             Phase::Play => PayloadProtocol::Play,
         }
+    }
+    fn connection_type(&self) -> mod_api::ConnectionType {
+        self.epoch.peer.connection_type()
     }
     fn server_host(&mut self) -> Result<&mut dyn mod_api::ServerHost, PayloadContextError> {
         if !self.epoch.active() || self.disconnect.is_some() {

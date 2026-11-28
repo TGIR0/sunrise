@@ -606,8 +606,8 @@ fn the_jump_riding_scale_follows_the_charge_on_a_jumpable_mount() {
 #[ignore = "daily"]
 fn has_channel_follows_what_the_server_negotiated() {
     use mod_api::{
-        Hooks, IPayloadContext, IPayloadHandler, ModEntry, PayloadAccepted, PayloadBytes,
-        PayloadHandleError, PayloadId, PayloadSendError, Registrar,
+        ConnectionType, Hooks, IPayloadContext, IPayloadHandler, ModEntry, PayloadAccepted,
+        PayloadBytes, PayloadHandleError, PayloadId, PayloadSendError, Registrar,
     };
     use std::sync::Arc;
     sunrise_gameplay_common::game::in_own_process(
@@ -646,6 +646,7 @@ fn has_channel_follows_what_the_server_negotiated() {
                 // A server that declares the channel too.
                 with_client_game(|game| {
                     assert!(!(&*game as &dyn ClientHost).has_channel(&id));
+                    assert_eq!((&*game as &dyn ClientHost).server_connection_type(), None);
                     let local = sunrise_sim::raw_payloads::Local::capture(
                         sunrise_sim::raw_payloads::Side::Server,
                     )
@@ -654,6 +655,7 @@ fn has_channel_follows_what_the_server_negotiated() {
                         super::offer_test_payloads(reader, writer, &local.manifest);
                     });
                     let host: &mut dyn ClientHost = game;
+                    assert_eq!(host.server_connection_type(), Some(ConnectionType::Sunrise));
                     assert!(host.has_channel(&id));
                     assert!(!host.has_channel(&other));
                     assert_eq!(
@@ -665,6 +667,7 @@ fn has_channel_follows_what_the_server_negotiated() {
                 with_client_game(|game| {
                     let _connection = super::connect_play_test(game, |_, _| {});
                     let host: &mut dyn ClientHost = game;
+                    assert_eq!(host.server_connection_type(), Some(ConnectionType::Other));
                     assert!(!host.has_channel(&id));
                     assert_eq!(
                         host.send_payload_to_server(&id, PayloadBytes(vec![1])),

@@ -43,8 +43,20 @@ impl HeldKeyText {
 }
 
 impl crate::game::ClientGame<'_> {
+    /// `Screen.isInputCaptured` / `EditBox.capturesInput`: whether a text box or
+    /// input-capturing mounted widget currently has focus on the open screen.
+    pub fn is_input_captured(&self) -> bool {
+        if self.has_live_context_menu() {
+            return false;
+        }
+        if self.client.screen_state.0.widgets.has_focus() {
+            return self.mounted_widget_captures_input();
+        }
+        self.vanilla_text_field_focused()
+    }
+
     /// Whether a vanilla (non-mounted) text box has focus right now.
-    pub(in crate::game::client_side) fn vanilla_text_field_focused(&mut self) -> bool {
+    pub(in crate::game::client_side) fn vanilla_text_field_focused(&self) -> bool {
         match self.observed_overlay_now() {
             Some("dialog") => return self.dialog_typing(),
             Some("sign_editor" | "book_edit" | "book_sign") => return true,
@@ -55,12 +67,9 @@ impl crate::game::ClientGame<'_> {
             return false;
         }
         if self.client.screen == Screen::Playing
-            && let Some(title) = self.client.title.0.as_mut()
+            && let Some(title) = self.client.title.0.as_ref()
         {
-            // A caret field, an append-only one (`focused_field`), or a game
-            // rule's box (`has_caret_field` asks the rules screen itself, and
-            // `title_edit` types into it).
-            return title.has_caret_field() || title.focused_field().is_some();
+            return title.has_text_field_focused();
         }
         match self.client.screen {
             Screen::Chat | Screen::CommandBlock | Screen::Social => true,

@@ -76,10 +76,7 @@ impl crate::game::ClientGame<'_> {
                 self.client.settings.toggle_crouch,
                 self.client.settings.toggle_sprint,
             ],
-            [
-                self.client.pad.0.holds_action("key.sneak"),
-                self.client.pad.0.holds_action("key.sprint"),
-            ],
+            [false, false],
         );
         for (slot, key) in [(SNEAK, KeyCode::ShiftLeft), (SPRINT, KeyCode::ControlLeft)] {
             if released[slot] {
@@ -113,20 +110,12 @@ impl crate::game::ClientGame<'_> {
     /// Whether the other device still holds the sneak or sprint mapping `source` released.
     pub(in crate::game::client_side) fn toggle_held_elsewhere(
         &self,
-        slot: usize,
+        _slot: usize,
         key: KeyCode,
         source: Source,
     ) -> bool {
         match source {
-            // A pad's toggle-sneak isn't holding it: it has no release that would end it.
-            Source::Keyboard => {
-                !(slot == SNEAK && self.client.settings.controller.toggle_sneak)
-                    && self
-                        .client
-                        .pad
-                        .0
-                        .holds_action(["key.sneak", "key.sprint"][slot])
-            }
+            Source::Keyboard | Source::Agent => false,
             Source::Pad => self.client.physical_keys.iter().any(|physical| {
                 self.client
                     .settings
@@ -134,7 +123,6 @@ impl crate::game::ClientGame<'_> {
                     .translate_all(*physical)
                     .contains(&Ok(key))
             }),
-            Source::Agent => false,
         }
     }
     /// Apply a physical key to every mapping bound to it.
@@ -163,6 +151,18 @@ impl crate::game::ClientGame<'_> {
                 action,
                 screen_open,
             );
+            if !screen_open
+                && matches!(action, KeyAction::Press | KeyAction::Repeat)
+                && self.has_control_down()
+                && self
+                    .client
+                    .settings
+                    .keys
+                    .translated_mappings(name)
+                    .any(|m| m == "key.drop")
+            {
+                self.client.drop_stack_queued = true;
+            }
         }
         for mapped in self.client.settings.keys.translate_all(key) {
             match mapped {
@@ -326,6 +326,7 @@ impl crate::game::ClientGame<'_> {
     /// again before the redraw's screen tracking.
     pub(in crate::game::client_side) fn release_screen_mappings(&mut self) {
         self.client.was_playing = false;
+        self.client.drop_stack_queued = false;
         self.client.keys.clear();
         let options = self.toggle_options();
         self.client.vanilla_mappings.release_all(options);
@@ -387,16 +388,6 @@ impl crate::game::ClientGame<'_> {
             ) as usize;
         }
     }
-    /// A step of the hotbar from a controller's bumper: one wheel notch, down for the next slot,
-    /// through everything the wheel goes through.
-    pub(in crate::game::client_side) fn hotbar_step(&mut self, next: bool) {
-        let wheel = if next { -1 } else { 1 };
-        if self.hotbar_takes_wheel()
-            && !self.hotbar_scroll_canceled([0.0, f64::from(wheel)], [0, wheel])
-        {
-            self.hotbar_wheel_step(wheel, wheel);
-        }
-    }
     /// A mouse mapping pressed or let go by `source`. A release waits while another device holds
     /// the mapping, so letting go of one can't end what the other still presses, as for keys
     /// (`HeldKeys`).
@@ -440,13 +431,11 @@ impl crate::game::ClientGame<'_> {
         button: MouseButton,
         source: Source,
     ) -> bool {
-        let mapping = match button {
-            MouseButton::Left => "key.attack",
-            MouseButton::Right => "key.use",
-            _ => return false,
-        };
+        if !matches!(button, MouseButton::Left | MouseButton::Right) {
+            return false;
+        }
         match source {
-            Source::Keyboard | Source::Agent => self.input_holds(mapping),
+            Source::Keyboard | Source::Agent => false,
             Source::Pad => {
                 let keys = &self.client.settings.keys;
                 self.client
@@ -539,16 +528,8 @@ impl crate::game::ClientGame<'_> {
     }
 }
 
-/// The input source (docs/layers.md, "Controllers and UI pages"): what
-/// gameplay asks of a device beyond the keyboard and mouse, and tells it. Gameplay calls these,
-/// never the controller modules; today `pad` answers.
+/// Movement sampling and device-key queries in play.
 impl crate::game::ClientGame<'_> {
-    /// The analog move vector (`[left, forward]`), after direct mapping writes.
-    pub(in crate::game::client_side) fn input_move(&self) -> Option<[f32; 2]> {
-        self.pad_move()
-            .map(|stick| self.apply_movement_writes(stick))
-    }
-
     fn apply_movement_writes(&self, [left, forward]: [f32; 2]) -> [f32; 2] {
         let axis = |value: f32, positive, negative| {
             let component = |key, value| match self.client.keys.override_for(&key) {
@@ -593,75 +574,13 @@ impl crate::game::ClientGame<'_> {
         keys
     }
 
-    /// Whether a device holds the key mapping named `mapping` (`key.use`).
-    pub(in crate::game::client_side) fn input_holds(&self, mapping: &str) -> bool {
-        self.client.pad.0.holds_action(mapping)
-    }
-
-    /// Turns the view by what the devices give this frame (`Entity.turn`).
-    pub(in crate::game::client_side) fn input_look(&mut self, seconds: f32) {
-        self.pad_look(seconds);
-    }
-
-    /// The keyboard or mouse acted in play (a key or button pressed): it has control again, though
-    /// only moving the mouse takes a pad out of use.
-    pub(in crate::game::client_side) fn input_keyboard_used(&mut self) {
-        self.client.pad.0.keyboard_took_over = true;
-    }
-
-    /// Whether the pointer event being handled is one a device made (a pad's menu cursor
-    /// clicking), not the mouse's.
-    pub(in crate::game::client_side) fn input_made_pointer_event(&self) -> bool {
-        self.client.pad.0.menu.synthetic
-    }
-
-    /// A new player entity took over (spawn, respawn, a server joined, a dimension change).
-    pub(in crate::game::client_side) fn input_player_replaced(&mut self) {
-        self.pad_player_replaced();
-    }
-
-    /// Whether the drop about to happen is a device's whole-stack drop (it has no Control key to
-    /// hold). Asking answers once.
-    pub(in crate::game::client_side) fn input_takes_stack_drop(&mut self) -> bool {
-        std::mem::take(&mut self.client.pad.0.drop_stack)
-    }
-
-    /// The HUD starts a frame: what a device drew on the last one is gone.
-    pub(in crate::game::client_side) fn input_hud_begin(&mut self) {
-        self.client.pad.0.guide_shown.clear();
-    }
-
-    /// Something happened to the player that a device may let them feel.
-    pub(in crate::game::client_side) fn input_feedback(
-        &mut self,
-        event: sunrise_client::input_source::Feedback,
-    ) {
-        self.pad_rumble(event.into());
-    }
-
-    /// Whether `key` is held, a movement key by the analog move vector too: as the keys it holds
-    /// (`eight_direction_keys`), whatever moves the player. For readers of the keys that aren't
-    /// the movement itself.
+    /// Whether `key` is held as a movement key.
     pub fn movement_key_held(&self, key: KeyCode) -> bool {
         if let Some(down) = self.client.keys.override_for(&key) {
             return down;
         }
-        if sunrise_client::keybinds::VanillaMappingSlot::by_default_key(key)
+        sunrise_client::keybinds::VanillaMappingSlot::by_default_key(key)
             .is_some_and(|slot| self.client.vanilla_mappings.is_down(slot))
-        {
-            return true;
-        }
-        let Some(stick) = self.pad_move() else {
-            return false;
-        };
-        let [forward, backward, left, right] = sunrise_client::gamepad::eight_direction_keys(stick);
-        match key {
-            KeyCode::KeyW => forward,
-            KeyCode::KeyS => backward,
-            KeyCode::KeyA => left,
-            KeyCode::KeyD => right,
-            _ => false,
-        }
     }
 }
 

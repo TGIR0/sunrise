@@ -69,8 +69,7 @@ def target_roots(root=ROOT, tested=False):
     roots = set()
     for workspace in ignored_shards.WORKSPACES:
         table = tomllib.loads((root / workspace / "Cargo.toml").read_text())
-        members = ([workspace] if "package" in table else []) + [
-            Path(workspace, member).as_posix() for member in table["workspace"].get("members", ())]
+        members = ignored_shards.expand_workspace_members(root, workspace, table)
         for member in members:
             folder = root / member
             manifest = tomllib.loads((folder / "Cargo.toml").read_text())

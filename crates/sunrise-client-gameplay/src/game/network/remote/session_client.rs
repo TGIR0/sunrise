@@ -855,7 +855,6 @@ impl crate::game::ClientGame<'_> {
                 r.health.0 = max;
             }
             self.client.chat_ui.death_time = 0;
-            self.input_player_replaced();
         }
         self.bind_local_player_residency();
     }

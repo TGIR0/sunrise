@@ -256,7 +256,9 @@ impl Entry {
         if !valid_id(id) {
             errors.push(format!("{id:?} is not [a-z0-9_]{{1,64}}"));
         }
-        if crate::manifest::RESERVED_IDS.contains(&id.as_str()) {
+        if crate::manifest::RESERVED_IDS.contains(&id.as_str())
+            || id.starts_with(crate::manifest::BUILTIN_PREFIX)
+        {
             errors.push(format!("{id:?} is reserved: pick another id"));
         }
         if let Err(e) = open(&self.kind) {
@@ -725,7 +727,10 @@ fn project_with_cache(
     let nightly_only = no_versions && entry.nightly.is_some();
     let mut errors = entry.check_page(nightly_only);
     let id = &entry.id;
-    if !valid_id(id) || crate::manifest::RESERVED_IDS.contains(&id.as_str()) {
+    if !valid_id(id)
+        || crate::manifest::RESERVED_IDS.contains(&id.as_str())
+        || id.starts_with(crate::manifest::BUILTIN_PREFIX)
+    {
         return Err(errors);
     }
     let icon = entry

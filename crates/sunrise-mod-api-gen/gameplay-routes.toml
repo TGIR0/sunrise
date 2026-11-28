@@ -2219,12 +2219,22 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.server."PayloadsBackendMut::player_send_bundled_payloads"]
+borrow = "mutable"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
+
 [host.server."PayloadsBackendMut::player_send_payload"]
 borrow = "mutable"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
 
 [host.server."PayloadsServerHost::players_send_payload"]
+borrow = "mutable"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
+
+[host.server."PayloadsServerHost::send_bundled_payloads"]
 borrow = "mutable"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
@@ -2908,3 +2918,113 @@ owner = "crate::game::ClientGame"
 borrow = "shared"
 kind = "local"
 owner = "crate::game::ServerGame"
+
+[host.client."ClientInputClientHost::inject_key"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_char"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_pointer_move"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_pointer_button"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_scroll"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::set_os_cursor_hidden"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::last_input_type"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ScreensClientHost::is_input_captured"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ScreensClientHost::screen_focus"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ScreensClientHost::screen_targets"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientViewClientHost::turn_player"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."RecipesClientHost::recipe_book"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."PlayerCooldownsBackend::player_has_item_cooldown"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."PlayerCooldownsBackend::player_has_item_cooldown"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."LevelWeatherBackend::level_is_raining_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."LevelWeatherBackend::level_is_raining_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."PlayerInteractionBackend::player_may_use_item_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."PlayerInteractionBackend::player_may_use_item_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."PlayerInteractionBackend::player_clone_item_stack"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."PlayerInteractionBackend::player_clone_item_stack"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."LevelBlocksBackend::level_state_for_placement"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_level_signals::native_survive::NativeSurviveGameExt<'_>"
+
+[host.server."LevelBlocksBackend::level_state_for_placement"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_level_signals::native_survive::NativeSurviveGameExt<'_>"

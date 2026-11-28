@@ -27,6 +27,15 @@ impl ClientGame<'_> {
             .and_then(|remote| remote.session.payload_transport().epoch())
             .is_some_and(|epoch| epoch.sends(&id.0))
     }
+
+    /// NeoForge's `ICommonPacketListener.getConnectionType`: whether the server completed
+    /// Sunrise's `sunrise:payloads` negotiation.
+    pub(in crate::game) fn server_connection_type(&self) -> Option<mod_api::ConnectionType> {
+        self.client
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.session.payload_transport().connection_type())
+    }
 }
 
 use sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1 as _;

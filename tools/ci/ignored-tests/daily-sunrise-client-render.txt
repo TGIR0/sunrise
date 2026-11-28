@@ -23,7 +23,6 @@ sunrise-client-render graphics_ui::tests::hdr_sliders_step_through_every_value_t
 sunrise-client-render hud::pictures::tests::realms_pictures_do_not_enlarge_the_startup_atlas lib daily slow
 sunrise-level light::tests::a_tall_column_relights_as_its_full_light_and_keys_its_sections lib daily slow
 sunrise-client-render packs::tests::a_pack_that_unpacks_past_its_budget_fails_and_leaves_nothing lib daily slow
-sunrise-client-render radial_overlay::tests::every_action_has_an_icon_and_every_string_a_sunrise_key lib daily slow
 sunrise-client-render skins::tests::a_failed_download_is_retried_after_the_wait lib daily network
 sunrise-client-render skins::tests::http_get_reads_2xx_bodies lib daily network
 sunrise-server-profiles-http tests::profiles_resolve_through_the_services lib daily network

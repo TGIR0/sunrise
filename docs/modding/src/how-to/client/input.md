@@ -125,3 +125,14 @@ same owner and id in a callback on the current client. Rebinding and resetting d
 Persist the owner and id, not the handle. `Unavailable` means the host or phase does not provide client
 mapping access. The label call reports `Stale` and `Unavailable` through `MappingError` and can also
 return `MappingError::Label` if the text cannot be converted.
+
+## Input injection, focus and recipe-book reads
+
+Client mods that bridge external input devices (such as controllers) can drive vanilla input paths through
+`ClientHost::inject_key`, `inject_char`, `inject_pointer_move`, `inject_pointer_button`, `inject_scroll`,
+`turn_player`, and `set_os_cursor_hidden`. Read the open screen's navigation and recipe-book state with
+`ClientHost::last_input_type`, `is_input_captured`, `screen_focus`, `screen_targets`, and `recipe_book`.
+Pure world and player reads (`LevelRef::state_for_placement`, `PlayerRef::clone_item_stack`,
+`PlayerRef::has_item_cooldown`, `LevelRef::is_raining_at`, `PlayerRef::may_use_item_at`, and
+`Tags::registry_tag`) are available on both sides through `&dyn Host`. See the rustdoc on `ClientHost`
+and `Host` for exact parameter and error contracts.

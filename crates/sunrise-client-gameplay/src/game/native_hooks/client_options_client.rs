@@ -161,6 +161,7 @@ impl crate::game::ClientGame<'_> {
             toggle_crouch: settings.toggle_crouch,
             toggle_sprint: settings.toggle_sprint,
             auto_jump: settings.auto_jump,
+            smooth_camera: self.client.smooth_camera,
         }
     }
     /// Whether a shader pack is currently loaded and active (`IrisApi.isShaderPackInUse()`).

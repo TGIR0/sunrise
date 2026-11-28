@@ -17,6 +17,8 @@
 //! The platform's own parts register here, in [`main`], as they leave the engine (layer plan M6).
 #![forbid(unsafe_code)]
 
+pub use sunrise_mod_host::BuiltInMod;
+
 /// Identifies an executable as the game for launcher imports, without an API version or build id.
 pub const GAME_IDENTITY: [u8; sunrise_mod_package::game_identity::MARK.len()] =
     sunrise_mod_package::game_identity::MARK;
@@ -24,7 +26,12 @@ pub const GAME_IDENTITY: [u8; sunrise_mod_package::game_identity::MARK.len()] =
 /// Runs the game with the hooks registered so far, and returns when it ends. Register hooks
 /// (`sunrise_platform::hooks::register`) before calling it.
 pub fn main() {
+    main_with(&[]);
+}
+
+/// Runs the game with the hooks registered so far and statically linked built-in mods.
+pub fn main_with(builtins: &[BuiltInMod]) {
     let startup = sunrise_client::entry::prepare();
     std::hint::black_box(&sunrise_mod_package::holder::CAPABILITY);
-    sunrise_mod_host::main_with(Vec::new(), &[], startup);
+    sunrise_mod_host::main_with(Vec::new(), &[], builtins, startup);
 }

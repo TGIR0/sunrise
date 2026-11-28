@@ -1823,20 +1823,42 @@ impl Content {
         if manifest.side != crate::manifest::Side::Server {
             return None;
         }
-        let name = self.files.iter().find(|name| {
-            let mut parts = name.splitn(3, '/');
-            let (top, namespace, rest) = (parts.next(), parts.next(), parts.next());
-            top == Some("data")
-                && rest.is_some_and(|rest| rest.starts_with("sunrise/"))
-                && manifest
-                    .owned_namespaces()
-                    .any(|owned| Some(owned) == namespace)
-        })?;
+        let name = self.registry_content_file(manifest)?;
         Some(format!(
             "{}: a side = \"server\" mod carries {name}, which every client must have; \
              declare side = \"both\"",
             manifest.id
         ))
+    }
+
+    /// The refusal of a `side = "client"` built-in mod whose files declare registry content
+    /// (`data/<owned namespace>/sunrise/`): client-only built-ins must not alter
+    /// `content_identity`.
+    pub fn client_builtin_registry_refusal(&self, manifest: &Manifest) -> Option<String> {
+        if !(manifest.builtin && manifest.side == crate::manifest::Side::Client) {
+            return None;
+        }
+        let name = self.registry_content_file(manifest)?;
+        Some(format!(
+            "{}: a side = \"client\" built-in mod carries {name}, which adds registry entries; \
+             declare side = \"both\" or remove registry content",
+            manifest.id
+        ))
+    }
+
+    fn registry_content_file(&self, manifest: &Manifest) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|name| {
+                let mut parts = name.splitn(3, '/');
+                let (top, namespace, rest) = (parts.next(), parts.next(), parts.next());
+                top == Some("data")
+                    && rest.is_some_and(|rest| rest.starts_with("sunrise/"))
+                    && manifest
+                        .owned_namespaces()
+                        .any(|owned| Some(owned) == namespace)
+            })
+            .map(String::as_str)
     }
 
     /// The fixed listing and reader captured at startup, if this content came from admission.

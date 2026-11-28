@@ -85,7 +85,7 @@ class WorldInputCaptureTests(unittest.TestCase):
                         level.index("self.tick_remote_own_player()"))
         self.assertIn("self.tick_local_player(", method(tick, "tick_remote_own_player"))
         # The extracted local-player pass owns the movement input now.
-        self.assertIn("let stick = self.pad_move()", method(tick, "tick_local_player"))
+        self.assertIn("self.sample_movement_keys(None)", method(tick, "tick_local_player"))
 
     @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
     def test_capture_lifecycle(self):
@@ -177,6 +177,7 @@ struct ClientState {
     window_cursor: Option<window::PointerSample>,
     window_pointer_space: std::cell::OnceCell<window::PointerSpace>,
     unclaimed_window: bool, focus_after_run: Option<bool>, screen_grab: bool,
+    os_cursor_hidden: bool,
     unclaimed_modifiers: Option<u8>,
 }
 impl Default for ClientState {
@@ -191,7 +192,7 @@ impl Default for ClientState {
             cursor: (0.0, 0.0), window_cursor: None,
             window_pointer_space: std::cell::OnceCell::new(),
             unclaimed_window: false,
-            focus_after_run: None, screen_grab: false, unclaimed_modifiers: None }
+            focus_after_run: None, screen_grab: false, os_cursor_hidden: false, unclaimed_modifiers: None }
     }
 }
 struct CommonGame { options: Options }
@@ -592,20 +593,19 @@ impl ClientGame {
 METHOD
 }
 fn main() {
-    // (offscreen, active, gameplay, saving, radial menu, scripted run, unclaimed window, turns).
-    for (offscreen, active, playing, saving, radial, scripted, unclaimed, turns) in [
-        (false, true, true, false, false, false, false, true),
-        (true, true, true, false, false, false, false, false),
-        (false, false, true, false, false, false, false, false),
-        (false, true, false, false, false, false, false, false),
-        (false, true, true, true, false, false, false, false),
-        (false, true, true, false, true, false, false, false),
-        (false, true, true, false, false, true, false, false),
-        (false, true, true, false, false, false, true, false),
+    // (offscreen, active, gameplay, saving, scripted run, unclaimed window, turns).
+    for (offscreen, active, playing, saving, scripted, unclaimed, turns) in [
+        (false, true, true, false, false, false, true),
+        (true, true, true, false, false, false, false),
+        (false, false, true, false, false, false, false),
+        (false, true, false, false, false, false, false),
+        (false, true, true, true, false, false, false),
+        (false, true, true, false, true, false, false),
+        (false, true, true, false, false, true, false),
     ] {
         let mut game = ClientGame {
             common: CommonGame { options: Options { offscreen } },
-            pad: Pad { radial: Radial(radial) },
+            pad: Pad { radial: Radial(false) },
             scripted,
             client: ClientState {
                 pending_save: (saving.then_some(()),),
@@ -623,7 +623,7 @@ fn main() {
         rotation.turn(x, y);
         let want = if turns { (3.0, -1.5) } else { (0.0, 0.0) };
         assert!((rotation.y_rot - want.0).abs() < 0.00001 && (rotation.x_rot - want.1).abs() < 0.00001,
-            "rotation=({}, {}), offscreen={offscreen}, active={active}, playing={playing}, saving={saving}, radial={radial}, scripted={scripted}, unclaimed={unclaimed}", rotation.y_rot, rotation.x_rot);
+            "rotation=({}, {}), offscreen={offscreen}, active={active}, playing={playing}, saving={saving}, scripted={scripted}, unclaimed={unclaimed}", rotation.y_rot, rotation.x_rot);
     }
 }
 '''

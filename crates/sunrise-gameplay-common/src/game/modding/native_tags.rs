@@ -61,6 +61,41 @@ pub fn snapshot_members<K, T>(
     members(tag, |name| items.tag_members(registry, name), key)
 }
 
+/// Read a tag's member identifiers from the loaded `Items` tag tables for a known built-in
+/// registry (`minecraft:item`, `minecraft:block`, `minecraft:fluid`, `minecraft:entity_type`,
+/// `minecraft:worldgen/biome`, `minecraft:enchantment`, `minecraft:worldgen/structure`,
+/// `minecraft:potion`, `minecraft:damage_type`, `minecraft:world_clock`).
+pub fn registry_tag_from_items(
+    items: Option<&Items>,
+    registry: &Identifier,
+    tag: &Identifier,
+) -> TagMembers<Identifier> {
+    let tag_registry = match registry.as_str() {
+        "minecraft:block" => TagRegistry::Block,
+        "minecraft:item" => TagRegistry::Item,
+        "minecraft:fluid" => TagRegistry::Fluid,
+        "minecraft:entity_type" => TagRegistry::EntityType,
+        "minecraft:worldgen/biome" => TagRegistry::Biome,
+        "minecraft:enchantment" => TagRegistry::Enchantment,
+        "minecraft:worldgen/structure" => TagRegistry::Structure,
+        "minecraft:potion" => TagRegistry::Potion,
+        "minecraft:damage_type" => TagRegistry::DamageType,
+        "minecraft:world_clock" => TagRegistry::WorldClock,
+        _ => return TagMembers::Unavailable,
+    };
+    let Some(items) = items.filter(|items| items.tags_loaded(tag_registry)) else {
+        return TagMembers::Unavailable;
+    };
+    let Some(values) = items.tag_members(tag_registry, tag.as_str()) else {
+        return TagMembers::Missing;
+    };
+    values
+        .iter()
+        .map(|id| Identifier::parse(id).ok())
+        .collect::<Option<Vec<_>>>()
+        .map_or(TagMembers::Unavailable, TagMembers::Members)
+}
+
 /// Map complete ordered membership from either a host snapshot or a loot table.
 pub(super) fn members<K, T, I: IntoIterator>(
     tag: TagKey<T>,
@@ -210,7 +245,8 @@ macro_rules! impl_tags {
             $this,
             $items,
             None::<&mod_api::__private::BiomeKeys>,
-            $crate::game::native_tags::CustomTagSource::None;
+            $crate::game::native_tags::CustomTagSource::None,
+            |_registry: &mod_api::Identifier, _tag: &mod_api::Identifier| mod_api::TagMembers::Unavailable;
             generics()
         );
     };
@@ -220,7 +256,8 @@ macro_rules! impl_tags {
             $this,
             $items,
             $biome_keys,
-            $crate::game::native_tags::CustomTagSource::None;
+            $crate::game::native_tags::CustomTagSource::None,
+            |_registry: &mod_api::Identifier, _tag: &mod_api::Identifier| mod_api::TagMembers::Unavailable;
             generics()
         );
     };
@@ -230,7 +267,19 @@ macro_rules! impl_tags {
             $this,
             $items,
             $biome_keys,
-            $custom_tags;
+            $custom_tags,
+            |_registry: &mod_api::Identifier, _tag: &mod_api::Identifier| mod_api::TagMembers::Unavailable;
+            generics()
+        );
+    };
+    ($ty:ty, $this:ident, $items:expr, $biome_keys:expr, $custom_tags:expr, $extra_registry_tag:expr) => {
+        $crate::game::native_tags::impl_tags!(
+            $ty,
+            $this,
+            $items,
+            $biome_keys,
+            $custom_tags,
+            $extra_registry_tag;
             generics()
         );
     };
@@ -240,7 +289,8 @@ macro_rules! impl_tags {
             $this,
             $items,
             None::<&mod_api::__private::BiomeKeys>,
-            $crate::game::native_tags::CustomTagSource::None;
+            $crate::game::native_tags::CustomTagSource::None,
+            |_registry: &mod_api::Identifier, _tag: &mod_api::Identifier| mod_api::TagMembers::Unavailable;
             generics($($g)*)
         );
     };
@@ -250,11 +300,23 @@ macro_rules! impl_tags {
             $this,
             $items,
             $biome_keys,
-            $crate::game::native_tags::CustomTagSource::None;
+            $crate::game::native_tags::CustomTagSource::None,
+            |_registry: &mod_api::Identifier, _tag: &mod_api::Identifier| mod_api::TagMembers::Unavailable;
             generics($($g)*)
         );
     };
     ($ty:ty, $this:ident, $items:expr, $biome_keys:expr, $custom_tags:expr; generics($($g:tt)*)) => {
+        $crate::game::native_tags::impl_tags!(
+            $ty,
+            $this,
+            $items,
+            $biome_keys,
+            $custom_tags,
+            |_registry: &mod_api::Identifier, _tag: &mod_api::Identifier| mod_api::TagMembers::Unavailable;
+            generics($($g)*)
+        );
+    };
+    ($ty:ty, $this:ident, $items:expr, $biome_keys:expr, $custom_tags:expr, $extra_registry_tag:expr; generics($($g:tt)*)) => {
         impl<$($g)*> mod_api::Tags for $ty {
             fn key(&self, id: &mod_api::Identifier) -> Option<mod_api::TagKey> {
                 mod_api::__private::tag_key(id)
@@ -431,6 +493,18 @@ macro_rules! impl_tags {
                             .map(mod_api::WorldClockKey)
                     },
                 )
+            }
+            fn registry_tag(
+                &self,
+                registry: &mod_api::Identifier,
+                tag: &mod_api::Identifier,
+            ) -> mod_api::TagMembers<mod_api::Identifier> {
+                let $this = self;
+                let extra = ($extra_registry_tag)(registry, tag);
+                if !matches!(extra, mod_api::TagMembers::Unavailable) {
+                    return extra;
+                }
+                $crate::game::native_tags::registry_tag_from_items($items, registry, tag)
             }
             fn custom_tag_entries(
                 &self,

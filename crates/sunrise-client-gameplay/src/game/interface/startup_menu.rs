@@ -873,7 +873,7 @@ impl Loading {
     /// screen uses. Before the menu draws or takes input.
     fn sync_title_mods(&mut self) {
         if let Some(title) = &mut self.menu.title {
-            title.mods = self.settings.mods.installed.len();
+            title.mods = self.settings.mods.title_count();
         }
     }
 
@@ -980,8 +980,7 @@ impl Loading {
         if self.gui.is_none()
             || self.menu.pending.is_some()
             || self.menu.win.is_some()
-            || (self.menu.options_open
-                && (options.selected_key.is_some() || options.selected_pad_action.is_some()))
+            || (self.menu.options_open && options.selected_key.is_some())
         {
             return false;
         }
@@ -1035,10 +1034,9 @@ impl Loading {
                 self.menu_key_focus_on(event_loop, targets[i]);
                 self.menu.key_slider_edit = key_focus::slider_edit_on_focus(nav);
             }
-            (Act::Step(button), Some(focus)) => {
+            (Act::Step(dir), Some(focus)) => {
                 let rects: Vec<[f32; 4]> = targets.iter().map(|t| t.rect).collect();
-                if let Some(i) =
-                    sunrise_client::gamepad::focus_step_rect(focus.rect, button, &rects)
+                if let Some(i) = sunrise_client::focus_nav::focus_step_rect(focus.rect, dir, &rects)
                 {
                     self.menu_key_focus_on(event_loop, targets[i]);
                 }
@@ -1056,7 +1054,7 @@ impl Loading {
             ) => {
                 let from = match self.menu.key_nudge {
                     Some((rect, x)) if rect == focus.rect => x,
-                    _ => sunrise_client::gamepad::slider_x(track, value),
+                    _ => sunrise_client::focus_nav::slider_x(track, value),
                 };
                 let x = (from + sign).clamp(track[0], track[0] + track[1]);
                 self.menu.key_nudge = Some((focus.rect, x));
@@ -1406,7 +1404,7 @@ impl Loading {
         // (`Screen.clearFocus`): the title behind the options, and the one
         // that comes back, start with no button highlighted.
         let screen = self.menu.key_screen();
-        if super::pad_menu::another_screen_is_front(&mut self.menu.focus_screen, screen) {
+        if super::menu_focus::another_screen_is_front(&mut self.menu.focus_screen, screen) {
             self.menu.options.clear_click_focus();
             if let Some(title) = self.menu.title.as_mut()
                 && !matches!(title.mode, sunrise_client::title::Mode::MissingMods { .. })
@@ -1468,6 +1466,17 @@ impl Loading {
                 Some(Ok(loaded)) => loaded.client_pack.as_ref().map(|p| &*p.item_renderer),
                 _ => None,
             };
+            let nav = self
+                .menu
+                .key_focus
+                .filter(|_| self.menu.pending.is_none() && self.menu.win.is_none())
+                .and_then(|t| {
+                    title.nav_focus_at(batch.width.ceil(), batch.height.ceil(), t.center())
+                });
+            let tooltip_focus = sunrise_client::title::TooltipFocus {
+                nav,
+                keyboard_input: nav.is_some(),
+            };
             title.draw_with_items(
                 &gui.atlas,
                 items,
@@ -1475,6 +1484,7 @@ impl Loading {
                 cursor,
                 self.settings.file.bool("hideSplashTexts"),
                 self.settings.file.bool("hideServerAddress"),
+                tooltip_focus,
                 &mut |_, _| {},
             );
         }

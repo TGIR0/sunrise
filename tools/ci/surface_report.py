@@ -111,7 +111,7 @@ def archive_paths(tree: str) -> tuple[str, ...]:
     """The source needed to export a surface at `tree`, including libraries outside crates/."""
     manifest = tomllib.loads(git("show", f"{tree}:Cargo.toml"))
     members = manifest.get("workspace", {}).get("members", [])
-    extras = sorted({member for member in members if not member.startswith("crates/")})
+    extras = sorted({member.split("*", 1)[0].rstrip("/") for member in members if not member.startswith("crates/")})
     return ("crates", "tools/layering", ":(glob)**/Cargo.toml", *extras)
 
 

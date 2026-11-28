@@ -35,6 +35,7 @@ impl crate::game::ClientGame<'_> {
             name: integrated.map(|server| server.world_name.as_str()),
             address: remote.display_address.as_deref(),
             integrated_local: integrated.is_some(),
+            is_lan: integrated.is_none() && self.server_is_lan(),
             save_folder: integrated.map(|server| server.save_folder.as_str()),
         })
     }

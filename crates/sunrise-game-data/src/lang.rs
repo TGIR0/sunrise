@@ -1475,9 +1475,9 @@ mod tests {
         // No prepared resources at all: the namespace is compiled in.
         let empty = Mem(HashMap::new());
         let en = Language::load(&[&empty], "en_us");
-        assert_eq!(en.get("sunrise.options.controller"), Some("Controller"));
+        assert_eq!(en.get("sunrise.pages.extras"), Some("Sunrise Extras"));
         let ru = Language::load(&[&empty], "ru_ru");
-        assert_eq!(ru.get("sunrise.options.controller"), Some("Геймпад"));
+        assert_eq!(ru.get("sunrise.pages.extras"), Some("Дополнения Sunrise"));
         // Every bundled string carries both languages: a key added to one file
         // and forgotten in the other shows as a key name on screen.
         for key in en.map().keys() {
@@ -1486,7 +1486,7 @@ mod tests {
         assert_eq!(en.get("sunrise.pages.mods"), Some("Mods"));
         assert_eq!(ru.get("sunrise.pages.mods"), Some("Моды"));
         let zh = Language::load(&[&empty], "zh_cn");
-        assert_eq!(zh.get("sunrise.options.controller"), Some("手柄"));
+        assert_eq!(zh.get("sunrise.pages.extras"), Some("Sunrise 附加功能"));
         assert_eq!(zh.get("sunrise.pages.mods"), Some("模组"));
         assert_eq!(zh.get("Preset"), Some("预设"));
         assert_eq!(zh.get("%s chunks"), Some("%s 个区块"));
@@ -1495,36 +1495,30 @@ mod tests {
         let xx = Language::load(&[&empty], "xx_xx");
         assert_eq!(xx.get("sunrise.mods.not_built"), Some(" (Not built)"));
         let pl = Language::load(&[&empty], "pl_pl");
-        assert_eq!(pl.get("sunrise.options.controller"), Some("Kontroler"));
-        assert_eq!(pl.get("sunrise.options.vibration"), Some("Wibracje"));
+        assert_eq!(pl.get("sunrise.pages.extras"), Some("Dodatki Sunrise"));
+        assert_eq!(pl.get("Paper White"), Some("Punkt bieli"));
         let uk = Language::load(&[&empty], "uk_ua");
-        assert_eq!(
-            uk.get("sunrise.options.on_screen_keyboard"),
-            Some("Екранна клавіатура")
-        );
+        assert_eq!(uk.get("sunrise.pages.extras"), Some("Додатки Sunrise"));
         let tr = Language::load(&[&empty], "tr_tr");
-        assert_eq!(tr.get("sunrise.options.controller"), Some("Kontrolcü"));
+        assert_eq!(tr.get("sunrise.pages.extras"), Some("Sunrise Ekstraları"));
         let es = Language::load(&[&empty], "es_es");
-        assert_eq!(es.get("sunrise.options.controller"), Some("Mando"));
+        assert_eq!(es.get("sunrise.pages.extras"), Some("Extras de Sunrise"));
         // German and French, and their regional variants on the same file
         // (Swiss German without "ß").
         let de = Language::load(&[&empty], "de_de");
-        assert_eq!(de.get("sunrise.osk.close"), Some("Schließen"));
+        assert_eq!(de.get("Paper White"), Some("Papierweiß"));
         let fr = Language::load(&[&empty], "fr_fr");
-        assert_eq!(fr.get("sunrise.osk.close"), Some("Fermer"));
+        assert_eq!(fr.get("Paper White"), Some("Point blanc"));
         for (code, base) in [("de_at", &de), ("fr_ca", &fr), ("fr_ch", &fr)] {
             let variant = Language::load(&[&empty], code);
             assert_eq!(variant.map(), base.map(), "{code}");
         }
         let de_ch = Language::load(&[&empty], "de_ch");
-        assert_eq!(de_ch.get("sunrise.osk.close"), Some("Schliessen"));
+        assert_eq!(de_ch.get("Paper White"), Some("Papierweiss"));
         assert!(de_ch.map().values().all(|v| !v.contains('ß')));
         assert_eq!(de_ch.len(), de.len());
         let es_ve = Language::load(&[&empty], "es_ve");
-        assert_eq!(
-            es_ve.get("sunrise.options.on_screen_keyboard"),
-            Some("Teclado en pantalla")
-        );
+        assert_eq!(es_ve.get("sunrise.pages.extras"), Some("Extras de Sunrise"));
     }
 
     #[test]
@@ -1532,11 +1526,11 @@ mod tests {
         static CRATE: &[(&str, &str)] = &[
             (
                 "en_us",
-                r#"{"test.crate.hello": "Hello", "sunrise.osk.close": "Shut", "test.crate.packed": "Crate"}"#,
+                r#"{"test.crate.hello": "Hello", "Paper White": "Chalk", "test.crate.packed": "Crate"}"#,
             ),
             (
                 "de_de",
-                r#"{"test.crate.hello": "Grüß dich", "sunrise.osk.close": "Zu"}"#,
+                r#"{"test.crate.hello": "Grüß dich", "Paper White": "Kreide"}"#,
             ),
             ("fr_fr", r#"{"test.crate.hello": "Bonjour"}"#),
         ];
@@ -1548,11 +1542,11 @@ mod tests {
         let en = load("en_us");
         assert_eq!(en.get("test.crate.hello"), Some("Hello"));
         // The engine's own file wins on a key both have; a pack wins over both.
-        assert_eq!(en.get("sunrise.osk.close"), Some("Close"));
+        assert_eq!(en.get("Paper White"), Some("Paper White"));
         assert_eq!(en.get("test.crate.packed"), Some("Pack"));
         let de = load("de_de");
         assert_eq!(de.get("test.crate.hello"), Some("Grüß dich"));
-        assert_eq!(de.get("sunrise.osk.close"), Some("Schließen"));
+        assert_eq!(de.get("Paper White"), Some("Papierweiß"));
         // Regional variants read their language's file, as the engine's do.
         assert_eq!(load("de_ch").get("test.crate.hello"), Some("Grüss dich"));
         assert_eq!(load("fr_ca").get("test.crate.hello"), Some("Bonjour"));
@@ -1588,17 +1582,17 @@ mod tests {
             ),
             (
                 "assets/sunrise/lang/en_us.json".to_owned(),
-                br#"{"sunrise.osk.close": "Packed close", "test.crate.packed": "Pack"}"#.to_vec(),
+                br#"{"Paper White": "Packed white", "test.crate.packed": "Pack"}"#.to_vec(),
             ),
         ]));
         let load = || Language::load_with(&[&pack], "de_de", &[CRATE]);
         let german = load();
-        assert_eq!(german.get("sunrise.osk.close"), Some("Schließen"));
+        assert_eq!(german.get("Paper White"), Some("Papierweiß"));
         assert_eq!(german.get("test.crate.hello"), Some("Hallo"));
         let back = |key: &str| scoped(load(), || returned_to_server(|| get(key))).0;
         assert_eq!(back("sunrise.pages.mods"), "sunrise.pages.mods");
         assert_eq!(back("test.crate.hello"), "test.crate.hello");
-        assert_eq!(back("sunrise.osk.close"), "Packed close");
+        assert_eq!(back("Paper White"), "Packed white");
         assert_eq!(back("test.crate.packed"), "Pack");
         assert_eq!(back("block.minecraft.stone"), "Stein");
         // Outside the call, the same language keeps Sunrise's own text.
@@ -1615,14 +1609,14 @@ mod tests {
         let ((german, english_only, fallback, elsewhere), missed) =
             scoped(Language::load(&[&empty], "de_de"), || {
                 (
-                    get("sunrise.osk.close"),
+                    get("Paper White"),
                     get("sunrise.no_such_key"),
                     get_or("sunrise.no_fallback", "English"),
                     // Another thread keeps the process-wide language.
                     std::thread::spawn(code).join().unwrap(),
                 )
             });
-        assert_eq!(german, "Schließen");
+        assert_eq!(german, "Papierweiß");
         assert_eq!(english_only, "sunrise.no_such_key");
         assert_eq!(fallback, "English");
         assert_eq!(elsewhere, outside);

@@ -55,20 +55,6 @@ pub(super) fn layout(w: f32, h: f32) -> (f32, f32, bool) {
 }
 
 impl Title {
-    /// The right stick's scroll: the open list moves wherever the hidden pointer
-    /// is, and Create World's buttons don't take the step.
-    pub fn stick_scroll(&mut self, delta: f32, cursor: (f32, f32), size: (f32, f32)) {
-        self.step_scroll(delta, crate::widgets::over_scroll_area(cursor), size);
-    }
-    /// A focus step past a list's edge: what the pointer is over scrolls, and
-    /// Create World's buttons don't take the step.
-    pub fn step_scroll(&mut self, delta: f32, cursor: (f32, f32), size: (f32, f32)) {
-        let open_rules = self.rules.get_mut().is_some();
-        if matches!(self.mode, Mode::Create { .. }) && !open_rules {
-            return;
-        }
-        self.scroll_worlds(delta, cursor, size);
-    }
     pub(super) fn drag_missing_mods(&mut self, cursor: (f32, f32), size: (f32, f32)) -> bool {
         let (top, bottom, _) = layout(size.0, size.1);
         let mut scroll = self.scroll.get();

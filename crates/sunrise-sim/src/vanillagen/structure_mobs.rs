@@ -527,7 +527,10 @@ impl StructureMobFinalizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sunrise_core::prepared_test_support::WORLDGEN_INPUTS;
     use sunrise_world::native_load_context::DataLoadOrigin;
+
+    const FINALIZER_INPUTS: &[&str] = &["entity-types.json", "items.json"];
 
     #[test]
     #[ignore = "daily"]
@@ -593,10 +596,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn structure_zombie_preserves_unknown_profession() {
-        let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES").map(PathBuf::from) else {
-            return;
-        };
+        let root = crate::prepared_test_root::prepared_root(&[FINALIZER_INPUTS]);
         let item_data =
             crate::test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad).unwrap();
         let hook = StructureMobFinalizer::new(root, "minecraft:overworld", item_data);
@@ -637,11 +639,11 @@ mod tests {
     /// The bastion's crossbow piglin keeps its crossbow (STRUCTURE skips
     /// createSpawnWeapon) and saves what Piglin.addAdditionalSaveData writes.
     #[test]
+    #[ignore = "daily"]
     fn bastion_crossbow_piglin_finalizes_as_structure() {
-        let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES").map(PathBuf::from) else {
-            return;
-        };
-        let file = root.join("worldgen/structure/minecraft/bastion/mobs/crossbow_piglin.nbt");
+        let template = "worldgen/structure/minecraft/bastion/mobs/crossbow_piglin.nbt";
+        let root = crate::prepared_test_root::prepared_root(&[FINALIZER_INPUTS, &[template]]);
+        let file = root.join(template);
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(
             &mut flate2::read::GzDecoder::new(std::fs::File::open(file).unwrap()),
@@ -780,21 +782,17 @@ mod tests {
         )
     }
     /// The described entities of chunk (x, z) after decorating the 3x3 around it.
-    fn chunk_mobs(
-        root: &std::path::Path,
-        seed: i64,
-        dimension: &str,
-        x: i32,
-        z: i32,
-    ) -> Vec<String> {
+    fn chunk_mobs(seed: i64, dimension: &str, x: i32, z: i32) -> Vec<String> {
         use sunrise_level::chunk_streamer::{ChunkGenerator, Proto};
-        let assets = crate::assets::Assets::load(root).unwrap();
+        let root =
+            crate::prepared_test_root::prepared_root(&[WORLDGEN_INPUTS, &["entity-types.json"]]);
+        let assets = crate::assets::Assets::load(&root).unwrap();
         let biomes = crate::biome::Biomes::load(
-            &sunrise_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
+            &sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
         )
         .unwrap();
         let item_data =
-            crate::test_resources::item_data(root, DataLoadOrigin::ServerDataLoad).unwrap();
+            crate::test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad).unwrap();
         let terrain_resources = crate::vanillagen::TerrainResources {
             data: None,
             dir: &root.join("worldgen"),
@@ -827,11 +825,15 @@ mod tests {
     /// range bonus, handedness), from the region random of that chunk. The
     /// memories are as placed: vanilla saved them 13 brain ticks later.
     #[test]
+    #[ignore = "daily"]
     fn bastion_chunk_mobs_match_vanilla() {
-        let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES").map(PathBuf::from) else {
+        if !crate::fresh_process::in_fresh_test_process(
+            "vanillagen::structure_mobs::tests::bastion_chunk_mobs_match_vanilla",
+        ) {
             return;
-        };
-        let got = chunk_mobs(&root, 12345, "minecraft:the_nether", -23, 8);
+        }
+
+        let got = chunk_mobs(12345, "minecraft:the_nether", -23, 8);
         let mut expected = [
             "piglin golden_sword,-,golden_chestplate,-,- ttl=1760 bonus=0.013784",
             "piglin crossbow,-,-,-,- ttl=806 bonus=-0.011458",
@@ -851,11 +853,15 @@ mod tests {
     /// Seed 12345's ocean ruin at (53, 39, 424): Drowned.finalizeSpawn mounts the
     /// trident drowned on a zombie nautilus, as vanilla saved chunk (3, 26).
     #[test]
+    #[ignore = "daily"]
     fn ocean_ruin_drowned_match_vanilla() {
-        let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES").map(PathBuf::from) else {
+        if !crate::fresh_process::in_fresh_test_process(
+            "vanillagen::structure_mobs::tests::ocean_ruin_drowned_match_vanilla",
+        ) {
             return;
-        };
-        let got = chunk_mobs(&root, 12345, "minecraft:overworld", 3, 26);
+        }
+
+        let got = chunk_mobs(12345, "minecraft:overworld", 3, 26);
         let d = |gear: &str, bonus: &str| {
             format!("drowned {gear},-,-,-,- ttl=- bonus={bonus} left=false baby=false")
         };

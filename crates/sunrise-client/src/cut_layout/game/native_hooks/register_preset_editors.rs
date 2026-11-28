@@ -773,7 +773,7 @@ pub(crate) mod tests {
                     // Clicking Done would set the Tab starting point to Done. When Pre
                     // cancels the press, the screen stays open and the first Tab lands on
                     // Done instead of moving from it to Cancel.
-                    game.pad_clear_focus();
+                    game.clear_screen_focus();
                     sunrise_client::widgets::end_frame(1);
                     let size = {
                         let renderer = game.test_renderer().unwrap();
@@ -784,7 +784,7 @@ pub(crate) mod tests {
                     let (w, h) = game.gui_size();
                     let done = (w / 2.0 - 80.0, h - 18.0);
                     let target = game
-                        .pad_targets()
+                        .visible_focus_targets()
                         .into_iter()
                         .find(|target| {
                             let [x, y, width, height] = target.rect;
@@ -797,11 +797,8 @@ pub(crate) mod tests {
                     assert_eq!(game.test_title().unwrap().mode.id(), PRESET);
                     mouse.lock().unwrap().cancel_press = false;
                     assert_eq!(game.key_focus_key(&NoopLoop, KeyCode::Tab), Some(false));
-                    assert_eq!(
-                        game.test_pad().menu.focus.map(|t| t.rect),
-                        Some(target.rect)
-                    );
-                    game.pad_clear_focus();
+                    assert_eq!(game.screen_focus_rect(), Some(target.rect));
+                    game.clear_screen_focus();
                     game.client.cursor = (20.0, 30.0);
                     editor_press(game, left, Some(2001), 0, true, true);
 

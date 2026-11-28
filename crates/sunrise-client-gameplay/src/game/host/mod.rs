@@ -26,7 +26,8 @@ sunrise_gameplay_common::game::native_tags::impl_tags!(
     game,
     sunrise_gameplay_common::game::tables::WorldTablesExt::native_tag_items(game),
     sunrise_gameplay_common::game::tables::WorldTablesExt::loaded_biome_keys(game),
-    sunrise_gameplay_common::game::side_ops::modapi_modding::ModapiModdingSideGameExt::side_custom_tag_source(game)
+    sunrise_gameplay_common::game::side_ops::modapi_modding::ModapiModdingSideGameExt::side_custom_tag_source(game),
+    |registry, tag| game.client_registry_tag(registry, tag)
 );
 
 include!(concat!(env!("OUT_DIR"), "/game_host_generated.rs"));

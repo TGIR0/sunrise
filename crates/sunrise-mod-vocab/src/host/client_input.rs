@@ -94,6 +94,50 @@ pub trait ClientInputClientHost {
     /// client's timing: the server checks every use packet as it always does. Unlike vanilla's
     /// `int`, it can't be negative. False, changing nothing, outside a client world.
     fn set_right_click_delay(&mut self, ticks: u32) -> bool;
+    /// Side: client.
+    /// Injects a keyboard press, repeat, or release through vanilla's keyboard entry point
+    /// (`KeyboardHandler.keyPress`). `key` is a vanilla physical key name such as
+    /// `"key.keyboard.escape"`, `"key.keyboard.tab"`, or `"key.keyboard.down"`; `modifiers` uses
+    /// GLFW's modifier bits (shift 1, control 2, alt 4, super 8) and is held only for the
+    /// duration of this call. Returns `false` without dispatching for an unknown key name or
+    /// outside a client host.
+    fn inject_key(&mut self, key: &str, action: KeyAction, modifiers: ClientModifiers) -> bool;
+    /// Side: client.
+    /// Injects a committed Unicode character into the open screen through vanilla's character
+    /// entry point (`KeyboardHandler.charTyped`). Returns `false` without dispatching when no
+    /// screen is open or `ch` is `'\0'`.
+    fn inject_char(&mut self, ch: char) -> bool;
+    /// Side: client.
+    /// Injects a pointer move (`MouseHandler.onMove`) to GUI pixel coordinates `(x, y)`.
+    /// Returns `false` without dispatching if either coordinate is not finite or outside a client
+    /// host.
+    fn inject_pointer_move(&mut self, x: f32, y: f32) -> bool;
+    /// Side: client.
+    /// Injects a mouse button press or release (`MouseHandler.onButton`) at the current pointer
+    /// position. `button` uses GLFW's mouse button index (`0` left, `1` right, `2` middle,
+    /// `3` back, `4` forward), and `modifiers` is held only for the duration of this call.
+    /// Returns `false` without dispatching for an unsupported button index or outside a client
+    /// host.
+    fn inject_pointer_button(
+        &mut self,
+        button: i32,
+        pressed: bool,
+        modifiers: ClientModifiers,
+    ) -> bool;
+    /// Side: client.
+    /// Injects a mouse-wheel scroll (`MouseHandler.onScroll`) delivered at GUI pixel `(x, y)`
+    /// with line deltas `(dx, dy)` without disturbing the resting cursor position. Returns
+    /// `false` without dispatching if any argument is not finite or outside a client host.
+    fn inject_scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool;
+    /// Side: client.
+    /// Requests that the operating system cursor be hidden (`hidden = true`) or shown again
+    /// (`hidden = false`) while the pointer is not grabbed (`MouseHandler.grabMouse` /
+    /// `releaseMouse`). Grabbing the pointer always hides the OS cursor regardless of this flag.
+    /// Returns `false` outside a client host.
+    fn set_os_cursor_hidden(&mut self, hidden: bool) -> bool;
+    /// Side: client.
+    /// What the player used last to navigate a screen (`Minecraft.getLastInputType()`).
+    fn last_input_type(&self) -> InputType;
 }
 
 /// The live client reads behind [`VanillaKeyMappingRef`] and [`ModKeyMappingRef`].

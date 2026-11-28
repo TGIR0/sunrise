@@ -76,6 +76,7 @@ pub(in crate::game) struct PendingClientCommand {
 
 /// The client's own native mod commands, bound to the current client dispatcher generation.
 pub struct NativeClientCommandState {
+    pub(in crate::game) populated: bool,
     pub(in crate::game) dispatcher: Dispatcher,
     pub(in crate::game) executors: Vec<Option<Arc<RegisteredClientExecutor>>>,
     /// Present while an executor runs; nested slash submissions inherit this path and wait
@@ -91,6 +92,7 @@ pub struct NativeClientCommandState {
 impl Default for NativeClientCommandState {
     fn default() -> Self {
         Self {
+            populated: false,
             dispatcher: Dispatcher::new(),
             executors: Vec::new(),
             active_chain: None,
@@ -119,6 +121,7 @@ impl NativeClientCommandState {
         dispatcher: Dispatcher,
         executors: Vec<Option<RegisteredClientExecutor>>,
     ) {
+        self.populated = true;
         self.dispatcher = dispatcher;
         // A panicking retired callable may disable its replacement in the shared quarantine.
         self.executors = executors
@@ -354,6 +357,101 @@ impl crate::game::ClientGame<'_> {
         ))
     }
 
+    pub(in crate::game) fn level_is_raining_at(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<bool> {
+        self.client_level_is_raining_at(level, pos)
+    }
+
+    /// `ItemCooldowns.isOnCooldown`: on a client, answers for the local player alone from its
+    /// synced cooldown table.
+    pub(in crate::game) fn player_has_item_cooldown(
+        &self,
+        player: PlayerRef,
+        group: &str,
+    ) -> Option<bool> {
+        (self.local_player() == Some(player)).then(|| self.common.cooldowns.is_on_cooldown(group))
+    }
+
+    /// `Player.mayUseItemAt(pos, face, stack)`: on a client, answers for the local player alone
+    /// against the loaded local level.
+    pub(in crate::game) fn player_may_use_item_at(
+        &self,
+        player: PlayerRef,
+        pos: [i32; 3],
+        face: mod_api::BlockFace,
+        stack: &ItemStack,
+    ) -> Option<bool> {
+        if self.local_player() != Some(player) {
+            return None;
+        }
+        let may_build =
+            sunrise_gameplay_common::game::native_server::NativeServerGameExt1::player_may_build(
+                self, player,
+            )?;
+        let dir =
+            sunrise_gameplay_common::game::native_world_read_common::block_face_direction(face);
+        Some(self.may_use_item_at(may_build, pos, dir, stack))
+    }
+
+    /// `BlockState.getCloneItemStack(level, pos, include_data)`: on a client, answers the pure
+    /// vanilla/common clone stack for the local player without firing the server-only
+    /// `clone_item_stack` block Part hook.
+    pub(in crate::game) fn player_clone_item_stack(
+        &self,
+        player: PlayerRef,
+        level: LevelRef,
+        pos: [i32; 3],
+        include_data: bool,
+    ) -> Option<ItemStack> {
+        let world = self.client_level_view_world(level)?;
+        if level.dimension() != self.common.dim.key()
+            || !world.is_loaded_at(pos[0], pos[1], pos[2])
+            || self.local_player() != Some(player)
+        {
+            return None;
+        }
+        sunrise_gameplay_common::game::block_items::BlockItemsGameExt1::clone_stack(
+            self,
+            pos,
+            include_data,
+        )
+    }
+
+    /// Read a tag from the client's synchronized registries (`HolderLookup.RegistryLookup.get`),
+    /// such as `minecraft:dialog` / `minecraft:quick_actions`.
+    pub(in crate::game) fn client_registry_tag(
+        &self,
+        registry: &mod_api::Identifier,
+        tag: &mod_api::Identifier,
+    ) -> mod_api::TagMembers<mod_api::Identifier> {
+        let Some(remote) = self.client.remote.as_ref() else {
+            return mod_api::TagMembers::Unavailable;
+        };
+        let Some(registry_tags) = remote.registries.tags.get(registry.as_str()) else {
+            return mod_api::TagMembers::Unavailable;
+        };
+        let Some(ids) = registry_tags.get(tag.as_str()) else {
+            return mod_api::TagMembers::Missing;
+        };
+        let names = sunrise_protocol::registry::SyncedNames {
+            builtin: &remote.builtin,
+            dynamic: &remote.registries,
+        };
+        ids.iter()
+            .map(|&id| {
+                sunrise_protocol::item::Names::name(&names, registry.as_str(), id)
+                    .and_then(|name| mod_api::Identifier::parse(&name).ok())
+            })
+            .collect::<Option<Vec<_>>>()
+            .map_or(
+                mod_api::TagMembers::Unavailable,
+                mod_api::TagMembers::Members,
+            )
+    }
+
     fn client_command_item_stack(
         &self,
         sunrise_command::args::ItemInput { id, components, .. }: &sunrise_command::args::ItemInput,
@@ -497,6 +595,9 @@ impl crate::game::ClientGame<'_> {
     ) -> Option<ClientCommandOutcome> {
         if self.common.is_logical_server() {
             return None;
+        }
+        if !self.client.native_client_commands.populated {
+            let _ = self.chat_tree_for(None);
         }
         let parse = self
             .client

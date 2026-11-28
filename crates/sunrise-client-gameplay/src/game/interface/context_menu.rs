@@ -12,7 +12,7 @@ use crate::{
 };
 use mod_api::{__private::game::CallbackOwner, DrawContext, client::widgets::ContextMenuEntry};
 use std::collections::HashSet;
-use sunrise_client::{gamepad::Button as PadButton, held::Source, hud::HudBatch};
+use sunrise_client::{held::Source, hud::HudBatch};
 use sunrise_gameplay_common::game::api_values::TryIntoEngine;
 use winit::{event::MouseButton, keyboard::KeyCode};
 
@@ -71,11 +71,6 @@ impl From<Source> for KeySource {
     }
 }
 
-const PAD_REPEAT_OWNED: u8 = 1 << 0;
-const PAD_WHEEL_OWNED: u8 = 1 << 1;
-const STICK_OWNED: u8 = 1 << 2;
-const RIGHT_STICK_OWNED: u8 = 1 << 3;
-
 /// Press-to-release ownership for input consumed by a context menu, kept across menu close or
 /// screen replacement so releases and repeats never leak to the screen underneath.
 #[derive(Default)]
@@ -83,8 +78,6 @@ pub(super) struct ContextMenuInput {
     owned_buttons: HashSet<(MouseSource, MouseButton)>,
     owned_keys: HashSet<(KeySource, KeyCode)>,
     unowned_keys: HashSet<(KeySource, KeyCode)>,
-    owned_pad: HashSet<PadButton>,
-    pad_flags: u8,
 }
 
 impl ContextMenuInput {
@@ -97,12 +90,6 @@ impl ContextMenuInput {
         }
         if !self.unowned_keys.is_empty() {
             self.unowned_keys.clear();
-        }
-        if !self.owned_pad.is_empty() {
-            self.owned_pad.clear();
-        }
-        if self.pad_flags != 0 {
-            self.pad_flags = 0;
         }
     }
 
@@ -147,82 +134,6 @@ impl ContextMenuInput {
     #[inline(always)]
     pub(super) fn owned_keys_empty(&self) -> bool {
         self.owned_keys.is_empty()
-    }
-
-    pub(super) fn own_pad(&mut self, button: PadButton) {
-        self.owned_pad.insert(button);
-    }
-
-    pub(super) fn owns_pad(&self, button: PadButton) -> bool {
-        !self.owned_pad.is_empty() && self.owned_pad.contains(&button)
-    }
-
-    pub(super) fn take_pad(&mut self, button: PadButton) -> bool {
-        !self.owned_pad.is_empty() && self.owned_pad.remove(&button)
-    }
-
-    pub(super) fn own_pad_repeat(&mut self) {
-        self.pad_flags |= PAD_REPEAT_OWNED;
-    }
-
-    pub(super) fn take_pad_repeat_owned(&mut self) -> bool {
-        if self.pad_flags & PAD_REPEAT_OWNED != 0 {
-            self.pad_flags &= !PAD_REPEAT_OWNED;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) fn own_pad_wheel(&mut self) {
-        self.pad_flags |= PAD_WHEEL_OWNED;
-    }
-
-    pub(super) fn take_pad_wheel_owned(&mut self) -> bool {
-        if self.pad_flags & PAD_WHEEL_OWNED != 0 {
-            self.pad_flags &= !PAD_WHEEL_OWNED;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) fn own_stick(&mut self) {
-        self.pad_flags |= STICK_OWNED;
-    }
-
-    pub(super) fn stick_owned(&self) -> bool {
-        self.pad_flags & STICK_OWNED != 0
-    }
-
-    pub(super) fn release_stick(&mut self) {
-        self.pad_flags &= !STICK_OWNED;
-    }
-
-    pub(super) fn own_right_stick(&mut self) {
-        self.pad_flags |= RIGHT_STICK_OWNED;
-    }
-
-    pub(super) fn right_stick_owned(&self) -> bool {
-        self.pad_flags & RIGHT_STICK_OWNED != 0
-    }
-
-    pub(super) fn release_right_stick(&mut self) {
-        self.pad_flags &= !RIGHT_STICK_OWNED;
-    }
-
-    #[inline(always)]
-    pub(super) fn has_pad_stick_or_repeat(&self) -> bool {
-        self.pad_flags != 0
-    }
-
-    #[inline(always)]
-    pub(super) fn has_pad_ownership(&self) -> bool {
-        self.pad_flags != 0 || !self.owned_pad.is_empty()
-    }
-
-    pub(super) fn clear_pad_stick_and_repeat(&mut self) {
-        self.pad_flags = 0;
     }
 }
 
@@ -852,7 +763,6 @@ impl ClientGame<'_> {
         ));
         sunrise_client::preedit::reset();
         self.sync_ime();
-        self.settle_pad_for_context_menu();
         true
     }
 
@@ -883,7 +793,6 @@ impl ClientGame<'_> {
                 .0
                 .context_menu_input
                 .clear_unowned_keys_if_idle();
-            self.clear_context_menu_pad_state();
             self.sync_ime();
         }
         closed
@@ -900,18 +809,6 @@ impl ClientGame<'_> {
                 .context_menu_input
                 .owned_keys
                 .is_empty()
-    }
-
-    /// Single entry gate for controller menu polling: false when no menu or pad ownership is live.
-    #[inline(always)]
-    pub(super) fn context_menu_pad_active(&self) -> bool {
-        self.client.screen_state.0.context_menu.is_some()
-            || self
-                .client
-                .screen_state
-                .0
-                .context_menu_input
-                .has_pad_ownership()
     }
 
     pub(in crate::game) fn has_context_menu(&self) -> bool {
@@ -957,7 +854,6 @@ impl ClientGame<'_> {
                 .0
                 .context_menu_input
                 .clear_unowned_keys_if_idle();
-            self.clear_context_menu_pad_state();
             return false;
         }
         true
@@ -1277,7 +1173,6 @@ impl ClientGame<'_> {
                     .0
                     .context_menu_input
                     .clear_unowned_keys_if_idle();
-                self.clear_context_menu_pad_state();
                 self.sync_ime();
                 return;
             }
@@ -1298,7 +1193,6 @@ impl ClientGame<'_> {
             .0
             .context_menu_input
             .clear_unowned_keys_if_idle();
-        self.clear_context_menu_pad_state();
         self.sync_ime();
         let Some(ContextMenuEntry::Action { on_select, .. }) = picked else {
             return;

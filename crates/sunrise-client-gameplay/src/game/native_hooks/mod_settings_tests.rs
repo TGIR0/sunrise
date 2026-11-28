@@ -425,3 +425,108 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn start_mods_lists_builtin_mod_row_with_settings_and_config_screen() {
+    if run_fresh_cases(
+        "game::native_hooks::mod_settings_tests::start_mods_lists_builtin_mod_row_with_settings_and_config_screen",
+        "SUNRISE_BUILTIN_MODS_SCREEN_CHILD",
+        &["client"],
+    ) {
+        return;
+    }
+    struct BuiltinWithConfig;
+    #[mod_api::__subscriptions]
+    impl Hooks for BuiltinWithConfig {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.register_setting(SettingSpec::toggle(
+                "enabled",
+                "sunrise_probe.enabled",
+                true,
+            ))
+            .unwrap();
+            r.register_config_screen(Arc::new(|_: &dyn mod_api::ClientHost| true))
+                .unwrap();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pkg_dir = dir
+        .path()
+        .join(sunrise_mod_package::mod_list::NATIVE_DIR)
+        .join("sunrise_probe");
+    fs::create_dir_all(&pkg_dir).unwrap();
+    fs::write(
+        pkg_dir.join("sunrise-mod.toml"),
+        "id='sunrise_probe'\nname='Alpha Probe'\nversion='0.1.0'\nside='client'\nbuiltin=true\n",
+    )
+    .unwrap();
+    const BUILTIN: &[mod_api::__private::native::BuiltMod] =
+        &[mod_api::__private::native::BuiltMod {
+            id: "sunrise_probe",
+            version: "0.1.0",
+            side: mod_api::Side::Client,
+            builtin: true,
+        }];
+    let runtime = Arc::new(
+        sunrise_mod_package::runtime::Runtime::load(&dir.path().join("sunrise-client"), BUILTIN)
+            .unwrap(),
+    );
+    let mods: mod_api::Mods =
+        vec![ModEntry::new("sunrise_probe", Box::new(BuiltinWithConfig))].into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        mod_platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
+        with_client_game(|game| {
+            use sunrise_gameplay_common::game::mods::ModGameExt1 as _;
+            game.common.mods.native = runtime.clone();
+            game.start_mods();
+            assert_eq!(game.client.settings.mods.title_count(), 0);
+            let index = game
+                .client
+                .settings
+                .mods
+                .installed
+                .iter()
+                .position(|row| row.id == "sunrise_probe")
+                .expect("start_mods lists loaded built-in mods via side_list_native_mods");
+            let row = &game.client.settings.mods.installed[index];
+            let page = row.native.as_ref().expect("built-in row has NativePage");
+            assert_eq!(page.settings.len(), 1);
+            assert_eq!(page.settings[0].key, "enabled");
+            assert!(page.own_screen);
+            assert!(game.client.settings.mods.info["sunrise_probe"].builtin);
+
+            let mut screen = sunrise_client_render::mods_screen::ModsScreen::new(
+                427,
+                240,
+                false,
+                &game.client.settings.mods,
+            );
+            let measure = sunrise_client_render::screen_draw::Measure(&game.client.gui.atlas.font);
+            // Alpha Probe sorts first alphabetically before Minecraft (no Bundled header).
+            let list_x = 26.0;
+            let first_row_y = 48.0;
+            screen.click(&measure, list_x, first_row_y);
+            // Config button is the third panel button.
+            let draws = screen.draw(&measure, (0, 0), 0, 0);
+            assert!(!draws.is_empty());
+            let mut config_action = None;
+            for x in (160..420).step_by(8) {
+                let (action, sound) = screen.click(&measure, f64::from(x), 188.0);
+                if matches!(
+                    action,
+                    sunrise_client_render::mods_screen::Action::Config(_)
+                ) {
+                    assert!(sound);
+                    config_action = Some(action);
+                    break;
+                }
+            }
+            assert_eq!(
+                config_action,
+                Some(sunrise_client_render::mods_screen::Action::Config(index))
+            );
+        });
+    });
+}

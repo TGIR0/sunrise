@@ -236,16 +236,6 @@ impl crate::game::ClientGame<'_> {
                 self.client.physical_keys.remove(&key);
             }
         }
-        if matches!(
-            &event,
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                ..
-            }
-        ) && !self.input_made_pointer_event()
-        {
-            self.client.pad.0.keyboard_took_over = true;
-        }
         if let WindowEvent::MouseInput { state, button, .. } = &event {
             if *state == ElementState::Pressed {
                 self.client.physical_buttons.insert(*button);
@@ -255,10 +245,10 @@ impl crate::game::ClientGame<'_> {
             }
             // A container hook's press latch ends here, before any hook can cancel the release.
             self.client.container_owned_up = *state == ElementState::Released
-                && !self.pad_synthetic_input()
+                && !self.menu_focus_synthetic_pointer()
                 && self.container_button_up(*button);
         }
-        let mouse = if !self.pad_synthetic_input()
+        let mouse = if !self.menu_focus_synthetic_pointer()
             && let WindowEvent::MouseInput { state, button, .. } = &event
         {
             Some((
@@ -319,7 +309,6 @@ impl crate::game::ClientGame<'_> {
             renderer.drop_hdr_marker();
         }
         self.end_screenshot_sequence(Err("cancelled: the game is closing".into()));
-        self.pad_close_output();
         if let Err(e) = self.save_for_exit() {
             log::warn!("Sunrise: failed to save the world on exit: {e}");
         }
@@ -404,7 +393,7 @@ impl crate::game::ClientGame<'_> {
         if self.client.pending_save.0.is_some() {
             return;
         }
-        sunrise_level::spans::time("pads", || self.poll_pads(event_loop));
+        sunrise_level::spans::time("menu_focus", || self.menu_focus_frame(event_loop));
         self.settle_after_run(event_loop);
         self.pause_if_inactive();
         if let Some(limit) = time_limit(&self.common.options)
@@ -601,7 +590,7 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
             self.key_input(name, layout_key, raw_code, action, modifiers);
         }
     }
-    fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         self.apply_pointer_grab_request();
         // Offscreen runs do not use native pointer motion.
         if self.client.pending_save.0.is_none()
@@ -613,12 +602,6 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
             && (self.client.screen == Screen::Playing || self.mod_screen_grabs_pointer())
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
         {
-            if !self.mod_screen_grabs_pointer() && self.pad_radial_captures() {
-                return;
-            }
-            if x != 0.0 || y != 0.0 {
-                self.pad_yield_input(event_loop);
-            }
             self.grabbed_pointer_motion([x, y]);
         }
     }

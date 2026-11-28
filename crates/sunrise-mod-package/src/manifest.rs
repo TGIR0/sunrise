@@ -38,6 +38,9 @@ fn api() -> String {
 /// Namespaces no mod may claim: vanilla's, the convention tags' (mods add
 /// to those, docs/modding/src/how-to/content-mods.md) and the game's own.
 const RESERVED_NAMESPACES: [&str; 3] = ["minecraft", "c", "sunrise"];
+/// Prefix reserved for Sunrise's built-in mods (`builtin = true`). Third-party registry mods
+/// cannot publish under it.
+pub const BUILTIN_PREFIX: &str = "sunrise_";
 /// Ids no mod or pack may take: the mod site's own pages under `/mods/` (a project's page is
 /// `/mods/<id>`), and the names of the pages below an id. The site's routes are checked against
 /// this list on its side.
@@ -171,6 +174,15 @@ pub struct Manifest {
     pub jar: Vec<JarRef>,
     /// Exact build pins and support modules for a code mod.
     pub native: Option<Native>,
+    /// Statically linked built-in mod shipped with the game binary; carries no `[native]` source.
+    #[serde(default)]
+    pub builtin: bool,
+    /// Whether this mod starts enabled when `sunrise-mods.txt` has no `mod.<id>` line (default `true`).
+    #[serde(default = "default_enabled_true")]
+    pub default_enabled: bool,
+    /// Whether this built-in exports a Rust API to other mods (required for crates in `extras/libraries/`).
+    #[serde(default)]
+    pub library: bool,
     /// The data files of the package's `runtime/` folder, each with its SHA-512. Not pack data.
     #[serde(default)]
     pub runtime: Option<RuntimeTable>,
@@ -181,6 +193,10 @@ pub struct Manifest {
     /// separate from the complete manifest's byte limit.
     #[serde(default)]
     pub properties: std::collections::BTreeMap<String, Property>,
+}
+
+fn default_enabled_true() -> bool {
+    true
 }
 
 /// One `[properties]` value: a string, integer, float or boolean.
@@ -831,6 +847,28 @@ impl Manifest {
                 m.id
             ));
         }
+        if m.builtin {
+            if m.native.is_some() {
+                return Err(format!(
+                    "{MANIFEST}: a built-in mod cannot declare [native]"
+                ));
+            }
+            if m.served_by.is_some() {
+                return Err(format!(
+                    "{MANIFEST}: a built-in mod cannot declare served_by"
+                ));
+            }
+            if !m.internals.is_empty() {
+                return Err(format!(
+                    "{MANIFEST}: a built-in mod cannot declare internals"
+                ));
+            }
+            if m.runtime.is_some() {
+                return Err(format!(
+                    "{MANIFEST}: a built-in mod cannot declare [runtime]"
+                ));
+            }
+        }
         if let Some(host) = &m.served_by {
             if m.native.is_some() {
                 return Err(format!(
@@ -1028,9 +1066,29 @@ impl Manifest {
         }
         Ok(m)
     }
+    /// Whether this manifest declares code (either a `[native]` mod or a `builtin = true` mod).
+    pub fn is_code(&self) -> bool {
+        self.native.is_some() || self.builtin
+    }
     /// The namespaces the mod's content owns: its id, then `namespaces`.
     pub fn owned_namespaces(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.id.as_str()).chain(self.namespaces.iter().map(String::as_str))
+    }
+    /// Refuses any registry declaration when `self` is a `side = "client"` built-in mod:
+    /// client-only built-ins must not alter `content_identity`.
+    pub fn client_builtin_declaration_for<'a>(
+        &self,
+        mut declared: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Option<String> {
+        if !(self.builtin && self.side == Side::Client) {
+            return None;
+        }
+        let (kind, id) = declared.next()?;
+        Some(format!(
+            "{}: a side = \"client\" built-in mod declares the {kind} {id}, which adds registry \
+             entries; declare side = \"both\" or remove registry entries",
+            self.id
+        ))
     }
     /// The refusal of a `side = "server"` mod whose code declares registry content (one of
     /// `declared`, each its registry kind and id, in a namespace it owns), naming the mod, the
@@ -1119,6 +1177,11 @@ impl Package {
     /// The kind of this validated package, independent of its install folder.
     pub fn is_native(&self) -> bool {
         self.manifest.native.is_some()
+    }
+
+    /// Whether this package carries or backs compiled code (`[native]` or `builtin = true`).
+    pub fn is_code(&self) -> bool {
+        self.manifest.is_code()
     }
 
     /// Read a flat `.smod` or project folder, without executing native code.
@@ -1267,6 +1330,9 @@ impl Package {
             manifest: Manifest::read_detailed(entry)?,
             icon,
         };
+        if package.manifest.builtin {
+            return Err("a built-in mod cannot be packaged as a .smod archive".into());
+        }
         if uses && !package.is_native() {
             return Err(format!("a content mod has no code, so no {USES_FILE}").into());
         }
@@ -1480,6 +1546,9 @@ impl Package {
     pub fn write_files(manifest_text: &str, files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
         use std::io::Write;
         let manifest = Manifest::parse(manifest_text)?;
+        if manifest.builtin {
+            return Err("a built-in mod cannot be packaged as a .smod archive".into());
+        }
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         let err = |e: zip::result::ZipError| e.to_string();
@@ -2998,5 +3067,56 @@ issues = \"http://example.org/issues\"
         let error = Package::read(&link).err().unwrap();
         assert!(error.contains("unsupported file type"), "{error}");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn builtin_manifest_rules_and_zip_refusal() {
+        let builtin = "id = 'sunrise_probe'\nname = 'Probe'\nversion = '0.1.0'\nside = 'client'\nbuiltin = true\n";
+        let m = Manifest::parse(builtin).unwrap();
+        assert!(m.builtin && m.is_code() && m.native.is_none());
+        assert!(
+            m.client_builtin_declaration_for([("block", "sunrise_probe:ore")].into_iter())
+                .is_some()
+        );
+        let both = Manifest::parse(&builtin.replace("client", "both")).unwrap();
+        assert!(
+            both.client_builtin_declaration_for([("block", "sunrise_probe:ore")].into_iter())
+                .is_none()
+        );
+        // Built-in ports may keep upstream mod ids without the `sunrise_` prefix.
+        let port = Manifest::parse(&builtin.replace("sunrise_probe", "geckolib")).unwrap();
+        assert!(port.builtin && port.id == "geckolib");
+        let with_native = format!(
+            "{builtin}[native]\ngame = '26.3'\nsunrise = '{}'\n",
+            "a".repeat(40)
+        );
+        assert!(
+            Manifest::parse(&with_native)
+                .unwrap_err()
+                .contains("cannot declare [native]")
+        );
+        assert!(
+            Package::write_files(builtin, &[])
+                .unwrap_err()
+                .contains(".smod")
+        );
+        // Folder without Cargo.toml/src reads cleanly as a built-in code package.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(MANIFEST), builtin).unwrap();
+        let pkg = Package::read(dir.path()).unwrap();
+        assert!(pkg.is_code() && !pkg.is_native());
+        // A raw zip archive carrying builtin = true is refused at read_zip.
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(MANIFEST, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(builtin.as_bytes()).unwrap();
+        let mut archive = zip::ZipArchive::new(zip.finish().unwrap()).unwrap();
+        assert!(
+            Package::read_zip(&mut archive)
+                .err()
+                .unwrap()
+                .contains(".smod")
+        );
     }
 }

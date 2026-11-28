@@ -35,24 +35,6 @@ struct ItemEntityDraw<'a> {
     entity: bool,
 }
 
-/// The game's painter for the HUD kit's icons (`hud_kit::icon`): items by their models.
-#[cfg(feature = "client")]
-pub(in crate::game) struct IconPainter<'g, 'a> {
-    pub(in crate::game) game: &'g crate::game::ClientGame<'a>,
-}
-
-#[cfg(feature = "client")]
-impl sunrise_client::hud_kit::icon::IconPainter for IconPainter<'_, '_> {
-    fn item(&self, batch: &mut HudBatch, id: &str, [x, y, size]: [f32; 3]) -> bool {
-        let start = batch.vertices.len();
-        self.game
-            .draw_item_model(batch, &ItemStack::new(id, 1), x, y, 0);
-        let scale = size / sunrise_client::hud_kit::icon::ITEM_SIZE;
-        batch.scale_since(start, x, y, scale, scale);
-        batch.vertices.len() > start
-    }
-}
-
 /// The game's answers to what the resolver cannot read from the stack.
 #[cfg(feature = "client")]
 pub struct Env<'a, 'g> {

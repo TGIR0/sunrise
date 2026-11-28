@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn a_sign_resolves_no_key_only_sunrise_gives() {
         use sunrise_game_data::lang;
-        let key = "sunrise.osk.close";
+        let key = "sunrise.pages.extras";
         let side = Tag::compound([(
             "messages",
             Tag::List(vec![

@@ -761,6 +761,20 @@ pub(crate) fn run(
             .ok_or("the build named no game program")?,
     );
     copy(&built.binary, &executable)?;
+    let runtime_sdk =
+        sunrise_native_build::prebuilt::identity(&built.prepared.plan.package.runtime)?;
+    let runtime_files = sunrise_native_build::prebuilt::runtime_files(
+        &built.prepared.plan.toolchain,
+        &runtime_sdk,
+        &built.prepared.plan.package.runtime,
+    )?;
+    for (source, rel) in runtime_files.packages {
+        let dest = app.join(&rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        copy(&source, &dest)?;
+    }
     for library in &built.libraries {
         copy(
             library,

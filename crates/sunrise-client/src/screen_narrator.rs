@@ -99,6 +99,13 @@ impl Default for ScreenNarrator {
     }
 }
 
+impl ScreenNarrator {
+    /// `Minecraft.getLastInputType`: what the player used last on a screen.
+    pub fn last_input_type(&self) -> InputType {
+        self.input
+    }
+}
+
 /// The context `updateNarrationState` reads: the frame, the mouse, focus.
 #[derive(Clone, Copy)]
 struct Ctx<'a> {

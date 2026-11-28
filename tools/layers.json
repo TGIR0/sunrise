@@ -65,6 +65,7 @@
     "sunrise-theme": "platform",
     "sunrise-addresses": "sunrise",
     "sunrise-attestation": "sunrise",
+    "sunrise-controllers": "sunrise",
     "sunrise-discord": "sunrise",
     "sunrise-friends": "sunrise",
     "sunrise-heartbeat": "sunrise",
@@ -178,7 +179,6 @@
     "sunrise-render-shaderpack -> sunrise-shaders",
     "sunrise-native-build -> sunrise-mod-package",
     "sunrise-client -> sunrise-telemetry",
-    "sunrise-client-gameplay -> sunrise-dualsense",
     "sunrise-client-gameplay -> sunrise-friends",
     "sunrise-client-gameplay -> sunrise-shaders",
     "sunrise-client-gameplay -> sunrise-telemetry"

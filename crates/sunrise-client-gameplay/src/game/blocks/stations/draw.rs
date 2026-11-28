@@ -528,6 +528,15 @@ impl crate::game::ClientGame<'_> {
                         ox + 119.0,
                         oy + 15.0 + (41.0 * offs).floor(),
                     );
+                    if active {
+                        let max =
+                            stonecutter_offscreen_rows(s.stone.recipes.len()).max(0) as f32 * 18.0;
+                        sunrise_client::widgets::scroll_area(
+                            [ox + 52.0, oy + 14.0, 64.0, 54.0],
+                            (ui.start / 4) as f32 * 18.0,
+                            max,
+                        );
+                    }
                     if display {
                         let (start, selected) = (ui.start, s.selected);
                         // graphics.item: the icon only, without the count.

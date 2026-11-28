@@ -376,6 +376,13 @@ impl RulesScreen {
         !self.confirm && (self.search.focused || self.numbers.iter().any(|(_, b)| b.focused))
     }
 
+    pub fn blur_fields(&mut self) {
+        self.search.focused = false;
+        for (_, b) in &mut self.numbers {
+            b.focused = false;
+        }
+    }
+
     /// A left click: the exit, if any, and whether the screen took the press.
     pub fn click(
         &mut self,

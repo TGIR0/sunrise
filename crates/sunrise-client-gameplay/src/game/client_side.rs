@@ -364,6 +364,9 @@ mod native_chunk_snapshot_client_tests;
 #[path = "modding/native_claimed_items.rs"]
 pub(in crate::game) mod native_claimed_items;
 #[cfg(feature = "client")]
+#[path = "interface/native_client_input.rs"]
+pub(in crate::game) mod native_client_input;
+#[cfg(feature = "client")]
 #[path = "modding/native_client_particles.rs"]
 pub(in crate::game) mod native_client_particles;
 #[cfg(feature = "client")]
@@ -570,18 +573,6 @@ pub(in crate::game) mod pack_clouds_frame_tests;
 pub(in crate::game) mod pack_sources_tests;
 #[path = "world/packs/mod.rs"]
 pub mod packs;
-#[cfg(feature = "client")]
-#[path = "interface/pad/mod.rs"]
-pub mod pad;
-#[cfg(feature = "client")]
-#[path = "interface/pad_actions.rs"]
-pub(in crate::game) mod pad_actions;
-#[cfg(feature = "client")]
-#[path = "interface/pad_craft.rs"]
-pub(in crate::game) mod pad_craft;
-#[cfg(feature = "client")]
-#[path = "interface/pad_menu.rs"]
-pub(in crate::game) mod pad_menu;
 #[cfg(feature = "client")]
 #[path = "entities/paintings_client.rs"]
 pub(in crate::game) mod paintings_client;
@@ -1323,8 +1314,8 @@ pub struct ClientState {
     pub(in crate::game) pointer_grab_request: std::cell::Cell<Option<bool>>,
     /// Files dropped on the window in this event-loop pass, in the order winit gave them (one event each), kept only while a mod listens to `screen_files_dropped`; the pass's `idle` fires them as one list, as vanilla's `MouseHandler.onDrop` hands `Screen.onFilesDrop`.
     pub(in crate::game) dropped_files: Vec<std::path::PathBuf>,
-    /// Controller connection notices.
-    pub controller_notice: sunrise_client::controller_notice::NoticeSlot,
+    /// Whether a queued `key.drop` click was pressed with Control held (e.g. a fast tap or injected Ctrl+Q).
+    pub(in crate::game::client_side) drop_stack_queued: bool,
     pub focused: bool,
     /// The pointer is over the window, as the window system last told (its enter and leave events, or a move inside it).
     pub(in crate::game) window_hovered: bool,
@@ -1340,6 +1331,8 @@ pub struct ClientState {
     pub(in crate::game::client_side) focus_after_run: Option<bool>,
     /// Whether the window currently accepts input method events.
     pub(in crate::game::client_side) ime_allowed: bool,
+    /// Whether a client mod asked to hide the operating-system cursor while ungrabbed.
+    pub(in crate::game::client_side) os_cursor_hidden: bool,
     /// The character of the key held down, for the input method's echo of it.
     pub(in crate::game::client_side) held_key_text: ime::HeldKeyText,
     /// The candidate window's area last given to the window, in pixels.
@@ -1733,6 +1726,8 @@ pub struct ClientState {
     /// screen in front drops it, as `Gui.setScreen` drops the focus of the
     /// screen it leaves (`Screen.clearFocus`).
     pub(in crate::game::client_side) focus_screen: u64,
+    /// Vanilla keyboard focus navigation state (`menu_focus`), independent of controllers.
+    pub menu_focus: menu_focus::MenuFocus,
     pub(in crate::game::client_side) gamemode_switcher:
         Option<sunrise_client::game_mode_switcher::GameModeSwitcher>,
     /// Select All in the append-only text fields.
@@ -1795,8 +1790,6 @@ pub struct ClientState {
     /// the game's own draws during the call go through it (`with_lent_level_random`).
     pub lent_level_random:
         ClientOnly<Option<std::rc::Rc<std::cell::RefCell<mod_api::LegacyRandomSource>>>>,
-    /// Controllers (Sunrise's own).
-    pub pad: ClientShared<pad::Pads>,
     /// Mod screens' living scenes, per mod and clock id (game/modding/native_scene_live.rs).
     pub live_scenes: ClientOnly<std::cell::RefCell<native_scene_live::LiveScenes>>,
     /// The shader pack's state and bound mod pipeline slots as the latest frame's render callbacks read them, set before `Renderer::render` takes `self.renderer` away (`ClientOptionsClientHost::shader_pack_state`, `RenderAssets::pipeline_pack_bound`).
@@ -2043,7 +2036,7 @@ impl ClientState {
             screen_grab: false,
             pointer_grab_request: std::cell::Cell::new(None),
             dropped_files: Vec::new(),
-            controller_notice: Default::default(),
+            drop_stack_queued: false,
             focused: true,
             window_hovered: false,
             window_occluded: false,
@@ -2051,6 +2044,7 @@ impl ClientState {
             unclaimed_modifiers: None,
             focus_after_run: None,
             ime_allowed: false,
+            os_cursor_hidden: false,
             held_key_text: Default::default(),
             ime_area: None,
             focus_lost: None,
@@ -2250,6 +2244,7 @@ impl ClientState {
             pause_focus: None,
             death_focus: None,
             focus_screen: 0,
+            menu_focus: Default::default(),
             gamemode_switcher: None,
             text_selection: Default::default(),
             client_quit: std::cell::Cell::new(saving::ClientQuit::Running),
@@ -2284,7 +2279,6 @@ impl ClientState {
             renderer: wr.renderer,
             skin_models: wc.skin_models,
             lent_level_random: wc.lent_level_random,
-            pad: wc.pad,
             live_scenes: wc.live_scenes,
             pack_frame_state: std::cell::Cell::new(None),
             pack_frame_slots: Default::default(),
@@ -2497,6 +2491,10 @@ pub mod test_key_codes {
 #[cfg(any(test, feature = "client"))]
 #[path = "interface/key_focus.rs"]
 pub(in crate::game) mod key_focus;
+
+#[cfg(feature = "client")]
+#[path = "interface/menu_focus.rs"]
+pub(in crate::game) mod menu_focus;
 
 #[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {

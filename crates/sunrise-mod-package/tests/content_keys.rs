@@ -157,11 +157,16 @@ fn content_keys() {
         .expected
         .difference(&coverage.seen)
         .map(String::as_str)
-        // These three fields belong to exact-build native mods, not content mods.
+        // These four fields belong to exact-build native or built-in mods, not content mods.
         .filter(|key| {
             !matches!(
                 *key,
-                "manifest.native" | "manifest.runtime" | "manifest.internals"
+                "manifest.native"
+                    | "manifest.builtin"
+                    | "manifest.default_enabled"
+                    | "manifest.library"
+                    | "manifest.runtime"
+                    | "manifest.internals"
             )
         })
         .collect();

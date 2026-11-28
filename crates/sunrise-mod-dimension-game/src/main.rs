@@ -21,6 +21,7 @@ const BUILT: &[BuiltMod] = &[BuiltMod {
     id: "dimprobe",
     version: "1.0.0",
     side: Side::Both,
+    builtin: false,
 }];
 
 /// A stone floor up to y=0 under a gold block at each chunk's corner, its y the world's seed
@@ -133,6 +134,7 @@ fn main() {
     sunrise_mod_host::main_with(
         vec![ModEntry::new("dimprobe", Box::<DimProbe>::default())],
         BUILT,
+        &[],
         startup,
     );
 }

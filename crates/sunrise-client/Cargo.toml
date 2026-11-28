@@ -106,7 +106,7 @@ libc = { version = "0.2", features = ["extra_traits"], optional = true }
 
 [features]
 parity-fixtures = []
-default = ["client", "audio", "controllers", "sunrise-extras"]
+default = ["client", "audio", "sunrise-extras"]
 # Interactive client gameplay, UI, rendering hooks, and client-side modules.
 # Without it (`--no-default-features`, released as sunrise-engine; docs/server.md),
 # only dedicated-server and common gameplay code is compiled.
@@ -122,15 +122,13 @@ test-support = [
 ]
 # Per-level-tick state digest for determinism checks (game/world/state_digest.rs).
 state-digest = ["sunrise-gameplay/state-digest"]
-# Sound output. Without it (and `controllers`) the program links neither libasound nor libudev on
+# Sound output. Without it the program links no libasound on
 # Linux: the server build (`--no-default-features`, released as sunrise-engine; docs/server.md).
 audio = ["client", "sunrise-client-gameplay/audio"]
-# Controllers: gilrs, and the DualSense's own output. Without it only `sunrise-ctl pad`'s virtual pad.
-controllers = ["client", "sunrise-client-gameplay/controllers"]
 # Sunrise's own extras over the vanilla game, for a fork that wants them out (docs/forking.md):
 # the Sunrise Settings and Mods pages and Play with Friends. Players always get
 # them; there is no switch. `grep -rn sunrise-extras crates/` lists
-# every place it gates. Without it (`--no-default-features --features audio,controllers`) the
+# every place it gates. Without it (`--no-default-features --features audio`) the
 # client is best effort: CI builds only the default.
 sunrise-extras = ["client", "friends", "sunrise-client-gameplay/sunrise-extras"]
 # Play with Friends: sharing a world behind an invite code (game/friends.rs). Joining one is

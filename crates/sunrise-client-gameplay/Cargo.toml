@@ -11,10 +11,8 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parki
 sunrise-theme = { path = "../sunrise-theme", optional = true }
 sunrise-optifine = { path = "../sunrise-optifine", optional = true }
 sunrise-friends = { path = "../sunrise-friends", optional = true }
-sunrise-dualsense = { path = "../sunrise-dualsense", optional = true }
 pollster = { version = "0.4", optional = true }
 naga = { version = "30.0.1", features = ["wgsl-in", "hlsl-out"], optional = true }
-gilrs = { version = "0.11", optional = true }
 bytemuck = { version = "1.24", features = ["derive"], optional = true }
 ab_glyph = { version = "0.2.32", optional = true }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
@@ -81,7 +79,6 @@ parity-fixtures = []
 rng-trace = ["sunrise-client-lib/rng-trace"]
 sunrise-extras = ["client", "friends"]
 friends = ["dep:sunrise-friends"]
-controllers = ["client", "sunrise-client-lib/controllers", "sunrise-client-input/controllers", "dep:gilrs", "dep:sunrise-dualsense"]
 audio = ["client", "sunrise-client-lib/audio", "sunrise-client-render/audio"]
 test-support = ["sunrise-gameplay-common/test-support", "sunrise-level/test-support", "sunrise-client-render/test-support", "sunrise-hooks/test-support", "sunrise-game-data/test-language-publication", "sunrise-game-data/test-effect-registry", "sunrise-client-lib/test-menu-validity", "sunrise-client-lib/test-payload-probe", "sunrise-client-lib/test-publication-scope", "sunrise-client-lib/test-residency-observer", "sunrise-client-lib/test-dry-side", "sunrise-client-lib/test-tooltip-factories", "sunrise-client-lib/test-pack-feedback", "sunrise-client-lib/test-resource-cache", "sunrise-client-lib/test-still-clock", "sunrise-mod-runtime/test-work-count", "sunrise-threads/test-allocation-count", "sunrise-threads/test-game-dir", "mod_api/testing", "sunrise-items/test-support", "sunrise-world/test-support"]
 client = ["dep:sunrise-theme", "dep:sunrise-optifine", "dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:naga", "dep:ab_glyph", "dep:sunrise-mod-api-macros"]

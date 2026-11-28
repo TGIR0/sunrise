@@ -129,8 +129,6 @@ pub struct Settings {
     pub startup_api: crate::graphics::GraphicsApi,
     /// `Monitor.videoModes` of the window's monitor, for the Video page (set by the game).
     pub video_modes: Vec<crate::window::VideoMode>,
-    /// Controller settings (`sunrise-controller.txt`, Sunrise's own).
-    pub controller: crate::gamepad::PadSettings,
     /// Sunrise's optional extras (`sunrise-extras.txt`), all off by default.
     pub extras: crate::extras::Extras,
     /// The Sunrise mods turned on (`sunrise-mods.txt`), all off by default.
@@ -219,7 +217,6 @@ impl Default for Settings {
             sunrise: Default::default(),
             startup_api: Default::default(),
             video_modes: Vec::new(),
-            controller: Default::default(),
             extras: Default::default(),
             mods: Default::default(),
             shader_packs: Vec::new(),
@@ -295,10 +292,6 @@ impl Settings {
             })
             .unwrap_or_default();
         crate::mipmap::set_dither_cutouts(sunrise.dither_cutout_mips);
-        let controller = path
-            .parent()
-            .map(crate::gamepad::PadSettings::load)
-            .unwrap_or_default();
         let extras = crate::extras::Extras::from_text(&extras_text, keep_extras);
         // The enabled mods are the game folder's, shared by its players (`--player-dir`).
         let mods = path
@@ -310,7 +303,6 @@ impl Settings {
                 let text = String::from_utf8_lossy(&bytes);
                 Self {
                     sunrise,
-                    controller,
                     extras,
                     mods,
                     ..Self::parse(&text)
@@ -318,7 +310,6 @@ impl Settings {
             }
             Err(_) => Self {
                 sunrise,
-                controller,
                 extras,
                 mods,
                 ..Self::default()
@@ -436,7 +427,6 @@ impl Settings {
             sunrise: Default::default(),
             startup_api: Default::default(),
             video_modes: Vec::new(),
-            controller: Default::default(),
             extras: Default::default(),
             mods: Default::default(),
             shader_packs: Vec::new(),
@@ -607,7 +597,6 @@ impl Settings {
         file.set_text(key, value)?;
         Ok(Self {
             sunrise: self.sunrise.clone(),
-            controller: self.controller.clone(),
             extras: self.extras.clone(),
             mods: self.mods.clone(),
             video_modes: self.video_modes.clone(),
@@ -625,7 +614,6 @@ impl Settings {
         }
         if let Some(dir) = path.parent() {
             self.sunrise.save(dir);
-            self.controller.save(dir);
             self.extras.save(dir);
             for (file, e) in sunrise_hooks::settings::engine::save_own(
                 dir,
@@ -803,33 +791,6 @@ pub enum Opt {
     HighContrastBlockOutlines,
     ForceUnicode,
     JapaneseGlyphs,
-    /// Sunrise's controller settings (`sunrise-controller.txt`).
-    PadEnabled,
-    PadVibration,
-    PadPlayInBackground,
-    PadAdaptiveTriggers,
-    PadLightbar,
-    PadLookSensitivity,
-    PadPointerSpeed,
-    PadScrollSpeed,
-    PadRepeatDelay,
-    PadRepeatInterval,
-    PadInvertX,
-    PadInvertY,
-    PadCraftOnServers,
-    PadToggleSneak,
-    PadMoveDeadzone,
-    PadLookDeadzone,
-    PadTriggerThreshold,
-    PadGlyphs,
-    /// A Nintendo pad's face buttons by place or by letter (`PadSettings::nintendo_letters`).
-    PadNintendoButtons,
-    PadKeyboard,
-    PadGameplayGuide,
-    /// The radial menu's opener held or pressed once (`PadSettings::radial_mode`).
-    PadRadialMode,
-    /// The stick the radial menu selects with (`PadSettings::radial_stick`).
-    PadRadialStick,
     /// `options.modelPart.*`: one skin layer (index into `options_file::MODEL_PARTS`).
     ModelPart(usize),
     /// A slider of a page a crate registered (`sunrise_hooks::pages`): (page, row).
@@ -974,13 +935,11 @@ mod tests {
         s.mods.enabled.insert("zoom".into());
         s.extras.sort = true;
         s.sunrise.fog = !s.sunrise.fog;
-        s.controller.vibration = !s.controller.vibration;
         let set = s.with_option("fov", "90").unwrap();
         assert_eq!(set.fov, 90.0);
         assert_eq!(set.mods, s.mods);
         assert_eq!(set.extras, s.extras);
         assert_eq!(set.sunrise, s.sunrise);
-        assert_eq!(set.controller, s.controller);
         assert!(s.with_option("fov", "200").is_err());
     }
     #[test]

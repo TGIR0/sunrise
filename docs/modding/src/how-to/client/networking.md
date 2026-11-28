@@ -377,10 +377,29 @@ fn register(r: &mut dyn Registrar) {
   phase: true means the send won't return `UnsupportedPeer`, so a mod can tell a server that has
   its optional channel from one that doesn't. It is false with no connection and for a channel
   declared for the other phase or direction.
+- **Peer connection type.** `ConnectionType` (`Sunrise` or `Other`, mirroring NeoForge's
+  `ConnectionType`) tells whether the peer completed Sunrise's `sunrise:payloads` negotiation —
+  never guessed from the self-declared `minecraft:brand` string (`PlayerRef::client_brand`). Read
+  it from `PlayerRef::connection_type(host)` on the server, `ClientHost::server_connection_type()`
+  on the client, or `IPayloadContext::connection_type()` inside any configuration or play payload
+  handler.
+- **Bundled play payloads.** Build a reusable `PayloadBundle` with `PayloadBundle::new()`,
+  `push(&to_client, &value)` (typed `ToClient` payloads) and `push_raw(&id, bytes)` (raw channels),
+  then send it as one vanilla `ClientboundBundlePacket` to one player (`bundle.send(host, player)`
+  or `PlayerRef::send_bundled_payloads`), an arbitrary player slice
+  (`ServerHost::send_bundled_payloads(players, &bundle)`), or any of `ToClient`'s player groups
+  (`send_to_all`, `send_in_level`, `send_near`, `send_tracking_chunk`, `send_tracking_entity`).
+  Validation runs once at the engine boundary before queuing to any player. Vanilla handles
+  the entries in order inside
+  one bundle. Empty bundles are allowed; more than `PAYLOAD_BUNDLE_LIMIT` (4096) entries return
+  `BundleTooLarge`; sends outside play return `WrongProtocol`; `Droppable` channels return
+  `DroppableInBundle`. A bundle is never sent in part.
 - **Named errors.** `PayloadSendError::StaleToken` for a token the registrar did not hand out
   as it claims (forged, from another load, read as another type, or its mod off);
   `EncodeFailed` for a value the peer could not decode (a bound or the allocation budget),
-  before anything is queued; `WrongProtocol` for a send in a phase the id is not declared in. A
+  before anything is queued; `WrongProtocol` for a send in a phase the id is not declared in
+  (including a bundle outside play); `BundleTooLarge` for a bundle above `PAYLOAD_BUNDLE_LIMIT`;
+  `DroppableInBundle` for a `Droppable` channel inside a bundle. A
   malformed body for an enabled typed handler closes the session, naming the mod, without
   running the handler. A handler that panics is disabled for the session: the game logs the
   owning mod and shows an error toast. Work in the handler’s transaction journal or staged

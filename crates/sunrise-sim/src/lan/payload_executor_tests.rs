@@ -74,6 +74,7 @@ impl IPayloadHandler for Probe {
             ctx.server_host(),
             Err(PayloadContextError::WrongThread)
         ));
+        assert_eq!(ctx.connection_type(), mod_api::ConnectionType::Sunrise);
         let transport = self.transport.lock().unwrap().upgrade().unwrap();
         let pressure = matches!(self.mode, Mode::Pressure | Mode::PressureWithPanickingDrop);
         let work_count = if self.mode == Mode::PressureWithPanickingDrop {

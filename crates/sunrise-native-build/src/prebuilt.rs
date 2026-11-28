@@ -1435,32 +1435,51 @@ fn short_hash(hex: &str) -> &str {
     hex.get(..16).unwrap_or(hex)
 }
 
-/// The runtime shipped beside the prebuilt executable, for every native build route: every shared
-/// library the package's `runtime` slice records under `deps/` (taken from `game`, the package or
-/// its runtime slice), the standard library and, on Windows, the MinGW runtime the GNU DLLs import.
-/// The package's own record is the list, so a library the game gains ships without a launcher
-/// change.
-pub fn runtime_libraries(
+/// The runtime-slice files staged beside the prebuilt executable, separated by layout:
+/// flat shared libraries (from `deps/` plus the toolchain's Rust std and Windows MinGW runtime)
+/// and built-in mod package files under `sunrise-native-mods/` preserving their relative paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeFiles {
+    pub libraries: Vec<PathBuf>,
+    pub packages: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Every runtime-slice file staged beside the prebuilt executable: flat shared libraries recorded
+/// under `deps/` plus the toolchain's standard/MinGW libraries, and built-in mod packages under
+/// `sunrise-native-mods/` preserving their relative paths.
+pub fn runtime_files(
     rust: &dyn Toolchain,
     sdk: &Identity,
     game: &Path,
-) -> Result<Vec<PathBuf>, String> {
-    let mut runtime: Vec<PathBuf> = sdk
-        .slices()
-        .runtime
-        .iter()
-        .filter(|name| {
-            name.starts_with("deps/")
-                && [".so", ".dll", ".dylib"]
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-        })
-        .map(|name| game.join(name))
-        .collect();
-    if runtime.is_empty() {
+) -> Result<RuntimeFiles, String> {
+    let mut libraries = Vec::new();
+    let mut packages = Vec::new();
+    let builtin_prefix = format!("{}/", sunrise_mod_package::mod_list::NATIVE_DIR);
+    for name in &sdk.slices().runtime {
+        if name.starts_with("deps/")
+            && [".so", ".dll", ".dylib"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        {
+            libraries.push(game.join(name));
+        } else if name.starts_with(&builtin_prefix) {
+            let rel = Path::new(name);
+            if !rel
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+            {
+                return Err(trf(
+                    "The prebuilt game's file list names {file}, which is not a plain path.",
+                    &[("file", name)],
+                ));
+            }
+            packages.push((game.join(rel), rel.to_path_buf()));
+        }
+    }
+    if libraries.is_empty() {
         return Err(tr("The prebuilt game records no runtime libraries.").to_string());
     }
-    runtime.push(standard_library(rust)?);
+    libraries.push(standard_library(rust)?);
     if rust.target() == crate::rust::WINDOWS_X64_TARGET {
         // The SDK's GNU DLLs import libgcc, which in turn imports libwinpthread.
         // The compiler finds both through PATH during linking. The game loads them beside its executable.
@@ -1473,10 +1492,23 @@ pub fn runtime_libraries(
                     &[("file", &library.display().to_string())],
                 ));
             }
-            runtime.push(library);
+            libraries.push(library);
         }
     }
-    Ok(runtime)
+    Ok(RuntimeFiles {
+        libraries,
+        packages,
+    })
+}
+
+/// The flat shared libraries from [`runtime_files`], for callers expecting flat library paths
+/// (`Event::Built::libraries`).
+pub fn runtime_libraries(
+    rust: &dyn Toolchain,
+    sdk: &Identity,
+    game: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    Ok(runtime_files(rust, sdk, game)?.libraries)
 }
 
 #[cfg(test)]
@@ -1981,6 +2013,51 @@ mod tests {
         let no_runtime: Identity = serde_json::from_value(published_identity()).unwrap();
         let rust = crate::rust::tests::unpacked(scratch.path(), crate::rust::tests::HOSTS[0]);
         assert!(runtime_libraries(&rust, &no_runtime, game).is_err());
+    }
+
+    #[test]
+    fn runtime_files_returns_flat_libraries_and_builtin_packages_separately() {
+        let scratch = tempfile::tempdir().unwrap();
+        let game = scratch.path();
+        let mut document = published_identity();
+        document["slices"]["runtime"] = serde_json::json!([
+            "bin/sunrise-client",
+            "deps/libsunrise_mod_host.so",
+            "sunrise-native-mods/sunrise_probe/sunrise-mod.toml",
+            "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json",
+            "sunrise-prebuilt.json",
+        ]);
+        let sdk: Identity = serde_json::from_value(document).unwrap();
+        let rust =
+            crate::rust::tests::unpacked(scratch.path().join("linux"), "x86_64-unknown-linux-gnu");
+        let std = rust.target_libdir().unwrap().join("libstd-test.so");
+        fs::create_dir_all(std.parent().unwrap()).unwrap();
+        fs::write(&std, b"").unwrap();
+        let files = runtime_files(&rust, &sdk, game).unwrap();
+        assert_eq!(
+            files,
+            RuntimeFiles {
+                libraries: vec![game.join("deps/libsunrise_mod_host.so"), std.clone()],
+                packages: vec![
+                    (
+                        game.join("sunrise-native-mods/sunrise_probe/sunrise-mod.toml"),
+                        PathBuf::from("sunrise-native-mods/sunrise_probe/sunrise-mod.toml")
+                    ),
+                    (
+                        game.join(
+                            "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json"
+                        ),
+                        PathBuf::from(
+                            "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json"
+                        )
+                    ),
+                ],
+            }
+        );
+        assert_eq!(
+            runtime_libraries(&rust, &sdk, game).unwrap(),
+            files.libraries
+        );
     }
 
     /// What [`refusal`] says of one mod whose Cargo.toml is `cargo`.

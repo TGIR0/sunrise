@@ -83,11 +83,13 @@ fn two_mods_interoperate_through_c_convention_tags_and_all_ten_registries() {
             id: "mod_a",
             version: "1.0.0",
             side: mod_api::Side::Both,
+            builtin: false,
         },
         BuiltMod {
             id: "mod_b",
             version: "1.0.0",
             side: mod_api::Side::Both,
+            builtin: false,
         },
     ];
     let dir = tempfile::tempdir().unwrap();

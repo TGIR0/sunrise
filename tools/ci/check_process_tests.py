@@ -6,7 +6,7 @@ function of the same file. A function starts one when its body:
 - runs a built `Command`: `.spawn()` (a thread's `spawn` takes its closure, so an empty one is a process's), or
   `.output()` / `.status()` in a file that names `Command` and a body that builds one (`Command`, `.arg(`, `.args(`,
   `.env(`, `.current_dir(`), as other types have methods of those two names (a status effect's `.status()`);
-- calls a helper listed in tools/ci/process-spawns.txt (one file: a helper in another file or package that starts a
+- calls a helper listed in tools/ci/process-spawns.txt or in a file of tools/ci/process-spawns/ (one file: a helper in another file or package that starts a
   process; a `use ... as` alias of one counts too);
 - calls a function of the same file that starts one (bare, `self.`, `Self::`, `super::` or `Type::`), until nothing
   changes.
@@ -45,14 +45,15 @@ SHARED = {"crates/sunrise-client": ("sunrise-client", "sunrise-client-lib")}
 
 
 def spawn_names(path=SPAWNS):
-    """The listed process-starting helpers (`Type::function`, `module::function` or `function`); `#` starts a
-    comment."""
+    """The listed process-starting helpers (`Type::function`, `module::function` or `function`) of `path` and of the
+    sorted `*.txt` files in the folder beside it with the same stem (`process-spawns/`); `#` starts a comment."""
     names = []
-    for number, line in enumerate(path.read_text().splitlines(), 1):
-        entry = line.split("#", 1)[0].strip()
-        if entry and not re.fullmatch(r"(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*", entry):
-            sys.exit(f"{path.name}:{number}: expected a function name or `Type::function`, found {entry!r}")
-        names += [entry] if entry else []
+    for source in [path, *sorted(path.with_suffix("").glob("*.txt"))]:
+        for number, line in enumerate(source.read_text().splitlines(), 1):
+            entry = line.split("#", 1)[0].strip()
+            if entry and not re.fullmatch(r"(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*", entry):
+                sys.exit(f"{source.name}:{number}: expected a function name or `Type::function`, found {entry!r}")
+            names += [entry] if entry else []
     return names
 
 
@@ -98,7 +99,19 @@ def offenders(root=ROOT):
     """(path, function, how, packages) for every un-ignored test of the game workspace that starts a process."""
     listed = spawn_names()
     folders = {}
-    for member in tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["members"]:
+    table = tomllib.loads((root / "Cargo.toml").read_text())
+    excluded = set(table["workspace"].get("exclude", ()))
+    members = []
+    for entry in table["workspace"]["members"]:
+        if any(ch in entry for ch in "*?["):
+            for match in sorted(root.glob(entry)):
+                if match.is_dir() and (match / "Cargo.toml").is_file():
+                    rel = match.relative_to(root).as_posix()
+                    if rel not in excluded:
+                        members.append(rel)
+        elif entry not in excluded:
+            members.append(entry)
+    for member in members:
         folders[member] = SHARED.get(member, (tomllib.loads((root / member / "Cargo.toml").read_text())["package"]["name"],))
     tracked = subprocess.run(["git", "ls-files", "-z", "--", "*.rs"], cwd=root, capture_output=True,
                              text=True, check=True).stdout.split("\0")

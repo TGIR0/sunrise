@@ -1938,17 +1938,6 @@ sunrise-client cut_layout::game::pack_discovery::tests::a_mods_pack_is_on_the_sc
 sunrise-client cut_layout::game::pack_discovery::tests::registered_data_commands_respect_flags_required_packs_and_default_priority lib daily resources
 sunrise-client cut_layout::game::client_side::packs::tests::fluid_models_reload_recollects_before_baking lib daily resources
 sunrise-client cut_layout::game::client_side::packs::tests::resource_pack_overrides_mod_and_vanilla lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::a_held_pad_toolbar_action_counts_as_the_toolbar_key lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::a_keyboard_release_keeps_the_sneak_the_pad_went_on_to_hold lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::a_release_from_a_screen_can_not_strand_the_pads_attack lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::a_spectators_bumpers_set_the_flying_speed_as_the_wheel_does lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::bumpers_step_the_hotbar_where_the_wheel_does lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::pad_number_actions_select_the_hotbar_as_their_keys_do lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::pad_smooth_camera_binding_toggles_the_cinematic_camera lib daily child-process
-sunrise-client cut_layout::game::client_side::pad::parity_tests::readers_of_the_movement_keys_see_the_stick lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::resolved_mapping_reads_live_state_and_binding lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::the_mouse_letting_go_leaves_what_the_pad_holds_and_back lib daily resources
-sunrise-client cut_layout::game::client_side::pad::parity_tests::the_pads_attack_and_use_reach_the_vanilla_key_mappings lib daily resources
 sunrise-client cut_layout::game::server_side::pandas::nested_spawn_tests::lifted_mob_callback_keeps_nested_spawns_until_the_next_pass lib daily resources
 sunrise-client cut_layout::game::server_side::pandas::pickup_tests::a_panda_that_takes_a_thrown_item_credits_the_thrower lib daily resources
 sunrise-gameplay game::server_side::part_shearing::tests::entity_parts_decide_and_perform_a_dispensers_shearing lib daily child-process

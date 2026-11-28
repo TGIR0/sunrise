@@ -56,12 +56,12 @@ CommandSuggestions.SuggestionsList.keyPressed	port	crates/sunrise-client-render/
 CommandSuggestions.SuggestionsList.cycle	port	crates/sunrise-client-render/src/chat.rs::ChatScreen::cycle	moves the selection and the scroll offset
 CommandSuggestions.SuggestionsList.getNarrationMessage	port	crates/sunrise-client-render/src/chat.rs::suggestion_narration	narration.suggestion, or narration.suggestion.tooltip when the entry has one, over the position, the count and the text; SuggestionList::narration_message marks lastNarratedEntry
 ComponentRenderUtils.stripColor	port	crates/sunrise-client-render/src/chat.rs::Chat::displayed	with Chat Colors off the section codes are stripped before wrapping
-ContainerObjectSelectionList.nextFocusPath	port	crates/sunrise-client-input/src/gamepad.rs::focus_step	gap: minor: picks the nearest target by geometry, not row by row with a wrap to the next entry
+ContainerObjectSelectionList.nextFocusPath	port	crates/sunrise-client-input/src/focus_nav.rs::focus_step_rect	gap: minor: picks the nearest target by geometry, not row by row with a wrap to the next entry
 ContainerObjectSelectionList.setFocused	missing		minor: unsure: no list focus model beyond gamepad focus_step; losing focus does not clear a selection here
 ContainerObjectSelectionList.updateWidgetNarration	inline	crates/sunrise-client/src/screen_narrator.rs::narrate	narrate's container-list arm: the row under the mouse for the mouse and the system, else the focused one, then narrator.position.list; the row's own widgets one level deeper (narrate_row)
 ContainerObjectSelectionList.Entry.setFocused	missing		minor: unsure: focus inside a row is not tracked; focus_step works on target rectangles
 ContainerObjectSelectionList.Entry.focusPathAtIndex	missing		minor: unsure: no per-row focus path; see focus_step
-ContainerObjectSelectionList.Entry.nextFocusPath	port	crates/sunrise-client-input/src/gamepad.rs::focus_step	gap: minor: moves by nearest target rectangle, not by child index within the row
+ContainerObjectSelectionList.Entry.nextFocusPath	port	crates/sunrise-client-input/src/focus_nav.rs::focus_step_rect	gap: minor: moves by nearest target rectangle, not by child index within the row
 ContainerObjectSelectionList.Entry.updateNarration	port	crates/sunrise-client/src/screen_narrator.rs::narrate_row	the row widget findNarratableWidget picks (inactive ones too), with narrator.position.object_list when the row has more than one
 CycleButton.extractContents	port	crates/sunrise-client-render/src/options_ui/draw.rs::OptionsUi::draw_standard_contents	option button sprite and its label
 CycleButton.onPress	port	crates/sunrise-client-render/src/options_ui.rs::Opt::cycle	click cycles forward; the back flag comes from the caller

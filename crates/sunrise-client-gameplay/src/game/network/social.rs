@@ -237,10 +237,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// `AbstractSelectionList.mouseScrolled`: a row's height and a bit a notch.
     pub(in crate::game::client_side) fn social_scroll(&mut self, delta: f32) -> bool {
-        if !self.pad_stick_scroll()
-            && !self.pad_step_scroll()
-            && !social_screen::list_contains(self.client.cursor, self.gui_size())
-        {
+        if !social_screen::list_contains(self.client.cursor, self.gui_size()) {
             return false;
         }
         self.client.social.scroll -= delta * 18.0;

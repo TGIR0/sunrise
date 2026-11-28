@@ -371,9 +371,7 @@ impl HudAtlas {
         }
         images.push(("sunrise/white".into(), 4, 4, vec![255; 64]));
         images.push((MISSING_GLYPH_SPRITE.into(), 5, 8, missing_glyph_rgba()));
-        // The controller's art, unless a pack brought its own (walked above, as a mod's GUI
-        // textures are).
-        for image in crate::pad_glyph::images().chain(crate::mark_sprite::image()) {
+        for image in crate::mark_sprite::image() {
             if !images.iter().any(|i| i.0 == image.0) {
                 images.push(image);
             }

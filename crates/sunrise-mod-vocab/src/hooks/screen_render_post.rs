@@ -10,15 +10,16 @@ pub trait Hooks {
     /// (change widgets from a tick, input or widget callback; the effect shows on the next frame).
     /// The Win and Options screens call it on their own path, after their drawing.
     ///
-    /// It does not fire for the screens drawn over gameplay after it (a
-    /// server dialog, the server pack, link and code-of-conduct prompts, a
-    /// book, a sign editor): those keep `Screen::Playing`, which it skips (the
-    /// server pack prompt hides an open screen too, and that screen does not
-    /// fire under it), and draw over what it drew, while vanilla's
-    /// `ScreenEvent.Render.Post` fires for them. The title's own screens
-    /// (`title`, `world_select`, `world_create`, `multiplayer`…) fire it too,
-    /// their `screen.id` from the title state machine and the whole window
-    /// their `rect`, and no dialog or prompt over them.
+    /// The screens drawn over gameplay (a server dialog, the server pack,
+    /// command, link and code-of-conduct prompts, a book, a sign editor) fire
+    /// it once a frame after the topmost overlay draws and before context menus
+    /// and toasts, with their `ScreenView.id` (`dialog`, `server_pack_prompt`,
+    /// `command_prompt`, `link_prompt`, `code_of_conduct`, `book_view`,
+    /// `book_edit`, `sign_editor`) and the whole window as `rect` (suppressing
+    /// `screen_render_post` on any screen covered underneath). The title's own
+    /// screens (`title`, `world_select`, `world_create`, `multiplayer`…) fire
+    /// it too, their `screen.id` from the title state machine and the whole
+    /// window their `rect`, when no dialog or prompt covers them.
     #[hook(
         target = "sunrise_client_gameplay::game::native_hooks::base::ClientGame<'_>::native_screen_render_post",
         receiver = "read",
@@ -26,6 +27,7 @@ pub trait Hooks {
         side = "client",
         contract = "listen",
         neoforge = "ScreenEvent.Render.Post",
+        version = 2,
         cancellable = false
     )]
     fn screen_render_post(draw: &mut dyn DrawContext, screen: &ScreenView<'_>);

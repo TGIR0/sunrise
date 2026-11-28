@@ -118,6 +118,11 @@ pub trait RecipesClientHost {
     /// actions, page turns, the back button and tabs come back as `panel_event`.
     fn panel_recipes(&mut self, mod_id: &str, page: Option<RecipePage>);
     /// Side: client.
+    /// The open screen's vanilla recipe book state (`RecipeBookComponent.isVisible`,
+    /// `RecipeBookPage.hoveredButton`, `RecipeButton.getCollection` / `getCurrentRecipe`).
+    /// `None` when the open screen has no recipe book.
+    fn recipe_book(&self) -> Option<RecipeBookView>;
+    /// Side: client.
     /// Places a recipe in the open screen's grid as a click in the recipe
     /// book does (`ServerboundPlaceRecipePacket`): the inventory's grid or a
     /// crafting table's. `all` places as many as the items allow, as with

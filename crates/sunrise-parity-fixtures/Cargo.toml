@@ -30,5 +30,5 @@ sunrise-gameplay = { path = "../sunrise-gameplay", optional = true, default-feat
 sunrise-gameplay-common = { path = "../sunrise-gameplay-common", optional = true, default-features = false }
 
 [features]
-client-defaults = ["fixtures", "dep:sunrise-client-gameplay", "dep:sunrise-client", "sunrise-client-gameplay/parity-fixtures", "sunrise-client/parity-fixtures", "sunrise-client/client", "sunrise-client/audio", "sunrise-client/controllers", "sunrise-client/sunrise-extras"]
+client-defaults = ["fixtures", "dep:sunrise-client-gameplay", "dep:sunrise-client", "sunrise-client-gameplay/parity-fixtures", "sunrise-client/parity-fixtures", "sunrise-client/client", "sunrise-client/audio", "sunrise-client/sunrise-extras"]
 fixtures = ["dep:sunrise-gameplay-common", "dep:sunrise-gameplay", "sunrise-gameplay-common/parity-fixtures", "sunrise-gameplay/parity-fixtures"]

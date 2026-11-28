@@ -122,15 +122,12 @@ test-dry-side = ["sunrise-sim/test-dry-side"]
 test-still-clock = ["sunrise-sim/test-still-clock"]
 # Shared immutable resource cloning helpers for sunrise-client test fixtures only.
 test-resource-cache = []
-default = ["audio", "controllers"]
+default = ["audio"]
 # Dev-only: the ignored tracker-send benchmark uses the executable's allocator.
 tracker-send-bench = []
-# Sound output. Without it (and `controllers`) the program links neither libasound nor libudev on
+# Sound output. Without it the program links no libasound on
 # Linux: the server build (`--no-default-features`, released as sunrise-engine; docs/server.md).
 audio = ["sunrise-client-render/audio"]
-# Controllers: the input layer's side of them (gilrs and the DualSense's output live in sunrise-client-gameplay's
-# `controllers`). Without it only `sunrise-ctl pad`'s virtual pad.
-controllers = ["sunrise-client-input/controllers"]
 # The sensor_scan_tests mob-kind fixture for the gameplay crates' tests.
 test-mob-kind = ["sunrise-sim/test-mob-kind"]
 test-support = ["sunrise-sim/test-support", "sunrise-protocol/test-receive-progress"]

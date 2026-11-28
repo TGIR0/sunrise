@@ -181,17 +181,6 @@ impl crate::game::ClientGame<'_> {
             self.client.creative_screen.0.scroll = 0.0;
         }
     }
-    /// A backspace in the creative search box: with Ctrl, the whole word
-    /// before the caret (`EditBox.deleteWords(-1)`), otherwise one character.
-    /// A selection is what it deletes, as in `EditBox.keyPressed`.
-    pub(in crate::game::client_side) fn creative_search_backspace(&mut self, ctrl: bool) {
-        self.client
-            .creative_screen
-            .0
-            .search
-            .key(KeyCode::Backspace, ctrl, false);
-        self.client.creative_screen.0.scroll = 0.0;
-    }
     /// Typing in the creative search box.
     pub(in crate::game::client_side) fn creative_search_edit(&mut self, typed: Option<&str>) {
         if let Some(text) = typed {

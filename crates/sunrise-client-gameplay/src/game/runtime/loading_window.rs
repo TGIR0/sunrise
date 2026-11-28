@@ -390,6 +390,11 @@ pub fn start_client_game<'a>(
     game.refresh_loop_context()?;
     // After the mods: their templates are among the ids it lists.
     game.preload_registries();
+    // NeoForge `ClientCommandHandler`: build the client command tree once after mods load so
+    // client commands (such as `/pad ...`) work on title and options screens before joining a world.
+    if game.options.benchmark.is_none() {
+        let _ = game.chat_tree_for(None);
+    }
     game.start_agent_control()?;
     if let Some(scenario) = game.options.benchmark.clone() {
         let control = game

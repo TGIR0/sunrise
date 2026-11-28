@@ -474,6 +474,9 @@ pub(in crate::game) use client_side::native_book_receive;
 pub(in crate::game) use client_side::native_claimed_items;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
+pub(in crate::game) use client_side::native_client_input;
+#[cfg(feature = "client")]
+#[allow(unused_imports)]
 pub(in crate::game) use client_side::native_client_particles;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
@@ -710,18 +713,6 @@ pub(in crate::game) use client_side::pack_clouds_frame_tests;
 pub(in crate::game) use client_side::pack_sources_tests;
 #[allow(unused_imports)]
 pub use client_side::packs;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_actions;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_craft;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_menu;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::paintings_client;
@@ -1153,7 +1144,6 @@ pub(in crate::game) struct WrappedClientInit {
     lent_level_random: client_side::ClientOnly<
         Option<std::rc::Rc<std::cell::RefCell<mod_api::LegacyRandomSource>>>,
     >,
-    pad: client_side::ClientShared<pad::Pads>,
     live_scenes: client_side::ClientOnly<std::cell::RefCell<native_scene_live::LiveScenes>>,
     debug_renderers:
         client_side::ClientOnly<Vec<sunrise_client::debug_entries::ActiveDebugRenderer>>,
@@ -1215,7 +1205,6 @@ impl<const NO_SLOT: bool> ConstructInit<NO_SLOT> {
             window: client_side::ClientShared::new(None),
             skin_models: client_side::ClientOnly::new(Default::default()),
             lent_level_random: client_side::ClientOnly::new(None),
-            pad: client_side::ClientShared::new(Default::default()),
             live_scenes: client_side::ClientOnly::new(Default::default()),
             debug_renderers: client_side::ClientOnly::new(Vec::new()),
             pickups: client_side::ClientOnly::new(Default::default()),

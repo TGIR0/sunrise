@@ -377,6 +377,9 @@ mod orb_merge_tests;
 #[path = "game/entities/orb_score_store_tests.rs"]
 mod orb_score_store_tests;
 #[cfg(test)]
+#[path = "game/modding/payload_bundle_end_to_end_tests.rs"]
+mod payload_bundle_end_to_end_tests;
+#[cfg(test)]
 #[path = "game/items/player_destroy_item_tests.rs"]
 mod player_destroy_item_tests;
 #[cfg(test)]

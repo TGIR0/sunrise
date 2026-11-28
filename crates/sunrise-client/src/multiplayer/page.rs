@@ -297,8 +297,10 @@ impl Form {
         self.boxes.borrow().get(self.focus).copied()
     }
 
-    /// The focused field, its id and maximum length.
-    pub fn focused_text(&mut self) -> Option<(crate::clipboard::FieldId, &mut String, usize)> {
+    fn focused_text_meta(&self) -> Option<(crate::clipboard::FieldId, usize)> {
+        if self.focus >= self.texts.len() {
+            return None;
+        }
         let mut rows = Vec::new();
         self.page.rows(&mut rows);
         let (r, max) = rows
@@ -309,8 +311,19 @@ impl Form {
                 _ => None,
             })
             .nth(self.focus)?;
+        Some((("page.field", r), max))
+    }
+
+    /// Whether a text field on this form currently has focus.
+    pub fn has_focused_text(&self) -> bool {
+        self.focused_text_meta().is_some()
+    }
+
+    /// The focused field, its id and maximum length.
+    pub fn focused_text(&mut self) -> Option<(crate::clipboard::FieldId, &mut String, usize)> {
+        let (id, max) = self.focused_text_meta()?;
         let text = self.texts.get_mut(self.focus)?;
-        Some((("page.field", r), text, max))
+        Some((id, text, max))
     }
 
     /// Tab through the fields, then the enabled `buttons`, then round to the first field.

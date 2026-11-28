@@ -202,7 +202,7 @@ pub fn check_references(
         manifest,
         reader: content.reader(),
         jars,
-        code: manifest.native.is_some() || manifest.served_by.is_some(),
+        code: manifest.is_code() || manifest.served_by.is_some(),
         unresolved_jar: !manifest.jar.is_empty() && jars.is_none(),
         has_deps: !manifest.dependencies.is_empty(),
         atlas: content.files.iter().any(atlas) || jars.is_some_and(|j| j.files.iter().any(atlas)),

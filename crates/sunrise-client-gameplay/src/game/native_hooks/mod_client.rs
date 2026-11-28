@@ -1531,7 +1531,7 @@ impl crate::game::ClientGame<'_> {
         canceled
     }
     pub(in crate::game) fn screen_mouse_dragged(&mut self, delta: [f32; 2]) -> ScreenMousePre {
-        if self.pad_synthetic_input() || delta == [0.0; 2] {
+        if self.menu_focus_synthetic_pointer() || delta == [0.0; 2] {
             return ScreenMousePre::NotFired;
         }
         let Some(button) = self
@@ -1564,11 +1564,21 @@ impl crate::game::ClientGame<'_> {
             ))
         }
     }
+    pub(crate) fn screen_overlay_view_in(
+        &self,
+        batch: &HudBatch,
+        id: &'static str,
+    ) -> ScreenView<'_> {
+        self.screen_overlay_view_rect(id, [0.0, 0.0, batch.width, batch.height])
+    }
     pub(crate) fn screen_overlay_view(&self, id: &'static str) -> ScreenView<'_> {
         let rect = self.renderer_framebuffer().map_or([0.0; 4], |framebuffer| {
             let batch = HudBatch::new(framebuffer, self.client.settings.gui_scale_inputs());
             [0.0, 0.0, batch.width, batch.height]
         });
+        self.screen_overlay_view_rect(id, rect)
+    }
+    fn screen_overlay_view_rect(&self, id: &'static str, rect: [f32; 4]) -> ScreenView<'_> {
         ScreenView::from(mod_api::__private::built::ScreenView {
             id,
             mod_screen: None,
@@ -2436,9 +2446,6 @@ impl crate::game::ClientGame<'_> {
     }
     pub fn test_window_mut(&mut self) -> &mut Option<std::sync::Arc<winit::window::Window>> {
         &mut self.client.window.0
-    }
-    pub fn test_pad(&self) -> &crate::game::pad::Pads {
-        &self.client.pad.0
     }
 }
 
