@@ -7315,7 +7315,6 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                     mod_api::PipelineBlend::Opaque,
                     mod_api::WorldDepth::ThroughWalls,
                 )
-                .depth_stencil(None)
                 .vertex_binding(0, fmt.clone()),
             );
             event.register(
@@ -7689,35 +7688,51 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 let at = (y * 64 + x) * 4;
                 rgba[at..at + 4].try_into().unwrap()
             };
+            let dump = |label: &str, rgba: &[u8], offscreen: [u8; 4]| {
+                format!(
+                    "{label}: offscreen={offscreen:?} (0,0)={:?} (31,31)={:?} (63,0)={:?} (63,63)={:?} (1,62)={:?}",
+                    px(rgba, 0, 0),
+                    px(rgba, 31, 31),
+                    px(rgba, 63, 0),
+                    px(rgba, 63, 63),
+                    px(rgba, 1, 62),
+                )
+            };
 
             // 1. Plain route, scale 1.0 (world = 64x64, window = 64x64).
             renderer.set_world_post(1.0, false, false, 1.0, 0.85);
             let (plain_1x, offscreen_plain_1x) = render_frame(&mut renderer, game);
-            assert_eq!(offscreen_plain_1x, [0, 0, 255, 255]);
-            assert_eq!(px(&plain_1x, 0, 0), [255, 0, 0, 255]);
-            assert_eq!(px(&plain_1x, 63, 0), [0, 0, 255, 255]);
-            assert_eq!(px(&plain_1x, 63, 63), [0, 255, 0, 255]);
-            assert_eq!(px(&plain_1x, 1, 62), [255, 255, 0, 255]);
+            let plain_1x_info = dump("plain 1.0", &plain_1x, offscreen_plain_1x);
+            assert_eq!(offscreen_plain_1x, [0, 0, 255, 255], "{plain_1x_info}");
+            assert_eq!(px(&plain_1x, 0, 0), [255, 0, 0, 255], "{plain_1x_info}");
+            assert_eq!(px(&plain_1x, 63, 0), [0, 0, 255, 255], "{plain_1x_info}");
+            assert_eq!(px(&plain_1x, 63, 63), [0, 255, 0, 255], "{plain_1x_info}");
+            assert_eq!(px(&plain_1x, 1, 62), [255, 255, 0, 255], "{plain_1x_info}");
 
             // 2. Plain route, scale 0.5 (world = 32x32, window = 64x64).
             renderer.set_world_post(0.5, false, false, 1.0, 0.85);
             let (plain_half, offscreen_plain_half) = render_frame(&mut renderer, game);
+            let plain_half_info = dump("plain 0.5", &plain_half, offscreen_plain_half);
             assert_eq!(
                 offscreen_plain_half,
                 [0, 255, 0, 255],
-                "offscreen slot at scale 0.5 must see world_size (32, 32)"
+                "offscreen slot at scale 0.5 must see world_size (32, 32); {plain_half_info}"
             );
-            assert_eq!(px(&plain_half, 0, 0), [255, 0, 0, 255]);
-            assert_eq!(px(&plain_half, 63, 0), [0, 0, 255, 255]);
+            assert_eq!(px(&plain_half, 0, 0), [255, 0, 0, 255], "{plain_half_info}");
+            assert_eq!(
+                px(&plain_half, 63, 0),
+                [0, 0, 255, 255],
+                "{plain_half_info}"
+            );
             assert_eq!(
                 px(&plain_half, 63, 63),
                 [0, 255, 0, 255],
-                "bottom-right at scale 0.5 must reach uv >= 0.5 (fails if ScreenSize is window 64)"
+                "bottom-right at scale 0.5 must reach uv >= 0.5 (fails if ScreenSize is window 64); {plain_half_info}"
             );
             assert_eq!(
                 px(&plain_half, 1, 62),
                 [255, 255, 0, 255],
-                "live GUI draw on the same scaled frame must see window_size (64, 64)"
+                "live GUI draw on the same scaled frame must see window_size (64, 64); {plain_half_info}"
             );
 
             // Install minimal terrain + passthrough final shader pack.
@@ -7759,23 +7774,29 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
 
             // 3. Pack route, scale 0.5 (world = 32x32, window = 64x64).
             let (pack_half, offscreen_pack_half) = render_frame(&mut renderer, game);
-            assert_eq!(offscreen_pack_half, [0, 255, 0, 255]);
+            let pack_half_info = dump("pack 0.5", &pack_half, offscreen_pack_half);
+            assert_eq!(offscreen_pack_half, [0, 255, 0, 255], "{pack_half_info}");
             assert_eq!(
                 px(&pack_half, 0, 0),
                 [255, 0, 0, 255],
-                "scaled pack gl_FragCoord.y finish must put top-left red in the same place as plain"
+                "scaled pack gl_FragCoord.y finish must put top-left red in the same place as plain; {pack_half_info}"
             );
-            assert_eq!(px(&pack_half, 63, 0), [0, 0, 255, 255]);
-            assert_eq!(px(&pack_half, 63, 63), [0, 255, 0, 255]);
-            assert_eq!(px(&pack_half, 1, 62), [255, 255, 0, 255]);
+            assert_eq!(px(&pack_half, 63, 0), [0, 0, 255, 255], "{pack_half_info}");
+            assert_eq!(px(&pack_half, 63, 63), [0, 255, 0, 255], "{pack_half_info}");
+            assert_eq!(
+                px(&pack_half, 1, 62),
+                [255, 255, 0, 255],
+                "{pack_half_info}"
+            );
 
             // 4. Pack route, scale 1.0 (world = 64x64, window = 64x64): bit-for-bit identical to plain.
             renderer.set_world_post(1.0, false, false, 1.0, 0.85);
             let (pack_1x, offscreen_pack_1x) = render_frame(&mut renderer, game);
-            assert_eq!(offscreen_pack_1x, [0, 0, 255, 255]);
+            let pack_1x_info = dump("pack 1.0", &pack_1x, offscreen_pack_1x);
+            assert_eq!(offscreen_pack_1x, [0, 0, 255, 255], "{pack_1x_info}");
             assert_eq!(
                 pack_1x, plain_1x,
-                "scale 1.0 pack screenshot must match plain screenshot bit-for-bit"
+                "scale 1.0 pack screenshot must match plain screenshot bit-for-bit; {pack_1x_info}; {plain_1x_info}"
             );
 
             drop(game.client.mod_gpu.take());
