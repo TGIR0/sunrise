@@ -45,11 +45,13 @@ pub(crate) mod pause_close_tests {
                     ));
                     assert_eq!(game.client.screen, Screen::Playing);
                     game.client.pause_menu = false;
-                    // Without a window, the agent's grab is the gameplay pointer grab.
-                    game.client.agent_pointer = true;
+                    game.options.offscreen = true;
+                    game.client.focused = true;
+                    game.capture(true);
+                    assert!(game.client.captured);
                     game.key_pressed(KeyCode::Escape, KeyCode::Escape).unwrap();
                     assert_eq!(game.client.screen, screen);
-                    assert_eq!(game.client.agent_pointer, grabbed);
+                    assert_eq!(game.client.captured, grabbed);
                     assert_eq!(game.client.pause_menu, screen == Screen::Paused);
                 });
             });
@@ -73,7 +75,10 @@ pub(crate) mod pause_close_tests {
                     sunrise_core::geometry::Vec3::ZERO,
                 ));
                 assert_eq!(game.client.screen, Screen::Playing);
-                game.client.agent_pointer = true;
+                game.options.offscreen = true;
+                game.client.focused = true;
+                game.capture(true);
+                assert!(game.client.captured);
                 game.common.craft_size = 3;
                 game.client.screen = Screen::Inventory;
                 game.level.recipe_book.open[sunrise_sim::recipe_book::BookType::Crafting.index()] =
@@ -85,7 +90,7 @@ pub(crate) mod pause_close_tests {
                 game.key_pressed(KeyCode::KeyE, KeyCode::KeyE).unwrap();
                 game.handle_play_keybinds();
                 assert_eq!(game.client.screen, Screen::Playing);
-                assert!(game.client.agent_pointer);
+                assert!(game.client.captured);
                 assert_eq!(game.common.craft_size, 3);
                 assert_eq!(*offered.lock().unwrap(), ["inventory"]);
 
