@@ -1605,25 +1605,7 @@ impl PostEffects {
         (texture, view)
     }
 
-    /// Runs the chains `req` names over `frame` (the frame's texture, copied from)
-    /// and puts the result on `target` (its view): `GameRenderer.preparePostEffects`
-    /// then `applyPostEffects`. `frame` must allow `COPY_SRC`. `depth` is the frame's
-    /// depth buffer, for a pass that reads the depth of `minecraft:main` (it must
-    /// allow `TEXTURE_BINDING`; without it that depth reads as 1). Returns whether
-    /// any chain ran.
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::Texture,
-        target: &wgpu::TextureView,
-        size: [u32; 2],
-        depth: Option<&wgpu::TextureView>,
-        req: &Request,
-        mut timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
-    ) -> bool {
+    fn prepare_chains(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, req: &Request) {
         self.use_root(req.root);
         self.collect_preloaded();
         self.extra_blocks = req.extras.map(|e| e.blocks.clone()).unwrap_or_default();
@@ -1655,6 +1637,55 @@ impl PostEffects {
                 self.applied.push(slot);
             }
         }
+    }
+
+    /// Whether any requested post-effect chain in `req` reads `minecraft:main`'s depth buffer
+    /// (`use_depth_buffer: true` on target `minecraft:main`).
+    pub fn reads_main_depth(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        req: &Request,
+    ) -> bool {
+        if req.effects.is_empty() {
+            return false;
+        }
+        self.prepare_chains(device, queue, req);
+        self.applied.iter().any(|&slot| {
+            self.chains[slot].chain.as_ref().is_some_and(|chain| {
+                chain.passes.iter().flat_map(|p| &p.refs).any(|r| {
+                    matches!(
+                        r.src,
+                        Src::Target {
+                            index: 0,
+                            depth: true
+                        }
+                    )
+                })
+            })
+        })
+    }
+
+    /// Runs the chains `req` names over `frame` (the frame's texture, copied from)
+    /// and puts the result on `target` (its view): `GameRenderer.preparePostEffects`
+    /// then `applyPostEffects`. `frame` must allow `COPY_SRC`. `depth` is the frame's
+    /// depth buffer, for a pass that reads the depth of `minecraft:main` (it must
+    /// allow `TEXTURE_BINDING`; without it that depth reads as 1). Returns whether
+    /// any chain ran.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::Texture,
+        target: &wgpu::TextureView,
+        size: [u32; 2],
+        depth: Option<&wgpu::TextureView>,
+        req: &Request,
+        mut timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
+    ) -> bool {
+        self.prepare_chains(device, queue, req);
         let format = frame.format().remove_srgb_suffix();
         // A pass whose pipeline the device refuses refuses its effect, named, which is skipped.
         let mut applied = std::mem::take(&mut self.applied);

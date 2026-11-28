@@ -346,17 +346,17 @@ impl PackPost {
         })
     }
 
-    fn invoke_boundary(
+    fn run_boundary(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         world_depth: &wgpu::TextureView,
         boundary: &mut impl FnMut(&mut wgpu::CommandEncoder, WorldBoundaryContext<'_>) -> bool,
-        event: WorldBoundary<'_>,
+        make: impl for<'a> FnOnce(&'a Targets, u16) -> WorldBoundary<'a>,
     ) {
         let targets = self.targets.as_ref().expect("resized");
         let ctx = WorldBoundaryContext {
-            boundary: event,
+            boundary: make(targets, self.main),
             world_depth: WorldDepthRefresh {
                 device,
                 source_depth: &targets.depth,
@@ -371,6 +371,17 @@ impl PackPost {
         }
     }
 
+    fn invoke_boundary(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        world_depth: &wgpu::TextureView,
+        boundary: &mut impl FnMut(&mut wgpu::CommandEncoder, WorldBoundaryContext<'_>) -> bool,
+        event: WorldBoundary<'_>,
+    ) {
+        self.run_boundary(device, encoder, world_depth, boundary, |_, _| event);
+    }
+
     fn target_boundary(
         &mut self,
         device: &wgpu::Device,
@@ -379,22 +390,10 @@ impl PackPost {
         boundary: &mut impl FnMut(&mut wgpu::CommandEncoder, WorldBoundaryContext<'_>) -> bool,
         make: impl for<'a> FnOnce(&'a wgpu::TextureView, &'a wgpu::TextureView) -> WorldBoundary<'a>,
     ) {
-        let targets = self.targets.as_ref().expect("resized");
-        let color = &targets.color[0].as_ref().expect("colortex0")[usize::from(self.main & 1 != 0)];
-        let ctx = WorldBoundaryContext {
-            boundary: make(color, &targets.depth),
-            world_depth: WorldDepthRefresh {
-                device,
-                source_depth: &targets.depth,
-                world_depth,
-                export_depth: &self.export_depth,
-                export_depth_group: &mut self.export_depth_group,
-                stale: &mut self.world_depth_stale,
-            },
-        };
-        if boundary(encoder, ctx) {
-            self.mips_valid &= !1;
-        }
+        self.run_boundary(device, encoder, world_depth, boundary, |targets, main| {
+            let color = &targets.color[0].as_ref().expect("colortex0")[usize::from(main & 1 != 0)];
+            make(color, &targets.depth)
+        });
     }
 
     fn feature_boundary(

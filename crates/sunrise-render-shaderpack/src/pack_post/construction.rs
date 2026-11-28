@@ -2135,12 +2135,8 @@ pub struct PackPost {
     /// None when it would write nothing: colortex0 holds integers and there is no depth to copy
     /// nor buffer to clear.
     pub blit: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
-    /// The blit also writes depthtex0 (some program reads it) and clears these buffers.
-    /// Whether any gbuffer pass in this pack writes `targets.depth` (and therefore
-    /// `fs_export_depth` should write the pack's final depth back to Sunrise's `world_depth`).
-    pub draws_depth: bool,
-    /// Whether `targets.depth` receives the world's depth (`blit_depth` includes post-only
-    /// depth readers in addition to `draws_depth`).
+    /// Whether `targets.depth` receives the world's depth (pack draws depth or any pass samples
+    /// `depthtex0`/`depthtex1`/`depthtex2`).
     pub blit_depth: bool,
     pub blit_clears: Vec<usize>,
     /// Buffers cleared in passes of their own (more than the blit's eight attachments).
@@ -3551,7 +3547,6 @@ impl PackPost {
             storage,
             copied,
             sizes,
-            draws_depth,
             blit_depth,
             blit_clears: cleared,
             other_clears,

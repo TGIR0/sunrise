@@ -9081,4 +9081,192 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             drop(renderer);
         });
     }
+
+    /// A resource-pack post effect reading `minecraft:main` depth (`use_depth_buffer: true`)
+    /// under a terrain-owning shader pack must trigger `PackPost`'s on-demand depth export and
+    /// receive the exported reversed-Z `world_depth` (upper-half pack terrain wall > 0,
+    /// lower-half sky == 0), rather than stale pre-pack depth or missing depth.
+    #[test]
+    #[ignore = "daily"]
+    fn post_effect_reads_exported_pack_depth_under_terrain_pack() {
+        use super::super::native_entity_refs::tests::{test_window, with_client_game};
+        use crate::game::loading_window::loading_renderer;
+        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
+        use sunrise_client_render::graphics::GraphicsApi;
+        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
+
+        if run_fresh_cases_with_env(
+            "game::client_side::native_custom_geometry::tests::post_effect_reads_exported_pack_depth_under_terrain_pack",
+            "SUNRISE_POST_EFFECT_PACK_DEPTH_CHILD",
+            &["run"],
+            1,
+            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
+        ) {
+            return;
+        }
+        with_client_game(|game| {
+            let (_event_loop, window) = test_window([64, 64]);
+            let mut renderer =
+                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
+            renderer.set_section_cull(false).unwrap();
+            game.client.title.0 = None;
+            game.client.screen = Screen::Playing;
+
+            // Upper-half opaque wall drawn solely by `gbuffers_terrain` under the terrain-owning
+            // shader pack (top (32, 16) hits terrain ~0.024, bottom (32, 48) is sky 0.0).
+            let mut wall = SectionMesh::default();
+            for (pos, uv) in [[0., 8., 4.], [0., 16., 4.], [16., 16., 4.], [16., 8., 4.]]
+                .into_iter()
+                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
+            {
+                wall.solid
+                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
+            }
+            wall.sort_solid();
+            renderer.load_column(0, 0);
+            renderer.upload((0, 10, 0), &wall);
+
+            // Terrain-owning shader pack (`gbuffers_terrain` + `final`).
+            let pack_dir = tempfile::tempdir().unwrap();
+            let pack_shaders = pack_dir.path().join("shaders");
+            std::fs::create_dir_all(&pack_shaders).unwrap();
+            std::fs::write(
+                pack_shaders.join("gbuffers_terrain.vsh"),
+                "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("gbuffers_terrain.fsh"),
+                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(1.0, 1.0, 0.0, 1.0); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("final.vsh"),
+                "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("final.fsh"),
+                "#version 120\nuniform sampler2D colortex0;\nvarying vec2 texcoord;\nvoid main() { gl_FragColor = texture2D(colortex0, texcoord); }\n",
+            )
+            .unwrap();
+            let pack = sunrise_shaders::Pack::open(pack_dir.path()).unwrap();
+            let mut macros = sunrise_shaders::Macros::standard();
+            renderer.define_pack_macros(&mut macros);
+            let (properties, _) = sunrise_shaders::read_properties(&pack, &mut macros);
+            let inputs = renderer.pack_inputs();
+            let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
+            assert!(post.terrain.is_some(), "gbuffers_terrain must translate");
+            assert!(
+                renderer
+                    .set_shader_pack(0, Some(post), &[])
+                    .unwrap()
+                    .is_some(),
+                "terrain-owning shader pack must install"
+            );
+
+            // Resource-pack post effect reading `minecraft:main` depth (`use_depth_buffer: true`).
+            let post_root = tempfile::tempdir().unwrap();
+            let post_effects_dir = post_root.path().join("assets/minecraft/post_effect");
+            let post_core_dir = post_root.path().join("assets/minecraft/shaders/core");
+            let post_frag_dir = post_root.path().join("assets/minecraft/shaders/post");
+            std::fs::create_dir_all(&post_effects_dir).unwrap();
+            std::fs::create_dir_all(&post_core_dir).unwrap();
+            std::fs::create_dir_all(&post_frag_dir).unwrap();
+            std::fs::write(
+                post_effects_dir.join("depth_probe.json"),
+                r#"{"passes":[{"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/depth_probe","inputs":[{"sampler_name":"Depth","target":"minecraft:main","use_depth_buffer":true}],"output":"minecraft:main"}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                post_core_dir.join("quad.vsh"),
+                "#version 330\nlayout(location = 0) out vec2 texCoord;\nvoid main() {\n  vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n  gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n  texCoord = vec2(uv.x, 1.0 - uv.y);\n}\n",
+            )
+            .unwrap();
+            std::fs::write(
+                post_frag_dir.join("depth_probe.fsh"),
+                "#version 330\nuniform sampler2D DepthSampler;\nlayout(location = 0) in vec2 texCoord;\nlayout(location = 0) out vec4 fragColor;\nvoid main() {\n  float d = texture(DepthSampler, texCoord).r;\n  if (d > 0.0 && d < 0.1) {\n    fragColor = vec4(0.0, 1.0, 0.0, 1.0);\n  } else if (d == 0.0) {\n    fragColor = vec4(0.0, 0.0, 1.0, 1.0);\n  } else {\n    fragColor = vec4(1.0, 0.0, 0.0, 1.0);\n  }\n}\n",
+            )
+            .unwrap();
+            let post_source = sunrise_assets::resource_source::ResourceSource::directory(
+                post_root.path().to_owned(),
+            );
+            let effects = vec!["minecraft:depth_probe".to_owned()];
+
+            let make_frame = |hud: &sunrise_client::hud::HudBatch,
+                              with_post: bool|
+             -> sunrise_client::gfx::Frame<'_> {
+                let mut frame = crate::game::loading_window::loading_frame(hud);
+                frame.title = false;
+                frame.distance = 64.0;
+                frame.detail_distance = 64.0;
+                frame.camera = glam::DVec3::new(8.0, 104.0, 2.0);
+                frame.eye = frame.camera;
+                frame.pitch = 0.0;
+                frame.eye_rotation = [0.0, 0.0];
+                if with_post {
+                    frame.post_effects.root = &post_source;
+                    frame.post_effects.effects = &effects;
+                }
+                frame
+            };
+
+            // Warm-up frame so the arena follows the pack layout before uploading the wall.
+            {
+                let hud = sunrise_client::hud::HudBatch::scratch([
+                    renderer.config.width,
+                    renderer.config.height,
+                ]);
+                let frame = make_frame(&hud, false);
+                assert!(renderer.render(&frame, None).unwrap());
+                renderer.wait_submissions();
+                if renderer.take_dropped_sections() {
+                    renderer.load_column(0, 0);
+                    renderer.upload((0, 10, 0), &wall);
+                }
+            }
+
+            // Render with the depth-reading post effect active under the terrain-owning pack.
+            renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
+                path: "unused.png".into(),
+                size: None,
+                scaled: false,
+                background: false,
+            });
+            let hud = sunrise_client::hud::HudBatch::scratch([
+                renderer.config.width,
+                renderer.config.height,
+            ]);
+            let frame = make_frame(&hud, true);
+            assert!(renderer.render(&frame, None).unwrap());
+            assert_eq!(
+                renderer.drawn_sections, 1,
+                "pack terrain wall section must draw"
+            );
+            renderer.wait_submissions();
+
+            let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
+            let image = pending.image_mut();
+            let px = |x: usize, y: usize| -> [u8; 4] {
+                let at = (y * image.width as usize + x) * 4;
+                image.rgba[at..at + 4].try_into().unwrap()
+            };
+            assert_eq!(
+                px(32, 16),
+                [0, 255, 0, 255],
+                "post effect must read exported pack terrain depth in upper half (got {:?}, bottom {:?})",
+                px(32, 16),
+                px(32, 48),
+            );
+            assert_eq!(
+                px(32, 48),
+                [0, 0, 255, 255],
+                "post effect must read sky depth 0.0 in lower half (got {:?}, top {:?})",
+                px(32, 48),
+                px(32, 16),
+            );
+
+            drop(renderer);
+        });
+    }
 }

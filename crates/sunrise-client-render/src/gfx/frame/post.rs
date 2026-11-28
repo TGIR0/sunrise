@@ -295,6 +295,15 @@ impl Renderer {
             } else {
                 post.fill_mod_draws(|_, _| {});
             }
+            let post_effect_reads_depth = !frame.title
+                && !frame.post_effects.effects.is_empty()
+                && target_texture
+                    .usage()
+                    .contains(wgpu::TextureUsages::COPY_SRC)
+                && self
+                    .post_effects
+                    .get_or_insert_with(|| crate::post_chain::PostEffects::new(&self.device))
+                    .reads_main_depth(&self.device, &self.queue, &frame.post_effects);
             // Fails only on a wait that found the device lost: the frame stops here, with
             // the pack kept for the next one and nothing more encoded.
             let ran = post.run(
@@ -318,7 +327,8 @@ impl Renderer {
                     translucent_blocks: pack_translucent_blocks,
                     weather: pack_weather,
                     custom_geometry: pack_custom_geometry,
-                    post_pack_depth: !frame.title && native_render::world_drawn_hooked(),
+                    post_pack_depth: !frame.title
+                        && (native_render::world_drawn_hooked() || post_effect_reads_depth),
                 },
                 |encoder, ctx| {
                     use pack_post::{WorldBoundary, WorldBoundaryContext};
@@ -464,7 +474,7 @@ impl Renderer {
                 first_hand_vertex: made_hand_vertex,
                 crosshair,
                 first_crosshair: debug_depth + debug_top,
-                world_depth: false,
+                world_depth: OverlayDepth::None,
                 real: false,
                 hand_drawn: !pack_draws_hand,
                 hand_view_proj,
@@ -552,7 +562,10 @@ impl Renderer {
             },
             crosshair,
             first_crosshair: debug_depth + debug_top,
-            world_depth: scaled.is_none(),
+            world_depth: match &scaled {
+                Some((_, depth)) => OverlayDepth::Scaled(depth),
+                None => OverlayDepth::Window,
+            },
             real: true,
             hand_drawn: !pack_draws_hand,
             hand_view_proj,
