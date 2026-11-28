@@ -550,6 +550,176 @@ fn hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn camera_look_replays_the_gameplay_mouse_turn_with_screen_input() {
+    use crate::game::native_hooks::base::screen_widgets_tests::input_routing::with_input_game_at;
+    use sunrise_core::prepared_test_support::{SERVER_INPUTS, STREAMING_INPUTS};
+    use sunrise_gameplay_common::game::test_fixtures::run_fresh_cases_with_root;
+    use sunrise_level::camera_math::CameraType;
+
+    let root = crate::prepared_test_root::prepared_root(&[STREAMING_INPUTS, SERVER_INPUTS]);
+    if run_fresh_cases_with_root(
+        "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::input_routing::camera_look_replays_the_gameplay_mouse_turn_with_screen_input",
+        "SUNRISE_SCREEN_CAMERA_LOOK_CHILD",
+        &["look"],
+        &root,
+    ) {
+        return;
+    }
+    with_input_game_at(root, |game, _, state| {
+        let _scope = mod_api::__private::enter("input_route", "test");
+        {
+            let mut state = state.lock().unwrap();
+            state.record_pointer = true;
+            state.record_turn = true;
+        }
+        let angles = |game: &ClientGame<'_>| [game.yaw, game.pitch];
+        let frames: [&[[f64; 2]]; 3] = [&[[12.0, -4.0], [-2.0, 6.0]], &[], &[[3.5, -1.0]]];
+        let mut start = 0.0;
+        let mut replay = |game: &mut ClientGame<'_>,
+                          mode: Option<PointerGrabMode>,
+                          sensitivity: f64,
+                          invert: bool,
+                          smooth: bool,
+                          scoped: bool| {
+            start += 1.0;
+            game.set_screen(Screen::Playing);
+            game.capture(false);
+            if let Some(mode) = mode {
+                assert!(game.mod_screen_open("input_route"));
+                assert!(!game.test_pointer_grabbed(), "screens start ungrabbed");
+                assert!(game.test_set_pointer_grab(mode));
+                game.test_apply_pointer_grab_request();
+                assert!(game.test_mod_screen_grabs_pointer());
+            } else {
+                game.capture(true);
+                assert!(game.client.captured);
+            }
+            game.client.camera_type = CameraType::FirstPerson;
+            game.client.settings.sensitivity = sensitivity;
+            game.client.settings.invert_x = invert;
+            game.client.settings.invert_y = invert;
+            game.using = scoped.then_some((game.selected, 0));
+            game.use_start.item = scoped.then(|| ItemStack::new("minecraft:spyglass", 1));
+            game.yaw = 0.0;
+            game.pitch = 0.0;
+            // Establish the same time origin and consume the initial cursor warp in both paths.
+            game.client.smooth_camera = false;
+            game.test_apply_mouse_look(start);
+            game.test_grabbed_pointer_motion([0.0; 2]);
+            take(state);
+            game.client.smooth_camera = smooth;
+
+            if mode == Some(PointerGrabMode::CameraLook) {
+                key(game, KeyCode::KeyW, ElementState::Pressed);
+                assert_eq!(take(state), [Seen::KeyPressed("key.keyboard.w".into())]);
+                assert!(!game.sample_movement_keys(None).forward);
+                key(game, KeyCode::KeyW, ElementState::Released);
+                take(state);
+            }
+
+            let result: Vec<_> = frames
+                .into_iter()
+                .zip([0.0625, 0.125, 0.25])
+                .map(|(events, offset)| {
+                    let before = angles(game);
+                    for &delta in events {
+                        game.test_grabbed_pointer_motion(delta);
+                    }
+                    let expected_raw: Vec<_> = events
+                        .iter()
+                        .filter(|_| mode.is_some())
+                        .map(|&delta| Seen::Motion("input_route".into(), delta))
+                        .collect();
+                    assert_eq!(take(state), expected_raw);
+                    assert_eq!(angles(game), before, "device events never turn the player");
+
+                    game.test_apply_mouse_look(start + offset);
+                    let turns = take(state);
+                    if mode == Some(PointerGrabMode::Raw) {
+                        assert_eq!(angles(game), before);
+                        assert!(turns.is_empty());
+                    } else {
+                        assert!(matches!(turns.as_slice(),
+                            [Seen::CalculateTurn(s, cinema), Seen::Turn(_)]
+                                if *s == sensitivity && *cinema == smooth));
+                    }
+                    (angles(game), turns)
+                })
+                .collect();
+            if mode.is_some() {
+                game.mod_screen_close("input_route");
+                assert_eq!(game.client.screen, Screen::Playing);
+            }
+            result
+        };
+
+        let mut first_frame = Vec::new();
+        for (sensitivity, invert, smooth, scoped) in [
+            (0.5, false, false, false),
+            (0.8, true, false, false),
+            (0.5, false, true, false),
+            (0.5, false, false, true),
+        ] {
+            let gameplay = replay(game, None, sensitivity, invert, smooth, scoped);
+            let camera = replay(
+                game,
+                Some(PointerGrabMode::CameraLook),
+                sensitivity,
+                invert,
+                smooth,
+                scoped,
+            );
+            assert_eq!(
+                camera, gameplay,
+                "same angles and turn hooks on every frame"
+            );
+            assert_ne!(camera[0].0, [0.0; 2]);
+            assert_eq!(
+                camera[1].0 != camera[0].0,
+                smooth,
+                "empty frame follows cinematic motion only"
+            );
+            first_frame.push(camera[0].0);
+        }
+        assert!(first_frame[0].iter().all(|&angle| angle > 0.0));
+        assert!(
+            first_frame[1]
+                .iter()
+                .zip(first_frame[0])
+                .all(|(&inverted, plain)| inverted < -plain)
+        );
+        assert_eq!(first_frame[3], first_frame[0].map(|angle| angle / 8.0));
+        replay(game, Some(PointerGrabMode::Raw), 0.5, false, false, false);
+
+        // Release with both unfinished cinematic motion and unapplied device movement.
+        assert!(game.mod_screen_open("input_route"));
+        assert!(game.test_set_pointer_grab(PointerGrabMode::CameraLook));
+        game.test_apply_pointer_grab_request();
+        game.client.smooth_camera = true;
+        game.test_grabbed_pointer_motion([0.0; 2]);
+        game.test_grabbed_pointer_motion([12.0, -4.0]);
+        let before_first_turn = angles(game);
+        game.test_apply_mouse_look(start + 0.5);
+        assert_ne!(angles(game), before_first_turn);
+        game.test_grabbed_pointer_motion([6.0, 4.0]);
+        assert_eq!(game.test_pointer_accumulated(), (6.0, 4.0));
+        assert!(game.test_set_pointer_grab(PointerGrabMode::Off));
+        game.test_apply_pointer_grab_request();
+        assert_eq!(game.test_pointer_accumulated(), (0.0, 0.0));
+        let before = angles(game);
+        game.mod_screen_close("input_route");
+        game.capture(true);
+        game.test_apply_mouse_look(start + 0.75);
+        assert_eq!(
+            angles(game),
+            before,
+            "a later gameplay grab inherits no motion"
+        );
+    });
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 #[ignore = "daily"]

@@ -2550,6 +2550,10 @@ impl ClientGame<'_> {
         self.client.screen_grab != mod_api::PointerGrabMode::Off
     }
 
+    pub fn test_apply_mouse_look(&mut self, time: f64) {
+        self.apply_mouse_look(time);
+    }
+
     pub fn test_pointer_accumulated(&self) -> (f64, f64) {
         self.client.mouse.accumulated()
     }

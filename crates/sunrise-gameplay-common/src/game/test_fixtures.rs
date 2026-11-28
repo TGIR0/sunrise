@@ -116,15 +116,36 @@ pub fn run_fresh_cases_with_env(
     at_once: usize,
     env: &[(&str, &str)],
 ) -> bool {
+    run_fresh_cases_at(name, flag, cases, at_once, env, || {
+        std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").expect(
+            "SUNRISE_TEST_RESOURCES must name the prepared resources (.local/sunrise-client/<version>)",
+        ))
+    })
+}
+
+/// Isolate a case using a root already resolved by the caller's prepared-data boundary.
+pub fn run_fresh_cases_with_root(
+    name: &str,
+    flag: &str,
+    cases: &[&str],
+    root: &std::path::Path,
+) -> bool {
+    run_fresh_cases_at(name, flag, cases, 1, &[], || root.to_path_buf())
+}
+
+fn run_fresh_cases_at(
+    name: &str,
+    flag: &str,
+    cases: &[&str],
+    at_once: usize,
+    env: &[(&str, &str)],
+    root: impl FnOnce() -> std::path::PathBuf,
+) -> bool {
     if std::env::var_os(flag).is_some() {
         return false;
     }
     let name = child_test_name(name);
-    let resources = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").expect(
-        "SUNRISE_TEST_RESOURCES must name the prepared resources (.local/sunrise-client/<version>)",
-    ))
-    .canonicalize()
-    .expect("SUNRISE_TEST_RESOURCES names a folder that does not exist");
+    let resources = root().canonicalize().expect("prepared resource directory");
     let scratch_owner = tempfile::tempdir().unwrap();
     let target = scratch_owner.path();
     let run = |case: &str| {
