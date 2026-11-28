@@ -1,4 +1,5 @@
 //! The source-only CI check for catalog targets. Build generation never calls the check.
+mod agreement;
 mod calls;
 mod semantic;
 mod sources;
@@ -37,7 +38,8 @@ fn check_split(root: &Path, build: Build) -> Result<(), String> {
     let catalog = routing.catalog(&root)?;
     let mut sources = Sources::new(&root);
     check_hooks(&mut sources, &catalog.hooks, &build)?;
-    semantic::check(&root, &routing, &sources, &build)
+    semantic::check(&root, &routing, &sources, &build)?;
+    agreement::check(&root, &routing, &catalog)
 }
 
 #[cfg(test)]
