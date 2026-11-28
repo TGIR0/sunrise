@@ -7513,6 +7513,21 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
 
             let shaders = tempfile::tempdir().unwrap();
+            let includes = shaders.path().join("assets/minecraft/shaders/include");
+            std::fs::create_dir_all(&includes).unwrap();
+            std::fs::write(
+                includes.join("globals.glsl"),
+                "layout(std140) uniform Globals {\n\
+                    ivec3 CameraBlockPos;\n\
+                    float GlintAlpha;\n\
+                    vec3 CameraOffset;\n\
+                    float GameTime;\n\
+                    vec2 ScreenSize;\n\
+                    int MenuBlurRadius;\n\
+                    int UseRgss;\n\
+                };\n",
+            )
+            .unwrap();
             let core = shaders.path().join("assets/screen_size_probe/shaders/core");
             std::fs::create_dir_all(&core).unwrap();
             let vsh = "#version 330\n\
