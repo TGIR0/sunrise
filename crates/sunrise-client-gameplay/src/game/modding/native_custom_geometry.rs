@@ -7830,60 +7830,64 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
         let depthless_id = Identifier::parse("depthless_test:offscreen_only").unwrap();
         let depth_id = Identifier::parse("depthless_test:world_ok").unwrap();
         let shader_id = Identifier::parse("depthless_test:core/flat").unwrap();
-        let vanilla = tempfile::tempdir().unwrap();
-        std::fs::write(
-            vanilla.path().join("render-pipelines.json"),
-            r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
-        )
-        .unwrap();
-        mod_pipelines::register(
-            vec![
-                RenderPipeline::new(
-                    depthless_id.clone(),
-                    shader_id.clone(),
-                    PipelineBlend::Opaque,
-                    WorldDepth::ThroughWalls,
-                )
-                .depth_stencil(None),
-                RenderPipeline::new(
-                    depth_id.clone(),
-                    shader_id,
-                    PipelineBlend::Opaque,
-                    WorldDepth::ThroughWalls,
-                ),
-            ],
-            vanilla.path(),
-        )
-        .unwrap();
 
-        let shaders = tempfile::tempdir().unwrap();
-        let core = shaders.path().join("assets/depthless_test/shaders/core");
-        std::fs::create_dir_all(&core).unwrap();
-        std::fs::write(
-            core.join("flat.vsh"),
-            "#version 330\n\
-            in vec3 Position;\n\
-            in vec2 UV0;\n\
-            in vec4 Color;\n\
-            void main() { gl_Position = vec4(Position, 1.0); }\n",
-        )
-        .unwrap();
-        std::fs::write(
-            core.join("flat.fsh"),
-            "#version 330\n\
-            out vec4 fragColor;\n\
-            void main() { fragColor = vec4(1.0); }\n",
-        )
-        .unwrap();
-        let pipelines = mod_pipelines::Pipelines::load(
-            &ResourceSource::directory(shaders.path().to_owned()),
-            99,
-        )
-        .unwrap();
-        let depthless_ref = pipelines.resolve(&depthless_id).unwrap();
-        let depth_ref = pipelines.resolve(&depth_id).unwrap();
-
+        // Boot the client game before registering the test's shaders globally so startup does
+        // not look for `depthless_test` inside the shared prepared resource root; then load
+        // them from a private temp resource tree, matching the ScreenSize daily above.
         with_client_game(|game| {
+            let vanilla = tempfile::tempdir().unwrap();
+            std::fs::write(
+                vanilla.path().join("render-pipelines.json"),
+                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
+            )
+            .unwrap();
+            mod_pipelines::register(
+                vec![
+                    RenderPipeline::new(
+                        depthless_id.clone(),
+                        shader_id.clone(),
+                        PipelineBlend::Opaque,
+                        WorldDepth::ThroughWalls,
+                    )
+                    .depth_stencil(None),
+                    RenderPipeline::new(
+                        depth_id.clone(),
+                        shader_id,
+                        PipelineBlend::Opaque,
+                        WorldDepth::ThroughWalls,
+                    ),
+                ],
+                vanilla.path(),
+            )
+            .unwrap();
+
+            let shaders = tempfile::tempdir().unwrap();
+            let core = shaders.path().join("assets/depthless_test/shaders/core");
+            std::fs::create_dir_all(&core).unwrap();
+            std::fs::write(
+                core.join("flat.vsh"),
+                "#version 330\n\
+                in vec3 Position;\n\
+                in vec2 UV0;\n\
+                in vec4 Color;\n\
+                void main() { gl_Position = vec4(Position, 1.0); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                core.join("flat.fsh"),
+                "#version 330\n\
+                out vec4 fragColor;\n\
+                void main() { fragColor = vec4(1.0); }\n",
+            )
+            .unwrap();
+            let pipelines = mod_pipelines::Pipelines::load(
+                &ResourceSource::directory(shaders.path().to_owned()),
+                99,
+            )
+            .unwrap();
+            let depthless_ref = pipelines.resolve(&depthless_id).unwrap();
+            let depth_ref = pipelines.resolve(&depth_id).unwrap();
+
             let mut assets = RenderAssets::unpublished();
             assets.mod_pipelines = pipelines;
             game.client.client_pack.render = Arc::new(assets);
