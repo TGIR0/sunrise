@@ -789,24 +789,25 @@ fn sample_loaded_chunks(
         return;
     };
 
-    let snapshots: Vec<([i32; 2], Option<mod_api::ChunkSnapshot>)> = chunks
-        .iter()
-        .map(|&pos| {
-            (
-                pos,
-                level.chunk_ref(host, pos).and_then(|c| c.snapshot(host)),
-            )
-        })
-        .collect();
-    for (chunk, snapshot) in &snapshots {
-        if let Some(snapshot) = snapshot {
-            pipeline::ingest_chunk(
-                host,
-                dim,
-                *chunk,
-                snapshot,
-                pipeline::SnapshotSource::Loaded,
-            );
+    let mut saved_reader: Option<Option<mod_api::SavedChunkReader>> = None;
+    let mut snapshots = Vec::with_capacity(chunks.len());
+    for &pos in chunks {
+        let entry = level
+            .chunk_ref(host, pos)
+            .and_then(|c| c.snapshot(host))
+            .map(|snap| (snap, pipeline::SnapshotSource::Loaded))
+            .or_else(|| {
+                saved_reader
+                    .get_or_insert_with(|| level.saved_chunk_reader(host))
+                    .as_ref()
+                    .and_then(|reader| reader.read(pos).ok().flatten())
+                    .map(|snap| (snap, pipeline::SnapshotSource::Saved))
+            });
+        if let Some((snapshot, source)) = entry {
+            pipeline::ingest_chunk(host, dim, pos, &snapshot, source);
+            snapshots.push((pos, Some(snapshot)));
+        } else {
+            snapshots.push((pos, None));
         }
     }
     ingest_chunk_snapshots(host, dim, &snapshots, dirty_sections);
