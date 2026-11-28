@@ -322,7 +322,14 @@ struct GlobLookup {
 
 type ChildScopes = HashMap<usize, IncludeScope>;
 
-type ModuleLoader<'a> = dyn FnMut(&str, &[String]) -> Result<Vec<Item>, String> + 'a;
+/// Items supplied by a custom module loader, with an optional effect to repeat on a cache hit.
+/// For example, a loader may need to report a tentative cfg decision to each caller.
+pub struct LoadedItems<'a> {
+    pub items: Vec<Item>,
+    pub on_reuse: Option<Box<dyn Fn() + 'a>>,
+}
+
+type ModuleLoader<'a> = dyn FnMut(&str, &[String]) -> Result<LoadedItems<'a>, String> + 'a;
 type ItemFilter<'a> = dyn Fn(&Item) -> bool + 'a;
 type SourceExpander<'a> = dyn Fn(&Path, &str) -> Result<String, String> + 'a;
 
@@ -347,6 +354,7 @@ pub struct Index<'a> {
     dependency_aliases: HashMap<String, HashMap<String, String>>,
     default_features: HashMap<String, HashSet<String>>,
     load_module: Option<Box<ModuleLoader<'a>>>,
+    on_module_reuse: HashMap<usize, Box<dyn Fn() + 'a>>,
     item_enabled: Option<Box<ItemFilter<'a>>>,
 }
 
@@ -405,6 +413,7 @@ impl<'a> Index<'a> {
             dependency_aliases: HashMap::new(),
             default_features: HashMap::new(),
             load_module: None,
+            on_module_reuse: HashMap::new(),
             item_enabled: None,
         }
     }
@@ -439,10 +448,10 @@ impl<'a> Index<'a> {
         self.default_features.extend(features.clone());
     }
 
-    /// Resolve function items using the caller's view of the active module tree.
-    pub fn loading_functions(
+    /// Resolve items using the caller's view of the active module tree.
+    pub fn loading_items(
         mut self,
-        load: impl FnMut(&str, &[String]) -> Result<Vec<Item>, String> + 'a,
+        load: impl FnMut(&str, &[String]) -> Result<LoadedItems<'a>, String> + 'a,
     ) -> Self {
         self.load_module = Some(Box::new(load));
         self
@@ -563,10 +572,17 @@ impl<'a> Index<'a> {
             .crate_name(requested)
             .ok_or_else(|| format!("{requested} is not a crate the mod API builds on"))?;
         if let Some(&id) = self.by_path.get(&(krate.clone(), path.to_vec())) {
+            if let Some(replay) = self.on_module_reuse.get(&id) {
+                replay();
+            }
             return Ok(id);
         }
         let (items, child_scopes) = if let Some(load) = &mut self.load_module {
-            (load(&krate, path)?, ChildScopes::new())
+            let LoadedItems { items, on_reuse } = load(&krate, path)?;
+            if let Some(replay) = on_reuse {
+                self.on_module_reuse.insert(self.modules.len(), replay);
+            }
+            (items, ChildScopes::new())
         } else {
             self.parse_module(&krate, path)?
         };

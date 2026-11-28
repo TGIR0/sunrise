@@ -18,7 +18,7 @@ struct Implementation {
 pub(super) fn check(
     root: &Path,
     routing: &Routing,
-    sources: &mut Sources<'_>,
+    sources: &Sources<'_>,
     build: &Build,
 ) -> Result<(), String> {
     if !routing.hooks.is_empty() {
@@ -52,18 +52,19 @@ pub(super) fn check(
         .flat_map(|(_, calls)| calls.iter().map(|call| call.method.as_str()))
         .collect::<HashSet<_>>();
     let impls = implementations(sources, &names)?;
+    let mut indexes = sources.binding_indexes();
     for (package, calls) in plans {
         let library = package.domain().key;
         for call in calls {
             let mut pending = vec![build.clone()];
             while let Some(build) = pending.pop() {
+                let (build, index) = indexes.for_build(build);
                 if package == GameplayPackage::Client
                     && build.evaluate("feature = \"client\"") == Some(false)
                 {
                     continue;
                 }
-                let mut index = sources.binding_index(&build, true);
-                let result = resolve_callee(&mut index, package, &call, &impls, &build);
+                let result = resolve_callee(index, package, &call, &impls, build);
                 if let Some(builds) = build.split() {
                     pending.extend(builds);
                 } else {
@@ -137,7 +138,7 @@ fn check_common_alias(root: &Path, package: GameplayPackage) -> Result<(), Strin
 }
 
 fn implementations(
-    sources: &mut Sources<'_>,
+    sources: &Sources<'_>,
     names: &HashSet<&str>,
 ) -> Result<Vec<Implementation>, String> {
     let mut impls = Vec::new();

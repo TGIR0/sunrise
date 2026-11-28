@@ -142,6 +142,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.sunrise-mod-api-gen]
 opt-level = 3
+# The generator and wiring checker walk and resolve the game's sources here.
+[profile.dev.package.sunrise-mod-source]
+opt-level = 3
 [profile.dev.package.sunrise-stage]
 opt-level = 3
 [profile.dev.package.syn]

@@ -37,7 +37,7 @@ fn check_split(root: &Path, build: Build) -> Result<(), String> {
     let catalog = routing.catalog(&root)?;
     let mut sources = Sources::new(&root);
     check_hooks(&mut sources, &catalog.hooks, &build)?;
-    semantic::check(&root, &routing, &mut sources, &build)
+    semantic::check(&root, &routing, &sources, &build)
 }
 
 #[cfg(test)]
@@ -660,6 +660,61 @@ mod tests {
         let path = root.join("crates").join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn cached_binding_index_splits_at_the_first_reached_unknown() {
+        const PACKAGE: &str = "sunrise_gameplay";
+        const FEATURE: &str = "feature = \"fixture\"";
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fixture(root, "sunrise-gameplay/Cargo.toml", "");
+        fixture(
+            root,
+            "sunrise-gameplay/src/lib.rs",
+            r#"
+                #[cfg(windows)]
+                mod platform {
+                    #[cfg(feature = "fixture")]
+                    pub struct Feature;
+                }
+            "#,
+        );
+        let sources = Sources::new(root);
+        let mut indexes = sources.binding_indexes();
+        let initial = Build::from_targets(&["unix".into(), "windows".into()]).unwrap();
+        let platform = ["platform".into()];
+
+        let (build, index) = indexes.for_build(initial.clone());
+        assert_eq!(build.evaluate(FEATURE), None);
+        let module = index.module(PACKAGE, &platform).unwrap();
+        let [on, _] = build.split().unwrap();
+        assert_eq!(on.evaluate(FEATURE), Some(true));
+
+        // Reaching the cached module again must report its own gate first this time.
+        let (build, index) = indexes.for_build(initial.clone());
+        assert_eq!(index.module(PACKAGE, &platform).unwrap(), module);
+        let [windows, unix] = build.split().unwrap();
+        assert_eq!(windows.evaluate("windows"), Some(true));
+        assert_eq!(unix.evaluate("windows"), Some(false));
+
+        let (build, index) = indexes.for_build(unix);
+        assert!(index.module(PACKAGE, &platform).is_err());
+        assert!(build.split().is_none());
+
+        let (build, index) = indexes.for_build(windows);
+        let module = index.module(PACKAGE, &platform).unwrap();
+        assert!(index.resolve_type(module, "Feature").is_ok());
+        let [_, feature_off] = build.split().unwrap();
+        let (build, index) = indexes.for_build(feature_off);
+        let module = index.module(PACKAGE, &platform).unwrap();
+        assert!(index.resolve_type(module, "Feature").is_err());
+        assert!(build.split().is_none());
+
+        // Other lookups in the same cfg state must not inherit the module's uncertainty.
+        let (build, index) = indexes.for_build(initial);
+        index.module(PACKAGE, &[]).unwrap();
+        assert!(build.split().is_none());
     }
 
     const PICKUP: &str = "sunrise-client/src/game/native_hooks/pickup.rs";

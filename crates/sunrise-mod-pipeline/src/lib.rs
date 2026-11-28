@@ -246,7 +246,7 @@ fn fragment_loc0_output_name(module: &naga::Module) -> Option<&str> {
     };
     members.iter().find_map(|m| {
         (matches!(m.binding, Some(naga::Binding::Location { location: 0, .. })) && is_vec4(m.ty))
-            .then(|| m.name.as_deref())
+            .then_some(m.name.as_deref())
             .flatten()
     })
 }

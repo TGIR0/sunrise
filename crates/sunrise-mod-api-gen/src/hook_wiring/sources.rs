@@ -1,11 +1,12 @@
 use crate::source;
 use mod_source::{
-    index::Index,
+    index::{Index, LoadedItems},
     modules::{ModuleVariant, cfg_atom, cfg_conditions, evaluate_cfg, walk_module_variants},
 };
 use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    borrow::Borrow,
+    cell::{OnceCell, RefCell},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     rc::Rc,
 };
@@ -15,9 +16,14 @@ use syn::Item;
 /// Target facts stay together; feature and custom cfgs split independently when encountered.
 #[derive(Clone, Default)]
 pub(super) struct Build {
-    targets: Vec<Rc<HashSet<String>>>,
-    values: BTreeMap<String, bool>,
+    facts: BuildFacts,
     unknown: RefCell<Option<String>>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct BuildFacts {
+    targets: Vec<Rc<BTreeSet<String>>>,
+    values: BTreeMap<String, bool>,
 }
 
 impl Build {
@@ -35,12 +41,15 @@ impl Build {
                         cfg_atom(line)
                             .map_err(|error| format!("invalid target cfg {line:?}: {error}"))
                     })
-                    .collect::<Result<HashSet<_>, _>>()
+                    .collect::<Result<BTreeSet<_>, _>>()
                     .map(Rc::new)
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            targets,
+            facts: BuildFacts {
+                targets,
+                ..BuildFacts::default()
+            },
             ..Self::default()
         })
     }
@@ -51,10 +60,11 @@ impl Build {
             let mut build = self.clone();
             if is_target_atom(&atom) {
                 build
+                    .facts
                     .targets
                     .retain(|target| target.contains(&atom) == value);
             } else {
-                build.values.insert(atom.clone(), value);
+                build.facts.values.insert(atom.clone(), value);
             }
             build
         }))
@@ -66,12 +76,16 @@ impl Build {
             let known = if atom == "test" {
                 Some(false)
             } else if is_target_atom(atom) {
-                let mut values = self.targets.iter().map(|target| target.contains(atom));
+                let mut values = self
+                    .facts
+                    .targets
+                    .iter()
+                    .map(|target| target.contains(atom));
                 values
                     .next()
                     .and_then(|first| values.all(|value| value == first).then_some(first))
             } else {
-                self.values.get(atom).copied()
+                self.facts.values.get(atom).copied()
             };
             if known.is_none() {
                 missing.get_or_insert_with(|| atom.to_owned());
@@ -97,7 +111,7 @@ impl Build {
     }
 
     pub(super) fn is_disabled(&self, atom: &str) -> bool {
-        self.values.get(atom) == Some(&false)
+        self.facts.values.get(atom) == Some(&false)
     }
 }
 
@@ -127,65 +141,105 @@ const CRATES: &[(&str, &str)] = &[
 /// Keep the parsed module snapshot produced by discovery so lookups and semantic scans reuse it.
 pub(super) struct Sources<'a> {
     root: &'a Path,
-    files: HashMap<String, Result<PackageVariants, String>>,
+    files: HashMap<&'static str, OnceCell<Result<PackageVariants, String>>>,
 }
 
 impl<'a> Sources<'a> {
     pub(super) fn new(root: &'a Path) -> Self {
         Self {
             root,
-            files: HashMap::new(),
+            files: CRATES
+                .iter()
+                .map(|&(package, _)| (package, OnceCell::new()))
+                .collect(),
         }
     }
 
-    pub(super) fn index<'s>(&'s mut self, build: &'s Build) -> Index<'s> {
+    pub(super) fn index<'s>(&'s self, build: &'s Build) -> Index<'s> {
         self.binding_index(build, false)
     }
 
-    pub(super) fn binding_index<'s>(&'s mut self, build: &'s Build, types: bool) -> Index<'s> {
+    pub(super) fn binding_index<'s>(
+        &'s self,
+        build: impl Borrow<Build> + Clone + 's,
+        types: bool,
+    ) -> Index<'s> {
+        let filter_build = build.clone();
         Index::new(self.root, &[], CRATES)
-            .loading_functions(move |krate, path| {
+            .loading_items(move |krate, path| {
                 let path = path.join("::");
-                let items = self.items(build, krate, &path)?.ok_or_else(|| {
-                    format!("module {krate}::{path} was not declared in this build")
-                })?;
-                Ok(items
-                    .filter_map(|item| match item {
-                        Item::Fn(item) => Some(Item::Fn(item.clone())),
-                        Item::Struct(item) => Some(Item::Struct(item.clone())),
-                        Item::Enum(_) | Item::Union(_) | Item::Type(_) | Item::Trait(_)
-                            if types =>
-                        {
-                            Some(item.clone())
-                        }
-                        Item::Use(item) => Some(Item::Use(item.clone())),
-                        Item::Mod(item) => Some(Item::Mod(syn::ItemMod {
-                            vis: item.vis.clone(),
-                            ident: item.ident.clone(),
-                            content: None,
-                            attrs: item.attrs.clone(),
-                            unsafety: item.unsafety,
-                            mod_token: item.mod_token,
-                            semi: item.semi,
-                        })),
-                        _ => None,
-                    })
-                    .collect())
+                // Capture the first undecided module gate even if the caller already has a
+                // decision pending. A later caller might reach this module before finding any.
+                let state = build.borrow();
+                let earlier = state.unknown.take();
+                let items = self.items(state, krate, &path).and_then(|items| {
+                    let items = items.ok_or_else(|| {
+                        format!("module {krate}::{path} was not declared in this build")
+                    })?;
+                    Ok(items
+                        .filter_map(|item| match item {
+                            Item::Fn(item) => Some(Item::Fn(item.clone())),
+                            Item::Struct(item) => Some(Item::Struct(item.clone())),
+                            Item::Enum(_) | Item::Union(_) | Item::Type(_) | Item::Trait(_)
+                                if types =>
+                            {
+                                Some(item.clone())
+                            }
+                            Item::Use(item) => Some(Item::Use(item.clone())),
+                            Item::Mod(item) => Some(Item::Mod(syn::ItemMod {
+                                vis: item.vis.clone(),
+                                ident: item.ident.clone(),
+                                content: None,
+                                attrs: item.attrs.clone(),
+                                unsafety: item.unsafety,
+                                mod_token: item.mod_token,
+                                semi: item.semi,
+                            })),
+                            _ => None,
+                        })
+                        .collect())
+                });
+                let observed = state.unknown.replace(earlier);
+                let on_reuse = observed.map(|atom| {
+                    state
+                        .unknown
+                        .borrow_mut()
+                        .get_or_insert_with(|| atom.clone());
+                    let build = build.clone();
+                    Box::new(move || {
+                        build
+                            .borrow()
+                            .unknown
+                            .borrow_mut()
+                            .get_or_insert_with(|| atom.clone());
+                    }) as Box<dyn Fn() + 's>
+                });
+                items.map(|items| LoadedItems { items, on_reuse })
             })
-            .filtering_items(move |item| match item {
-                Item::Fn(item) => build.enabled(&item.attrs),
-                Item::Struct(item) => build.enabled(&item.attrs),
-                Item::Enum(item) => build.enabled(&item.attrs),
-                Item::Union(item) => build.enabled(&item.attrs),
-                Item::Type(item) => build.enabled(&item.attrs),
-                Item::Trait(item) => build.enabled(&item.attrs),
-                Item::Use(item) => build.enabled(&item.attrs),
-                Item::Mod(item) => build.enabled(&item.attrs),
-                _ => true,
+            .filtering_items(move |item| {
+                let build = filter_build.borrow();
+                match item {
+                    Item::Fn(item) => build.enabled(&item.attrs),
+                    Item::Struct(item) => build.enabled(&item.attrs),
+                    Item::Enum(item) => build.enabled(&item.attrs),
+                    Item::Union(item) => build.enabled(&item.attrs),
+                    Item::Type(item) => build.enabled(&item.attrs),
+                    Item::Trait(item) => build.enabled(&item.attrs),
+                    Item::Use(item) => build.enabled(&item.attrs),
+                    Item::Mod(item) => build.enabled(&item.attrs),
+                    _ => true,
+                }
             })
     }
 
-    fn package_variants(&mut self, package: &str) -> Result<&PackageVariants, String> {
+    pub(super) fn binding_indexes(&self) -> BindingIndexes<'_> {
+        BindingIndexes {
+            sources: self,
+            indexes: HashMap::new(),
+        }
+    }
+
+    fn package_variants(&self, package: &str) -> Result<&PackageVariants, String> {
         let root = self.root;
         let parse = |path: &Path, text: &str| {
             let parsed = if package == "sunrise_mod_vocab" {
@@ -196,8 +250,9 @@ impl<'a> Sources<'a> {
             parsed.map_err(|error| format!("{}: {error}", path.display()))
         };
         self.files
-            .entry(package.to_owned())
-            .or_insert_with(|| {
+            .get(package)
+            .ok_or_else(|| format!("{package} is not a crate the mod API builds on"))?
+            .get_or_init(|| {
                 let (_, lib) = source::crate_root(root, package)?;
                 let dir = lib
                     .parent()
@@ -221,12 +276,12 @@ impl<'a> Sources<'a> {
             .map_err(Clone::clone)
     }
 
-    pub(super) fn variants(&mut self, package: &str) -> Result<&[ModuleVariant], String> {
+    pub(super) fn variants(&self, package: &str) -> Result<&[ModuleVariant], String> {
         Ok(&self.package_variants(package)?.variants)
     }
 
     pub(super) fn items<'s>(
-        &'s mut self,
+        &'s self,
         build: &'s Build,
         package: &str,
         module: &str,
@@ -252,5 +307,24 @@ impl<'a> Sources<'a> {
                 .filter(move |variant| build.permits(&variant.file.cfg))
                 .flat_map(|variant| &variant.items),
         ))
+    }
+}
+
+/// Reuse the module table only for identical cfg facts. Each attempt consumes its own
+/// first unknown with `Build::split`; item predicates still run at the point of use.
+pub(super) struct BindingIndexes<'a> {
+    sources: &'a Sources<'a>,
+    indexes: HashMap<BuildFacts, (Rc<Build>, Index<'a>)>,
+}
+
+impl<'a> BindingIndexes<'a> {
+    pub(super) fn for_build(&mut self, build: Build) -> (&Build, &mut Index<'a>) {
+        let sources = self.sources;
+        let (build, index) = self.indexes.entry(build.facts.clone()).or_insert_with(|| {
+            let build = Rc::new(build);
+            let index = sources.binding_index(Rc::clone(&build), true);
+            (build, index)
+        });
+        (build, index)
     }
 }
