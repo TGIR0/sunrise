@@ -7,8 +7,8 @@
 //! `sunrise-org/sunrise#5371` (`PackBinding` on `RenderPipeline`).
 
 use mod_api::{
-    PackBinding, PackDepthTarget, PackPassSlot, PackProgramMode, PackUniformDecl, PackUniformType,
-    ShaderPackState,
+    Identifier, PackBinding, PackDepthTarget, PackPassSlot, PackUniformDecl, PackUniformType,
+    PackUniformValue, ShaderPackState, WorldDrawContext,
 };
 
 use crate::colors::{
@@ -165,67 +165,204 @@ pub fn mul_mat4_vec4(m: Mat4, v: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// GLSL vertex entrypoints for `PackProgramMode::ModVertexPackFragment` (`#5700` part C). Each
-/// links directly against the active pack's `dh_terrain` / `dh_water` / `dh_shadow` fragment shader.
-pub const VOXY_PACK_TERRAIN_VSH: &str = "distantsunrises:core/voxy_pack_terrain";
-pub const VOXY_PACK_WATER_VSH: &str = "distantsunrises:core/voxy_pack_water";
-pub const VOXY_PACK_SHADOW_VSH: &str = "distantsunrises:core/voxy_pack_shadow";
-
-/// std140 `SceneUniform` shared by the three `.vsh` files (176 bytes).
+/// Per-frame Distant Horizons shader-pack uniforms submitted through
+/// [`WorldDrawContext::set_pack_uniform`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PackSceneUniform {
-    /// Camera-relative world -> view. In the shadow slot: the pack's `shadowModelView`.
-    pub model_view: Mat4,
-    /// View -> clip with `w = -view.z`. In the shadow slot: the pack's `shadowProjection`.
-    pub projection: Mat4,
-    /// Block origin the section offsets are relative to (multiple of 32).
-    pub base_block_pos: [i32; 3],
-    pub frame_id: u32,
-    /// Camera position minus `base_block_pos`.
-    pub camera_sub_pos: [f32; 3],
-    /// `clip.z = x + y * clip.w`; see [`DepthRemap`]. Unused by the shadow slot.
-    pub depth_remap: [f32; 2],
+pub struct PackFrameUniforms {
+    pub dh_near_plane: f32,
+    pub dh_far_plane: f32,
+    pub dh_render_distance: i32,
+    pub dh_projection: Mat4,
+    pub dh_projection_inverse: Mat4,
 }
 
-pub const PACK_SCENE_UNIFORM_SIZE: usize = 176;
-
-impl PackSceneUniform {
-    pub fn to_bytes(&self) -> [u8; PACK_SCENE_UNIFORM_SIZE] {
-        let mut out = [0u8; PACK_SCENE_UNIFORM_SIZE];
-        let mut put = |off: usize, bytes: [u8; 4]| out[off..off + 4].copy_from_slice(&bytes);
-        for c in 0..4 {
-            for r in 0..4 {
-                put(c * 16 + r * 4, self.model_view[c][r].to_le_bytes());
-                put(64 + c * 16 + r * 4, self.projection[c][r].to_le_bytes());
-            }
+impl PackFrameUniforms {
+    /// Builds the DH frustum uniforms for the current camera and far-terrain range.
+    pub fn from_camera(
+        fov_y_rad: f32,
+        aspect: f32,
+        near_dh: f32,
+        far_dh: f32,
+        render_distance_blocks: f32,
+    ) -> Self {
+        let dh_projection = gl_perspective_rh(fov_y_rad, aspect, near_dh, far_dh);
+        let dh_projection_inverse = invert_mat4(dh_projection).unwrap_or(IDENTITY_MAT4);
+        Self {
+            dh_near_plane: near_dh,
+            dh_far_plane: far_dh,
+            dh_render_distance: render_distance_blocks.round() as i32,
+            dh_projection,
+            dh_projection_inverse,
         }
-        for i in 0..3 {
-            put(128 + i * 4, self.base_block_pos[i].to_le_bytes());
-            put(144 + i * 4, self.camera_sub_pos[i].to_le_bytes());
+    }
+
+    /// Submits all five DH frame uniforms (`dhPreviousProjection` is auto-tracked by the engine).
+    pub fn submit(self, pass: &mut dyn WorldDrawContext) {
+        pass.set_pack_uniform("dhNearPlane", PackUniformValue::Float(self.dh_near_plane));
+        pass.set_pack_uniform("dhFarPlane", PackUniformValue::Float(self.dh_far_plane));
+        pass.set_pack_uniform(
+            "dhRenderDistance",
+            PackUniformValue::Int(self.dh_render_distance),
+        );
+        pass.set_pack_uniform("dhProjection", PackUniformValue::Mat4(self.dh_projection));
+        pass.set_pack_uniform(
+            "dhProjectionInverse",
+            PackUniformValue::Mat4(self.dh_projection_inverse),
+        );
+    }
+}
+
+/// Shared auxiliary depth target (`distantsunrises:far_depth`) exposing `dhDepthTex`,
+/// `dhDepthTex0`, and `dhDepthTex1` to deferred/composite/final passes without polluting
+/// vanilla `depthtex0`.
+pub fn aux_depth_target() -> PackDepthTarget {
+    let mut target =
+        PackDepthTarget::new(Identifier::parse(DH_DEPTH_TARGET_ID).expect("static depth target"));
+    for name in DH_FULL_DEPTH_SAMPLERS {
+        target = target.depth_sampler(*name);
+    }
+    for name in DH_OPAQUE_DEPTH_SAMPLERS {
+        target = target.opaque_depth_sampler(*name);
+    }
+    target
+}
+
+/// Shared GLSL vertex prelude body for pack-linked `dh_terrain` / `dh_water` / `dh_shadow`
+/// programs. Uses `quad_layout()`'s set-1 bindings (`QuadParams` at 0, `QuadBuffer` at 1,
+/// `SectionBuffer` at 2, `ModelBuffer` at 3, `BiomeTintBuffer` at 4, `BlockAtlas` at 7 after
+/// `Lightmap` at 5..=6) and populates standard compatibility inputs plus `dhMaterialId` inside
+/// `sunrise_pack_vertex_init()`.
+const VOXY_PACK_VERTEX_PRELUDE_BODY: &str = r#"
+layout(set = 1, binding = 0, std140) uniform QuadParams {
+    mat4 ds_view_proj;
+    ivec3 ds_base_section;
+    int ds_shading_enabled;
+    vec3 ds_camera_sub_pos;
+    float ds_near_plane;
+    vec4 ds_fog_and_clip;
+    vec3 ds_fog_color;
+};
+layout(set = 1, binding = 1, std430) readonly buffer QuadBuffer { uvec2 ds_quads[]; };
+struct DsSectionMeta {
+    uvec4 a;
+    uvec4 b;
+};
+layout(set = 1, binding = 2, std430) readonly buffer SectionBuffer { DsSectionMeta ds_sections[]; };
+layout(set = 1, binding = 3, std430) readonly buffer ModelBuffer { uint ds_models[]; };
+layout(set = 1, binding = 4, std430) readonly buffer BiomeTintBuffer { uint ds_biome_tints[]; };
+layout(set = 1, binding = 7) uniform sampler2D ds_block_atlas;
+
+int dhMaterialId;
+
+const vec3 DS_FACE_NORMALS[6] = vec3[6](
+    vec3(0.0, -1.0, 0.0),
+    vec3(0.0, 1.0, 0.0),
+    vec3(0.0, 0.0, -1.0),
+    vec3(0.0, 0.0, 1.0),
+    vec3(-1.0, 0.0, 0.0),
+    vec3(1.0, 0.0, 0.0)
+);
+const float DS_FACE_SHADE[6] = float[6](0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
+
+vec3 ds_swizzle_axis(uint axis, vec3 d) {
+    if (axis == 0u) return d.xzy;
+    if (axis == 2u) return d.zxy;
+    return d;
+}
+
+uint ds_field(uvec2 q, uint bits, uint shift) {
+    uint v = shift >= 32u ? (q.y >> (shift - 32u)) : (q.x >> shift);
+    if (shift < 32u && shift + bits > 32u) {
+        v |= q.y << (32u - shift);
+    }
+    return v & ((1u << bits) - 1u);
+}
+
+void sunrise_pack_vertex_init() {
+    uint ds_quad_idx = uint(gl_VertexIndex) >> 2;
+    uint ds_corner = uint(gl_VertexIndex) & 3u;
+    uvec2 ds_q = ds_quads[ds_quad_idx];
+    DsSectionMeta ds_meta = ds_sections[uint(gl_InstanceIndex)];
+
+    uint ds_face = ds_field(ds_q, 3u, 0u);
+    uvec2 ds_size = uvec2(ds_field(ds_q, 4u, 3u), ds_field(ds_q, 4u, 7u)) + 1u;
+    vec3 ds_qpos = vec3(ds_field(ds_q, 5u, 21u), ds_field(ds_q, 5u, 16u), ds_field(ds_q, 5u, 11u));
+    uint ds_model_id = ds_field(ds_q, 20u, 26u);
+    uint ds_biome = ds_field(ds_q, 9u, 46u);
+    uint ds_light = ds_field(ds_q, 8u, 55u);
+
+    uint ds_detail = ds_meta.a.x >> 28;
+    float ds_lod_scale = float(1u << ds_detail);
+    int ds_sy = (int(ds_meta.a.x) << 4) >> 24;
+    int ds_sx = (int(ds_meta.a.y) << 4) >> 8;
+    int ds_sz = (int(((ds_meta.a.x & 0xFFFFFu) << 4) | (ds_meta.a.y >> 28)) << 8) >> 8;
+    ivec3 ds_section = (ivec3(ds_sx, ds_sy, ds_sz) << int(ds_detail)) - ds_base_section;
+
+    uint ds_axis = ds_face >> 1;
+    vec3 ds_base = ds_qpos + ds_swizzle_axis(ds_axis, vec3(0.0, 0.0, float(ds_face & 1u)));
+    vec2 ds_corner_mask = vec2(float((ds_corner >> 1) & 1u), float(ds_corner & 1u));
+    vec3 ds_local = ds_base + ds_swizzle_axis(ds_axis, vec3(vec2(ds_size) * ds_corner_mask, 0.0));
+    vec3 ds_world = ds_local * ds_lod_scale + vec3(ds_section << 5) - ds_camera_sub_pos;
+
+    uint ds_mbase = ds_model_id * 16u;
+    uint ds_mflags = ds_models[ds_mbase + 12u];
+    uint ds_tint_kind = (ds_mflags >> 4) & 15u;
+    bool ds_is_water = (ds_mflags & 1u) != 0u && ds_tint_kind == 3u;
+    if (ds_detail >= 1u && ds_face == 1u && ds_is_water) {
+        int ds_top_y = ((ds_sy << int(ds_detail)) << 5) + int(ds_local.y) * int(1u << ds_detail);
+        if (ds_top_y == 64) {
+            ds_world.y -= 1.0;
         }
-        put(140, self.frame_id.to_le_bytes());
-        put(160, self.depth_remap[0].to_le_bytes());
-        put(164, self.depth_remap[1].to_le_bytes());
-        out
     }
+
+    uint ds_tile_origin = ds_models[ds_mbase + ds_face];
+    uint ds_tile_size = ds_models[ds_mbase + 14u];
+    vec2 ds_tile_px = vec2(float(ds_tile_size & 0xFFFFu), float(ds_tile_size >> 16));
+    vec2 ds_face_uv = vec2(0.0);
+    vec4 ds_color;
+    if (ds_tile_px.x > 0.0) {
+        vec2 ds_origin_px = vec2(float(ds_tile_origin & 0xFFFFu), float(ds_tile_origin >> 16));
+        ds_face_uv = (ds_origin_px + ds_tile_px * 0.5) / vec2(textureSize(ds_block_atlas, 0));
+        ds_color = textureLod(ds_block_atlas, ds_face_uv, 0.0);
+    } else {
+        uint ds_avg = ds_models[ds_mbase + 6u + ds_face];
+        ds_color = vec4(
+            float(ds_avg & 0xFFu),
+            float((ds_avg >> 8) & 0xFFu),
+            float((ds_avg >> 16) & 0xFFu),
+            float(ds_avg >> 24)
+        ) / 255.0;
+    }
+    ds_color.a = DS_TRANSLUCENT ? max(ds_color.a, 1.0 / 255.0) : 1.0;
+    uint ds_tint = 0xFFFFFFFFu;
+    if (ds_tint_kind == 4u) {
+        ds_tint = ds_models[ds_mbase + 13u];
+    } else if (ds_tint_kind >= 1u && ds_tint_kind <= 3u) {
+        ds_tint = ds_biome_tints[ds_biome * 3u + (ds_tint_kind - 1u)];
+    }
+    if (ds_tint != 0xFFFFFFFFu) {
+        ds_color.rgb *= vec3(
+            float(ds_tint & 0xFFu),
+            float((ds_tint >> 8) & 0xFFu),
+            float((ds_tint >> 16) & 0xFFu)
+        ) / 255.0;
+    }
+    float ds_shade = (ds_shading_enabled != 0 && (ds_mflags & 2u) != 0u) ? DS_FACE_SHADE[ds_face] : 1.0;
+    ds_color.rgb *= ds_shade;
+
+    gl_Vertex = vec4(ds_world, 1.0);
+    gl_Normal = DS_FACE_NORMALS[ds_face];
+    gl_Color = ds_color;
+    gl_MultiTexCoord0 = vec4(ds_face_uv, 0.0, 1.0);
+    gl_MultiTexCoord1 = vec4(
+        float(((ds_light >> 4) & 0xFu) * 16u),
+        float((ds_light & 0xFu) * 16u),
+        0.0,
+        1.0
+    );
+    dhMaterialId = int((ds_mflags >> 8) & 0xFu);
 }
-
-/// How the vertex shader writes depth so LOD fragments land in the pack's main depth
-/// (`PackDepthTarget::Main`, ruling point 40) with the vanilla terrain's depth convention.
-/// `clip.z = x + y * clip.w` gives an infinite-far projection, matching the `far`-free LOD range.
-pub struct DepthRemap;
-
-impl DepthRemap {
-    /// Reversed-Z main depth (`1.0` near, `0.0` far, vanilla 26.3 world passes): `z/w = near / -view.z`.
-    pub const fn reversed(near: f32) -> [f32; 2] {
-        [near, 0.0]
-    }
-
-    /// Standard-Z main depth (`0.0` near, `1.0` far; a pack's GL depth): `z/w = 1 - near / -view.z`.
-    pub const fn standard(near: f32) -> [f32; 2] {
-        [-near, 1.0]
-    }
-}
+"#;
 
 /// The three pack-bound LOD pipelines (`#5370` / `#5371` / `#5700`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -255,15 +392,14 @@ impl DhPackSlot {
         }
     }
 
-    pub const fn vertex_shader(self) -> &'static str {
-        match self {
-            DhPackSlot::Terrain => VOXY_PACK_TERRAIN_VSH,
-            DhPackSlot::Water => VOXY_PACK_WATER_VSH,
-            DhPackSlot::Shadow => VOXY_PACK_SHADOW_VSH,
-        }
+    /// Vertex prelude injected ahead of the active pack's `dh_terrain` / `dh_water` / `dh_shadow`
+    /// vertex stage (`sunrise#6477`/`#6654`).
+    pub fn vertex_prelude(self) -> String {
+        let translucent = matches!(self, DhPackSlot::Water);
+        format!("const bool DS_TRANSLUCENT = {translucent};\n{VOXY_PACK_VERTEX_PRELUDE_BODY}")
     }
 
-    /// Whether the slot is drawn against vanilla terrain with the stencil mask.
+    /// Whether the slot draws into the separate auxiliary DH depth plane (`Aux`).
     pub const fn stencil_masked(self) -> bool {
         !matches!(self, DhPackSlot::Shadow)
     }
@@ -271,8 +407,8 @@ impl DhPackSlot {
     /// The `PackBinding` registered on this slot's `RenderPipeline`.
     pub fn pack_binding(self) -> PackBinding {
         let mut binding = PackBinding::new()
-            .program_mode(PackProgramMode::ModVertexPackFragment)
-            .slot(self.pass_slot());
+            .slot(self.pass_slot())
+            .vertex_prelude(self.vertex_prelude());
         for program in self.programs() {
             binding = binding.program(*program);
         }
@@ -286,7 +422,7 @@ impl DhPackSlot {
             binding = binding.frame_uniform(uniform);
         }
         if self.stencil_masked() {
-            binding = binding.depth_target(PackDepthTarget::Main);
+            binding = binding.depth_target(aux_depth_target());
         }
         binding
     }
@@ -493,58 +629,66 @@ mod tests {
     }
 
     #[test]
-    fn scene_uniform_is_std140_176_bytes() {
-        let u = PackSceneUniform {
-            model_view: IDENTITY_MAT4,
-            projection: IDENTITY_MAT4,
-            base_block_pos: [32, -64, 96],
-            frame_id: 7,
-            camera_sub_pos: [1.0, 2.0, 3.0],
-            depth_remap: DepthRemap::reversed(0.5),
-        };
-        let b = u.to_bytes();
-        assert_eq!(b.len(), 176);
-        assert_eq!(i32::from_le_bytes(b[128..132].try_into().unwrap()), 32);
-        assert_eq!(i32::from_le_bytes(b[136..140].try_into().unwrap()), 96);
-        assert_eq!(u32::from_le_bytes(b[140..144].try_into().unwrap()), 7);
-        assert_eq!(f32::from_le_bytes(b[152..156].try_into().unwrap()), 3.0);
-        assert_eq!(f32::from_le_bytes(b[160..164].try_into().unwrap()), 0.5);
-        assert_eq!(f32::from_le_bytes(b[84..88].try_into().unwrap()), 1.0);
-    }
+    fn pack_frame_uniforms_submit_all_five_dh_uniforms() {
+        struct RecordingPass(Vec<(&'static str, PackUniformValue)>);
+        impl WorldDrawContext for RecordingPass {
+            fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) -> bool {
+                let key = match name {
+                    "dhNearPlane" => "dhNearPlane",
+                    "dhFarPlane" => "dhFarPlane",
+                    "dhRenderDistance" => "dhRenderDistance",
+                    "dhProjection" => "dhProjection",
+                    "dhProjectionInverse" => "dhProjectionInverse",
+                    other => panic!("unexpected uniform {other}"),
+                };
+                self.0.push((key, value));
+                true
+            }
+        }
 
-    #[test]
-    fn depth_remap_matches_projection_conventions() {
-        let (near, view_z) = (0.5f32, -200.0f32);
-        let w = -view_z;
-        let r = DepthRemap::reversed(near);
-        assert!(((r[0] + r[1] * w) / w - near / w).abs() < 1e-7);
-        let s = DepthRemap::standard(near);
-        assert!(((s[0] + s[1] * w) / w - (1.0 - near / w)).abs() < 1e-6);
+        let u =
+            PackFrameUniforms::from_camera(70.0f32.to_radians(), 16.0 / 9.0, 8.0, 2048.0, 512.0);
+        let mut pass = RecordingPass(Vec::new());
+        u.submit(&mut pass);
+        assert_eq!(pass.0.len(), 5);
+        assert_eq!(pass.0[0], ("dhNearPlane", PackUniformValue::Float(8.0)));
+        assert_eq!(pass.0[1], ("dhFarPlane", PackUniformValue::Float(2048.0)));
+        assert_eq!(pass.0[2], ("dhRenderDistance", PackUniformValue::Int(512)));
+        assert_eq!(
+            pass.0[3],
+            ("dhProjection", PackUniformValue::Mat4(u.dh_projection))
+        );
+        assert_eq!(
+            pass.0[4],
+            (
+                "dhProjectionInverse",
+                PackUniformValue::Mat4(u.dh_projection_inverse)
+            )
+        );
     }
 
     #[test]
     fn pack_binding_configured_for_all_three_slots() {
+        let expected_aux = aux_depth_target();
         for slot in DhPackSlot::ALL {
             let b = slot.pack_binding();
-            assert_eq!(
-                b.program_mode,
-                PackProgramMode::ModVertexPackFragment,
-                "{slot:?}"
-            );
             assert_eq!(b.slot, Some(slot.pass_slot()), "{slot:?}");
             assert_eq!(b.programs, slot.programs().to_vec(), "{slot:?}");
             assert_eq!(b.defines.len(), DH_PACK_DEFINES.len());
             assert_eq!(b.frame_uniforms.len(), 5);
-            assert!(!slot.vertex_shader().ends_with(".vsh"));
+            let prelude = b.vertex_prelude.as_deref().expect("vertex prelude");
+            assert!(prelude.contains("void sunrise_pack_vertex_init()"));
+            assert!(prelude.contains("int dhMaterialId;"));
+            assert_eq!(b.fragment_prelude, None);
         }
         let t = DhPackSlot::Terrain.pack_binding();
         assert_eq!(t.programs, vec!["dh_terrain"]);
         assert_eq!(t.slot, Some(PackPassSlot::AfterOpaqueGbuffers));
-        assert_eq!(t.depth_target, Some(PackDepthTarget::Main));
+        assert_eq!(t.depth_target, Some(expected_aux.clone()));
         let w = DhPackSlot::Water.pack_binding();
         assert_eq!(w.programs, vec!["dh_water", "dh_terrain"]);
         assert_eq!(w.slot, Some(PackPassSlot::AfterTranslucentGbuffers));
-        assert_eq!(w.depth_target, Some(PackDepthTarget::Main));
+        assert_eq!(w.depth_target, Some(expected_aux));
         let sh = DhPackSlot::Shadow.pack_binding();
         assert_eq!(sh.programs, vec!["dh_shadow"]);
         assert_eq!(sh.slot, Some(PackPassSlot::Shadow));

@@ -28,7 +28,7 @@ use std::time::Instant;
 //   2. `voxy_cmdgen.csh` generates indirect commands and the translucent sort places them
 //      back-to-front. Unused slots have `instance_count = 0` (ruling 18),
 //   3. one indirect draw per terrain stage pulls 8-byte quads (`voxy_quads.vsh/fsh`),
-//      or uses a shader pack's linked pipeline (`voxy_pack_*.vsh`).
+//      or feeds a shader pack's `dh_terrain` / `dh_water` / `dh_shadow` via its vertex prelude.
 // ---------------------------------------------------------------------------------------------
 
 use crate::gpu_arena::{
@@ -49,8 +49,6 @@ pub const SHADER_SSAO_APPLY: &str = "distantsunrises:core/voxy_ssao_apply";
 pub const PIPELINE_OPAQUE: &str = "distantsunrises:voxy_opaque";
 pub const PIPELINE_TRANSLUCENT: &str = "distantsunrises:voxy_translucent";
 pub const PIPELINE_SSAO_APPLY: &str = "distantsunrises:voxy_ssao_apply";
-pub const PIPELINE_PACK_TERRAIN: &str = "distantsunrises:voxy_pack_terrain";
-pub const PIPELINE_PACK_WATER: &str = "distantsunrises:voxy_pack_water";
 pub const PIPELINE_PACK_SHADOW: &str = "distantsunrises:voxy_pack_shadow";
 
 /// Compute workgroup sizes; must match `local_size_*` in the `.csh` files.
@@ -84,7 +82,7 @@ const QUAD_PARAMS_BYTES: u32 = 128;
 
 /// The quad pipelines' set-1 layout (`voxy_quads.vsh/fsh`).
 pub fn quad_layout() -> mod_api::BindGroupLayout {
-    use mod_api::{SamplerAddress, SamplerFilter};
+    use mod_api::{Sampler, SamplerAddress, SamplerFilter};
     mod_api::BindGroupLayout::builder()
         .uniform_buffer("QuadParams", QUAD_PARAMS_BYTES)
         .entry(storage("QuadBuffer", true, 8))
@@ -93,38 +91,14 @@ pub fn quad_layout() -> mod_api::BindGroupLayout {
         .entry(storage("BiomeTintBuffer", true, 4))
         .sampler(
             "Lightmap",
-            SamplerFilter::Linear,
-            SamplerAddress::ClampToEdge,
+            Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge),
         )
         .sampler(
             "BlockAtlas",
-            SamplerFilter::Linear,
-            SamplerAddress::ClampToEdge,
+            Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge),
         )
         .build()
         .expect("static quad layout")
-}
-
-/// The pack-linked pipelines' set-1 layout (`voxy_pack_*.vsh`): `SceneUniform` is 176 bytes
-/// ([`crate::shader_pack::PACK_SCENE_UNIFORM_SIZE`]) and the quad arena block is `QuadArena`.
-pub fn pack_layout() -> mod_api::BindGroupLayout {
-    use mod_api::{SamplerAddress, SamplerFilter};
-    mod_api::BindGroupLayout::builder()
-        .uniform_buffer(
-            "SceneUniform",
-            crate::shader_pack::PACK_SCENE_UNIFORM_SIZE as u32,
-        )
-        .entry(storage("QuadArena", true, 8))
-        .entry(storage("SectionBuffer", true, 32))
-        .entry(storage("ModelBuffer", true, 64))
-        .entry(storage("BiomeTintBuffer", true, 4))
-        .sampler(
-            "BlockAtlas",
-            SamplerFilter::Linear,
-            SamplerAddress::ClampToEdge,
-        )
-        .build()
-        .expect("static pack layout")
 }
 
 /// Registers render and compute pipelines. Called from `Hooks::register_render_pipelines`.
@@ -133,7 +107,8 @@ pub fn register_pipelines(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>)
     // Opaque: depth-tested, culled by the index order of the quad mesh. Classic translucent:
     // depth-tested and depth-writing (matching Voxy `MDICSectionRenderer.renderTranslucent` and
     // vanilla `RenderType.translucent`) so closer water surfaces reject farther/back water faces
-    // instead of double-blending.
+    // instead of double-blending. Under a DH-aware shader pack, the vertex prelude drives the
+    // pack's own `dh_terrain` / `dh_water` / `dh_shadow` programs with separate `Aux` depth.
     event.register(
         RenderPipeline::new(
             id(PIPELINE_OPAQUE),
@@ -159,50 +134,31 @@ pub fn register_pipelines(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>)
         .depth_write(true)
         .topology(PrimitiveTopology::Triangles)
         .cull(false)
-        .bind_group_layout(quad_layout()),
+        .bind_group_layout(quad_layout())
+        .pack_binding(crate::shader_pack::DhPackSlot::Water.pack_binding()),
     );
-    // Pack-linked pipelines: the mod's vertex stage (`voxy_pack_*.vsh`) feeds the pack's
-    // `dh_terrain` / `dh_water` / `dh_shadow` fragment. Optional: without a pack that provides
-    // the program they are unbound and the plain pipelines above draw.
-    for (slot, name, blend) in [
-        (
-            crate::shader_pack::DhPackSlot::Terrain,
-            PIPELINE_PACK_TERRAIN,
+    event.register(
+        RenderPipeline::new(
+            id(PIPELINE_PACK_SHADOW),
+            id(SHADER_QUADS),
             PipelineBlend::Opaque,
-        ),
-        (
-            crate::shader_pack::DhPackSlot::Water,
-            PIPELINE_PACK_WATER,
-            PipelineBlend::Translucent,
-        ),
-        (
-            crate::shader_pack::DhPackSlot::Shadow,
-            PIPELINE_PACK_SHADOW,
-            PipelineBlend::Opaque,
-        ),
-    ] {
-        event.register(
-            RenderPipeline::new(
-                id(name),
-                id(slot.vertex_shader()),
-                blend,
-                WorldDepth::Tested,
-            )
-            .depth_write(true)
-            .topology(PrimitiveTopology::Triangles)
-            .cull(false)
-            .bind_group_layout(pack_layout())
-            .pack_binding(slot.pack_binding())
-            .optional(),
-        );
-    }
+            WorldDepth::Tested,
+        )
+        .depth_write(true)
+        .topology(PrimitiveTopology::Triangles)
+        .cull(false)
+        .bind_group_layout(quad_layout())
+        .pack_binding(crate::shader_pack::DhPackSlot::Shadow.pack_binding())
+        .optional(),
+    );
     register_compute(event);
 }
 
 /// Traversal, indirect command generation, translucent sorting, and SSAO.
 fn compute_pipelines() -> impl IntoIterator<Item = mod_api::ComputePipeline> {
     use mod_api::{
-        BindGroupLayout, ComputePipeline, SamplerAddress, SamplerFilter, StorageImageAccess,
+        BindGroupLayout, ComputePipeline, Sampler, SamplerAddress, SamplerFilter,
+        StorageImageAccess,
     };
     [
         ComputePipeline::builder(id("distantsunrises:voxy_traversal"), id(SHADER_TRAVERSAL))
@@ -275,8 +231,7 @@ fn compute_pipelines() -> impl IntoIterator<Item = mod_api::ComputePipeline> {
                     .uniform_buffer("SsaoParams", 32)
                     .sampler(
                         "WorldDepthTex",
-                        SamplerFilter::Nearest,
-                        SamplerAddress::ClampToEdge,
+                        Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
                     )
                     .entry(mod_api::BindEntry::new(
                         "SsaoOut",
@@ -292,7 +247,7 @@ fn compute_pipelines() -> impl IntoIterator<Item = mod_api::ComputePipeline> {
 }
 
 fn register_compute(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
-    use mod_api::{BindGroupLayout, SamplerAddress, SamplerFilter};
+    use mod_api::{BindGroupLayout, Sampler, SamplerAddress, SamplerFilter};
     for pipeline in compute_pipelines() {
         event.compute_pipeline(pipeline);
     }
@@ -309,8 +264,7 @@ fn register_compute(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
             BindGroupLayout::builder()
                 .sampler(
                     "SsaoTex",
-                    SamplerFilter::Nearest,
-                    SamplerAddress::ClampToEdge,
+                    Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
                 )
                 .build()
                 .expect("static ssao_apply layout"),
@@ -704,7 +658,7 @@ fn write_atlas(host: &mut dyn mod_api::ClientHost, atlas: &[u8]) -> bool {
     let done = if ATLAS_CREATED.load(std::sync::atomic::Ordering::Relaxed) {
         host.update_dynamic_texture(&id, side, side, atlas)
     } else {
-        host.create_dynamic_texture(&id, side, side, atlas)
+        host.create_dynamic_texture(&id, side, side, 1, atlas)
     };
     let wrote = done.is_ok();
     if wrote {
@@ -1217,7 +1171,6 @@ pub fn prepare_draws(
     let mut prepared_terrain_draws = 0u32;
     let assets = host.render_assets();
     let view_proj = camera.view_projection();
-    let near_dh = 8.0;
     let rd_blocks = frame.config.render_distance_blocks().max(256.0);
     let far_dh = (rd_blocks * 1.4).max(1024.0);
     let atlas_id = id(ATLAS_TEXTURE);
@@ -1243,28 +1196,13 @@ pub fn prepare_draws(
         frame.fog_color,
         frame.config.shading_enabled,
     );
-    let (base, sub) = camera_split(camera.position);
-    let pack_params = |depth_remap: [f32; 2]| {
-        let view: [[f32; 4]; 4] =
-            std::array::from_fn(|c| std::array::from_fn(|r| camera.view[c * 4 + r]));
-        let proj: [[f32; 4]; 4] =
-            std::array::from_fn(|c| std::array::from_fn(|r| camera.projection[c * 4 + r]));
-        crate::shader_pack::PackSceneUniform {
-            model_view: view,
-            projection: proj,
-            base_block_pos: [base[0] << 5, base[1] << 5, base[2] << 5],
-            frame_id: FRAME_ID.load(Ordering::Relaxed),
-            camera_sub_pos: sub,
-            depth_remap,
-        }
-        .to_bytes()
-    };
+    let shader_pack_active = host.shader_pack_active();
     let s = arena.slices;
     // Apply compute SSAO multiplicatively onto opaque LODs before sorted translucent water draws.
     if plain_ssao_enabled(
         frame.config.ssao_enabled,
         improved_transparency,
-        host.shader_pack_active(),
+        shader_pack_active,
     ) && SSAO_WRITTEN.load(Ordering::Acquire)
         && let (Some(win_size), Ok(ssao_apply)) = (
             host.window_size(),
@@ -1293,55 +1231,35 @@ pub fn prepare_draws(
             PREPARED.lock().unwrap().push((TRANSLUCENT_STAGE, batch));
         }
     }
-    let opaque_draw_stage = opaque_stage(host.shader_pack_active());
-    for (stage, plain, pack, cmds, count) in [
+    let quad_bindings = DrawBindings::new()
+        .inline_uniform("QuadParams", &quad_params)
+        .storage_buffer("QuadBuffer", s.quads)
+        .storage_buffer("SectionBuffer", s.sections)
+        .storage_buffer("ModelBuffer", s.models)
+        .storage_buffer("BiomeTintBuffer", s.biome_tints)
+        .texture("Lightmap", TextureSource::Lightmap)
+        .texture("BlockAtlas", TextureSource::DynamicTexture(&atlas_id));
+    let opaque_draw_stage = opaque_stage(shader_pack_active);
+    for (stage, name, cmds, count) in [
         (
             opaque_draw_stage,
             PIPELINE_OPAQUE,
-            PIPELINE_PACK_TERRAIN,
             arena.opaque_commands,
             arena.opaque_command_count(),
         ),
         (
             TRANSLUCENT_STAGE,
             PIPELINE_TRANSLUCENT,
-            PIPELINE_PACK_WATER,
             arena.translucent_commands,
             arena.translucent_command_count(),
         ),
     ] {
-        let packed = assets
-            .render_pipeline(&id(pack))
-            .ok()
-            .filter(|p| assets.pipeline_pack_bound(*p));
-        let pack_bytes = pack_params(crate::shader_pack::DepthRemap::standard(near_dh));
-        let pipeline;
-        let bindings = if let Some(p) = packed {
-            pipeline = p;
-            DrawBindings::new()
-                .inline_uniform("SceneUniform", &pack_bytes)
-                .storage_buffer("QuadArena", s.quads)
-                .storage_buffer("SectionBuffer", s.sections)
-                .storage_buffer("ModelBuffer", s.models)
-                .storage_buffer("BiomeTintBuffer", s.biome_tints)
-                .texture("BlockAtlas", TextureSource::DynamicTexture(&atlas_id))
-        } else {
-            let Ok(p) = assets.render_pipeline(&id(plain)) else {
-                continue;
-            };
-            pipeline = p;
-            DrawBindings::new()
-                .inline_uniform("QuadParams", &quad_params)
-                .storage_buffer("QuadBuffer", s.quads)
-                .storage_buffer("SectionBuffer", s.sections)
-                .storage_buffer("ModelBuffer", s.models)
-                .storage_buffer("BiomeTintBuffer", s.biome_tints)
-                .texture("Lightmap", TextureSource::Lightmap)
-                .texture("BlockAtlas", TextureSource::DynamicTexture(&atlas_id))
+        let Ok(pipeline) = assets.render_pipeline(&id(name)) else {
+            continue;
         };
-        let draw = IndirectDraw::new(pipeline, cmds, count, &bindings).with_mesh(quad_mesh);
+        let draw = IndirectDraw::new(pipeline, cmds, count, &quad_bindings).with_mesh(quad_mesh);
         let stages = if stage == TRANSLUCENT_STAGE {
-            translucent_stages(improved_transparency, packed.is_some())
+            translucent_stages(improved_transparency, assets.pipeline_pack_bound(pipeline))
         } else {
             std::slice::from_ref(&stage)
         };
@@ -1360,37 +1278,17 @@ pub fn prepare_draws(
         }
     }
     // The shadow pass takes the pack-linked shadow pipeline through the same world stage when the
-    // pack compiled `dh_shadow` (`pipeline_pack_bound`), drawn with the pack's shadow matrices.
-    if let (Some(shadow), Ok(p)) = (
-        host.shader_pack_state().and_then(|s| s.shadow),
-        assets.render_pipeline(&id(PIPELINE_PACK_SHADOW)),
-    ) && assets.pipeline_pack_bound(p)
+    // pack compiled `dh_shadow` (`pipeline_pack_bound`); the pack's `dh_shadow.vsh` projects
+    // `gl_Vertex` (camera-relative world space from the vertex prelude) with shadow matrices.
+    if host.shader_pack_state().and_then(|s| s.shadow).is_some()
+        && let Ok(p) = assets.render_pipeline(&id(PIPELINE_PACK_SHADOW))
+        && assets.pipeline_pack_bound(p)
     {
-        let bytes = crate::shader_pack::PackSceneUniform {
-            model_view: std::array::from_fn(|c| {
-                std::array::from_fn(|r| shadow.model_view[c * 4 + r])
-            }),
-            projection: std::array::from_fn(|c| {
-                std::array::from_fn(|r| shadow.projection[c * 4 + r])
-            }),
-            base_block_pos: [base[0] << 5, base[1] << 5, base[2] << 5],
-            frame_id: FRAME_ID.load(Ordering::Relaxed),
-            camera_sub_pos: sub,
-            depth_remap: [0.0; 2],
-        }
-        .to_bytes();
-        let bindings = DrawBindings::new()
-            .inline_uniform("SceneUniform", &bytes)
-            .storage_buffer("QuadArena", s.quads)
-            .storage_buffer("SectionBuffer", s.sections)
-            .storage_buffer("ModelBuffer", s.models)
-            .storage_buffer("BiomeTintBuffer", s.biome_tints)
-            .texture("BlockAtlas", TextureSource::DynamicTexture(&atlas_id));
         let draw = IndirectDraw::new(
             p,
             arena.opaque_commands,
             arena.opaque_command_count(),
-            &bindings,
+            &quad_bindings,
         )
         .with_mesh(quad_mesh);
         let drawn = context.draw_indirect(opaque_draw_stage, &draw);
@@ -1410,6 +1308,41 @@ pub fn prepare_draws(
         Some((drawn_sections, drawn_quads)) => record_frame_stats(drawn_sections, drawn_quads),
         None => clear_frame_stats(),
     }
+}
+
+/// Submits per-frame DH shader-pack uniforms (`dhProjection`, `dhProjectionInverse`,
+/// `dhNearPlane`, `dhFarPlane`, `dhRenderDistance`) during `Hooks::submit_custom_geometry`,
+/// before `WorldPrimitives::prepare` snapshots pack uniforms for `PackPost`.
+pub fn submit_pack_uniforms(
+    host: &dyn mod_api::ClientHost,
+    camera: &CameraMatrices,
+    draw: &mut dyn mod_api::WorldDrawContext,
+) {
+    if !host.shader_pack_active() {
+        return;
+    }
+    let cfg = runtime().inner.lock().unwrap().config;
+    if !cfg.enabled {
+        return;
+    }
+    let near_dh = 8.0;
+    let rd_blocks = cfg.render_distance_blocks().max(256.0);
+    let far_dh = (rd_blocks * 1.4).max(1024.0);
+    let aspect = host
+        .window_size()
+        .filter(|&[w, h]| w > 0 && h > 0)
+        .map_or_else(
+            || (camera.projection[5] / camera.projection[0].abs().max(1e-4)).abs(),
+            |[w, h]| w as f32 / h as f32,
+        );
+    crate::shader_pack::PackFrameUniforms::from_camera(
+        camera.fov_degrees.to_radians(),
+        aspect,
+        near_dh,
+        far_dh,
+        rd_blocks,
+    )
+    .submit(draw);
 }
 
 /// Issues the draws prepared for `stage`. Called from `Hooks::render_level_stage`.

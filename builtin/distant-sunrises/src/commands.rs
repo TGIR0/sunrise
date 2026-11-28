@@ -7,11 +7,13 @@ use crate::config::{
     DhConfig, KEY_DISTANT_GENERATION, KEY_ENABLED, KEY_FOG_ENABLED, KEY_HORIZONTAL_QUALITY,
     KEY_RENDER_DISTANCE, KEY_SSAO_ENABLED, KEY_THREAD_PRESET, MOD_ID, ThreadPreset, setting_key,
 };
-use crate::render_bridge::{arena_usage, runtime, stats};
+use crate::render_bridge::{
+    PIPELINE_OPAQUE, PIPELINE_PACK_SHADOW, PIPELINE_TRANSLUCENT, arena_usage, runtime, stats,
+};
 use mod_api::{
     ClientCommandRegistration, ClientHost, ClientSetupContext, Command, CommandArgumentValue,
-    CommandInvocation, KeyConflictContext, KeyRegistration, ModKeyMappingRef, Registrar,
-    SettingValue, Text,
+    CommandInvocation, Identifier, KeyConflictContext, KeyRegistration, ModKeyMappingRef,
+    Registrar, SettingValue, Text,
 };
 use std::sync::atomic::Ordering;
 
@@ -442,6 +444,19 @@ fn send_status(host: &mut dyn ClientHost) {
         "distantsunrises.command.state_off"
     };
     let (arena_sections, arena_bytes) = arena_usage();
+    let pack_active = u32::from(host.shader_pack_active());
+    let assets = host.render_assets();
+    let is_bound = |name: &str| {
+        Identifier::parse(name)
+            .ok()
+            .and_then(|id| assets.render_pipeline(&id).ok())
+            .is_some_and(|p| assets.pipeline_pack_bound(p))
+    };
+    let (bound_opaque, bound_translucent, bound_shadow) = (
+        u32::from(is_bound(PIPELINE_OPAQUE)),
+        u32::from(is_bound(PIPELINE_TRANSLUCENT)),
+        u32::from(is_bound(PIPELINE_PACK_SHADOW)),
+    );
     let status = Text::translate(
         "distantsunrises.command.status_line",
         vec![
@@ -455,7 +470,7 @@ fn send_status(host: &mut dyn ClientHost) {
         ],
     )
     .append(Text::literal(format!(
-        " arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={}",
+        " arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
         s.compute_dispatches
     )));
     let _ = host.chat_line(status);

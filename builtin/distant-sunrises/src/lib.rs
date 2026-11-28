@@ -137,6 +137,18 @@ impl Hooks for DistantHorizonsMod {
         }
     }
 
+    fn submit_custom_geometry(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    ) {
+        if !host.on(MOD_ID) {
+            return;
+        }
+        let camera = stage3_camera::CameraMatrices::from_camera(event.view.camera);
+        render_bridge::submit_pack_uniforms(host, &camera, event.draw);
+    }
+
     fn client_setup(&self, host: &mut dyn ClientSetupContext, _event: &mut ClientSetupEvent) {
         *self.keybinds.lock().unwrap() = DhKeybinds::resolve(host);
         let _ = resource_colors::reload_from_resources(host);
