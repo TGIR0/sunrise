@@ -7975,6 +7975,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                     mod_api::PipelineBlend::Opaque,
                     mod_api::WorldDepth::Tested,
                 )
+                .depth_write(true)
                 .cull(false)
                 .vertex_binding(0, pos_fmt.clone()),
             );
