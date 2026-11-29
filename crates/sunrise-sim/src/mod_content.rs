@@ -1464,8 +1464,11 @@ fn stamp(
         }
         // What it declares, so blocks and items from code count too.
         parts.push(format!(
-            "{:?} {:?} {:?}",
-            m.content.blocks, m.content.items, m.content.block_entity_types
+            "{:?} {:?} {:?} {:?}",
+            m.content.blocks,
+            m.content.items,
+            m.content.block_entity_types,
+            m.content.creative_tabs
         ));
         if m.content.files.is_empty() {
             // Declared in code only: nothing to read.

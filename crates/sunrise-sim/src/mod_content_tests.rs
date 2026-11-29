@@ -931,6 +931,53 @@ fn creative_tabs_emit_operator_rows_and_search_metadata() {
     assert!(metadata[0].get("ungrouped").is_none());
 }
 
+/// A mod whose only content is a creative tab declared in code still gets a
+/// built content root — not the code-only shortcut that generates no files —
+/// and the tab alone keys the root's stamp, so retitling it builds anew.
+#[test]
+fn a_creative_tab_alone_counts_as_content() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = resources(scratch.path());
+    let cache = scratch.path().join("cache");
+    let jars = scratch.path().join("jars");
+    let tab = sunrise_mod_package::content::CreativeTab {
+        id: "testmod:only".into(),
+        title: "Only".into(),
+        icon: "{count:1,id:\"minecraft:stone\"}".into(),
+        entries: vec![sunrise_mod_package::content::CreativeTabEntry::item(
+            "minecraft:stone",
+        )],
+    };
+    let mut m = folder_mod(
+        &scratch.path().join("mod"),
+        &[("sunrise-mod.toml", &manifest("testmod", ""))],
+    );
+    assert!(m.content.files.is_empty());
+    m.content.creative_tabs.push(tab.clone());
+    let mods = [m];
+    let root = resource_root_fixture(&base, &jars, &mods, &cache).unwrap();
+    let generated: Vec<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    assert!(
+        !generated.is_empty(),
+        "a tab-only mod's root is built, not the code-only shortcut"
+    );
+    let first = stamp(&base, &jars, &mods, &fixture_inventory(&mods)).unwrap();
+    let mut retitled = folder_mod(
+        &scratch.path().join("mod2"),
+        &[("sunrise-mod.toml", &manifest("testmod", ""))],
+    );
+    let mut tab = tab;
+    tab.title = "Retitled".into();
+    retitled.content.creative_tabs.push(tab);
+    let mods = [retitled];
+    assert_ne!(
+        first,
+        stamp(&base, &jars, &mods, &fixture_inventory(&mods)).unwrap(),
+        "the tab alone keys the stamp"
+    );
+}
+
 /// A block item's patch goes over its template block's item, and a type no
 /// vanilla item has fails the build.
 #[test]

@@ -717,6 +717,7 @@ pub fn resource_root_with_conditions(
             || !m.content.is_empty()
             || !m.content.blocks.is_empty()
             || !m.content.items.is_empty()
+            || !m.content.creative_tabs.is_empty()
             || !m.content.block_entity_types.is_empty()
     });
     if inventory.is_empty() && !has_content {
