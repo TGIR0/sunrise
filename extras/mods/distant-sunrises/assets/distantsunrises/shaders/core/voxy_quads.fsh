@@ -47,14 +47,25 @@ void main() {
     bool cutout = (mflags & 4u) != 0u;
     uint tint_kind = (mflags >> 4) & 15u;
 
-    // Clip region: vanilla's loaded chunk area is circular around the camera's 16x16 chunk
-    // (until #5911 provides exact per-chunk AABB depth bounds); `clip_dist = 0` disables.
+    // Distant Horizons near-clip dither (`terrain/gl/frag.frag:147-166`,
+    // `GlDhTerrainShaderProgram.java:267,321`): smooth Bayer 4x4 fade across
+    // `[clip_dist, clip_dist * 1.5]` where `clip_dist = RenderUtil.getNearClipPlaneInBlocks()`.
     float clip_dist = fog_and_clip.z;
     if (clip_dist > 0.0) {
-        vec2 cam_in_chunk = fract(camera_sub_pos.xz / 16.0) * 16.0;
-        vec2 rel_chunk_center = rel_pos.xz + (cam_in_chunk - vec2(8.0));
-        if (length(rel_chunk_center) < clip_dist) {
-            discard;
+        float view_dist = length(rel_pos);
+        if (view_dist < clip_dist * 1.5) {
+            const float BAYER_4X4[16] = float[16](
+                0.0 / 16.0,  8.0 / 16.0,  2.0 / 16.0, 10.0 / 16.0,
+               12.0 / 16.0,  4.0 / 16.0, 14.0 / 16.0,  6.0 / 16.0,
+                3.0 / 16.0, 11.0 / 16.0,  1.0 / 16.0,  9.0 / 16.0,
+               15.0 / 16.0,  7.0 / 16.0, 13.0 / 16.0,  5.0 / 16.0
+            );
+            ivec2 bayer_xy = ivec2(gl_FragCoord.xy) & 3;
+            float world_noise = BAYER_4X4[(bayer_xy.y << 2) | bayer_xy.x] + 0.001;
+            float fade_step = smoothstep(clip_dist, clip_dist * 1.5, view_dist);
+            if (fade_step <= world_noise) {
+                discard;
+            }
         }
     }
 

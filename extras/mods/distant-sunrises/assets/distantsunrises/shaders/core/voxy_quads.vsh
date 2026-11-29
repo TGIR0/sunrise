@@ -76,15 +76,20 @@ void main() {
     uint mbase = model_id * 16u;
     uint mflags = models[mbase + 12u];
     uint tint_kind = (mflags >> 4) & 15u;
+    // Match vanilla's water top surface height (`8.0 / 9.0`, `LiquidBlockRenderer` /
+    // `mesher/fluid.rs:MAX_HEIGHT`) so translucent LOD water stays coplanar with vanilla water
+    // and fails the reversed-Z depth test wherever vanilla water already drew (no double-blend).
     // Coarse LODs (detail >= 1) quantize sea-level water (y=62) up to top_y = 64.0, 1 block above
-    // detail-0 water (63.0), which creates a dark step line at the detail-0/detail-1 ocean border.
-    // Snap coarse sea-level water tops back to 63.0 so all LOD rings stay coplanar across oceans.
+    // detail-0 water; snap them back by 1.0 before applying the 1/9 water inset.
     bool is_water = (mflags & 1u) != 0u && tint_kind == 3u;
-    if (detail >= 1u && face == 1u && is_water) {
-        int top_block_y = ((y << int(detail)) << 5) + int(local.y) * int(1u << detail);
-        if (top_block_y == 64) {
-            world.y -= 1.0;
+    if (face == 1u && is_water) {
+        if (detail >= 1u) {
+            int top_block_y = ((y << int(detail)) << 5) + int(local.y) * int(1u << detail);
+            if (top_block_y == 64) {
+                world.y -= 1.0;
+            }
         }
+        world.y -= 1.0 / 9.0;
     }
 
     vec4 clip = view_proj * vec4(world, 1.0);

@@ -397,10 +397,55 @@ fn is_ssao_target_stale(err: &mod_api::FrameGraphError) -> bool {
     )
 }
 
-/// Consistent circular vanilla clip distance shared between opaque LODs and compute SSAO.
-fn vanilla_clip_dist(frame: &RenderFrameParams) -> f32 {
-    if frame.config.overdraw_prevention > 0.0 {
-        (frame.vanilla_far_blocks * frame.config.overdraw_prevention - 2.0).max(0.0)
+/// Distant Horizons near-clip plane in blocks (`com.seibel.distanthorizons.core.util.RenderUtil`:
+/// `getNearClipPlaneInBlocks` and `getNearClipPlaneDistanceInBlocks`, `RenderUtil.java:131-246`).
+///
+/// With a shader pack active, DH's automatic overdraw ratio is `0.2` (keeping screen corners from
+/// cutting out); without a pack, auto mode (`< 0.0`) scales by vanilla render distance
+/// (`<=2: 0.2`, `<=4: 0.3`, `<=6: 0.6`, `<=10: 0.8`, `>10: 0.9`) and explicit values clamp to
+/// `0.05..=1.0`. Divided by the fixed 70° corner-frustum factor so frustum corners stay inside
+/// vanilla's render distance regardless of zoom FOV.
+fn dh_near_clip_plane(
+    vanilla_far_blocks: f32,
+    overdraw_prevention: f32,
+    aspect: f32,
+    shader_pack_active: bool,
+) -> f32 {
+    let overdraw = if shader_pack_active {
+        0.2
+    } else if overdraw_prevention < 0.0 {
+        let rd_chunks = (vanilla_far_blocks / 16.0).round() as i32;
+        if rd_chunks <= 2 {
+            0.2
+        } else if rd_chunks <= 4 {
+            0.3
+        } else if rd_chunks <= 6 {
+            0.6
+        } else if rd_chunks <= 10 {
+            0.8
+        } else {
+            0.9
+        }
+    } else {
+        overdraw_prevention.clamp(0.05, 1.0)
+    };
+    let near_clip = (vanilla_far_blocks * overdraw).max(1.0);
+    let aspect = f64::from(aspect.max(0.1));
+    let tan_half_fov = (70.0_f64.to_radians() * 0.5).tan();
+    let denom = (1.0 + tan_half_fov * tan_half_fov * (aspect * aspect + 1.0)).sqrt();
+    (f64::from(near_clip) / denom) as f32
+}
+
+/// Consistent near-clip distance shared between LOD dither fade (`GlDhTerrainShaderProgram.java:321`)
+/// and compute SSAO; `0.0` disables clipping when `overdraw_prevention == 0.0`.
+fn vanilla_clip_dist(frame: &RenderFrameParams, aspect: f32) -> f32 {
+    if frame.config.overdraw_prevention != 0.0 {
+        dh_near_clip_plane(
+            frame.vanilla_far_blocks,
+            frame.config.overdraw_prevention,
+            aspect,
+            false,
+        )
     } else {
         0.0
     }
@@ -1138,7 +1183,8 @@ pub fn setup_compute(
         assets.compute_pipeline(&id("distantsunrises:voxy_ssao")),
         ensure_ssao(host, [sw, sh], &SSAO, &SSAO_WRITTEN),
     ) {
-        let clip_dist = vanilla_clip_dist(&frame);
+        let aspect = (camera.projection[5] / camera.projection[0].abs().max(1e-4)).abs();
+        let clip_dist = vanilla_clip_dist(&frame, aspect);
         let ssao_params = Std140(Vec::with_capacity(32))
             .f32s(&[
                 camera.projection[0].abs().max(1e-4),
@@ -1223,7 +1269,8 @@ pub fn prepare_draws(
     let rd_blocks = frame.config.render_distance_blocks().max(256.0);
     let far_dh = (rd_blocks * 1.4).max(1024.0);
     let atlas_id = id(ATLAS_TEXTURE);
-    let clip_dist = vanilla_clip_dist(&frame);
+    let aspect = (camera.projection[5] / camera.projection[0].abs().max(1e-4)).abs();
+    let clip_dist = vanilla_clip_dist(&frame, aspect);
     // Keep mid-ground hills crisp like Voxy (`NormalRenderPipeline.java`), respecting
     // `fog_enabled` and `fog_spherical`.
     let (fog_start, fog_end) = if frame.config.fog_enabled {
@@ -1370,11 +1417,13 @@ pub fn submit_pack_uniforms(
     if !host.shader_pack_active() {
         return;
     }
-    let cfg = runtime().inner.lock().unwrap().config;
+    let (cfg, vanilla_far_blocks) = {
+        let st = runtime().inner.lock().unwrap();
+        (st.config, st.vanilla_far_blocks)
+    };
     if !cfg.enabled {
         return;
     }
-    let near_dh = 8.0;
     let rd_blocks = cfg.render_distance_blocks().max(256.0);
     let far_dh = (rd_blocks * 1.4).max(1024.0);
     let aspect = host
@@ -1384,6 +1433,7 @@ pub fn submit_pack_uniforms(
             || (camera.projection[5] / camera.projection[0].abs().max(1e-4)).abs(),
             |[w, h]| w as f32 / h as f32,
         );
+    let near_dh = dh_near_clip_plane(vanilla_far_blocks, cfg.overdraw_prevention, aspect, true);
     crate::shader_pack::PackFrameUniforms::from_camera(
         camera.fov_degrees.to_radians(),
         aspect,
@@ -2648,5 +2698,35 @@ mod tests {
             reports.flush(|key, total, suppressed| flushed.push((key, total, suppressed)));
         }
         assert_eq!(flushed, [(cause, 63, 13)]);
+    }
+
+    #[test]
+    fn dh_near_clip_plane_scales_with_vanilla_render_distance() {
+        let aspect = 16.0_f32 / 9.0;
+        let tan_half = (70.0_f64.to_radians() * 0.5).tan();
+        let denom = (1.0 + tan_half * tan_half * (f64::from(aspect).powi(2) + 1.0)).sqrt();
+
+        // Shader-pack active: DH `RenderUtil.getNearClipPlaneInBlocks` uses overdraw = 0.2.
+        let pack_rd4 = dh_near_clip_plane(64.0, 0.9, aspect, true);
+        let pack_rd8 = dh_near_clip_plane(128.0, 0.9, aspect, true);
+        let pack_rd16 = dh_near_clip_plane(256.0, 0.9, aspect, true);
+        let pack_rd32 = dh_near_clip_plane(512.0, 0.9, aspect, true);
+        assert!((pack_rd8 - (128.0 * 0.2 / denom) as f32).abs() < 1e-4);
+        assert!(pack_rd4 < pack_rd8 && pack_rd8 < pack_rd16 && pack_rd16 < pack_rd32);
+
+        // Plain (no shader pack): clip_dist scales with render distance and its 1.5x Bayer fade
+        // completes inside vanilla's loaded chunk radius (no holes past the vanilla border).
+        let plain_rd8 = dh_near_clip_plane(128.0, 0.9, aspect, false);
+        let plain_rd16 = dh_near_clip_plane(256.0, 0.9, aspect, false);
+        assert!((plain_rd8 - (128.0 * 0.9 / denom) as f32).abs() < 1e-4);
+        assert!(plain_rd8 * 1.5 < 128.0);
+        assert!(plain_rd16 * 1.5 < 256.0);
+        assert!(plain_rd8 < plain_rd16);
+
+        // Auto mode (< 0.0) follows RenderUtil's RD table (<=10 chunks -> 0.8, >10 -> 0.9).
+        let auto_rd8 = dh_near_clip_plane(128.0, -1.0, aspect, false);
+        let auto_rd12 = dh_near_clip_plane(192.0, -1.0, aspect, false);
+        assert!((auto_rd8 - (128.0 * 0.8 / denom) as f32).abs() < 1e-4);
+        assert!((auto_rd12 - (192.0 * 0.9 / denom) as f32).abs() < 1e-4);
     }
 }
