@@ -258,6 +258,10 @@ impl crate::game::ServerGame<'_> {
                     // that section's until a block changes; the mask itself is
                     // retained by tick_chunk_random_masked between callback asks.
                     let mut last: Option<(u64, i32, Option<i32>)> = None;
+                    let mut cached_chunk: Option<(
+                        u64,
+                        std::sync::Arc<sunrise_level::chunk::Chunk>,
+                    )> = None;
                     let pos = sunrise_core::position::ChunkPos::new(x, z);
                     b.tick_chunk_random_masked(level, ticks, pos, |level, from| {
                         let revision = level.world.revision;
@@ -269,7 +273,19 @@ impl crate::game::ServerGame<'_> {
                                 next_y.map(|y| (y, RandomTickMaskUpdate::Keep))
                             });
                         }
-                        let next = level.world.chunks.get(&(x, z)).and_then(|chunk| {
+                        let chunk = match cached_chunk {
+                            Some((r, ref chunk)) if r == revision => Some(chunk),
+                            _ => {
+                                cached_chunk = level
+                                    .world
+                                    .chunks
+                                    .get(&(x, z))
+                                    .cloned()
+                                    .map(|c| (revision, c));
+                                cached_chunk.as_ref().map(|(_, c)| c)
+                            }
+                        };
+                        let next = chunk.and_then(|chunk| {
                             level.random_tick_sections.next_masked(
                                 (x, z),
                                 chunk,
@@ -314,16 +330,23 @@ impl crate::game::ServerGame<'_> {
     /// table's slot order, which follows that table's whole history.
     pub fn random_tick_chunks(&self, out: &mut Vec<(i32, i32)>) {
         let levels = self.server.chunk_ticking.tickets.levels();
-        let bounds = levels.random_tick_bounds();
         out.clear();
-        out.extend(self.common.world.chunks.keys().copied().filter(|&(x, z)| {
-            if let Some((min_x, min_z, max_x, max_z)) = bounds
-                && (x < min_x || x > max_x || z < min_z || z > max_z)
-            {
-                return false;
-            }
-            levels.random_ticking(x, z) && ticking_chunk(&self.common.world, x, z)
-        }));
+        if let Some(keys) = levels.random_tick_keys() {
+            out.extend(
+                keys.iter()
+                    .copied()
+                    .filter(|&(x, z)| ticking_chunk(&self.common.world, x, z)),
+            );
+            return;
+        }
+        out.extend(
+            self.common
+                .world
+                .chunks
+                .keys()
+                .copied()
+                .filter(|&(x, z)| ticking_chunk(&self.common.world, x, z)),
+        );
         out.sort_unstable();
     }
     /// Track which chunks are ticking (Ticks needs chunk load/unload).
