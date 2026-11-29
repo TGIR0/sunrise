@@ -123,6 +123,37 @@ fn a_merge_reloads_an_arrows_own_save_data() {
     assert_eq!(a.spectral_duration, 50);
     assert_eq!(&*a.pickup_item.item, "minecraft:spectral_arrow");
 
+    // A shot spectral arrow (`SpectralArrowItem.createArrow`: its type from its item, not
+    // from a load) reloads as the `SpectralArrow` it is (`Entity.load` keeps the type), so
+    // `SpectralArrow.readAdditionalSaveData` reads the merged `Duration`. Before, the
+    // merge reloaded it as a plain arrow and the duration stayed 200.
+    let mut shot = sunrise_sim::projectiles::Projectile::new(
+        ProjectileKind::Arrow {
+            base_damage: sunrise_sim::projectiles::ARROW_BASE_DAMAGE,
+            critical: false,
+            effect: Some(("minecraft:glowing", 200)),
+        },
+        sunrise_core::geometry::Vec3::new(8.5, 202.0, 4.5),
+        None,
+    );
+    let spectral = sunrise_items::items::ItemStack::new("minecraft:spectral_arrow", 1);
+    shot.set_arrow_item(&spectral);
+    assert!(!shot.arrow.as_ref().unwrap().spectral);
+    let id = game.spawn_projectile(shot, &spectral).unwrap();
+    merge(
+        &mut game,
+        Target::Projectile(id),
+        Tag::compound([("Duration", Tag::Int(50))]),
+    );
+    let p = game
+        .entities
+        .projectiles
+        .iter()
+        .find(|p| p.core.id == id)
+        .unwrap();
+    assert_eq!(p.entity_type(), "minecraft:spectral_arrow");
+    assert_eq!(p.arrow.as_ref().unwrap().spectral_duration, 50);
+
     // A thrown trident's despawn counter resets the same way.
     game.reset_entity_residency();
     let uuid = [5007, 7, 8, 9];
