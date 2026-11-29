@@ -1165,13 +1165,13 @@ impl Guest {
     pub fn body_present(&self) -> bool {
         self.health > 0.0 || self.death_time < 20
     }
-    /// Whether this player's body is among the entities that trigger blocks (pressure plates,
-    /// tripwires, detector rails): `BasePressurePlateBlock.getEntityCount` and
-    /// `TripWireBlock.checkPressed` leave out spectators (`Entity.isIgnoringBlockTriggers`),
-    /// not the dead. A dead player's body stays in the level until `LivingEntity.tickDeath`
-    /// removes it, so it keeps a trigger pressed until then.
+    /// Whether this player's body is among the entities that press pressure plates and
+    /// tripwires: `BasePressurePlateBlock.getEntityCount` and `TripWireBlock.checkPressed` leave
+    /// out spectators (`EntitySelector.NO_SPECTATORS`), not the dead. A body stays in the level
+    /// until `LivingEntity.tickDeath` removes it, so it presses until then, alive, dead, or kept
+    /// at no health by a listener that cancelled the death; a removed body never does.
     pub fn triggers_blocks(&self) -> bool {
-        self.loaded && !self.spectator() && (!self.dead || self.body_present())
+        self.loaded && !self.spectator() && self.body_present()
     }
     /// `LivingEntity.tickDeath` for a dead player: true once its body is
     /// removed, 20 ticks after it died (`remove(KILLED)`, whose
@@ -1635,8 +1635,9 @@ mod tests {
         assert!(!g.client_loaded());
     }
 
-    /// #6560: a dead player's body triggers blocks until it is removed, 20 ticks after it
-    /// died; a spectator or a guest not yet in the level never does.
+    /// #6560: a player's body presses plates and tripwires until it is removed, 20 ticks after
+    /// it died, whether the death went through or a listener cancelled it without healing; a
+    /// spectator or a guest not yet in the level never does.
     #[test]
     fn a_dead_players_body_triggers_blocks_until_it_is_removed() {
         let mut g = guest_at([0.5, 64.0, 0.5]);
@@ -1651,6 +1652,16 @@ mod tests {
         assert!(g.triggers_blocks(), "death tick 19");
         assert!(g.tick_death());
         assert!(!g.triggers_blocks(), "removed body");
+
+        // A listener cancelled the death but left no health: the body is still removed at its
+        // twentieth death tick, and then presses nothing either.
+        let mut kept = guest_at([0.5, 64.0, 0.5]);
+        kept.loaded = true;
+        kept.health = 0.0;
+        kept.death_time = 19;
+        assert!(kept.triggers_blocks(), "cancelled death, body still there");
+        kept.death_time = 20;
+        assert!(!kept.triggers_blocks(), "cancelled death, body removed");
 
         let mut spectator = guest_at([0.5, 64.0, 0.5]);
         spectator.loaded = true;

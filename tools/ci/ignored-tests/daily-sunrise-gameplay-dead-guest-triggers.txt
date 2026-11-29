@@ -1,3 +1,3 @@
-# Daily row for #6560: a dead guest's body presses plates and tripwires until it is removed; the Enderman placement check keeps to living guests.
+# Daily row for #6560: a guest's body presses plates and tripwires until it is removed; a loaded spectator presses neither.
 # PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
-sunrise-gameplay game::server_side::lan_mobs::trigger_box_tests::a_dead_guests_body_presses_triggers_until_it_is_removed lib daily resources
+sunrise-gameplay game::server_side::lan_mobs::trigger_box_tests::a_guests_body_presses_plates_and_tripwires_until_it_is_removed lib daily child-process
