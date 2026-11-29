@@ -1134,13 +1134,6 @@ impl PackScreen {
             let hover = d::inside(mouse, bx, by, 150, 20);
             // The cursor follows the mouse; the highlight also keyboard focus.
             crate::widgets::widget_cursor(hover, true);
-            if i == 1 {
-                crate::widgets::declare_action(
-                    crate::widgets::Action::Done,
-                    [bx as f32, by as f32, 150.0, 20.0],
-                    true,
-                );
-            }
             d::button(
                 out,
                 m,

@@ -156,7 +156,7 @@ fn ticks_list_the_worst_with_their_trees_and_prefer_a_whole_tree_over_the_top_ei
     assert_eq!(ids, ["k:7", "k:100", "k:101", "k:102", "k:90"]);
     assert_eq!(
         tick_rows(&reply)[0].spans[1],
-        TickSpanRow("tick_lan".into(), 1, 180.2, 170.0)
+        TickSpanRow("tick_lan".into(), 1, 180.2, Some(170.0))
     );
     assert!(tick_rows(&reply)[0].complete);
     assert!(!tick(&reply, "k:100").complete);
@@ -180,7 +180,7 @@ fn one_tick_by_id_gives_its_span_tree_and_an_unknown_one_lists_the_worst() {
     let dir = TempDir::new("tick");
     let file = hand_file(&dir);
     let whole = query(&["tick", "k:101", &file]);
-    let span = |name: &str, depth, wall, cpu| TickSpanRow(name.into(), depth, wall, cpu);
+    let span = |name: &str, depth, wall, cpu| TickSpanRow(name.into(), depth, wall, Some(cpu));
     assert_eq!(
         tick_rows(&whole)[0].spans,
         [

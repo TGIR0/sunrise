@@ -23,7 +23,7 @@ use sunrise_gameplay_common::game::integrated_link::NO_ANSWER;
 use sunrise_gameplay_common::game::memory_common::{MEMORY_EVERY_S, PendingMemory};
 use sunrise_gameplay_common::game::owner_link::OwnerRequest;
 use sunrise_gameplay_common::game::profile_capture_common::{
-    ENV_DIR, Live, Target, reply_text, reports_dir, shown,
+    ENV_DIR, Live, Target, reply_text, reports_dir, shown, stopped_reply,
 };
 use sunrise_level::spans::{self, Span};
 use sunrise_perf_format::{
@@ -139,7 +139,7 @@ impl MemorySchedule {
 /// start to the next iteration's, which only that iteration knows. It books the frame with it,
 /// so a slow frame is recorded with its own work, never with the frame after it.
 pub(in crate::game) struct UnbookedFrame {
-    pub(in crate::game) cpu_ms: f32,
+    pub(in crate::game) cpu_at_redraw: Option<Duration>,
     pub(in crate::game) gpu_ms: Option<f32>,
     pub(in crate::game) spans: Vec<Span>,
 }
@@ -164,7 +164,7 @@ pub(in crate::game) struct Profile {
     pub(in crate::game) progress: Option<Progress>,
     /// `profile stop` waits for the file to be whole.
     pub(in crate::game) reply: Option<Sender<String>>,
-    pub(in crate::game) spans_were_on: bool,
+    pub(in crate::game) spans_were_on: spans::RecordingMode,
     /// The file the running capture was asked to write by `trace` or `SUNRISE_TRACE`.
     pub(in crate::game) trace_file: Option<String>,
     pub(in crate::game) hardware_warmed: bool,
@@ -179,6 +179,7 @@ pub(in crate::game) struct Profile {
     pub(in crate::game) server_reply: Option<Sender<String>>,
     /// Whether the server's capture belongs to a window capture, whose stop ends it.
     pub(in crate::game) server_joined: bool,
+    pub(in crate::game) remote_samples_missing: bool,
     /// The window capture's file, held open for the server's part until it has all arrived.
     pub(in crate::game) server_sink: Option<super::perf_link::Sink>,
     /// The server's file while it arrives.
@@ -201,7 +202,7 @@ impl Profile {
             stopped_after: None,
             progress: None,
             reply: None,
-            spans_were_on: false,
+            spans_were_on: spans::RecordingMode::default(),
             trace_file: None,
             hardware_warmed: false,
             env_tried: false,
@@ -210,6 +211,7 @@ impl Profile {
             server_link: Link::default(),
             server_reply: None,
             server_joined: false,
+            remote_samples_missing: false,
             server_sink: None,
             incoming: None,
         }
@@ -343,6 +345,8 @@ pub(in crate::game) struct ChatAnswer {
     pub(in crate::game) error: Option<String>,
     pub(in crate::game) path: Option<String>,
     pub(in crate::game) removed: Option<Vec<String>>,
+    #[serde(default)]
+    pub(in crate::game) samples_missing: bool,
 }
 
 /// The words after `/profiler` when `command`, without its slash, is that command.
@@ -595,11 +599,14 @@ impl ClientGame<'_> {
             start,
             Vec::new(),
         )?;
+        if trigger == Trigger::Command && self.client.profile.perf.rttime_wall_only() {
+            self.notify(lines::rttime_wall_only());
+        }
+        self.client.profile.remote_samples_missing = false;
         self.client.profile.started_by = trigger;
         self.client.profile.gpu = options.gpu;
         self.client.profile.trace_file = options.file.as_ref().map(|f| f.display().to_string());
-        self.client.profile.spans_were_on = spans::recording_here();
-        spans::record_here(true);
+        self.client.profile.spans_were_on = spans::record_here_with_cpu();
         self.client.profile.joined = None;
         self.client.profile.link = if side.is_none() {
             ServerLink::Pending
@@ -647,9 +654,12 @@ impl ClientGame<'_> {
             viewer: Some(sunrise_client::client_perf::request::viewer),
         };
         let handoff = live.clone();
-        let path = integrated
+        let (path, rttime_wall_only) = integrated
             .ask(|reply| OwnerRequest::StartServerCapture(target, handoff, Some(reply)))
             .ok_or(NO_ANSWER)??;
+        if trigger == Trigger::Command && rttime_wall_only {
+            self.notify(lines::rttime_wall_only());
+        }
         let started = Started {
             ok: true,
             sides: vec![ProfileSide::Server],
@@ -1033,36 +1043,42 @@ impl ClientGame<'_> {
             Ok(ChatAnswer {
                 removed: Some(_),
                 path: Some(path),
+                samples_missing,
                 ..
-            }) => self.profiler_saved(&path),
+            }) => {
+                self.profiler_saved(&path);
+                if samples_missing {
+                    self.notify(lines::samples_missing());
+                }
+            }
             _ => self.notify(lines::started(Some(ProfileSide::Server))),
         }
     }
 
     /// Client-visible entity count across common entity families (excludes server-only `others`).
     fn client_perf_entity_count(&self) -> usize {
-        self.common.dropped.len()
-            + self.common.orbs.len()
-            + self.common.carts.len()
-            + self.common.boats.len()
-            + self.common.falling.len()
-            + self.common.paintings.len()
-            + self.common.item_frames.len()
-            + self.common.armor_stands.len()
-            + self.common.tridents.len()
-            + self.common.rockets.len()
-            + self.common.tnts.len()
-            + self.common.crystals.len()
-            + self.common.resident_entities.knots.len()
-            + self.common.ominous_spawners.len()
-            + self.common.cushions.len()
-            + self.common.breath_clouds.len()
-            + self.common.bolts.len()
-            + self.common.fangs.list.len()
-            + usize::from(self.common.dragon.as_ref().is_some())
-            + self.common.mobs.len()
-            + self.common.creatures.projectiles.len()
-            + self.common.resident_entities.general.rows.len()
+        self.common.entities.dropped.len()
+            + self.common.entities.orbs.len()
+            + self.common.entities.carts.len()
+            + self.common.entities.boats.len()
+            + self.common.entities.falling.len()
+            + self.common.entities.paintings.len()
+            + self.common.entities.item_frames.len()
+            + self.common.entities.armor_stands.len()
+            + self.common.entities.tridents.len()
+            + self.common.entities.rockets.len()
+            + self.common.entities.tnts.len()
+            + self.common.entities.crystals.len()
+            + self.common.entities.knots.len()
+            + self.common.entities.ominous_spawners.len()
+            + self.common.entities.cushions.len()
+            + self.common.entities.breath_clouds.len()
+            + self.common.entities.bolts.len()
+            + self.common.entities.fangs.list.len()
+            + usize::from(self.common.entities.dragon.as_ref().is_some())
+            + self.common.entities.mobs.len()
+            + self.common.entities.projectiles.len()
+            + self.common.entities.general.rows.len()
     }
 
     /// One iteration of the game loop, rendered or not: `wall_ms` long, `cpu_ms` of it the
@@ -1070,13 +1086,13 @@ impl ClientGame<'_> {
     pub(in crate::game::client_side) fn record_perf_frame(
         &mut self,
         wall_ms: f32,
-        cpu_ms: f32,
+        cpu_ms: Option<f32>,
         gpu_ms: Option<f32>,
         frame_spans: &[Span],
     ) {
         // Spans exist only during a capture, which keeps the worst frames whatever the slow threshold is.
         let detail = (!frame_spans.is_empty()).then(|| TickDetail {
-            cpu_ms: Some(cpu_ms),
+            cpu_ms,
             spans: frame_spans.to_vec(),
         });
         let t = self.client.profile.perf.now();
@@ -1190,12 +1206,15 @@ impl ClientGame<'_> {
         saved: std::io::Result<sunrise_sim::server_perf::Saved>,
     ) {
         self.stop_joined_server();
-        spans::record_here(self.client.profile.spans_were_on);
+        spans::restore_here(self.client.profile.spans_were_on);
         self.client.profile.trace_file = None;
         let reply = self.client.profile.reply.take();
         let in_chat = self.client.profile.started_by == Trigger::Command && reply.is_none();
+        let remote_samples_missing =
+            std::mem::take(&mut self.client.profile.remote_samples_missing);
         match saved {
             Ok(saved) => {
+                let samples_missing = saved.samples_missing || remote_samples_missing;
                 for path in &saved.deleted {
                     log::info!("Sunrise: removed the oldest capture {}", path.display());
                 }
@@ -1203,23 +1222,29 @@ impl ClientGame<'_> {
                 self.client.profile.last_capture =
                     Some(sunrise_level::logging::game_home().join(shown(&saved.path)));
                 if let Some(reply) = reply {
-                    let _ = reply.send(reply_text(&Stopped {
-                        ok: true,
-                        sides: [
-                            self.client.profile.served().then_some(ProfileSide::Server),
-                            Some(ProfileSide::Client),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                        path: shown(&saved.path),
-                        open_at: sunrise_client::client_perf::request::viewer(),
-                        removed: saved.deleted.iter().map(|p| shown(p)).collect(),
-                    }));
+                    let _ = reply.send(stopped_reply(
+                        Stopped {
+                            ok: true,
+                            sides: [
+                                self.client.profile.served().then_some(ProfileSide::Server),
+                                Some(ProfileSide::Client),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect(),
+                            path: shown(&saved.path),
+                            open_at: sunrise_client::client_perf::request::viewer(),
+                            removed: saved.deleted.iter().map(|p| shown(p)).collect(),
+                        },
+                        samples_missing,
+                    ));
                 }
                 if in_chat {
                     self.profiler_done(Working::Saving);
                     self.profiler_saved(&shown(&saved.path));
+                    if samples_missing {
+                        self.notify(lines::samples_missing());
+                    }
                 }
             }
             Err(e) => {

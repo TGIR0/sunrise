@@ -40,7 +40,7 @@ fn add(game: &mut ClientGame<'_>, id: i32, kind: &str) {
         .unwrap();
     game.handle_packet(C::AddEntity(play::AddEntity {
         id,
-        uuid: 0x5595_0000 + id as u128,
+        uuid: 0x5595_0000 + u128::from(id as u32),
         kind,
         position: [1.5, 64.0, 1.5],
         velocity: [0.0; 3],
@@ -85,19 +85,25 @@ fn a_client_hears_pickups_of_entities_it_tracks() {
                 sunrise_core::geometry::Vec3::ZERO,
             ));
             let local = game.client.remote.as_ref().unwrap().entity_id;
+            let high_bit_item = i32::MIN + 5;
+            let high_bit_zombie = i32::MIN + 6;
             add(game, 50, "minecraft:experience_orb");
             add(game, 51, "minecraft:arrow");
             add(game, 52, "minecraft:zombie");
+            add(game, high_bit_item, "minecraft:item");
+            add(game, high_bit_zombie, "minecraft:zombie");
             take(game, 50, local, 1);
             take(game, 51, 52, 1);
             take(game, 50, 99, 1);
             take(game, 98, local, 3);
+            take(game, high_bit_item, high_bit_zombie, 2);
             assert_eq!(
                 *heard.lock().unwrap(),
                 [
                     (50, true, Some(local as u32), 1),
                     (51, true, Some(52), 1),
                     (50, true, None, 1),
+                    (high_bit_item as u32, true, Some(high_bit_zombie as u32), 2),
                 ]
             );
             assert!(game.entity(51).is_none(), "the arrow goes after it is told");

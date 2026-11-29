@@ -753,10 +753,9 @@ impl crate::game::ClientGame<'_> {
         let (bx, by) = ((w / 2.0 - 100.0).floor(), h - FOOTER + 6.0);
         let hover = ui::hovered(self.client.cursor, bx, by, 200.0, 20.0);
         sunrise_client::widgets::with_native_action(0, || {
-            ui::action_button(
+            ui::button(
                 batch,
                 atlas,
-                sunrise_client::widgets::Action::Done,
                 bx,
                 by,
                 200.0,

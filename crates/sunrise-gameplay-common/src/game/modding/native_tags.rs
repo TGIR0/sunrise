@@ -906,7 +906,6 @@ mod tests {
         );
     }
     /// A damage catalog of `in_fire` and `arrow`, with `tags` as its damage type tag files.
-    #[cfg(any())]
     fn bind_damage(table: &mut Items, tags: serde_json::Value) {
         let types: Vec<_> = ["in_fire", "arrow"]
             .into_iter()
@@ -929,7 +928,6 @@ mod tests {
     /// Runs in a fresh child process: its keys intern tag names in the process-wide table.
     #[test]
     #[ignore = "daily"]
-    #[cfg(any())]
     fn damage_type_membership_follows_the_last_bound_catalog() {
         if crate::game::native_entity_refs::tests::run_fresh_cases(
             "game::native_tags::tests::damage_type_membership_follows_the_last_bound_catalog",

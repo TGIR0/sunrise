@@ -189,6 +189,7 @@ thread_local! {
     static HAS_OVERRIDES: Cell<bool> = const { Cell::new(false) };
     static HAS_INPUT_OVERRIDES: Cell<bool> = const { Cell::new(false) };
     static BLOCKING_ENGINE_WIDGET_CLICK: Cell<bool> = const { Cell::new(false) };
+    static PROGRAMMATIC_WIDGET_PRESS: Cell<bool> = const { Cell::new(false) };
     static BYPASS_OVERRIDES: Cell<bool> = const { Cell::new(false) };
     static COLLECTOR: RefCell<Option<CollectorState>> = const { RefCell::new(None) };
     static ACTIVE_OVERRIDES: RefCell<Option<ActiveOverridePass>> = const { RefCell::new(None) };
@@ -239,6 +240,26 @@ pub fn with_blocking_engine_widget_click<R>(f: impl FnOnce() -> R) -> R {
         }
     }
     let _guard = Guard(BLOCKING_ENGINE_WIDGET_CLICK.replace(true));
+    f()
+}
+
+/// Whether the current widget activation originated from programmatic `ScreenWidgets::press(id)`
+/// rather than a live physical pointer press.
+pub fn is_programmatic_widget_press() -> bool {
+    PROGRAMMATIC_WIDGET_PRESS.get()
+}
+
+/// Run `f` with `PROGRAMMATIC_WIDGET_PRESS` set, unconditionally restoring the prior flag.
+/// Programmatic activation never starts or replaces a live physical pointer drag and never arms
+/// container `skip_release`.
+pub fn with_programmatic_widget_press<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PROGRAMMATIC_WIDGET_PRESS.set(self.0);
+        }
+    }
+    let _guard = Guard(PROGRAMMATIC_WIDGET_PRESS.replace(true));
     f()
 }
 

@@ -51,6 +51,42 @@ pub struct EntityRenderState {
     /// A general entity's immutable synced fields, including changes and removals received
     /// since pairing. The snapshot stays fixed for this frame. `None` for other families.
     pub attachments: Option<crate::EntityRenderAttachments>,
+    /// Typed per-frame render data attached by `register_render_state_modifiers` after vanilla
+    /// extraction.
+    pub(crate) render_data: crate::RenderStateData,
+}
+
+impl EntityRenderState {
+    /// Read typed render data attached during extraction via [`Self::set_render_data`].
+    pub fn render_data<T: Send + Sync + 'static>(
+        &self,
+        key: &crate::RenderDataKey<T>,
+    ) -> Option<&T> {
+        self.render_data.get(key)
+    }
+
+    /// Returns `true` if typed render data of type `T` is attached under `key`.
+    pub fn has_render_data<T: Send + Sync + 'static>(&self, key: &crate::RenderDataKey<T>) -> bool {
+        self.render_data.contains(key)
+    }
+
+    /// Attach typed render data to this frame's render state (called from an
+    /// [`crate::EntityRenderStateModifier`]).
+    pub fn set_render_data<T: Send + Sync + 'static>(
+        &mut self,
+        key: &crate::RenderDataKey<T>,
+        value: T,
+    ) {
+        self.render_data.insert(key, value);
+    }
+
+    /// Remove any render data stored under `key` on this render state.
+    pub fn remove_render_data<T: Send + Sync + 'static>(
+        &mut self,
+        key: &crate::RenderDataKey<T>,
+    ) -> bool {
+        self.render_data.remove(key)
+    }
 }
 
 /// What a living entity's frame adds to [`EntityRenderState`], as
@@ -364,6 +400,7 @@ mod tests {
             painting: None,
             item_frame: None,
             attachments: None,
+            render_data: crate::RenderStateData::default(),
         };
         let (mut bolt, mut dart) = (Light::default(), Light::default());
         assert_eq!(renderers["mymod:bolt"].0, None);

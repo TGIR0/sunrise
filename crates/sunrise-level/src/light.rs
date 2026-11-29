@@ -922,26 +922,109 @@ pub fn apply_lighting(chunk: &mut Chunk, lights: Vec<Light>) {
 pub fn apply_relighting(chunk: &mut Chunk, lights: Vec<Light>, changed: &mut LightChanges) {
     changed.keyed(chunk.layout());
     for (sy, light) in lights.into_iter().take(chunk.sections.len()).enumerate() {
-        let old = &chunk.sections[sy].light;
-        let classes = match (old, &light) {
-            (Light::Uniform(a), Light::Uniform(b)) if a == b => continue,
-            // (most sections of a chunk relit for a neighbour's edit keep their light: one comparison of the whole)
-            (Light::Full(a), Light::Full(b)) => LightChanges::classes_differing(a, b),
-            _ => {
-                let mut classes = 0;
-                for i in 0..4096 {
-                    if old.get(i) != light.get(i) {
-                        let (x, y, z) = (i as i32 & 15, (i >> 8) as i32, (i >> 4) as i32 & 15);
-                        classes |= 1 << LightChanges::class(x, y, z);
-                    }
-                }
-                classes
-            }
-        };
+        let classes = light_diff_classes(&chunk.sections[sy].light, &light);
         if classes != 0 {
             changed.add((chunk.x, sy as i32, chunk.z), classes);
             write_computed_light(chunk, sy, light, Some(changed));
         }
+    }
+}
+
+/// Bitmask of `LightChanges` cell classes where `old` and `new` differ.
+fn light_diff_classes(old: &Light, new: &Light) -> u32 {
+    const ALL_CLASSES: u32 = (1 << 27) - 1;
+    match (old, new) {
+        (Light::Uniform(a), Light::Uniform(b)) => {
+            if a == b {
+                0
+            } else {
+                ALL_CLASSES
+            }
+        }
+        (Light::Sky(a, ba), Light::Sky(b, bb)) => {
+            if ba != bb {
+                ALL_CLASSES
+            } else if a == b {
+                0
+            } else {
+                LightChanges::classes_differing_nibbles(a, b)
+            }
+        }
+        (Light::Block(a, sa), Light::Block(b, sb)) => {
+            if sa != sb {
+                ALL_CLASSES
+            } else if a == b {
+                0
+            } else {
+                LightChanges::classes_differing_nibbles(a, b)
+            }
+        }
+        (Light::Full(a), Light::Full(b)) => {
+            if a == b {
+                0
+            } else {
+                LightChanges::classes_differing(a, b)
+            }
+        }
+        (Light::Uniform(u), Light::Full(arr)) | (Light::Full(arr), Light::Uniform(u)) => {
+            LightChanges::classes_differing_uniform(arr, *u)
+        }
+        (Light::Uniform(u), Light::Sky(arr, b)) | (Light::Sky(arr, b), Light::Uniform(u)) => {
+            if (u & 0x0F) != *b {
+                ALL_CLASSES
+            } else {
+                let s = u >> 4;
+                LightChanges::classes_differing_nibbles_uniform(arr, s | (s << 4))
+            }
+        }
+        (Light::Uniform(u), Light::Block(arr, s)) | (Light::Block(arr, s), Light::Uniform(u)) => {
+            if (u >> 4) != *s {
+                ALL_CLASSES
+            } else {
+                let b = u & 0x0F;
+                LightChanges::classes_differing_nibbles_uniform(arr, b | (b << 4))
+            }
+        }
+        _ => {
+            let mut classes = 0;
+            for i in 0..4096 {
+                if old.get(i) != new.get(i) {
+                    let (x, y, z) = (i as i32 & 15, (i >> 8) as i32, (i >> 4) as i32 & 15);
+                    classes |= 1 << LightChanges::class(x, y, z);
+                }
+            }
+            classes
+        }
+    }
+}
+
+/// Whether any cell in `old` and `new` differs in the nibble selected by `bits` (`0xF0` or `0x0F`).
+fn light_differs_in_bits(old: &Light, new: &Light, bits: u8) -> bool {
+    match (old, new) {
+        (Light::Uniform(a), Light::Uniform(b)) => (a ^ b) & bits != 0,
+        (Light::Sky(a, ba), Light::Sky(b, bb)) => {
+            if bits == 0x0F {
+                ba != bb
+            } else {
+                a != b
+            }
+        }
+        (Light::Block(a, sa), Light::Block(b, sb)) => {
+            if bits == 0xF0 {
+                sa != sb
+            } else {
+                a != b
+            }
+        }
+        (Light::Full(a), Light::Full(b)) => {
+            let mask64 = u64::from_ne_bytes([bits; 8]);
+            a.as_chunks::<8>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<8>().0)
+                .any(|(x, y)| (u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y)) & mask64 != 0)
+        }
+        _ => (0..4096).any(|i| (old.get(i) ^ new.get(i)) & bits != 0),
     }
 }
 
@@ -964,10 +1047,7 @@ fn write_computed_light(
         // the changed layer is data to save and send in its own right.
         let old = &section.light;
         for (mask, bits, enabled) in [(&mut *sky, 0xF0, chunk.light_sky), (block, 0x0F, true)] {
-            if enabled
-                && !mask.contains(s + 1)
-                && (0..4096).any(|i| (old.get(i) ^ light.get(i)) & bits != 0)
-            {
+            if enabled && !mask.contains(s + 1) && light_differs_in_bits(old, &light, bits) {
                 mask.insert(s + 1);
             }
         }
@@ -1585,13 +1665,16 @@ impl LightChanges {
     }
     /// The class of a cell in its section: per axis 0 on the low face, 1
     /// inside, 2 on the high face.
-    fn class(x: i32, y: i32, z: i32) -> u32 {
-        let axis = |v: i32| match v & 15 {
+    #[inline]
+    fn axis(v: i32) -> u32 {
+        match v & 15 {
             0 => 0,
             15 => 2,
             _ => 1,
-        };
-        axis(x) + 3 * axis(y) + 9 * axis(z)
+        }
+    }
+    fn class(x: i32, y: i32, z: i32) -> u32 {
+        Self::axis(x) + 3 * Self::axis(y) + 9 * Self::axis(z)
     }
     /// The classes (bit `class`) of the cells, in a section's index order (`y << 8 | z << 4 | x`), where `a` and
     /// `b` differ.
@@ -1603,11 +1686,77 @@ impl LightChanges {
             if ra == rb {
                 continue;
             }
-            let (y, z) = ((row >> 4) as i32, (row & 15) as i32);
-            for x in 0..16 {
-                if ra[x] != rb[x] {
-                    classes |= 1 << Self::class(x as i32, y, z);
-                }
+            let yz = 3 * Self::axis((row >> 4) as i32) + 9 * Self::axis((row & 15) as i32);
+            if ra[0] != rb[0] {
+                classes |= 1 << yz;
+            }
+            if ra[1..15] != rb[1..15] {
+                classes |= 1 << (1 + yz);
+            }
+            if ra[15] != rb[15] {
+                classes |= 1 << (2 + yz);
+            }
+        }
+        classes
+    }
+    fn classes_differing_uniform(a: &[u8; 4096], uniform: u8) -> u32 {
+        let mut classes = 0;
+        let fill = [uniform; 16];
+        for (row, ra) in a.as_chunks::<16>().0.iter().enumerate() {
+            if ra == &fill {
+                continue;
+            }
+            let yz = 3 * Self::axis((row >> 4) as i32) + 9 * Self::axis((row & 15) as i32);
+            if ra[0] != uniform {
+                classes |= 1 << yz;
+            }
+            if ra[1..15] != fill[1..15] {
+                classes |= 1 << (1 + yz);
+            }
+            if ra[15] != uniform {
+                classes |= 1 << (2 + yz);
+            }
+        }
+        classes
+    }
+    fn classes_differing_nibbles(a: &[u8; 2048], b: &[u8; 2048]) -> u32 {
+        let mut classes = 0;
+        let (rows_a, rows_b) = (a.as_chunks::<8>().0, b.as_chunks::<8>().0);
+        for (row, (ra, rb)) in rows_a.iter().zip(rows_b).enumerate() {
+            let diff = u64::from_le_bytes(*ra) ^ u64::from_le_bytes(*rb);
+            if diff == 0 {
+                continue;
+            }
+            let yz = 3 * Self::axis((row >> 4) as i32) + 9 * Self::axis((row & 15) as i32);
+            if diff & 0x0000_0000_0000_000F != 0 {
+                classes |= 1 << yz;
+            }
+            if diff & 0x0FFF_FFFF_FFFF_FFF0 != 0 {
+                classes |= 1 << (1 + yz);
+            }
+            if diff & 0xF000_0000_0000_0000 != 0 {
+                classes |= 1 << (2 + yz);
+            }
+        }
+        classes
+    }
+    fn classes_differing_nibbles_uniform(a: &[u8; 2048], packed: u8) -> u32 {
+        let mut classes = 0;
+        let fill = u64::from_le_bytes([packed; 8]);
+        for (row, ra) in a.as_chunks::<8>().0.iter().enumerate() {
+            let diff = u64::from_le_bytes(*ra) ^ fill;
+            if diff == 0 {
+                continue;
+            }
+            let yz = 3 * Self::axis((row >> 4) as i32) + 9 * Self::axis((row & 15) as i32);
+            if diff & 0x0000_0000_0000_000F != 0 {
+                classes |= 1 << yz;
+            }
+            if diff & 0x0FFF_FFFF_FFFF_FFF0 != 0 {
+                classes |= 1 << (1 + yz);
+            }
+            if diff & 0xF000_0000_0000_0000 != 0 {
+                classes |= 1 << (2 + yz);
             }
         }
         classes
@@ -3511,6 +3660,56 @@ pub mod tests {
                         new[si].get(i),
                         old[si].get(i)
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_light_diff_matches_cell_scan_for_every_variant_pair() {
+        let mut sky_a = [0u8; 2048];
+        let mut sky_b = [0u8; 2048];
+        sky_a[0] = 0x53; // x=0 -> 3, x=1 -> 5
+        sky_b[0] = 0x54; // x=0 -> 4 (low face differs), x=1 -> 5
+        sky_b[7] = 0x90; // x=15 -> 9 (high face differs)
+        sky_b[100] = 0x07; // interior differs
+
+        let mut full_a = [0xF0u8; 4096];
+        let mut full_b = [0xF0u8; 4096];
+        full_a[0] = 0xE2;
+        full_b[0] = 0xE2;
+        full_b[15] = 0xD2; // x=15 high face
+        full_b[(15 << 8) | (15 << 4) | 7] = 0xF5; // top-south interior x
+
+        let variants = [
+            Light::Uniform(0xF0),
+            Light::Uniform(0xF2),
+            Light::Uniform(0xE0),
+            Light::Uniform(0x00),
+            Light::Uniform(0x02),
+            Light::Sky(Box::new(sky_a), 0),
+            Light::Sky(Box::new(sky_b), 0),
+            Light::Sky(Box::new(sky_a), 2),
+            Light::Block(Box::new(sky_a), 15),
+            Light::Block(Box::new(sky_b), 15),
+            Light::Block(Box::new(sky_a), 14),
+            Light::Full(Box::new(full_a)),
+            Light::Full(Box::new(full_b)),
+        ];
+
+        for a in &variants {
+            for b in &variants {
+                let mut expected_classes = 0u32;
+                for i in 0..4096 {
+                    if a.get(i) != b.get(i) {
+                        let (x, y, z) = (i as i32 & 15, (i >> 8) as i32, (i >> 4) as i32 & 15);
+                        expected_classes |= 1 << LightChanges::class(x, y, z);
+                    }
+                }
+                assert_eq!(light_diff_classes(a, b), expected_classes);
+                for bits in [0xF0u8, 0x0Fu8] {
+                    let expected_bits = (0..4096).any(|i| (a.get(i) ^ b.get(i)) & bits != 0);
+                    assert_eq!(light_differs_in_bits(a, b, bits), expected_bits);
                 }
             }
         }

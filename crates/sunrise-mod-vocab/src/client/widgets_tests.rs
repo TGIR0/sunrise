@@ -23,6 +23,23 @@ impl DrawContext for StubDraw {
 }
 
 #[test]
+fn every_mounted_widget_is_importable_from_the_api_root() {
+    fn mounted<T: mod_api::ScreenWidget>() {}
+    mounted::<mod_api::Checkbox>();
+    mounted::<mod_api::CycleButton>();
+    mounted::<mod_api::ImageWidget>();
+    mounted::<mod_api::MultiLineTextWidget>();
+    mounted::<mod_api::ResizableImageWidget>();
+    mounted::<mod_api::ScrollPanel>();
+    mounted::<mod_api::SelectionList>();
+    mounted::<mod_api::Slider>();
+    mounted::<mod_api::SolidColorWidget>();
+    mounted::<mod_api::SpriteIconButton>();
+    mounted::<mod_api::StringWidget>();
+    let _ = mod_api::IconLayout::Centered;
+}
+
+#[test]
 fn button_builder_defaults_modifiers_and_callback_unpack() {
     assert_eq!(Button::SMALL_WIDTH, 120.0);
     assert_eq!(Button::DEFAULT_WIDTH, 150.0);

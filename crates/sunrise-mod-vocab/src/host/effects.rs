@@ -45,6 +45,14 @@ pub trait EffectsClientHost {
     /// starts at a position in the client's level with distance attenuation. The sound engine
     /// computes final volume and pitch; a volume above 1 can carry farther.
     ///
+    /// Variant selection follows vanilla: when `sound.seed` is `Some(seed)`, the instance is
+    /// seeded with `RandomSource.create(seed)` and `ClientLevel.random` does not move; when
+    /// `sound.seed` is `None`, a positioned play (`!sound.relative`) in a loaded client level
+    /// draws `ClientLevel.random.nextLong()` at the call (`ClientLevel.playLocalSound`), while
+    /// a listener-relative play (`sound.relative`) uses an unseeded random
+    /// (`SimpleSoundInstance.forUI`) without advancing `ClientLevel.random`. With no client
+    /// level loaded, an unseeded positioned play is unseeded too. Refused calls draw nothing.
+    ///
     /// Returns a `SoundRef` for this play, not a promise that it will be audible. Returns `None`
     /// on a server, for a malformed namespaced sound event ID, a position that would not be finite
     /// in the mixer's float coordinates, non-finite volume or pitch, or invalid `SoundEffects`.

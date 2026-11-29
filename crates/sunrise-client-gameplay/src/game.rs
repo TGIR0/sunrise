@@ -277,6 +277,7 @@ impl ClientGame<'_> {
         if let Some(old) = &mut self.client.renderer.0 {
             renderer.continue_pack_generation(old.pack_generation());
             renderer.adopt_pack_builds(old.take_pack_builds());
+            renderer.continue_pack_generation(old.pack_generation());
         }
         client_side::native_shaders::follow_device(renderer.device_id());
         let gpu = renderer.mod_gpu();

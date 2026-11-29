@@ -245,18 +245,18 @@ impl Connection {
     pub fn epoch(&self) -> Option<Arc<Epoch>> {
         self.current.lock().unwrap().epoch.clone()
     }
-    /// The last negotiated peer kind for this connection (cleared on reconfiguration, kept on
-    /// close so disconnect hooks still read it).
+    /// The last negotiated peer kind for this connection (`None` before the first negotiation
+    /// finishes; kept across reconfiguration until a new negotiation completes, and kept on close
+    /// so disconnect callbacks still read it, matching NeoForge's
+    /// `ICommonPacketListener.getConnectionType()`).
     pub fn connection_type(&self) -> Option<mod_api::ConnectionType> {
         self.current.lock().unwrap().connection_type
     }
     /// The I/O executor starts a fresh configuration before accepting application bytes.
+    /// Keeps the last negotiated peer kind until a new negotiation finishes, matching NeoForge's
+    /// `ICommonPacketListener.getConnectionType()`.
     pub fn begin_configuration(&self) {
-        let old = {
-            let mut current = self.current.lock().unwrap();
-            current.connection_type = None;
-            current.epoch.take()
-        };
+        let old = self.current.lock().unwrap().epoch.take();
         if let Some(old) = old {
             old.invalidate();
         }

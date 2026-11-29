@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "Os sons do mundo deixam 16 dos 247 canais de som livres, então uma enxurrada deles (uma grande explosão) não consegue silenciar os cliques no menu.",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "A roda de rolagem sobre um botão em uma lista de configurações altera seu valor. Desligado, como na vanilla, a roda rola a lista.",
   "sunrise.extras.wheel_cycles_settings": "A roda de rolagem altera as configurações",
-  "sunrise.extras.zoom": "Zoom",
   "sunrise.friends.code_ready": "Seu código de convite está pronto: Menu do Jogo, Jogue com Amigos. Copie e envie para seus amigos.",
   "sunrise.friends.copied": "Copiado",
   "sunrise.friends.copy_code": "Copiar código",

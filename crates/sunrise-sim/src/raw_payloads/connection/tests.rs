@@ -205,7 +205,7 @@ fn game_bound_player_can_be_replaced_but_not_revived_after_close() {
 }
 
 #[test]
-fn connection_type_tracks_negotiation_resets_on_reconfiguration_and_survives_close() {
+fn connection_type_survives_reconfiguration_until_replaced_and_survives_close() {
     let mut manifest = Manifest::builder();
     manifest
         .register(
@@ -241,9 +241,14 @@ fn connection_type_tracks_negotiation_resets_on_reconfiguration_and_survives_clo
         mod_api::ConnectionType::Sunrise
     );
 
-    // Reconfiguration clears the previous peer kind until the new negotiation finishes.
+    // Reconfiguration clears the epoch but keeps the last negotiated peer kind until a new
+    // negotiation finishes (NeoForge's ICommonPacketListener.getConnectionType()).
     connection.begin_configuration();
-    assert_eq!(connection.connection_type(), None);
+    assert!(connection.epoch().is_none());
+    assert_eq!(
+        connection.connection_type(),
+        Some(mod_api::ConnectionType::Sunrise)
+    );
 
     let other = connection
         .accept_peer(&[], mod_api::ConnectionType::Other)
@@ -261,6 +266,22 @@ fn connection_type_tracks_negotiation_resets_on_reconfiguration_and_survives_clo
         connection.connection_type(),
         Some(mod_api::ConnectionType::Other)
     );
+
+    // Disconnecting mid-reconfiguration (before a new negotiation finishes) also keeps the
+    // previously negotiated peer kind.
+    let mid_reconfig = Connection::new(local.clone(), Side::Server, TEST_RECORD_OVERHEAD);
+    mid_reconfig
+        .accept_peer(local.manifest.entries(), mod_api::ConnectionType::Sunrise)
+        .unwrap();
+    mid_reconfig.finish_configuration().unwrap();
+    mid_reconfig.begin_configuration();
+    mid_reconfig.close();
+    assert!(mid_reconfig.epoch().is_none());
+    assert_eq!(
+        mid_reconfig.connection_type(),
+        Some(mod_api::ConnectionType::Sunrise)
+    );
+
     // An empty transport has no negotiated peer.
     assert_eq!(Transport::empty().connection_type(), None);
 }

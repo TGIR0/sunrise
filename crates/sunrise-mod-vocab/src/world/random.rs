@@ -64,6 +64,39 @@ impl RandomDraw<'_> {
     }
 }
 
+/// A mutable host that can lend a level's live `Level.getRandom` stream on its logical side
+/// (`ServerHost`, `ClientHost`, or `HostSide`).
+// no wire: a compile-time bound on `LevelRef::with_random`'s host argument; it only picks the
+// side's backend and never crosses.
+pub trait LevelRandomAccess {
+    /// Borrows the active hook host for the duration of a level random draw.
+    fn level_random_host(&mut self) -> crate::HostSide<'_>;
+}
+
+impl<H: crate::ServerHost> LevelRandomAccess for H {
+    fn level_random_host(&mut self) -> crate::HostSide<'_> {
+        crate::HostSide::Server(self)
+    }
+}
+
+impl LevelRandomAccess for dyn crate::ServerHost + '_ {
+    fn level_random_host(&mut self) -> crate::HostSide<'_> {
+        crate::HostSide::Server(self)
+    }
+}
+
+impl LevelRandomAccess for dyn crate::ClientHost + '_ {
+    fn level_random_host(&mut self) -> crate::HostSide<'_> {
+        crate::HostSide::Client(self)
+    }
+}
+
+impl LevelRandomAccess for crate::HostSide<'_> {
+    fn level_random_host(&mut self) -> crate::HostSide<'_> {
+        self.reborrow()
+    }
+}
+
 pub(crate) fn with_random_draw<T>(
     draw: impl FnOnce(&mut dyn RandomSource) -> T,
     lend: impl FnOnce(RandomDraw<'_>),
@@ -254,5 +287,109 @@ mod tests {
         let mut back: LegacyRandomSource = Reader::decode(out.bytes()).unwrap();
         assert_eq!(back.next_gaussian(), source.next_gaussian());
         assert_eq!(back.next_long(), source.next_long());
+    }
+
+    #[test]
+    fn level_ref_with_random_routes_to_server_client_and_host_side() {
+        use crate::{
+            BackendMut, BackendMutRef, ClientBackendMut, ClientBackendMutRef, ClientHost,
+            DimensionKey, Host, HostSide, LevelRef, ServerHost, WorldEpoch,
+        };
+
+        struct DualStub {
+            active: LevelRef,
+            server: LegacyRandomSource,
+            client: LegacyRandomSource,
+        }
+        impl Host for DualStub {}
+        crate::impl_host_areas!(DualStub);
+        impl ServerHost for DualStub {
+            fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+                Some(BackendMutRef::of(self))
+            }
+        }
+        crate::impl_server_host_areas!(DualStub);
+        impl BackendMut for DualStub {}
+        crate::impl_backend_mut_areas!(DualStub, except(level_ticking));
+        impl crate::prelude::LevelTickingBackendMut for DualStub {
+            fn with_level_random(&mut self, level: LevelRef, draw: RandomDraw<'_>) {
+                if level == self.active {
+                    draw.run(&mut self.server);
+                }
+            }
+        }
+        impl ClientHost for DualStub {
+            fn client_backend_mut(&mut self) -> Option<ClientBackendMutRef<'_>> {
+                Some(ClientBackendMutRef::of(self))
+            }
+        }
+        crate::impl_client_host_areas!(DualStub);
+        impl ClientBackendMut for DualStub {}
+        crate::impl_client_backend_mut_areas!(DualStub, except(level_ticking));
+        impl crate::prelude::LevelTickingClientBackendMut for DualStub {
+            fn with_level_random(&mut self, level: LevelRef, draw: RandomDraw<'_>) {
+                if level == self.active {
+                    draw.run(&mut self.client);
+                }
+            }
+        }
+
+        let active = LevelRef::new(WorldEpoch::new(1), DimensionKey(0));
+        let stale = LevelRef::new(WorldEpoch::new(2), DimensionKey(0));
+        let mut stub = DualStub {
+            active,
+            server: LegacyRandomSource::new(101),
+            client: LegacyRandomSource::new(202),
+        };
+        let mut expected_server = LegacyRandom::new(101);
+        let mut expected_client = LegacyRandom::new(202);
+
+        // ClientHost draws from the client stream only.
+        {
+            let host: &mut dyn ClientHost = &mut stub;
+            assert_eq!(
+                active.with_random(host, |r| r.next_float()),
+                Some(EngineRandom::next_float(&mut expected_client))
+            );
+            assert_eq!(
+                stale.with_random(host, |_| panic!("stale level lent")),
+                None
+            );
+        }
+        // ServerHost draws from the server stream only.
+        {
+            let host: &mut dyn ServerHost = &mut stub;
+            assert_eq!(
+                active.with_random(host, |r| r.next_long()),
+                Some(EngineRandom::next_long(&mut expected_server))
+            );
+        }
+        // HostSide dispatches to whichever side is active.
+        {
+            let mut side = HostSide::Client(&mut stub);
+            assert_eq!(
+                active.with_random(&mut side, |r| r.next_long()),
+                Some(EngineRandom::next_long(&mut expected_client))
+            );
+        }
+        {
+            let mut side = HostSide::Server(&mut stub);
+            assert_eq!(
+                active.with_random(&mut side, |r| r.next_int()),
+                Some(EngineRandom::next_int(&mut expected_server))
+            );
+        }
+
+        // A client host with no backend declines without running the closure.
+        struct NoBackendClient;
+        impl Host for NoBackendClient {}
+        crate::impl_host_areas!(NoBackendClient);
+        impl ClientHost for NoBackendClient {}
+        crate::impl_client_host_areas!(NoBackendClient);
+        let mut empty = NoBackendClient;
+        let host: &mut dyn ClientHost = &mut empty;
+        let mut ran = false;
+        assert_eq!(active.with_random(host, |_| ran = true), None);
+        assert!(!ran);
     }
 }

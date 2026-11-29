@@ -32,7 +32,7 @@ FallingBlockEntity.getTypeName	skip:data	-	the anvil death text is its damage ty
 FallingBlockEntity.teleport	inline	crates/sunrise-gameplay/src/game/blocks/falling_blocks.rs::ServerGame::fall_step	the portal move itself is falling_through_portal; the End-crossing duplicate tick (`forceTickAfterTeleportToDuplicate`) is in fall_step
 ItemEntity.restoreFrom	skip:other		the ItemEntity value moves between levels with thrower kept; nothing to copy
 ItemEntity.setFluidMovement	inline	crates/sunrise-sim/src/entities.rs::ItemEntity::tick	water and lava drag and buoyancy are applied in tick
-ItemEntity.fireImmune	inline	crates/sunrise-sim/src/entities.rs::ItemEntity::environment_tick	fire immunity via resists_fire in environment_tick
+ItemEntity.fireImmune	inline	crates/sunrise-gameplay-common/src/game/entities/entity_common.rs::item_can_burn	shared fire-immunity rule (!stack_can_be_hurt_by(in_fire)) used by server item ticks and client renderer dropped_item_is_on_fire; client Mod API entity_is_on_fire checks stack_can_be_hurt_by directly in native_entity_state_client.rs
 ItemEntity.hurtClient	skip:other		client-side hurt prediction; items are not attackable, so there is no client-side hurt path
 ItemEntity.hurtServer	inline	crates/sunrise-gameplay/src/game/entities/explosion.rs::Game::explosion_hurt_entities	gap: minor: explosions destroy items at damage 5 without subtracting health; fire and lava hurt are in environment_tick
 ItemEntity.addAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt.rs::item_entity_to_nbt
@@ -41,7 +41,7 @@ ItemEntity.getName	inline	crates/sunrise-gameplay-common/src/game/administration
 ItemEntity.teleport	port	crates/sunrise-gameplay/src/game/blocks/nether_portal.rs::Game::spawn_teleported_entity	the recreated item immediately calls merge_with_neighbours after either portal arrival or an explicit cross-level teleport, before its first tick
 ItemEntity.getVisualRotationYInDegrees	inline	crates/sunrise-client-gameplay/src/game/interface/item_draw.rs::Game::dropped_item_geometry	spin is applied in radians there; no degree conversion
 ItemEntity.getSlot	missing		a dropped item is not addressable as an entity slot: `game/administration/commands/mod.rs` has no item entity case
-PrimedTnt.defineSynchedData	skip:other		fuse and block state are struct fields; spawn sets fuse 80; the block is always TNT
+PrimedTnt.defineSynchedData	inline	crates/sunrise-gameplay/src/game/network/lan_entities.rs::tnt_meta	DATA_FUSE_ID (8, default 80) and DATA_BLOCK_STATE_ID (9, default minecraft:tnt) are stored on PrimedTnt, synced via tnt_meta, validated on wire decode, and applied in remote_projectiles.rs
 PrimedTnt.explode	inline	crates/sunrise-gameplay/src/game/entities/tnt.rs::Game::tick_one_tnt	the power is the tnt's own field (explosion_power, 4 by default); usedPortal selects the existing calculator that spares Nether portal blocks and gives them no blast resistance
 PrimedTnt.addAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt.rs::tnt_to_nbt	the fuse and the block state are saved
 PrimedTnt.restoreFrom	missing		`PrimedTnt` has no owner field, so the igniter is not kept through a dimension change

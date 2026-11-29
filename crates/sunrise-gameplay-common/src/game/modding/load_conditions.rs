@@ -333,44 +333,15 @@ fn admit_datapack_registries(
         .map_err(|error| format_datapack_error(&error))
 }
 
-fn builtin_command_registries(
-    root: &std::path::Path,
-) -> BTreeMap<String, std::collections::BTreeSet<String>> {
-    let export: serde_json::Value = std::fs::read(root.join("command-registries.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    export["by_registry"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(registry, entry)| {
-            let ids = entry["ids"].as_array().into_iter().flatten();
-            let ids = ids.filter_map(serde_json::Value::as_str).map(str::to_owned);
-            (registry.clone(), ids.collect())
-        })
-        .collect()
-}
-
-/// Static built-in registries whose tags are bound before `WORLD_REGISTRIES` /
-/// `DIMENSION_REGISTRIES` load (`WorldLoader.java.patch` lines 43, 51 `staticLayerTags`).
-const WORLDGEN_STATIC_TAG_REGISTRIES: [&str; 6] = [
-    "block",
-    "item",
-    "fluid",
-    "entity_type",
-    "game_event",
-    "villager_profession",
-];
-
 /// Builds the `LoadConditions` used by worldgen and dimension pack loaders
-/// (`RegistryDataLoader.WORLD_REGISTRIES` / `DIMENSION_REGISTRIES`).
+/// (`RegistryDataLoader.WORLD_REGISTRIES` / `DIMENSION_REGISTRIES`), sharing
+/// `sunrise_sim::lan::data::bind_static_layer` with content-root materialization and staged
+/// world entry (with `FeatureFlags.VANILLA_SET`).
 pub fn worldgen_load_conditions(
     base: &sunrise_world::conditions::LoadConditions,
     resources: &std::path::Path,
     packs: &[&sunrise_level::datapack::DataPack],
-) -> sunrise_world::conditions::LoadConditions {
-    let registries = builtin_command_registries(resources);
+) -> sunrise_game_data::Result<sunrise_world::conditions::LoadConditions> {
     let mut pack_tag_files: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
     for pack in packs {
         if pack.id == "vanilla" {
@@ -383,21 +354,15 @@ pub fn worldgen_load_conditions(
             let Some((ns, rest)) = rest.split_once('/') else {
                 continue;
             };
-            let Some(after_tags) = rest.strip_prefix("tags/") else {
-                continue;
-            };
-            let Some((kind, path)) = after_tags.split_once('/') else {
-                continue;
-            };
-            if !WORLDGEN_STATIC_TAG_REGISTRIES.contains(&kind) {
-                continue;
-            }
-            let Some(path) = path.strip_suffix(".json") else {
+            let Some(rel) = rest
+                .strip_prefix("tags/")
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
                 continue;
             };
             if let Some(bytes) = pack.read(&file) {
                 pack_tag_files
-                    .entry(format!("tags/{ns}:{kind}/{path}"))
+                    .entry(format!("tags/{ns}:{rel}"))
                     .or_default()
                     .push(bytes);
             }
@@ -409,33 +374,12 @@ pub fn worldgen_load_conditions(
         files: &files,
         ..sunrise_world::loot::PackOverlay::default()
     };
-    let builtin_ids = sunrise_world::tag_layers::builtin_ids(resources).unwrap_or_default();
-    let mut bound_tags: Vec<(String, Vec<(String, bool)>)> = Vec::new();
-    for kind in WORLDGEN_STATIC_TAG_REGISTRIES {
-        let ids = builtin_ids.get(kind);
-        if let Ok(loaded) = sunrise_world::tag_layers::load(resources, kind, &tag_overlay, |id| {
-            ids.is_none_or(|known| known.contains(id))
-        }) {
-            let tags: Vec<(String, bool)> = loaded
-                .into_iter()
-                .map(|(tag, members)| (tag, !members.is_empty()))
-                .collect();
-            bound_tags.push((format!("minecraft:{kind}"), tags));
-        }
-    }
-    base.clone()
-        .with_features(["minecraft:vanilla"])
-        .with_registries(
-            registries
-                .iter()
-                .map(|(registry, ids)| (registry.as_str(), ids.iter().map(String::as_str))),
-        )
-        .with_tags(bound_tags.iter().map(|(registry, tags)| {
-            (
-                registry.as_str(),
-                tags.iter().map(|(tag, held)| (tag.as_str(), *held)),
-            )
-        }))
+    let static_view = sunrise_sim::lan::data::bind_static_layer(
+        resources,
+        &tag_overlay,
+        std::iter::empty::<(&str, std::iter::Empty<(&str, bool)>)>(),
+    )?;
+    Ok(static_view.apply_to(&base.clone().with_features(["minecraft:vanilla"])))
 }
 
 pub fn conditions_for_mods(
@@ -495,7 +439,6 @@ pub(in crate::game) fn content_root_with_conditions(
     sources: &super::mods::ModsState,
 ) -> sunrise_game_data::Result<std::path::PathBuf> {
     let conditions = conditions_for_mods(sources, inventory);
-    let conditions = worldgen_load_conditions(&conditions, root, &[]);
     sunrise_sim::mod_content::resource_root_with_conditions(
         root,
         jars,

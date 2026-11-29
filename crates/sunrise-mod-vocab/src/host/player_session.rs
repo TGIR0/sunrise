@@ -80,8 +80,10 @@ pub trait PlayerSessionBackend {
     /// `ICommonPacketListener.getConnectionType()`.
     ///
     /// `Sunrise` is returned only when Sunrise's negotiation ran and matched — never from the
-    /// self-declared `minecraft:brand` string ([`PlayerRef::client_brand`]). Displaced online
-    /// players keep theirs. Returns `None` on a client, for a stale or offline player, or for a
+    /// self-declared `minecraft:brand` string ([`PlayerRef::client_brand`]). Kept across
+    /// reconfiguration until a new negotiation completes, kept for disconnect callbacks
+    /// (`player_logged_out`), and displaced online players keep theirs. Returns `None` on a
+    /// client, before the first negotiation finishes, for a stale or offline player, or for a
     /// connectionless fake player.
     fn player_connection_type(&self, player: PlayerRef) -> Option<ConnectionType>;
     /// Side: server.

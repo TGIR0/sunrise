@@ -40,19 +40,14 @@ pub fn sources(mods: &ModsState) -> BTreeMap<String, Arc<dyn mod_api::RuntimeFil
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(any())]
     use crate::game::api_values;
-    #[cfg(any())]
     use crate::game::native_entity_refs::tests::run_fresh_cases;
-    #[cfg(any())]
     use mod_api::{
         Hooks, ModEntry, PackageInfo, PackageKind, Registrar, RegistrationContext, Side,
     };
-    #[cfg(any())]
     use std::sync::Mutex;
     use sunrise_mod_package::manifest::Package;
 
-    #[cfg(any())]
     const NAME: &str =
         "game::mods::runtime_files::tests::a_mod_reads_runtime_files_by_mod_id_during_registration";
     const BYTES: &[u8] = b"baked lookup table";
@@ -134,9 +129,7 @@ mod tests {
     }
 
     /// What each mod's registration saw when looking up runtime files by mod id.
-    #[cfg(any())]
     struct Reader(&'static str, &'static str, Arc<Mutex<Vec<String>>>);
-    #[cfg(any())]
     #[mod_api::__subscriptions]
     impl Hooks for Reader {
         fn register(&self, _: &mut dyn Registrar, cx: &RegistrationContext) {
@@ -167,7 +160,6 @@ mod tests {
     /// `NoRuntimeFiles`, and a name the manifest does not list is `None`.
     #[test]
     #[ignore = "daily"]
-    #[cfg(any())]
     fn a_mod_reads_runtime_files_by_mod_id_during_registration() {
         if run_fresh_cases(NAME, "SUNRISE_RUNTIME_FILES_CHILD", &["registration"]) {
             return;
@@ -204,7 +196,7 @@ mod tests {
             .into();
         api_values::install_test_platform();
         mod_platform::__private::install_packages(&inventory, &[]);
-        let root = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+        let root = crate::prepared_test_root::prepared_root(&[]);
         crate::game::mods::install_registration_data(&root, cwd, files, BTreeMap::new()).unwrap();
         mod_platform::testing::with_mods(entries.into(), || {
             mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())

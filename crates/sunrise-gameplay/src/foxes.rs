@@ -284,6 +284,7 @@ mod tests {
             vertical_collision: false,
             age: 0,
             pickup_delay: 0,
+            synced_fire: false,
             stack_revision: 0,
             lifespan: ItemEntity::LIFETIME,
             bob_offset: 0.0,

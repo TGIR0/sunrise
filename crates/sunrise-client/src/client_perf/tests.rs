@@ -51,7 +51,7 @@ fn run(perf: &mut ClientPerf, from: u32, to: u32, per_s: u32, hitch: f32) {
             spans: vec![Span {
                 name: "terrain",
                 ms: wall - 20.0,
-                cpu_ms: wall - 40.0,
+                cpu_ms: Some(wall - 40.0),
                 depth: 0,
             }],
         });
@@ -495,7 +495,7 @@ fn timed_frames_go_out_in_blocks_and_the_end_section_takes_their_median() {
             }],
             pack: Vec::new(),
         };
-        perf.gpu_frames(f64::from(i) / 10.0, 4.0, &frames);
+        perf.gpu_frames(f64::from(i) / 10.0, Some(4.0), &frames);
     }
     assert!(perf.stop_with_gpu(2.6, R::Normal, Some(readout())));
     let saved = perf.take_saved(true).pop().unwrap().unwrap();
@@ -555,7 +555,7 @@ fn the_window_asks_for_the_timings_once_when_it_ends_the_capture() {
         perf.frame_with_gpu(
             f64::from(i) / 20.0,
             16.0,
-            5.0,
+            Some(5.0),
             None,
             None,
             WorldCounts::default,

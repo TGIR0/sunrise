@@ -117,14 +117,13 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
         api_values::resolve_item_registry(&items)?;
         log::info!("load items: {:.2}s", started.elapsed().as_secs_f32());
         progress.set(7);
-        // The recipe tables, the stations and the recipe book read one folder:
-        // hold its files so it is read once.
-        let conditions = overlay.conditions.with_tags(items.bound_tags());
+        let static_view =
+            sunrise_sim::lan::data::bind_static_layer(root, overlay, items.bound_tags())?;
+        let conditions = static_view.apply_to(overlay.conditions);
         let overlay = &sunrise_world::loot::PackOverlay {
             conditions: &conditions,
             ..*overlay
         };
-        let _recipe_files = sunrise_world::json_folder::read(&root.join("data/minecraft/recipe"));
         let sources = startup::time("rest.recipe_sources", || {
             crate::game::lan_common::sync::initial_sources(
                 root,

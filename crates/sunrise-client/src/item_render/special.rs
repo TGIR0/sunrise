@@ -194,6 +194,8 @@ fn draw(
             packed_light: None,
             lightmap_only: false,
             explicit_alpha_cutoff: false,
+            no_lightmap: false,
+            glint_scale: None,
         });
     }
     for (child_name, child) in &part.children {
@@ -1342,6 +1344,7 @@ mod tests {
                 hdr_tier: 0,
                 hdr_light: 0,
                 held_tint: None,
+                outline_pass: false,
             };
             if let Some(rgb) = tint {
                 state.set_held_tint(rgb);
@@ -1621,6 +1624,7 @@ mod tests {
             hdr_tier: 0,
             hdr_light: 0,
             held_tint: None,
+            outline_pass: false,
         };
 
         // Composite held-item multi-pose path (`ItemRenderState::submit_poses`).

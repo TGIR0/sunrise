@@ -254,7 +254,11 @@ output. The call refuses an amount or strength outside 0 to 1, or an exempt even
 without changing the output. There is no limit on the number of events in `exempt`.
 
 Play the accompanying sound with `ClientHost::play_local_sound(&sound, after)`. The `after` delay is counted from the
-next audio update in unpaused sound-engine ticks. The sound engine calculates final volume and pitch after applying the
+next audio update in unpaused sound-engine ticks. For positioned plays (`SoundPlay::at`), an unset `seed` draws
+`ClientLevel.random.nextLong()` at the call while a client level is loaded (matching `ClientLevel.playLocalSound`),
+while listener-relative plays (`SoundPlay::ui`) use an unseeded random (`SimpleSoundInstance.forUI`) without advancing
+`ClientLevel.random`. Set `SoundPlay::with_seed(seed)` to choose the variant with `RandomSource.create(seed)` without
+drawing from the level random. The sound engine calculates final volume and pitch after applying the
 sound file's own settings. A finite negative base volume can start a silent sound, and a finite negative base pitch
 reaches the engine's minimum pitch. `play_sound` uses the same base volume and pitch domain on start and on live refresh;
 assign `*event.sound = None` to cancel or stop, not a negative number. A positive repeat gap waits between plays; zero or a

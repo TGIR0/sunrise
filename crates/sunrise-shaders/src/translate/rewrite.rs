@@ -95,9 +95,17 @@ impl Stage<'_> {
             );
         }
         if self.kind == ShaderStage::Vertex {
+            let corners: Vec<String> = (super::COMPOSITE_QUAD.iter())
+                .map(|c| format!("vec2({:?}, {:?})", c[0], c[1]))
+                .collect();
+            writeln!(
+                p,
+                "const vec2 hz_quad[6] = vec2[6]({});",
+                corners.join(", ")
+            )
+            .unwrap();
             p.push_str(
-                "const vec2 hz_quad[6] = vec2[6](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));\n\
-                 vec4 hz_Vertex; vec4 hz_Color; vec4 hz_SecondaryColor; vec3 hz_Normal; float hz_FogCoord;\n\
+                "vec4 hz_Vertex; vec4 hz_Color; vec4 hz_SecondaryColor; vec3 hz_Normal; float hz_FogCoord;\n\
                  vec4 hz_MultiTexCoord0; vec4 hz_MultiTexCoord1; vec4 hz_MultiTexCoord2; vec4 hz_MultiTexCoord3;\n\
                  vec4 hz_MultiTexCoord4; vec4 hz_MultiTexCoord5; vec4 hz_MultiTexCoord6; vec4 hz_MultiTexCoord7;\n",
             );
@@ -633,7 +641,7 @@ impl Stage<'_> {
                 continue;
             }
             let replaced: Option<String> = match t {
-                "main" if depth == 0 && called => Some("hz_main".into()),
+                "main" if depth == 0 && called => Some(super::PACK_MAIN.into()),
                 // GLSL's `modf`, which naga's frontend lacks.
                 "modf" if called => Some("hz_modf".into()),
                 // `sqrt` of a negative is undefined in GLSL; GL drivers' rounding keeps packs'

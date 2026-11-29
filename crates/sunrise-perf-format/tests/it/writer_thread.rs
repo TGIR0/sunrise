@@ -4,8 +4,10 @@ use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use prost::Message;
-use sunrise_perf_format::v1::{Capture, HealthSample, Side, Stop};
-use sunrise_perf_format::{Field, WriterThread};
+use sunrise_perf_format::v1::{
+    Capture, HealthSample, SampleProfile, Side, Stop, StringEntry, Warning, WarningCode,
+};
+use sunrise_perf_format::{Field, PartMerger, StringSend, WriterThread};
 
 /// A file that blocks every write until the test opens it, standing in for a stalled disk.
 #[derive(Clone, Default)]
@@ -110,4 +112,100 @@ fn a_full_channel_drops_and_counts_without_waiting_and_stop_records_the_drops() 
         .map(|s| (s.side(), s.overhead.unwrap_or_default().dropped_messages))
         .collect();
     assert_eq!(drops, [(Side::Server, 100), (Side::Client, 5)]);
+}
+
+#[test]
+fn final_samples_and_deferred_strings_survive_a_full_writer_channel() {
+    let disk = StalledDisk::default();
+    let writer = WriterThread::spawn(disk.clone()).unwrap();
+    let tx = writer.sender();
+    for i in 0..4096 {
+        assert!(tx.send(health(Side::Client, i as f64)));
+    }
+    let entry = StringEntry {
+        side: Side::Client as i32,
+        id: 1,
+        text: "sampled function".into(),
+    };
+    let StringSend::Full(deferred) = tx.try_send_string(entry.clone()) else {
+        panic!("expected backpressure");
+    };
+
+    let (result, completion) = std::sync::mpsc::channel();
+    let sender = std::thread::spawn(move || {
+        let sent = tx.send_required(Field::String(deferred)).and_then(|()| {
+            tx.send_required(Field::Samples(SampleProfile {
+                side: Side::Client as i32,
+                ..Default::default()
+            }))
+        });
+        let _ = result.send(sent);
+    });
+    let early = completion.recv_timeout(Duration::from_millis(30));
+    disk.release();
+    sender.join().unwrap();
+    assert!(matches!(
+        early,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    completion.recv().unwrap().unwrap();
+    let (_, samples_missing) = writer.finish_with_sample_status(Ok(())).unwrap();
+    assert!(!samples_missing);
+
+    let mut inflated = Vec::new();
+    GzDecoder::new(&disk.bytes.lock().unwrap()[..])
+        .read_to_end(&mut inflated)
+        .unwrap();
+    let capture = Capture::decode(&inflated[..]).unwrap();
+    assert_eq!(capture.strings, [entry]);
+    assert_eq!(capture.samples.len(), 1);
+    assert_eq!(capture.samples[0].side(), Side::Client);
+}
+
+#[test]
+fn a_missing_sample_table_is_reported_for_local_and_transferred_captures() {
+    let writer = WriterThread::spawn(Vec::new()).unwrap();
+    writer
+        .sender()
+        .send_required(Field::Warning(Warning {
+            side: Side::Server as i32,
+            code: WarningCode::SampleTableUnavailable as i32,
+            ..Default::default()
+        }))
+        .unwrap();
+    let (bytes, samples_missing) = writer.finish_with_sample_status(Ok(())).unwrap();
+    assert!(samples_missing);
+
+    let mut transferred = PartMerger::new();
+    transferred.push(&bytes[..]).unwrap();
+    transferred.finish().unwrap();
+    assert!(transferred.samples_missing());
+}
+
+#[test]
+fn a_dead_writer_returns_its_own_error_after_a_failed_final_send() {
+    struct FailedDisk;
+    impl Write for FailedDisk {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("capture disk failed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let writer = WriterThread::spawn(FailedDisk).unwrap();
+    let tx = writer.sender();
+    let sent = (0..=4096).try_for_each(|i| tx.send_required(health(Side::Client, f64::from(i))));
+    assert_eq!(sent.as_ref().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(
+        tx.try_send_string(StringEntry::default()),
+        StringSend::Closed
+    );
+    drop(tx);
+    let Err(error) = writer.finish_with_sample_status(sent) else {
+        panic!("expected the disk error");
+    };
+    assert_eq!(error.to_string(), "capture disk failed");
 }

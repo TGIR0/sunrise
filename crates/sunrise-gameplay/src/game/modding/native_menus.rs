@@ -292,6 +292,9 @@ impl crate::game::ServerGame<'_> {
         if kind.owned_slots.is_some() && kind.crafting.is_some() {
             return Err(OpenMenuError::OwnedSlotsWithCrafting);
         }
+        if kind.player_equipment {
+            return Err(OpenMenuError::PlayerEquipmentWithoutBlock);
+        }
         if extra.len() > menu_extra::MAX_DATA {
             return Err(OpenMenuError::TooLarge);
         }

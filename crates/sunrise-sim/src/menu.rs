@@ -254,7 +254,9 @@ pub enum Kind {
     /// `CreativeModeInventoryScreen.ItemPickerMenu`: an item tab's 45
     /// display slots, then the hotbar.
     ItemPicker,
-    /// A content mod's menu type: its slots, then the inventory.
+    /// A content mod's menu type: its slots, then the inventory, then the
+    /// player's armour from head to feet (`ArmorSlot`s) and off hand, as
+    /// `InventoryMenu` lists them, when it declares `player_equipment`.
     Mod(&'static crate::containers::ModMenuType),
 }
 
@@ -309,7 +311,7 @@ impl Kind {
         self.player_slot_start()
             + match self {
                 Self::Lectern => 0,
-                Self::Mod(t) if !t.player_inventory => 0,
+                Self::Mod(t) => t.player_slots() + t.equipment_slots(),
                 Self::ItemPicker => 9,
                 Self::Inventory | Self::Crafter | Self::CrafterBlock => 37,
                 _ => 36,
@@ -335,6 +337,9 @@ impl Kind {
             let i = s - start;
             return Some(match (self, i) {
                 (Self::Inventory, 36) => player(OFFHAND, Role::Plain),
+                // InventoryMenu's armour slots, head first, and its off-hand slot.
+                (Self::Mod(_), 36..40) => player(75 - i, Role::Armor(39 - i)),
+                (Self::Mod(_), 40) => player(OFFHAND, Role::Plain),
                 (Self::Crafter | Self::CrafterBlock, 36) => result(Role::Inert),
                 (Self::ItemPicker, _) => player(i, Role::Plain),
                 (_, 0..27) => player(i + 9, Role::Plain),
@@ -2085,8 +2090,9 @@ impl Menu {
         }
     }
 
-    /// The `EquipmentSlot` of an `ArmorSlot` or of `InventoryMenu`'s off-hand
-    /// slot (the only menu slot over inventory slot 40).
+    /// The `EquipmentSlot` of an `ArmorSlot` or of an off-hand slot as
+    /// `InventoryMenu` adds it (the only menu slots over inventory slot 40:
+    /// its own and a mod menu type's `player_equipment` one).
     fn equipment_slot(&self, s: usize) -> Option<&'static str> {
         let slot = self.state.slots[s];
         match slot.role {
@@ -2543,20 +2549,43 @@ impl Menu {
                 after_take = true;
                 Self::map_crafted(env.maps, &mut stack);
                 self.state.containers[RESULT][0] = Some(stack.clone());
-                if !self.move_to(env, Some(index), &mut stack, t.slots, total, true) {
+                let inventory = t.slots + t.player_slots();
+                if !self.move_to(env, Some(index), &mut stack, t.slots, inventory, true) {
                     return None;
                 }
             }
-            // ChestMenu.quickMoveStack over the mod's slots.
+            // ChestMenu.quickMoveStack over the mod's slots. With `player_equipment`, a stack
+            // from the inventory the container doesn't take goes on as InventoryMenu's does:
+            // to its empty armour slot, else to an empty off hand. One from the armour or off
+            // hand goes to the inventory.
             Kind::Mod(t) => {
                 check_count = false;
                 let n = t.slots;
+                let inventory = n + t.player_slots();
                 if index < n {
-                    if !self.move_to(env, Some(index), &mut stack, n, total, true) {
+                    if !self.move_to(env, Some(index), &mut stack, n, inventory, true) {
+                        return None;
+                    }
+                } else if index >= inventory {
+                    if !self.move_to(env, Some(index), &mut stack, n, inventory, false) {
                         return None;
                     }
                 } else if !self.move_to(env, Some(index), &mut stack, 0, n, false) {
-                    return None;
+                    // The armour slots, head first, then the off hand.
+                    let worn = match Self::equip(env, &clicked) {
+                        _ if !t.player_equipment => None,
+                        Equip::Armor(eq) => Some(inventory + 3 - eq),
+                        Equip::Offhand => Some(inventory + 4),
+                        Equip::Other => None,
+                    };
+                    match worn {
+                        Some(pos) if !self.has_item(pos) => {
+                            if !self.move_to(env, Some(index), &mut stack, pos, pos + 1, false) {
+                                return None;
+                            }
+                        }
+                        _ => return None,
+                    }
                 }
             }
             Kind::Shulker => {
@@ -4616,6 +4645,7 @@ pub(crate) mod tests {
             owner: "test",
             slots: 2,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![],
@@ -4641,6 +4671,134 @@ pub(crate) mod tests {
             };
             menu.set_slot(env, 0, None);
             assert!(!menu.slot_rules(&other, 1, &stack).0);
+        });
+    }
+
+    /// A mod menu type of two slots, with the player's armour and off hand when `equipment`.
+    fn equipment_menu(equipment: bool) -> Kind {
+        Kind::Mod(Box::leak(Box::new(crate::containers::ModMenuType {
+            id: "test:charger",
+            owner: "test",
+            slots: 2,
+            player_inventory: true,
+            player_equipment: equipment,
+            data_slots: 0,
+            owned_slots: None,
+            results: vec![],
+            inputs: Vec::new(),
+            links: None,
+            crafting: None,
+        })))
+    }
+
+    /// A stone worn in equipment slot `slot`, as its `equippable` component says.
+    fn worn_stone(slot: &str) -> ItemStack {
+        let tag = sunrise_core::nbt::Tag::String(slot.into());
+        super::equippable::tests::equippable(vec![("slot", tag)]).unwrap()
+    }
+
+    /// `player_equipment` adds `InventoryMenu`'s `ArmorSlot`s after the inventory, head to feet
+    /// over `Inventory` 39 to 36, then its off-hand slot over 40; a type without it is unchanged.
+    /// An armour slot takes only what equips there (`ArmorSlot.mayPlace`), one at a time.
+    #[test]
+    fn a_mod_menus_equipment_slots_are_the_players_armour_and_off_hand() {
+        assert_eq!(Menu::new(equipment_menu(false)).slot_count(), 38);
+        bare_env(|env| {
+            let mut menu = Menu::new(equipment_menu(true));
+            assert_eq!(menu.slot_count(), 43);
+            let head = worn_stone("head");
+            let stone = ItemStack::new("minecraft:stone", 1);
+            // Menu slots 38 to 41 are the head, chest, legs and feet; 42 the off hand.
+            let holds = |menu: &Menu, stack: &ItemStack| {
+                (38..43)
+                    .map(|s| menu.slot_holds(env, s, stack))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(holds(&menu, &head), [1, 0, 0, 0, 64]);
+            assert_eq!(holds(&menu, &worn_stone("feet")), [0, 0, 0, 1, 64]);
+            assert_eq!(holds(&menu, &stone), [0, 0, 0, 0, 64]);
+            menu.set_slot(env, 38, Some(head.clone()));
+            menu.set_slot(env, 42, Some(stone.clone()));
+            assert_eq!(menu.player_item(39), Some(&head));
+            assert_eq!(menu.player_item(40), Some(&stone));
+        });
+    }
+
+    /// A shift-click from the inventory tries the container first, then puts an equippable
+    /// stack on as `InventoryMenu.quickMoveStack` does: its empty armour slot, else an empty off
+    /// hand. From an armour or off-hand slot it goes back to the inventory.
+    #[test]
+    fn a_shift_click_in_a_mod_menu_fills_the_container_then_the_equipment() {
+        bare_env(|env| {
+            let mut menu = Menu::new(equipment_menu(true));
+            menu.creative = false;
+            let head = worn_stone("head");
+            // An empty container takes it first.
+            menu.set_slot(env, 2, Some(head.clone()));
+            menu.click(env, 2, 0, Input::QuickMove).unwrap();
+            assert_eq!(menu.slot(0), Some(&head));
+            assert!(menu.equipped.is_empty());
+            // A full one leaves the head slot.
+            let dirt = ItemStack::new("minecraft:dirt", 64);
+            menu.set_slot(env, 0, Some(dirt.clone()));
+            menu.set_slot(env, 1, Some(dirt.clone()));
+            menu.set_slot(env, 2, Some(head.clone()));
+            menu.click(env, 2, 0, Input::QuickMove).unwrap();
+            assert_eq!(menu.slot(38), Some(&head));
+            assert_eq!(menu.slot(2), None);
+            assert_eq!(menu.equipped.len(), 1);
+            assert_eq!(menu.equipped[0].0, "head");
+            // A worn head slot keeps a second one in the inventory.
+            menu.set_slot(env, 3, Some(head.clone()));
+            menu.click(env, 3, 0, Input::QuickMove).unwrap();
+            assert_eq!(menu.slot(3), Some(&head));
+            // An off-hand item goes to the off hand; a plain stack stays put.
+            let shield = worn_stone("offhand");
+            menu.set_slot(env, 4, Some(shield.clone()));
+            menu.click(env, 4, 0, Input::QuickMove).unwrap();
+            assert_eq!(menu.slot(42), Some(&shield));
+            let stone = ItemStack::new("minecraft:stone", 1);
+            menu.set_slot(env, 5, Some(stone.clone()));
+            menu.click(env, 5, 0, Input::QuickMove).unwrap();
+            assert_eq!(menu.slot(5), Some(&stone));
+            // The head slot empties into the inventory, onto the like stack.
+            menu.click(env, 38, 0, Input::QuickMove).unwrap();
+            assert_eq!(menu.slot(38), None);
+            assert_eq!(menu.slot(3).map(|s| s.count), Some(2));
+            // Without `player_equipment` nothing is put on.
+            let mut plain = Menu::new(equipment_menu(false));
+            plain.set_slot(env, 0, Some(dirt.clone()));
+            plain.set_slot(env, 1, Some(dirt));
+            plain.set_slot(env, 2, Some(head.clone()));
+            plain.click(env, 2, 0, Input::QuickMove).unwrap();
+            assert_eq!(plain.slot(2), Some(&head));
+            assert_eq!(plain.player_item(39), None);
+        });
+    }
+
+    /// `ArmorSlot.mayPickup`: worn armour with Curse of Binding stays on in survival, by a click
+    /// and by a shift-click, and comes off in creative.
+    #[test]
+    fn a_mod_menus_armour_slot_keeps_cursed_armour_on_outside_creative() {
+        bare_env(|env| {
+            let enchantments = crate::enchant::tests::sample();
+            let env = Env {
+                enchantments: &enchantments,
+                ..*env
+            };
+            let mut cursed = worn_stone("chest");
+            cursed.set_crafting_enchantments(vec![("minecraft:binding_curse".into(), 1)]);
+            for (creative, taken) in [(false, false), (true, true)] {
+                for input in [Input::Pickup, Input::QuickMove] {
+                    let mut menu = Menu::new(equipment_menu(true));
+                    menu.creative = creative;
+                    // Menu slot 39 is the chest.
+                    menu.set_slot(&env, 39, Some(cursed.clone()));
+                    assert_eq!(menu.may_pickup(&env, 39), taken);
+                    menu.click(&env, 39, 0, input).unwrap();
+                    assert_eq!(menu.slot(39).is_none(), taken, "{input:?}");
+                }
+            }
         });
     }
 
@@ -4740,6 +4898,7 @@ pub(crate) mod tests {
             owner: "test",
             slots: 4,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![3],
@@ -4851,6 +5010,7 @@ pub(crate) mod tests {
             owner: "test",
             slots: 10,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![],

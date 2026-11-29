@@ -40,7 +40,7 @@ pub(in crate::game) fn prepare_renderer_textures(
 pub(in crate::game) fn build_renderer(
     window: Arc<Window>,
     offscreen: bool,
-    pack: &PackResources,
+    _pack: &PackResources,
     client_pack: &ClientPackResources,
     gui: &UiResources,
     device: RendererDevice<'_>,
@@ -97,8 +97,7 @@ pub(in crate::game) fn build_renderer(
         display,
     ))?;
     let (prepared_vertices, prepared_ranges) =
-        native_block_entity_draw::StandaloneGeometry::new(pack, client_pack, gui, None)
-            .prepared_upload();
+        native_block_entity_draw::StandaloneGeometry::prepared_upload_for(client_pack, gui);
     renderer.install_prepared_models(
         client_pack.render.generation,
         &prepared_vertices,

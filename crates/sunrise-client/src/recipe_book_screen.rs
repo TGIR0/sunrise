@@ -133,6 +133,15 @@ pub struct BookWidget {
 
 /// Recipe book GUI calls paired with the interactive widgets (`EditBox`, category tabs,
 /// craftable filter, recipe buttons, page arrows, and overlay buttons) that produced them.
+/// Which recipe entry the pointer hovered during `RecipeBookPage.extractRenderState`
+/// (`draw_grouped`), either a grid button index (`0..20`) on the current page or an
+/// alternatives-overlay entry index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoveredRecipeEntry {
+    Button(usize),
+    Overlay(usize),
+}
+
 #[derive(Clone, Debug)]
 pub struct DrawnBook {
     pub calls: Vec<Drawn>,
@@ -141,6 +150,8 @@ pub struct DrawnBook {
     pub hovered_recipe_widget: Option<usize>,
     /// Index in `calls` of the trailing `Call::ItemTooltip`, if emitted.
     pub item_tooltip_call: Option<usize>,
+    /// Hovered recipe button or overlay entry determined during drawing.
+    pub hovered_entry: Option<HoveredRecipeEntry>,
 }
 
 pub const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -489,7 +500,7 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
             highlightable: false,
         });
         if btn_hover {
-            hovered = Some((stack, many, widget_idx));
+            hovered = Some((stack, many, widget_idx, i));
         }
     }
     let arrows = [
@@ -544,17 +555,19 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
         call: Call::Stratum,
         pose: IDENTITY,
     });
-    if let Some(o) = s.overlay {
-        overlay(s, o, &mut out, &mut widgets);
-    }
+    let hovered_overlay = s
+        .overlay
+        .and_then(|o| overlay(s, o, &mut out, &mut widgets));
     // RecipeBookPage.extractTooltip.
     let mut hovered_recipe_widget = None;
     let mut item_tooltip_call = None;
-    if let Some((stack, more, widget_idx)) = hovered
+    let mut hovered_entry = hovered_overlay.map(HoveredRecipeEntry::Overlay);
+    if let Some((stack, more, widget_idx, btn_idx)) = hovered
         && s.overlay.is_none()
     {
         hovered_recipe_widget = Some(widget_idx);
         item_tooltip_call = Some(out.len());
+        hovered_entry = Some(HoveredRecipeEntry::Button(btn_idx));
         out.push(Drawn {
             call: Call::ItemTooltip { stack, more },
             pose: IDENTITY,
@@ -568,6 +581,7 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
         widgets,
         hovered_recipe_widget,
         item_tooltip_call,
+        hovered_entry,
     }
 }
 
@@ -829,7 +843,12 @@ pub fn overlay_origin(button_x: i32, button_y: i32, total: usize, xo: i32, yo: i
 }
 
 /// `OverlayRecipeComponent.extractRenderState`.
-fn overlay(s: &Screen, o: &OverlayView, out: &mut Vec<Drawn>, widgets: &mut Vec<BookWidget>) {
+fn overlay(
+    s: &Screen,
+    o: &OverlayView,
+    out: &mut Vec<Drawn>,
+    widgets: &mut Vec<BookWidget>,
+) -> Option<usize> {
     let total = o.recipes.len() as i32;
     let max_row = if total <= 16 { 4 } else { 5 };
     let (x, y) = (o.x, o.y);
@@ -850,10 +869,14 @@ fn overlay(s: &Screen, o: &OverlayView, out: &mut Vec<Drawn>, widgets: &mut Vec<
     } else {
         "furnace"
     };
-    for (i, r) in o.recipes.iter().enumerate() {
-        let i = i as i32;
+    let mut hovered_index = None;
+    for (idx, r) in o.recipes.iter().enumerate() {
+        let i = idx as i32;
         let (bx, by) = (x + 4 + 25 * (i % max_row), y + 5 + 25 * (i / max_row));
         let hover = s.hovered(bx, by, 24, 24);
+        if hover {
+            hovered_index = Some(idx);
+        }
         let id = format!(
             "recipe_book/{family}_overlay{}{}",
             if r.craftable { "" } else { "_disabled" },
@@ -912,6 +935,7 @@ fn overlay(s: &Screen, o: &OverlayView, out: &mut Vec<Drawn>, widgets: &mut Vec<
             highlightable: true,
         });
     }
+    hovered_index
 }
 
 /// The ingredient cells a recipe shows in the overlay

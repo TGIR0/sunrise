@@ -33,6 +33,8 @@ pub struct HudRenderer {
     depth_glint_pipeline: Pipeline,
     vignette_pipeline: Pipeline,
     end_portal_pipeline: Pipeline,
+    /// `Blend::Tiled`: the alpha pipeline with the shader's sprite repeat.
+    tiled_pipeline: Pipeline,
     /// The layout of `group`, which the CIT glint pipelines share.
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) group: wgpu::BindGroup,
@@ -334,6 +336,12 @@ impl HudRenderer {
             "fs_end_portal",
             None,
         );
+        let tiled_pipeline = create(
+            "HUD tiled sprite",
+            wgpu::BlendState::ALPHA_BLENDING,
+            "fs_tiled",
+            None,
+        );
         let capacity = 1 << 16;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("HUD vertices"),
@@ -359,6 +367,7 @@ impl HudRenderer {
             depth_glint_pipeline,
             vignette_pipeline,
             end_portal_pipeline,
+            tiled_pipeline,
             layout,
             group,
             cit_glint: None,
@@ -655,6 +664,7 @@ impl HudRenderer {
                                 AtlasBlend::Invert => &self.invert_pipeline,
                                 AtlasBlend::Additive => &self.additive_pipeline,
                                 AtlasBlend::Vignette => &self.vignette_pipeline,
+                                AtlasBlend::Tiled => &self.tiled_pipeline,
                             };
                             pass.set_bind_group(0, &page.group, &[]);
                             pass.set_pipeline(pipeline.get(coverage.is_some()));
@@ -669,6 +679,7 @@ impl HudRenderer {
                         Blend::DepthGlint(_) => &self.depth_glint_pipeline,
                         Blend::Vignette => &self.vignette_pipeline,
                         Blend::EndPortal => &self.end_portal_pipeline,
+                        Blend::Tiled => &self.tiled_pipeline,
                         Blend::CitGlint(blend) => {
                             if let Some(cit) = &self.cit_glint {
                                 cit.draw(&mut pass, *blend, range, coverage.is_some());

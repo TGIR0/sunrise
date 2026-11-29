@@ -5,7 +5,7 @@
 use crate::{
     extras::{self, Item},
     lang,
-    options_ui::{Event, Page},
+    options_ui::Event,
     settings::Settings,
     settings_shell::{self as shell, Binding, Group, Output, Row, Screen, Sheet, Value},
 };
@@ -13,23 +13,13 @@ use sunrise_hooks::pages::{self as added, Act, Label};
 
 const TITLE: &str = "sunrise.pages.extras";
 const ABOUT: &str = "sunrise.pages.extras.tooltip";
-/// The group of the mod that replaced an extra.
-const MODS: &str = "sunrise.pages.mods";
-const ZOOM: &str = "sunrise.extras.zoom";
-const MOD_SETTINGS: &str = "sunrise.mods.settings";
 /// Its descriptions run long, as tooltips they were: most need more than two lines.
 pub(crate) const NOTE_LINES: usize = 5;
-/// The official native mod that took over from the Zoom extra (#8713).
-const ZOOM_ID: &str = "zoom";
 
 /// A row of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExtraRow {
     Item(Item),
-    /// The Zoom mod, at this place among the installed ones, on or off.
-    Zoom(usize),
-    /// Its own settings page.
-    ZoomSettings(usize),
     /// Row `.1` of the section registered page `.0` adds (`Place::Extras`).
     Added(usize, usize),
 }
@@ -171,28 +161,6 @@ pub(crate) fn item_row(item: Item, s: &Settings) -> Row<ExtraRow> {
         .live(live)
 }
 
-/// Zoom is an official mod now; Gameplay keeps its switch and settings while it is installed,
-/// and shows nothing for it otherwise.
-fn zoom_rows(s: &Settings) -> Vec<Row<ExtraRow>> {
-    let installed = &s.mods.installed;
-    let found = installed
-        .iter()
-        .position(|m| m.id == ZOOM_ID && m.native.is_some());
-    let Some(i) = found else {
-        return Vec::new();
-    };
-    let about = installed[i].problem.as_ref();
-    let about = about.unwrap_or(&installed[i].description).clone();
-    let on = Value::Switch(s.mods.is_on(i));
-    let mut rows = vec![Row::new(ExtraRow::Zoom(i), lang::get(ZOOM), on).about(about)];
-    let page = installed[i].native.as_ref();
-    if page.is_some_and(|page| !page.mappings.is_empty() || !page.settings.is_empty()) {
-        let name = lang::get(MOD_SETTINGS);
-        rows.push(Row::new(ExtraRow::ZoomSettings(i), name, Value::Press));
-    }
-    rows
-}
-
 /// The page itself holds nothing: everything it shows is in the settings.
 #[derive(Default)]
 pub(crate) struct ExtrasScreen;
@@ -206,23 +174,16 @@ impl Screen for ExtrasScreen {
     fn note_lines(&self) -> usize {
         NOTE_LINES
     }
-    /// The rows read the extras, the mods and the sections' rows.
+    /// The rows read the extras and the sections' rows.
     fn stamp(&self, s: &Settings) -> u64 {
         let mut added = Vec::new();
         for (_, section) in sections() {
             section.rows(&mut added);
         }
-        shell::stamp_of(&(&s.extras, &s.mods, added))
+        shell::stamp_of(&(&s.extras, added))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<(), ExtraRow>> {
-        let zoom = zoom_rows(s);
         let mut groups = Vec::new();
-        if !zoom.is_empty() {
-            groups.push(Group {
-                name: MODS,
-                rows: zoom,
-            });
-        }
         for row in extras::rows() {
             match row {
                 Err(name) => groups.push(Group {
@@ -245,15 +206,6 @@ impl Screen for ExtrasScreen {
                 item.cycle(&mut s.extras);
                 vec![Output::Event(Event::Changed)]
             }
-            ExtraRow::Zoom(i) => {
-                s.mods.toggle(i);
-                vec![Output::Event(Event::Changed)]
-            }
-            ExtraRow::ZoomSettings(i) => vec![
-                Output::Event(Event::ButtonClick),
-                Output::Push(Page::NativeMod(i)),
-                Output::Event(Event::NativeSettings(i)),
-            ],
             ExtraRow::Added(page, r) => {
                 act(page, r, if back { Act::PressBack } else { Act::Press })
             }
@@ -264,8 +216,8 @@ impl Screen for ExtrasScreen {
             act(page, r, Act::Slide(position as f32));
         }
     }
-    /// With the wheel extra on, the wheel over an item changes it, without a click; the mod's rows
-    /// let the list scroll.
+    /// With the wheel extra on, the wheel over a built-in item changes it, without a click; a
+    /// registered row that steps does the same, and other rows let the list scroll.
     fn wheel_step(&mut self, s: &mut Settings, row: ExtraRow, back: bool) -> Option<Vec<Output>> {
         match row {
             ExtraRow::Item(item) => {
@@ -405,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_flips_a_switch_and_leaves_the_mod_to_scroll() {
+    fn the_wheel_flips_a_switch() {
         let mut s = Settings::default();
         let mut screen = ExtrasScreen;
         let row = ExtraRow::Item(Item::Sort);
@@ -414,7 +366,6 @@ mod tests {
             Some(vec![Output::Event(Event::Changed)])
         );
         assert!(s.extras.sort);
-        assert_eq!(screen.wheel_step(&mut s, ExtraRow::Zoom(0), true), None);
     }
 
     /// Extras has no Undo: a change leaves none to press or reach.
@@ -471,7 +422,7 @@ mod tests {
         crate::widgets::end_frame(1);
         let size = (batch.width, batch.height);
         let cols = Columns::of(size.0, size.1).with_note_lines(NOTE_LINES);
-        // The first extra's row: without the Zoom mod there is no Mods group over it.
+        // The first extra's row.
         let first = ExtraRow::Item(Item::OwnNameTag);
         let at = shell.point_at(&s, size, first);
         let [x, y, w, h] = crate::widgets::linked_step(cols.search(), true).unwrap();

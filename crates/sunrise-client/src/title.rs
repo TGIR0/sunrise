@@ -491,14 +491,8 @@ pub(crate) struct Button {
     /// `SpriteIconButton.TextAndIcon`: the icon at the right end, the text
     /// centred in the room left of it.
     trailing: Option<(&'static str, f32)>,
-    /// Its job on the screen, for the controller (`widgets::Action`).
-    action: Option<crate::widgets::Action>,
 }
 impl Button {
-    fn does(mut self, action: crate::widgets::Action) -> Self {
-        self.action = Some(action);
-        self
-    }
     fn display_text(&self) -> std::borrow::Cow<'_, Text> {
         match &self.text {
             Some(text) => std::borrow::Cow::Borrowed(text),
@@ -519,22 +513,18 @@ impl Button {
 
     #[cfg(test)]
     fn draw_label_at(&self, batch: &mut HudBatch, atlas: &HudAtlas, color: u32, now_ms: i64) {
-        let room = if self.action.is_some() && self.enabled {
-            crate::widgets::action_glyph_room()
-        } else {
-            0.0
-        };
         crate::ui::button_label_at(
             batch,
             atlas,
             [self.x, self.y, self.w, 20.0],
             &Text::literal(&self.label),
             crate::ui::ButtonLabelLayout {
-                room,
+                room: 0.0,
                 trailing_width: self.trailing.map(|(_, size)| size),
                 offset: None,
                 now_ms,
                 color,
+                glyph_scale: 1.0,
             },
         );
     }

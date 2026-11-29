@@ -445,7 +445,8 @@ of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
   custom uniforms) and draws FRAMES frames on a set
   clock, frame n at n frames and (n - 1) × STEP_MS milliseconds (0 since the frame before on frame
   1, STEP_MS after; a decimal, `16.666667` for 60 fps). The last is written as `screenshot PATH`
-  writes it (with its `-hdr.png` under HDR output), and the reply, once it is, names the pack and
+  writes it (with its `-hdr.png` under HDR output), and the reply, once it is, names the pack (with
+  the dimension and build number the running build has, which its load line in the log names too) and
   the last frame's clock. Without a pack it draws the frames all the same. It needs the world
   frozen, TAA, frame generation and the shadow cache off and chunk fade
   0, and says so otherwise. While it runs, commands that would change the scene are refused, a

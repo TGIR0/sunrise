@@ -60,6 +60,7 @@ Content {
             id: "menu_full:carried_case",
             slots: 3,
             player_inventory: true,
+            player_equipment: true,
             data_slots: 0,
             owned_slots: Some(
                 [
@@ -77,6 +78,7 @@ Content {
             id: "menu_full:workbench",
             slots: 12,
             player_inventory: false,
+            player_equipment: false,
             data_slots: 3,
             owned_slots: None,
             results: [

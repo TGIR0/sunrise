@@ -169,6 +169,13 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game.native_text_width(&*self.surface, text)
     }
     #[inline]
+    fn text_width_styled(&self, text: &Text) -> f32 {
+        match text.try_into_engine(&()) {
+            Ok(text) => self.game.native_text_width_styled(&text),
+            Err(_) => 0.0,
+        }
+    }
+    #[inline]
     fn fluid(&mut self, fluid: &str, at: [f32; 2], size: f32) {
         self.game.native_fluid(&mut *self.surface, fluid, at, size)
     }
@@ -216,6 +223,64 @@ impl DrawContext for GameDrawContext<'_, '_> {
     fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
         self.game
             .native_draw_menu_background(&mut *self.surface, rect, in_world)
+    }
+    #[inline]
+    fn draw_menu_background_with_piping(&mut self, rect: [f32; 4], in_world: bool, piping: bool) {
+        self.game.native_draw_menu_background_with_piping(
+            &mut *self.surface,
+            rect,
+            in_world,
+            piping,
+        )
+    }
+    #[inline]
+    fn scrolling_text(
+        &mut self,
+        text: &Text,
+        rect: [f32; 4],
+        argb: u32,
+    ) -> Result<(), mod_api::text::TextFormError> {
+        let text = text.try_into_engine(&())?;
+        self.game
+            .native_scrolling_text(&mut *self.surface, &text, rect, argb);
+        Ok(())
+    }
+    #[inline]
+    fn ellipsize(&self, text: &Text, width: f32) -> Result<Text, mod_api::text::TextFormError> {
+        let text = text.try_into_engine(&())?;
+        let text = self.game.native_ellipsize(&text, width);
+        sunrise_sim::api_text::to_api(&text)
+    }
+    #[inline]
+    fn wrap_text(
+        &self,
+        text: &Text,
+        width: f32,
+    ) -> Result<Vec<Text>, mod_api::text::TextFormError> {
+        let text = text.try_into_engine(&())?;
+        let lines = self.game.native_wrap_text(&text, width);
+        lines.iter().map(sunrise_sim::api_text::to_api).collect()
+    }
+    #[inline]
+    fn sprite_inscribed(&mut self, name: &str, rect: [f32; 4]) -> bool {
+        self.game
+            .native_sprite_inscribed(&mut *self.surface, name, rect)
+    }
+    #[inline]
+    fn sprite_whole(&mut self, name: &str, dst: [f32; 4], tint: Option<u32>) -> bool {
+        self.game
+            .native_sprite_whole(&mut *self.surface, name, dst, tint)
+    }
+    #[inline]
+    fn sprite_region(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        tint: Option<u32>,
+    ) -> bool {
+        self.game
+            .native_sprite_region(&mut *self.surface, name, src, dst, tint)
     }
     #[inline]
     fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {

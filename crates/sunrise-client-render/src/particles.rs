@@ -971,7 +971,7 @@ pub struct ParticleEngine {
     /// `ParticleEngine.random`, handed to every `ParticleProvider`.
     random: LegacyRandom,
     /// `ClientLevel.random` as particle constructors use it (`level.getRandom()`).
-    level_random: LegacyRandom,
+    level_random: std::cell::RefCell<LegacyRandom>,
     /// `SpellParticle.RANDOM`.
     spell_random: LegacyRandom,
     /// The local player's eye while it looks through a spyglass in first person.
@@ -1160,7 +1160,7 @@ impl ParticleEngine {
             pending: Vec::new(),
             spawned_in_tick: None,
             random: LegacyRandom::new(0x7061_7274),
-            level_random: LegacyRandom::new(0x6c65_7665),
+            level_random: std::cell::RefCell::new(LegacyRandom::new(0x6c65_7665)),
             spell_random: LegacyRandom::new(0x7370_656c),
             scope_eye: None,
             seeds: LegacyRandom::new(0x7365_6564),
@@ -1552,7 +1552,11 @@ impl ParticleEngine {
     }
     /// `ClientLevel.random` as client effects use it (`LevelEventHandler`).
     pub fn level_random(&mut self) -> &mut LegacyRandom {
-        &mut self.level_random
+        self.level_random.get_mut()
+    }
+    /// Draw `ClientLevel.random.nextLong()` from a shared borrow (e.g. `ClientHost::play_local_sound`).
+    pub fn next_level_random_long(&self) -> i64 {
+        self.level_random.borrow_mut().next_long()
     }
     /// `ClientLevel.addParticle`: dropped beyond 32 blocks of the camera unless
     /// the type overrides the limiter, and thinned by the Particles option.
@@ -1699,10 +1703,13 @@ impl ParticleEngine {
     /// always-visible particles as decreased, and decreased drops a third.
     fn calculate_particle_level(&mut self, always_show: bool) -> u8 {
         let mut level = self.particle_level.min(2);
-        if always_show && level == 2 && self.level_random.next_int_bound(10).unwrap_or(0) == 0 {
+        if always_show
+            && level == 2
+            && self.level_random.get_mut().next_int_bound(10).unwrap_or(0) == 0
+        {
             level = 1;
         }
-        if level == 1 && self.level_random.next_int_bound(3).unwrap_or(0) == 0 {
+        if level == 1 && self.level_random.get_mut().next_int_bound(3).unwrap_or(0) == 0 {
             level = 2;
         }
         level
@@ -1721,7 +1728,7 @@ impl ParticleEngine {
         let from = from.map(f64::from);
         let options = ParticleOptions::simple(ParticleType::Portal);
         for _ in 0..128 {
-            let r = &mut self.level_random;
+            let r = self.level_random.get_mut();
             let t = r.next_double();
             let velocity = array::from_fn(|_| f64::from((r.next_float() - 0.5) * 0.2));
             let position = [
@@ -1749,7 +1756,7 @@ impl ParticleEngine {
         let from = from.map(f64::from);
         let options = ParticleOptions::simple(ParticleType::Portal);
         for _ in 0..128 {
-            let r = &mut self.level_random;
+            let r = self.level_random.get_mut();
             let t = r.next_double();
             let velocity = array::from_fn(|_| f64::from((r.next_float() - 0.5) * 0.2));
             // Mth.lerp(t, to, from).
@@ -1903,7 +1910,7 @@ impl ParticleEngine {
     /// `SpellParticle.RANDOM` generators.
     pub fn seed_randoms(&mut self, provider: i64, level: i64, spell: i64) {
         self.random = LegacyRandom::new(provider);
-        self.level_random = LegacyRandom::new(level);
+        *self.level_random.get_mut() = LegacyRandom::new(level);
         self.spell_random = LegacyRandom::new(spell);
     }
     /// Seeds each new particle's own random from `seed` (a screen scene's tick), so the
@@ -1915,7 +1922,7 @@ impl ParticleEngine {
     pub fn next_randoms(&mut self) -> [i64; 3] {
         [
             self.random.next_long(),
-            self.level_random.next_long(),
+            self.level_random.get_mut().next_long(),
             self.spell_random.next_long(),
         ]
     }
@@ -2213,7 +2220,7 @@ impl ParticleEngine {
                         q.friction = 0.725;
                         q.set_color(1.0, 1.0, 1.0);
                         q.velocity[1] = q.velocity[1].abs();
-                        let lifetime_factor = 0.8 + 0.2 * self.level_random.next_float();
+                        let lifetime_factor = 0.8 + 0.2 * self.level_random.get_mut().next_float();
                         q.lifetime = (25.0 * lifetime_factor) as i32;
                     }
                     _ => {}
@@ -2256,7 +2263,7 @@ impl ParticleEngine {
                 q.speed_up_when_y_blocked = true;
                 q.lifetime = plume_height * 5;
                 q.velocity[1] = 0.0;
-                let level = &mut self.level_random;
+                let level = self.level_random.get_mut();
                 let spray = [
                     (level.next_float() - 0.5) * 0.2,
                     (level.next_float() - 0.5) * 0.2,
@@ -2761,7 +2768,7 @@ impl ParticleEngine {
                     T::HappyVillager | T::EggCrack => q.set_color(1.0, 1.0, 1.0),
                     T::Composter => {
                         q.set_color(1.0, 1.0, 1.0);
-                        q.lifetime = 3 + self.level_random.next_int_bound(5).unwrap_or(0);
+                        q.lifetime = 3 + self.level_random.get_mut().next_int_bound(5).unwrap_or(0);
                     }
                     T::Dolphin => {
                         q.set_color(0.3, 0.5, 1.0);
@@ -3378,7 +3385,7 @@ impl ParticleEngine {
                     colors: [0xFF45_AEFE, 0xFFFF_FFFF],
                 };
                 // Mth.randomBetween(level.getRandom(), 3, 5).
-                let s = self.level_random.next_float() * (5.0 - 3.0) + 3.0;
+                let s = self.level_random.get_mut().next_float() * (5.0 - 3.0) + 3.0;
                 q.scale(s);
                 q
             }
@@ -3980,7 +3987,8 @@ impl ParticleEngine {
                 p.base_tick(level);
                 if p.age % 2 == 0 {
                     let source = ParticleLevel::block_at(p.position);
-                    let spawn = pick_random_particle_spawn_point(&mut self.level_random, source);
+                    let spawn =
+                        pick_random_particle_spawn_point(self.level_random.get_mut(), source);
                     if crate::potent_sulfur::can_be_reached_by_noxious_gas(level, source, spawn) {
                         self.spawn_noxious_gas_particle(spawn);
                     }
@@ -6335,7 +6343,7 @@ mod tests {
                 .map(f64::to_bits),
             [0xbfd728b135cb9ef6, 0x402ddd72dc6d0019, 0x3fe0b5775a29f186]
         );
-        assert_eq!(engine.level_random.state(), 99_413_408_083_437);
+        assert_eq!(engine.level_random.get_mut().state(), 99_413_408_083_437);
         assert!(engine.sounds.is_empty());
     }
 
@@ -6359,7 +6367,7 @@ mod tests {
             assert!((-5.0..5.0).contains(&z), "{z}");
         }
         // The same draws as the egg's: only the unpacking differs.
-        assert_eq!(engine.level_random.state(), 99_413_408_083_437);
+        assert_eq!(engine.level_random.get_mut().state(), 99_413_408_083_437);
     }
 
     #[test]
@@ -6382,7 +6390,7 @@ mod tests {
                 engine.particle_level = option;
                 engine.block_teleportation([4, 12, -5], 0x010f1f, [16, 8, 16]);
                 assert_eq!(engine.pending.len(), if distant { 0 } else { count });
-                assert_eq!(engine.level_random.state(), state);
+                assert_eq!(engine.level_random.get_mut().state(), state);
             }
         }
     }
@@ -6744,10 +6752,10 @@ mod tests {
     fn admitted_particle_moved_out_of_range_is_dropped_without_a_second_roll() {
         let mut engine = hooked_engine(rewrite);
         let portal = ParticleOptions::simple(ParticleType::Portal);
-        let state = engine.level_random.state();
+        let state = engine.level_random.get_mut().state();
         engine.add_admitted_with_level(None, &portal, [0.0; 3], [0.0; 3], false);
         assert_eq!(engine.pending.len(), 0);
-        assert_eq!(engine.level_random.state(), state);
+        assert_eq!(engine.level_random.get_mut().state(), state);
         engine.add_admitted_with_level(None, &portal, [0.0; 3], [0.0; 3], true);
         assert_eq!(engine.pending.len(), 1);
     }

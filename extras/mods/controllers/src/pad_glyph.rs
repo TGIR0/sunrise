@@ -308,8 +308,8 @@ mod tests {
     use super::*;
     use mod_api::client::hud_layout::{Blend, PoseOp};
     use mod_api::{
-        GuiEntity, GuiEntityView, GuiSpriteRegion, GuiVertex, ItemStack, TextLayoutSize,
-        TextLayoutSpec,
+        FluidStack, GuiEntity, GuiEntityView, GuiSpriteRegion, GuiVertex, ItemStack,
+        TextLayoutSize, TextLayoutSpec,
     };
 
     fn settings(letters: bool) -> PadSettings {
@@ -363,6 +363,9 @@ mod tests {
             Ok(())
         }
         fn fill_gradient(&mut self, _: [f32; 4], _: u32, _: u32) -> Result<(), GuiDrawError> {
+            Ok(())
+        }
+        fn fluid(&mut self, _: &FluidStack, _: [f32; 4]) -> Result<(), GuiDrawError> {
             Ok(())
         }
         fn triangles(&mut self, _: &[[GuiVertex; 3]]) -> Result<(), GuiDrawError> {

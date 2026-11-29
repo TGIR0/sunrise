@@ -88,6 +88,7 @@ pub fn record_key<K: Copy + PartialEq + std::fmt::Debug>(slot: &std::sync::OnceL
 }
 
 /// Isolate declarations and frozen registries without changing another test's resources.
+#[cfg(any(test, feature = "test-support"))]
 pub fn run_fresh_cases(name: &str, flag: &str, cases: &[&str]) -> bool {
     run_fresh_cases_at_once(name, flag, cases, 1)
 }
@@ -104,11 +105,13 @@ pub fn child_test_name(name: &str) -> std::borrow::Cow<'_, str> {
 
 /// [`run_fresh_cases`] with up to `at_once` children running together, for a test that runs
 /// alone in its job: each child still has its own process and folders.
+#[cfg(any(test, feature = "test-support"))]
 pub fn run_fresh_cases_at_once(name: &str, flag: &str, cases: &[&str], at_once: usize) -> bool {
     run_fresh_cases_with_env(name, flag, cases, at_once, &[])
 }
 
 /// Set extra variables only on the isolated test processes.
+#[cfg(any(test, feature = "test-support"))]
 pub fn run_fresh_cases_with_env(
     name: &str,
     flag: &str,
@@ -120,11 +123,9 @@ pub fn run_fresh_cases_with_env(
         return false;
     }
     let name = child_test_name(name);
-    let resources = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").expect(
-        "SUNRISE_TEST_RESOURCES must name the prepared resources (.local/sunrise-client/<version>)",
-    ))
-    .canonicalize()
-    .expect("SUNRISE_TEST_RESOURCES names a folder that does not exist");
+    crate::prepared_test_root::prepared_root(&[])
+        .canonicalize()
+        .expect("prepared test resources are available");
     let scratch_owner = tempfile::tempdir().unwrap();
     let target = scratch_owner.path();
     let run = |case: &str| {
@@ -135,7 +136,6 @@ pub fn run_fresh_cases_with_env(
         command
             .current_dir(&scratch)
             .envs(env.iter().copied())
-            .env("SUNRISE_TEST_RESOURCES", &resources)
             .env("SUNRISE_NO_AUDIO", "1")
             .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1");
         for key in [

@@ -53,8 +53,12 @@ pub enum OwnerRequest {
     SetPregen(bool),
     /// A live content mod switch: the data packs reload from the new root.
     ReloadMods(Box<ModsReload>),
-    /// The server thread's side of a capture starts, for `target`; the reply, when one waits, gets its path.
-    StartServerCapture(Target, Arc<Live>, Option<Reply<Result<PathBuf, String>>>),
+    /// Starts the server's side; the reply gives the path and whether zero RTTIME forced wall-clock sampling.
+    StartServerCapture(
+        Target,
+        Arc<Live>,
+        Option<Reply<Result<(PathBuf, bool), String>>>,
+    ),
     /// The server thread's capture stops; the saved path goes to the reply when one waits.
     StopServerCapture(StopReason, Option<Sender<String>>),
     /// `/profiler mark`: a named moment in the server thread's capture.

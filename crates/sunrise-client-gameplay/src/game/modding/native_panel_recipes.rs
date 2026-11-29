@@ -469,7 +469,6 @@ impl crate::game::ClientGame<'_> {
         let (back, label) = self.back_button(layout);
         let atlas = &self.client.gui.atlas;
         let hover = inside(cursor, back);
-        sunrise_client::widgets::declare_action(sunrise_client::widgets::Action::Back, back, true);
         let sprite = if hover {
             "widget/button_highlighted"
         } else {

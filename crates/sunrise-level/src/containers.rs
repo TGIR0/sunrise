@@ -29,7 +29,8 @@ pub fn mod_container_insert_allowed(
 
 /// A content mod's menu type (`data/<id>/sunrise/menu/`, vanilla's
 /// `MenuType`): its container slots, its data slots (`ContainerData`) and the
-/// slots players only take from.
+/// slots players only take from. Its slots are the container's, then the player's
+/// 27 main and 9 hotbar slots, then the player's armour (head to feet) and off hand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModMenuType {
     pub id: &'static str,
@@ -38,6 +39,10 @@ pub struct ModMenuType {
     pub slots: usize,
     /// Whether this menu appends the player's main inventory and hotbar.
     pub player_inventory: bool,
+    /// Whether this menu appends the player's armour and off hand after the inventory
+    /// (`InventoryMenu`'s `ArmorSlot`s and off-hand slot); content validation makes it
+    /// imply `player_inventory`.
+    pub player_equipment: bool,
     pub data_slots: usize,
     /// Validated transient-slot maxima, used when this type opens without a block.
     pub owned_slots: Option<Vec<u8>>,
@@ -51,12 +56,32 @@ pub struct ModMenuType {
 }
 
 impl ModMenuType {
+    /// The player's main inventory and hotbar slots this menu shows: 36 or none.
     pub fn player_slots(&self) -> usize {
         if self.player_inventory { 36 } else { 0 }
     }
 
+    /// The player's armour and off-hand slots this menu shows after the inventory: 5 or none.
+    pub fn equipment_slots(&self) -> usize {
+        if self.player_equipment { 5 } else { 0 }
+    }
+
     pub fn slot_count(&self) -> usize {
-        self.slots + self.player_slots()
+        self.slots + self.player_slots() + self.equipment_slots()
+    }
+
+    /// The player's `Inventory` index menu slot `slot` shows: 9 to 35 for the 27 main
+    /// slots, 0 to 8 for the hotbar, 39 down to 36 for the armour from head to feet and
+    /// 40 for the off hand. None for a container slot or one past the menu.
+    pub fn player_index(&self, slot: usize) -> Option<usize> {
+        let n = slot.checked_sub(self.slots)?;
+        Some(match n {
+            _ if n >= self.player_slots() + self.equipment_slots() => return None,
+            0..27 => n + 9,
+            27..36 => n - 27,
+            36..40 => 75 - n,
+            _ => 40,
+        })
     }
 
     /// Whether this menu slot belongs to its own block or crafting result, not a linked
@@ -101,8 +126,9 @@ impl ModCrafting {
 
 static MOD_MENU_TYPES: std::sync::OnceLock<Vec<ModMenuType>> = std::sync::OnceLock::new();
 
-/// One menu type as [`register_mod_menu_types`] takes it: `(id, owner, slots, data
-/// slots, results, inputs, crafting, links, player inventory, owned slot maxima)`.
+/// One menu type as a test lists it (`with_mod_menu_types`): `(id, owner, slots, data
+/// slots, results, inputs, crafting, links, player inventory, owned slot maxima)`, with
+/// no equipment slots.
 pub type ModMenuTypeEntry = (
     String,
     String,
@@ -116,46 +142,44 @@ pub type ModMenuTypeEntry = (
     Option<Vec<u8>>,
 );
 
-fn menu_types(menus: impl IntoIterator<Item = ModMenuTypeEntry>) -> Vec<ModMenuType> {
-    menus
-        .into_iter()
-        .map(
-            |(
-                id,
-                owner,
-                slots,
-                data_slots,
-                results,
-                inputs,
-                crafting,
-                links,
-                player_inventory,
-                owned_slots,
-            )| {
-                ModMenuType {
-                    id: Box::leak(id.into_boxed_str()),
-                    owner: Box::leak(owner.into_boxed_str()),
-                    slots,
-                    player_inventory,
-                    data_slots,
-                    owned_slots,
-                    results,
-                    inputs,
-                    crafting,
-                    links,
-                }
-            },
-        )
-        .collect()
+impl From<ModMenuTypeEntry> for ModMenuType {
+    fn from(
+        (
+            id,
+            owner,
+            slots,
+            data_slots,
+            results,
+            inputs,
+            crafting,
+            links,
+            player_inventory,
+            owned_slots,
+        ): ModMenuTypeEntry,
+    ) -> Self {
+        ModMenuType {
+            id: Box::leak(id.into_boxed_str()),
+            owner: Box::leak(owner.into_boxed_str()),
+            slots,
+            player_inventory,
+            player_equipment: false,
+            data_slots,
+            owned_slots,
+            results,
+            inputs,
+            crafting,
+            links,
+        }
+    }
 }
 
 /// registers the content mods' menu types, a list set once per process
 /// (false when it already was).
-pub fn register_mod_menu_types(menus: impl IntoIterator<Item = ModMenuTypeEntry>) -> bool {
+pub fn register_mod_menu_types(menus: impl IntoIterator<Item = ModMenuType>) -> bool {
     if MOD_MENU_TYPES.get().is_some() {
         return false;
     }
-    MOD_MENU_TYPES.set(menu_types(menus)).is_ok()
+    MOD_MENU_TYPES.set(menus.into_iter().collect()).is_ok()
 }
 
 #[cfg(feature = "test-support")]
@@ -178,7 +202,8 @@ pub fn with_mod_menu_types<R>(
             SCOPED_MOD_MENU_TYPES.with(|scoped| scoped.set(self.0));
         }
     }
-    let menus: &'static [ModMenuType] = Vec::leak(menu_types(menus));
+    let menus: &'static [ModMenuType] =
+        Vec::leak(menus.into_iter().map(ModMenuType::from).collect::<Vec<_>>());
     let _restore = Restore(SCOPED_MOD_MENU_TYPES.with(|scoped| scoped.replace(Some(menus))));
     test()
 }

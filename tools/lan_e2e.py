@@ -208,6 +208,11 @@ address. The script then checks, from both sides, what a guest's game used to ge
 - boats:     the host (single player, on its server thread or not) and the guest each right-click a
              boat on water and ride it, paddle it forward (the other side sees it move), sneak out,
              and break it with their fists (#1222).
+- boat_shared: the host and the guest board one boat, in both orders (AbstractBoat.getMaxPassengers:
+             two): both ride it, each side draws each rider where the server keeps it, only the first
+             one's forward key moves the boat, and once the first gets out the one left drives it.
+- boat_shared_portal: the host and the guest in one boat go through a Nether portal together and
+             arrive in it in the same seats.
 - boat_shoved: the host and the guest each sit in a boat a piston shoves and /tp moves; the server
              takes the new spot as the boat's last good position, so the rider's next moves pass: at most a few
              "moved wrongly" lines, not an endless loop of them.
@@ -7999,6 +8004,202 @@ def check_cart_mob_rider(host, guest, out):
 
 
 CHECK_FNS.update(cart_mob_rider=check_cart_mob_rider)
+
+
+CHECKS += ['boat_shared', 'boat_shared_portal']
+
+
+def live_position(player, tag):
+    """Where the server keeps `player` (Entity.position(), not a rider's saved Pos, which is its vehicle's x and z):
+    a marker summoned at it by its own command, read back."""
+    player('command', command=f'execute at @s run summon minecraft:marker ~ ~ ~ {{Tags:["{tag}"]}}')
+    player.wait(2)
+    reply = command_says(player, f'data get entity @e[type=minecraft:marker,tag={tag},limit=1] Pos')
+    player('command', command=f'kill @e[type=minecraft:marker,tag={tag}]')
+    m = re.search(r'\[(-?[\d.E-]+)d, (-?[\d.E-]+)d, (-?[\d.E-]+)d\]', reply)
+    assert m, f'no position for {tag}: {reply}'
+    return [float(v) for v in m.groups()]
+
+
+def check_boat_shared(host, guest, out):
+    """A boat takes two players (AbstractBoat.getMaxPassengers), however they board it: the host gets in
+    and the guest follows, then the guest first and the host after. Each time:
+    - both ride it, and each client draws each rider exactly where the server keeps it (Entity.positionRider:
+      the first passenger in front, the second behind), read from a marker summoned at the rider; the boat faces
+      45, which a rotation byte holds exactly, so no client turns its copy another way than the server's
+      (test_boat_shared_parity.py holds the server's seats to the 26.3 jar's);
+    - only the first one drives it (getControllingPassenger): under the second's forward key the boat stays
+      exactly where it is, on the server and on both screens; under the first's it moves on all three;
+    - the first gets out: the one left stays aboard on both screens, drawn where the server keeps it (the one who
+      left is told who still rides, ServerPlayer.removeVehicle), and drives it now: its forward key moves the boat
+      on the server and on both screens."""
+    spots = apart(host, guest)
+    x, y, z = spots['host']
+    bx, bz = x + 0.5, z + 3.5
+    names = {'host': host, 'guest': guest}
+    for player in (host, guest):
+        player('command', command='gamemode survival')
+    server_boat = f'data get entity @e[type=minecraft:oak_boat,x={bx},y={y},z={bz},distance=..8,limit=1] Pos'
+
+    def boat_at(label):
+        found = [o['position'] for o in names[label]('status')['objects'] if o['kind'].endswith('oak_boat')]
+        assert found, f'the {label} sees no boat'
+        return found[0]
+
+    def drawn(label, of):
+        """Where `label`'s client draws `of`: itself, or the one other player near it."""
+        if of == label:
+            return pos_of(names[label])
+        seen = [e['pos'] for e in names[label].raw('entities', 8, 'player')['entities']]
+        assert len(seen) == 1, f'the {label} sees {len(seen)} other players near the boat: {seen}'
+        return seen[0]
+
+    def paddle(order, label, riders):
+        """Whether the boat moves, on the server and on each screen, while `label` holds forward."""
+        start = {side: boat_at(side) for side in names}
+        server_start = command_says(host, server_boat)
+        names[label].raw('key', 'w', 'down')
+        names[label].wait(20)
+        names[label].raw('key', 'w', 'up')
+        host.wait(20)
+        guest.wait(20)
+        server_end = command_says(host, server_boat)
+        moved = {side: boat_at(side) != start[side] for side in names}
+        moved['server'] = server_end != server_start
+        return moved, {'screens': {side: [start[side], boat_at(side)] for side in names},
+                       'server': [server_start, server_end], 'riders': riders}
+
+    result = {}
+    for first, second in (('host', 'guest'), ('guest', 'host')):
+        order = f'{first}-first'
+        host('command', command=f'summon minecraft:oak_boat {bx} {y} {bz} {{Rotation:[45f,0f]}}')
+        host.wait(20)
+        try:
+            names[first]('command', command=f'tp @s {bx} {y} {bz - 2} 0 0')
+            names[first].wait(20)
+            board(names[first], 'oak_boat', (bx, y, bz))
+            names[second]('command', command=f'tp @s {bx} {y} {bz - 2} 0 0')
+            names[second].wait(20)
+            board(names[second], 'oak_boat', (bx, y, bz))
+            host.wait(20)
+            guest.wait(20)
+            live = {label: live_position(names[label], f'bs_{label}') for label in names}
+            result[order] = {'live': live}
+            for label in names:
+                seen = {of: drawn(label, of) for of in names}
+                names[label].shot(out, f'boat-shared-{order}-{label}')
+                result[order][f'{label}_draws'] = seen
+                assert seen == live, f'{order}: the {label} draws the riders {seen}, the server keeps them at {live}'
+            for label, drives in ((second, False), (first, True)):
+                moved, seen = paddle(order, label, live)
+                result[order][f'{label}_paddles'] = seen
+                assert moved == {'host': drives, 'guest': drives, 'server': drives}, (
+                    f'{order}: the {label}, {"in front" if drives else "behind"}, holds forward and the boat '
+                    f'moves {moved}: {seen}')
+            leave_vehicle(names[first], 'boat')
+            host.wait(20)
+            guest.wait(20)
+            riding = {label: names[label]('status').get('riding') for label in names}
+            assert riding[first] is None and riding[second] is not None, f'{order}: after the {first} got out: {riding}'
+            left = live_position(names[second], f'bs_{second}')
+            for label in names:
+                seen = drawn(label, second)
+                result[order][f'{label}_draws_the_one_left'] = seen
+                assert seen == left, f'{order}: the {label} draws the {second} at {seen}, the server keeps it at {left}'
+            moved, seen = paddle(order, second, {second: left})
+            result[order][f'{second}_paddles_alone'] = seen
+            assert moved == {'host': True, 'guest': True, 'server': True}, (
+                f'{order}: the {second}, left alone in the boat, holds forward and the boat moves {moved}: {seen}')
+            leave_vehicle(names[second], 'boat')
+        finally:
+            host('command', command=f'kill @e[type=minecraft:oak_boat,x={bx},y={y},z={bz},distance=..8]')
+            for label, player in names.items():
+                px, py, pz = spots[label]
+                player('command', command=f'tp @s {px + 0.5} {py} {pz + 0.5}')
+                player.wait(5)
+    return result
+
+
+def check_boat_shared_portal(host, guest, out):
+    """The host and then the guest get into one boat, and a Nether portal is lit around it. A vehicle goes
+    through at once (a vehicle's portal transition time is 0; a passenger has no portal process of its own,
+    Entity.canUsePortal) and takes its passengers with it, in their order (Entity.teleportCrossDimension). Both
+    arrive in the Nether in the same boat, each drawn by both clients where the server keeps it, and the host
+    still drives it: under the guest's forward key the boat stays where it is on the server, under the host's it
+    moves."""
+    spots = apart(host, guest)
+    x, y, z = spots['host']
+    bx, bz = x + 0.5, z + 2.5
+    pz = z + 2
+    names = {'host': host, 'guest': guest}
+    home = 'execute in minecraft:overworld run'
+    for player in (host, guest):
+        player('command', command='gamemode survival')
+        player('command', command='gamerule players_nether_portal_default_delay 80')
+    host('command', command=f'summon minecraft:oak_boat {bx} {y} {bz} {{Rotation:[0f,0f]}}')
+    host.wait(20)
+    try:
+        for label in ('host', 'guest'):
+            names[label]('command', command=f'tp @s {bx} {y} {bz - 2} 0 0')
+            names[label].wait(20)
+            board(names[label], 'oak_boat', (bx, y, bz))
+        host.wait(20)
+        for corner in (f'{x - 1} {y - 1} {pz} {x + 2} {y - 1} {pz}', f'{x - 1} {y + 3} {pz} {x + 2} {y + 3} {pz}',
+                       f'{x - 1} {y} {pz} {x - 1} {y + 2} {pz}', f'{x + 2} {y} {pz} {x + 2} {y + 2} {pz}'):
+            host('command', command=f'fill {corner} minecraft:obsidian')
+        host('command', command=f'fill {x} {y} {pz} {x + 1} {y + 2} {pz} minecraft:nether_portal[axis=x]')
+        for label in names:
+            wait_dimension(names[label], NETHER, 600)
+        host.wait(60)
+        guest.wait(60)
+        riding = {label: names[label]('status').get('riding') for label in names}
+        assert riding['host'] is not None and riding['host'] == riding['guest'], f'not in one boat there: {riding}'
+        live = {label: live_position(names[label], f'bsp_{label}') for label in names}
+        result = {'riding': riding, 'live': live}
+        for label in names:
+            # The other rider comes in on its own trip: wait for it on this screen, as a player would.
+            others = []
+            for _ in range(30):
+                others = [e['pos'] for e in names[label].raw('entities', 8, 'player')['entities']]
+                if others:
+                    break
+                names[label].wait(10)
+            if len(others) != 1:
+                everything = names[label].raw('entities', 64)
+                raise AssertionError(f'in the Nether the {label} sees {len(others)} other players near it: {others}; '
+                                     f'the server keeps the riders at {live}; within 64 it tracks '
+                                     f'{json.dumps(everything)[:1500]}')
+            seen = {of: (pos_of(names[label]) if of == label else others[0]) for of in names}
+            result[f'{label}_draws'] = seen
+            assert seen == live, f'the {label} draws the riders {seen}, the server keeps them at {live}'
+        names['host'].shot(out, 'boat-shared-portal-host')
+        server_boat = 'data get entity @e[type=minecraft:oak_boat,limit=1,sort=nearest] Pos'
+        for label, drives in (('guest', False), ('host', True)):
+            before = command_says(host, server_boat)
+            names[label].raw('key', 'w', 'down')
+            names[label].wait(20)
+            names[label].raw('key', 'w', 'up')
+            host.wait(20)
+            after = command_says(host, server_boat)
+            result[f'{label}_paddles'] = [before, after]
+            assert (after != before) == drives, (
+                f'in the Nether the {label} holds forward and the server\'s boat goes from {before} to {after}')
+        return result
+    finally:
+        for label in ('guest', 'host'):
+            back_to_game(names[label])
+            leave_vehicle(names[label], 'boat') if names[label]('status').get('riding') else None
+        host('command', command='kill @e[type=minecraft:oak_boat]')
+        host('command', command=f'{home} fill {x - 1} {y - 1} {pz} {x + 2} {y + 3} {pz} minecraft:air')
+        host('command', command=f'{home} fill {x - 1} {y - 1} {pz} {x + 2} {y - 1} {pz} minecraft:stone')
+        for label, player in names.items():
+            px, py, pzz = spots[label]
+            player('command', command=f'{home} tp @s {px + 0.5} {py} {pzz + 0.5} 0 0')
+            wait_dimension(player, OVERWORLD, 600)
+            player.wait(20)
+
+
+CHECK_FNS.update(boat_shared=check_boat_shared, boat_shared_portal=check_boat_shared_portal)
 
 
 def check_held_use(host, guest, out):

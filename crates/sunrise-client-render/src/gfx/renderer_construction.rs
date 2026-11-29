@@ -2548,6 +2548,7 @@ impl Renderer {
             hdr_marker: None,
             hdr_driver,
             pack_post: None,
+            pack_builds: 0,
             pack_loading: None,
             retired_pack_builds: Default::default(),
             pack_generation: 0,

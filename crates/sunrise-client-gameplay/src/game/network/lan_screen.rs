@@ -1021,18 +1021,7 @@ impl crate::game::ClientGame<'_> {
         let hover = ui::hovered(self.client.cursor, dx, dy, 200.0, 20.0) || is_focused;
         let label = Text::translate("gui.done", &[]);
         widgets::with_native_action((2u64 << 32) | 1, || {
-            ui::action_button(
-                batch,
-                atlas,
-                sunrise_client::widgets::Action::Done,
-                dx,
-                dy,
-                200.0,
-                20.0,
-                &label,
-                true,
-                hover,
-            );
+            ui::button(batch, atlas, dx, dy, 200.0, 20.0, &label, true, hover);
         });
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Foreground);
     }
@@ -1241,23 +1230,8 @@ impl crate::game::ClientGame<'_> {
             let active = o.active(b);
             let is_focused = o.focused_button == Some(b);
             let hover = active && (ui::hovered(cursor, bx, by, bw, 20.0) || is_focused);
-            let action = match b {
-                Button::Apply => sunrise_client::widgets::Action::Apply,
-                _ => sunrise_client::widgets::Action::Cancel,
-            };
             widgets::with_native_action(b.tag(), || {
-                ui::action_button(
-                    batch,
-                    atlas,
-                    action,
-                    bx,
-                    by,
-                    bw,
-                    20.0,
-                    &o.label(b),
-                    active,
-                    hover,
-                );
+                ui::button(batch, atlas, bx, by, bw, 20.0, &o.label(b), active, hover);
             });
         }
         let tooltip = WorldOptions::port_tooltip(&o.port, cursor, o.remote);

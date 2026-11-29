@@ -530,10 +530,9 @@ fn draw_done_button(
     let (bx, by) = done_button(w, h);
     let hover = sunrise_client::ui::hovered(cursor, bx, by, 200.0, 20.0);
     sunrise_client::widgets::with_native_action(0, || {
-        sunrise_client::ui::action_button(
+        sunrise_client::ui::button(
             batch,
             atlas,
-            sunrise_client::widgets::Action::Done,
             bx,
             by,
             200.0,
@@ -581,7 +580,7 @@ pub(in crate::game) mod tests {
     fn done_button_highlights_narrates_and_requests_hand_on_hover() {
         use sunrise_client::{
             hud::{GuiSprite, HudAtlas, HudBatch, Rect},
-            widgets::{self, Action, Cursor, ScreenInfo},
+            widgets::{self, Cursor, ScreenInfo},
         };
         let mut atlas =
             HudAtlas::build(&sunrise_assets::resource_source::ResourceSource::directory(
@@ -616,7 +615,6 @@ pub(in crate::game) mod tests {
             ((bx + 10.0, by + 10.0), 0.25, Cursor::PointingHand, true),
         ] {
             frame += 1;
-            widgets::set_action_screen(71);
             widgets::end_frame(frame);
             widgets::begin_screen(|| ScreenInfo::new("sign_editor", "Edit Sign Message"));
             let _ = widgets::take_cursor();
@@ -626,7 +624,6 @@ pub(in crate::game) mod tests {
             let sprite_u0 = batch.vertices.iter().find(|v| v.text == 0).map(|v| v.uv[0]);
             assert_eq!(sprite_u0, Some(expect_u0));
             frame += 1;
-            widgets::set_action_screen(71);
             widgets::end_frame(frame);
             let recorded = widgets::last();
             assert_eq!(recorded.len(), 1);
@@ -635,13 +632,6 @@ pub(in crate::game) mod tests {
                 [bx, by, 200.0, 20.0]
             );
             assert!(recorded[0].enabled);
-            assert_eq!(
-                widgets::last_actions(71)
-                    .iter()
-                    .map(|a| a.action)
-                    .collect::<Vec<_>>(),
-                [Action::Done]
-            );
             let narration = widgets::take_last_narration();
             assert_eq!(narration.items.len(), 1);
             assert_eq!(narration.items[0].hovered, Some(expect_hovered));

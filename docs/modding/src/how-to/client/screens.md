@@ -274,7 +274,9 @@ inventory). `0..container_len` indexes `MenuScreenLayout::slots` (including slot
 start inactive and can be activated later with `Some([x, y])`). The menu's player slots follow in menu order, the
 main inventory's three rows and then the hotbar, as the menu appends them
 (`AbstractContainerMenu.addStandardInventorySlots`); each starts at its place on the `inventory_x`/`inventory_y`
-grid. A position is GUI pixels from the screen's top-left corner and names the item's top-left
+grid. A menu type declaring `player_equipment` has 5 more after them: the armour column from head to feet,
+starting at `armor_x`/`armor_y` with each slot 18 below the last, then the off hand at `offhand_x`/`offhand_y`
+(`InventoryMenu`'s are `[8, 8]` and `[77, 62]`). An empty one shows vanilla's empty armour or shield sprite. A position is GUI pixels from the screen's top-left corner and names the item's top-left
 corner, as in `MenuScreenLayout::slots`; `None` hides the slot. The call takes `&self`, so a screen hook such as
 `screen_render_post` can move slots every frame; a call that repeats a slot's current place changes nothing and
 costs no layout work. The change lasts for that opening, for container and player slots alike: closing the
@@ -307,7 +309,7 @@ Each refusal changes nothing and is named by `ScreenSlotRefusal`:
 | Refusal | When |
 |---|---|
 | `NoScreen` | No mod screen is shown, or the shown one belongs to another menu type |
-| `NoSuchSlot` | `slot` is `container_len + player_slots` or more (a menu with no player inventory has no player slots) |
+| `NoSuchSlot` | `slot` is past the menu's slots: `container_len + player_slots`, plus 5 for `player_equipment` (a menu with no player inventory has no player slots) |
 | `BadPosition` | An `x` or `y` that is NaN or infinite |
 | `Unavailable` | No game backend: screens are the client's |
 
@@ -467,6 +469,78 @@ to the first hit child; if that child declines it, focus stays where it was. Ret
 widget consumes typing so screen hotkeys yield to it and IME stays enabled. A panic inside a
 mounted widget callback disables that mod's widget callbacks for the session and reports an error
 naming the mod without breaking other widgets or the screen.
+
+### Sliders and scrolling panels
+
+Mount [`Slider`] with `event.widgets.add_widget(Box::new(Slider::new(rect, min, max, step,
+value, label)))`; it is vanilla's `AbstractSliderButton` with NeoForge `ExtendedSlider`'s minimum,
+maximum and step. A click or drag sets the value from the track and snaps it to the nearest
+multiple of the step (its magnitude; zero means no snapping); while focused and editing, the arrow
+keys move by one step, Home and End jump to the bounds, and Enter or Space toggles keyboard editing.
+The label draws as `options.generic_value` of the label and value, sliding when too wide;
+`.label_format(|value| ...)` replaces it, and `.glyph_scale(scale)` on a `Button` scales its glyph
+label. Read `value()` or install `.on_change(|value, host| ...)`.
+
+Mount [`ScrollPanel`] with `event.widgets.add_widget(Box::new(ScrollPanel::new(rect,
+content_height).content(|draw, viewport| { /* draw the content in viewport */ })))`. The panel owns
+the scroll from `0` to `max_scroll()`; the wheel, dragging the scrollbar, and the arrow, Page,
+Home and End keys move it, always clamped. The content callback draws inside the panel's clip, and
+`viewport` is already offset by the scroll. A panel shorter than the usual minimum thumb keeps an
+eight-pixel travel so the scroll stays visible.
+
+The drawing helpers those widgets use are available to a mod's own controls:
+`DrawContext::scrolling_text` centres a label or slides it on the GUI clock,
+`DrawContext::ellipsize` cuts styled text to a width with `...` (trimming without one when even the
+ellipsis does not fit), `DrawContext::wrap_text` splits styled text into lines at a width,
+`DrawContext::text_width_styled` measures a styled line, `DrawContext::sprite_inscribed` fits a
+sprite at its aspect ratio, `DrawContext::sprite_whole` draws a whole sprite at its
+`gui.scaling` (stretch, tile or nine-slice), `DrawContext::sprite_region` stretches a raw texture
+region, and `DrawContext::draw_menu_background_with_piping` draws the list background with vanilla's
+header and footer separators immediately above and below the panel.
+
+[`Slider`] and [`ScrollPanel`] own in-process callbacks (the change/content functions), so neither
+is a wire type; a mod mounts them rather than serialising them.
+
+### Vanilla controls
+
+The remaining vanilla and NeoForge controls are mounted the same way, with
+`event.widgets.add_widget(Box::new(...))`:
+
+- [`Checkbox`] (`Checkbox::new(rect, label, checked)`) flips on a click or Space/Enter (including
+  the keypad Enter) and runs `.on_change(|checked, host| ...)`; `set_checked` edits it silently.
+- [`CycleButton`] (`CycleButton::new(rect, values)`) steps through its values on a click or
+  Space/Enter, wrapping at the end; Shift reverses the step and the wheel moves it one value per
+  notch. It runs `.on_change(|index, host| ...)`.
+- [`SelectionList`] (`SelectionList::new(rect, entries, row_height)`) is an
+  `ObjectSelectionList`: it owns the scrollbar (row-half-per-notch wheel, relative drag,
+  arrow/Page/Home/End), selects a visible row on click, activates it on a double click or
+  Enter/Space, and clips both its drawing and its hit-testing to the padded row area. Entering
+  focus selects the first row, and an arrow with no row left returns unhandled so focus can leave
+  the list. `.on_select(...)` and `.on_activate(...)` configure it; clicks in the scrollbar column
+  are not row hits.
+- [`ImageWidget`] draws a GUI sprite at its rectangle honouring `gui.scaling`
+  (`ImageWidget::new(rect, sprite)`), or a raw texture region stretched into it
+  (`ImageWidget::texture(rect, sprite, region)`). NeoForge's resizable texture image,
+  [`ResizableImageWidget`], stretches the whole sprite (`.region([x, y, w, h])` for a raw region)
+  and takes `.tint(argb)`. Both are decoration and take no focus.
+- [`SpriteIconButton`] (`SpriteIconButton::new(rect, icon, label, on_press)`, or `icon_only`) draws
+  nine-sliced button art, its sprite icon and its label, and presses on a click or Space/Enter.
+  `.icon_layout(IconLayout::Centered | IconLayout::TextAndIcon)` and `.icon_size(px)` place the
+  icon; `TextAndIcon` puts it at the right and centres the label in the space left.
+- [`StringWidget`] is one left-aligned line, clamped with `...` when it overflows
+  (`.scrolling(true)` opts into vanilla's sliding line, `.centered(true)` centres it); 
+  [`MultiLineTextWidget`] wraps styled text to its width, one line per row, ellipsizes a cut last
+  row, and `.centered(true)` centres the lines. Both take `.color(argb)` and no focus.
+- [`SolidColorWidget`] (`SolidColorWidget::new(rect, argb)`) is NeoForge's plain colour fill.
+
+All interactive controls narrate themselves (a button's label, a cycle button's current and next
+value, a checkbox's state, a list's selected and hovered rows), and the whole-sprite methods
+distinguish the metadata-aware `blitSprite` path (`sprite_whole`) from a raw stretched texture
+region (`sprite_region`).
+
+`Button` already covers NeoForge's `ExtendedButton` (vanilla sprites nine-sliced at any size) and
+`UnicodeGlyphButton` (`.glyph_scale(scale)` on its label); `Slider` and `ScrollPanel` above cover
+`AbstractSliderButton`/`ExtendedSlider` and NeoForge's `ScrollPanel`.
 
 ### Opening a mod screen and synchronous transitions
 

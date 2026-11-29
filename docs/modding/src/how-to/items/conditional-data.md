@@ -52,8 +52,10 @@ object, or a list that must all hold, each named by `condition`:
   every tag bound by this load. A bound tag counts even when it holds nothing, for example one whose entries
   are all optional and absent; `neoforge:tag_empty` calls that tag empty.
 - `fabric:features_enabled` (`features`): every flag enabled; an unknown flag fails the test. Sunrise answers
-  from the world's enabled flags, in worldgen files too. Fabric reads a flag set captured at its last data
-  reload instead: none during the first world's registry load (the test fails there), an older one later.
+  from the vanilla feature flag set in worldgen/registry codecs (matching NeoForge's
+  `ResourceManagerRegistryLoadTask`) and from the world's enabled flags in downstream loaders such as
+  recipes. Fabric reads a flag set captured at its last data reload instead: none during the first world's
+  registry load (the test fails there), an older one later.
 - Any other ID goes to the handler registered under it, which reads the object without `condition`.
 
 Sunrise loads a file that has both keys only when both hold. That is Sunrise's own rule: NeoForge reads

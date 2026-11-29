@@ -91,7 +91,8 @@ pub trait PlayerMenusBackendMut {
     /// the client keeps its screen and mouse until the new screen replaces it. Returns
     /// `Ok(Some(MenuRef))` for the opened menu, or `Ok(None)` when a mod cancelled the open or a
     /// registered exclusion is out of range. Errors: `NotModMenu`, `OwnedSlotsWithCrafting`,
-    /// `ClickInProgress` (an active speculative quick move or trade action cannot open a new screen),
+    /// `PlayerEquipmentWithoutBlock` (a type declaring `player_equipment` opens only from its
+    /// block), `ClickInProgress` (an active speculative quick move or trade action cannot open a new screen),
     /// `PlayerUnavailable` (including a client that does not support the blockless layout, a
     /// disconnect in progress or a turn unavailable for the veto), `TooLarge`,
     /// `DataCountMismatch`, `Title` or `TitleNotEncodable`. A cancelled or refused open

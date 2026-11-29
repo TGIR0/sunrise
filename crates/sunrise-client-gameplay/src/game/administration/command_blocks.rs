@@ -56,6 +56,7 @@ impl crate::game::ClientGame<'_> {
         match s.cart {
             Some(id) => self
                 .common
+                .entities
                 .carts
                 .iter()
                 .find(|c| c.id == id)
@@ -226,14 +227,6 @@ impl crate::game::ClientGame<'_> {
         };
         for &(b, x, y, bw) in buttons {
             let hover = ui::hovered(self.client.cursor, x, y, bw, 20.0);
-            let action = match b {
-                Button::Done => Some(sunrise_client::widgets::Action::Done),
-                Button::Cancel => Some(sunrise_client::widgets::Action::Cancel),
-                _ => None,
-            };
-            if let Some(action) = action {
-                sunrise_client::widgets::declare_action(action, [x, y, bw, 20.0], true);
-            }
             let btn_tag = match b {
                 Button::Output => 1,
                 Button::Mode => 2,

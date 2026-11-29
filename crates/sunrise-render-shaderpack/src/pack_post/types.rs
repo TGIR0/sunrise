@@ -423,6 +423,10 @@ pub struct Pass {
     pub written: u16,
     /// Whether this pass's pipeline writes to its attached depth target (`g.depth_write`).
     pub writes_depth: bool,
+    /// Buffers of `written` whose every pixel the draw provably replaces: no blend, all
+    /// channels (the three of a three-channel buffer), a vertex stage covering the screen and no
+    /// discard (`coverage`). The frame-start swap reads it (`PackPost::swaps`).
+    pub rewrites: u16,
     /// Buffers whose mip chain is regenerated right before it (6.1.7).
     pub mipmaps: u16,
     /// Reads the per-draw block (`DrawUniforms`).

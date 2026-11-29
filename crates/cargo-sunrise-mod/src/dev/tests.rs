@@ -198,6 +198,7 @@ fn a_retained_sdk_builds_a_lower_mixin_with_its_signed_tool() {
         route: "prebuilt".into(),
         binary: "from-pinned-tool".into(),
         libraries: Vec::new(),
+        packages: Vec::new(),
         records: Vec::new(),
         mods: vec!["fixture".into()],
         internals: Default::default(),

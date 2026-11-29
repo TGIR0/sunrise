@@ -166,3 +166,9 @@ the pack's light, and the SDR screenshot clips it at white. HDR Lighting stays g
 - 1: `sunrise.hdr`, `sunrise.hdr.tonemap`, `SUNRISE_HDR`, `SUNRISE_HDR_TONEMAP_PACK` and the linear `final`
   ([#6284](https://github.com/sunrise-org/sunrise/pull/6284)); the display uniforms
   ([#6487](https://github.com/sunrise-org/sunrise/pull/6487)).
+
+## Comparing two builds on fixed scenes
+
+`tools/shader_scenes.py` photographs a pack at the fixed views of `tools/shader-scenes/scenes.json` with two Sunrise
+builds, each picture taken by `screenshot-sequence` in a frozen world, and compares them pixel for pixel. How to
+run it and what it checks: [tools/shader-scenes/README.md](../tools/shader-scenes/README.md).

@@ -222,12 +222,13 @@ pub(super) fn struct_parts(
     // `4 * room * depth` steps, so past them (elements without leaves) the varying takes more
     // parts than the room.
     let dimensions = |array: &str| array.matches('[').count();
-    let depth = 1
+    let depth = (1
         + structs.len()
         + dimensions(after)
         + (structs.values().flatten())
             .map(|(_, member)| dimensions(member))
-            .sum::<usize>();
+            .sum::<usize>())
+    .min(naga::front::glsl::MAX_RECURSION_DEPTH as usize);
     let mut budget = Budget {
         leaves: 4 * room,
         steps: (4 * room).saturating_mul(depth),

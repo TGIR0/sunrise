@@ -320,13 +320,15 @@ pub trait Notes {
   and the delay with `item.pickup_delay(host)`. Retain the handle for later writes; `item.set_stack`
   changes its nonempty stack, and discarding the entity is a separate operation.
 
-- `level.with_random(host, |rng| rng.next_int_bound(bound))` borrows the named server level's live
-  stream (`Level.getRandom()`), including levels parked while the server ticks another. In a restricted
-  level hook use `host.with_random(|rng| rng.next_int_bound(bound))` to borrow the hook's level stream.
-  The borrow ends with the closure. Without an authoritative, resident stream to lend, including for a
-  stale level handle, the call returns `None` and skips the closure. Draws advance the live stream
-  directly and are not rolled back on panic/unwind or transaction abort, matching vanilla
-  `Level.getRandom()`. A mod that sets its own seed uses a separate `LegacyRandomSource`.
+- `level.with_random(host, |rng| rng.next_int_bound(bound))` borrows the named level's live
+  stream (`Level.getRandom()`) on a `ServerHost`, `ClientHost`, or `HostSide` (via
+  `LevelRandomAccess`), including parked server levels and the loaded client level
+  (`ClientLevel.random`). In a restricted level hook use
+  `host.with_random(|rng| rng.next_int_bound(bound))` to borrow the hook's level stream.
+  The borrow ends with the closure. Without a loaded, resident stream to lend, including for a
+  stale or foreign level handle, the call returns `None` and skips the closure. Draws advance
+  the live stream directly and are not rolled back on panic/unwind or transaction abort, matching
+  vanilla `Level.getRandom()`. A mod that sets its own seed uses a separate `LegacyRandomSource`.
 
 - Server lifecycle hooks run once per start, on both the single-player server thread and a dedicated server,
   matching NeoForge 26.3 and vanilla's `MinecraftServer` order.

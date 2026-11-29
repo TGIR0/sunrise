@@ -850,7 +850,7 @@ impl PadSettings {
     }
     /// Load `sunrise-controller.txt` from `config_dir`, migrating once from its parent
     /// (`--player-dir` / game dir) when absent in `config_dir` and present in the parent.
-    /// Never overwrites an existing config file; logs any migration performed.
+    /// Never overwrites an existing config file; logs any migration performed or refused.
     pub fn load_or_migrate(config_dir: &Path) -> Self {
         let dest = config_dir.join(FILE);
         if !dest.exists()
@@ -858,21 +858,38 @@ impl PadSettings {
         {
             let legacy = parent.join(FILE);
             if legacy.is_file() && fs::create_dir_all(config_dir).is_ok() {
-                let moved = fs::rename(&legacy, &dest).is_ok()
-                    || (fs::copy(&legacy, &dest).is_ok() && fs::remove_file(&legacy).is_ok());
+                let moved = if fs::hard_link(&legacy, &dest).is_ok() {
+                    let _ = fs::remove_file(&legacy);
+                    true
+                } else if let Ok(bytes) = fs::read(&legacy)
+                    && let Ok(mut file) = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&dest)
+                {
+                    use std::io::Write as _;
+                    if file.write_all(&bytes).is_ok() {
+                        let _ = fs::remove_file(&legacy);
+                        true
+                    } else {
+                        let _ = fs::remove_file(&dest);
+                        false
+                    }
+                } else {
+                    false
+                };
                 if moved {
                     log::info!(
                         "Sunrise Controllers: migrated {} to {}",
                         legacy.display(),
                         dest.display()
                     );
-                } else if let Ok(text) = fs::read_to_string(&legacy) {
+                } else if !dest.exists() {
                     log::warn!(
-                        "Sunrise Controllers: could not move {} to {}; reading legacy path",
+                        "Sunrise Controllers: could not migrate {} to {}; using defaults",
                         legacy.display(),
                         dest.display()
                     );
-                    return Self::parse(&text);
                 }
             }
         }

@@ -44,10 +44,22 @@ impl HeldKeyText {
 
 impl crate::game::ClientGame<'_> {
     /// `Screen.isInputCaptured` / `EditBox.capturesInput`: whether a text box or
-    /// input-capturing mounted widget currently has focus on the open screen.
+    /// input-capturing mounted widget currently has focus on the topmost receiving screen.
     pub fn is_input_captured(&self) -> bool {
         if self.has_live_context_menu() {
             return false;
+        }
+        // Resolve topmost overlay ownership before mounted widgets on an underlying screen.
+        match self.observed_overlay_now() {
+            Some("dialog") => {
+                if self.client.screen_state.0.widgets.has_focus() {
+                    return self.mounted_widget_captures_input();
+                }
+                return self.dialog_typing();
+            }
+            Some("sign_editor" | "book_edit" | "book_sign") => return true,
+            Some(_) => return false,
+            None => {}
         }
         if self.client.screen_state.0.widgets.has_focus() {
             return self.mounted_widget_captures_input();

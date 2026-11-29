@@ -20,6 +20,9 @@ const RESIDENT: &str = "process.resident_mb";
 pub fn warning_text(w: &Warning) -> String {
     let arg = |i: usize| w.args.get(i).copied().unwrap_or(0.0);
     match w.code() {
+        WarningCode::SampleTableUnavailable => {
+            "the sampler failed while stopping; this side's sample table is missing".into()
+        }
         WarningCode::ServerNotSunrise => {
             "the connected server does not run Sunrise, so only the client side was captured".into()
         }
@@ -37,6 +40,9 @@ pub fn warning_text(w: &Warning) -> String {
         ),
         WarningCode::GpuUnavailable => {
             "GPU pass timing was asked for, but this device or run gave no pass times".into()
+        }
+        WarningCode::RttimeWallOnly => {
+            "using wall-clock stack samples because the Linux real-time CPU limit (RLIMIT_RTTIME) is zero".into()
         }
         WarningCode::Unspecified => format!("unknown warning {:?}", w.args),
     }

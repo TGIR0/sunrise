@@ -421,6 +421,8 @@ struct ServerEntity {
     ticks_since_step: i32,
     /// trackedDataValues: the entity data the clients hold.
     meta: Vec<(u8, i32, Value)>,
+    /// Initial `forced_meta` preserved across pairing until the first `send_dirty`.
+    pending_forced_meta: [u64; 4],
     display: Option<DisplayTracking>,
     equipment: Vec<(u8, Option<Stack>)>,
     /// The attribute instances the clients hold.
@@ -557,6 +559,7 @@ impl ServerEntity {
             tracked_steps: Vec::new(),
             ticks_since_step: -1,
             meta: e.meta.clone(),
+            pending_forced_meta: e.forced_meta,
             display: e.display.as_ref().map(DisplayTracking::sent),
             equipment: e.equipment.clone(),
             attributes: e.attributes.clone(),
@@ -719,7 +722,10 @@ impl ServerEntity {
                 .map_or(0, |n| (n + 1) * self.interval);
         }
         // SynchedEntityData.isDirty: once for every client.
-        let dirty = e.meta != self.meta || e.display != self.display || e.forced_meta != [0; 4];
+        let dirty = e.meta != self.meta
+            || e.display != self.display
+            || e.forced_meta != [0; 4]
+            || self.pending_forced_meta != [0; 4];
         let due = self.interval != 0 && self.tick.is_multiple_of(self.interval);
         if due || dirty || e.needs_sync {
             let rotation = (pack_degrees(e.pitch), pack_degrees(e.yaw));
@@ -927,12 +933,13 @@ impl ServerEntity {
     /// (`AttributeMap.getAttributesToSync`).
     fn send_dirty(&mut self, e: &EntityState, dirty: bool, out: &mut Vec<play::Clientbound>) {
         if dirty {
+            let pending = std::mem::take(&mut self.pending_forced_meta);
+            let forced = [0, 1, 2, 3].map(|i| e.forced_meta[i] | pending[i]);
             let mut changed: Vec<_> = e
                 .meta
                 .iter()
                 .filter(|m| {
-                    e.forced_meta[usize::from(m.0) / 64] & (1 << (m.0 % 64)) != 0
-                        || !self.meta.contains(m)
+                    forced[usize::from(m.0) / 64] & (1 << (m.0 % 64)) != 0 || !self.meta.contains(m)
                 })
                 .cloned()
                 .collect();
@@ -958,10 +965,10 @@ impl ServerEntity {
                     changed.push((*index, *kind, default));
                 }
             }
-            if e.forced_meta != [0; 4] {
+            if forced != [0; 4] {
                 for default in &e.defaults {
                     let index = usize::from(default.0);
-                    if e.forced_meta[index / 64] & (1 << (index % 64)) != 0
+                    if forced[index / 64] & (1 << (index % 64)) != 0
                         && !e.meta.iter().any(|m| m.0 == default.0)
                         && !changed.iter().any(|m| m.0 == default.0)
                     {
@@ -969,13 +976,15 @@ impl ServerEntity {
                     }
                 }
             }
-            let force_start = e.forced_meta[0] & (1 << 8) != 0;
+            let force_start = forced[0] & (1 << 8) != 0;
             if let Some(display) = &e.display
                 && (e.display != self.display || force_start)
             {
                 display.append_metadata(self.display.as_ref(), force_start, &mut changed);
             }
             if !changed.is_empty() {
+                // Vanilla `SynchedEntityData.packDirty` walks `itemsById` in accessor index order.
+                changed.sort_by_key(|(index, _, _)| *index);
                 out.push(play::Clientbound::SetEntityData(SetEntityData {
                     id: e.id,
                     values: changed,

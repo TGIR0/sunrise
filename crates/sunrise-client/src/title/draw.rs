@@ -954,7 +954,6 @@ impl Title {
                     focused: self.focused_button == Some(b.id),
                 },
                 crate::ui::ButtonStyle {
-                    action: b.action.filter(|_| !self.preparing),
                     icon,
                     ..crate::ui::ButtonStyle::default()
                 },

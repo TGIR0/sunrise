@@ -156,6 +156,38 @@ pub struct Program {
     pub notes: Vec<Error>,
 }
 
+/// The corners of the quad a composite-style program draws (`hz_quad`, one per vertex of a
+/// six-vertex triangle list): triangles (0, 1, 2) and (3, 4, 5) split the unit square along its
+/// diagonal from (0, 0) to (1, 1).
+pub const COMPOSITE_QUAD: [[f32; 2]; 6] = [
+    [0.0, 0.0],
+    [1.0, 0.0],
+    [1.0, 1.0],
+    [0.0, 0.0],
+    [1.0, 1.0],
+    [0.0, 1.0],
+];
+
+/// The function the pack's `main` becomes in a translated stage.
+pub const PACK_MAIN: &str = "hz_main";
+
+/// The function of a translated vertex stage that sets the vertex's inputs, runs
+/// [`PACK_MAIN`] and takes its `gl_Position` to wgpu's clip space.
+pub const VERTEX_RUN: &str = "hz_vertex";
+
+/// What the input `global` of a composite-style vertex stage holds at quad corner `p` when the
+/// pack's `main` starts, as [`VERTEX_RUN`] sets it: `gl_Vertex` and `gl_MultiTexCoord0`
+/// (`hz_Vertex`, `hz_MultiTexCoord0`) are `vec4(p, 0, 1)`, the core profile's `vaPosition`
+/// is `vec3(p, 0)` and its `vaUV0` is `p` (`rewrite::attribute_value`).
+pub fn composite_input(global: &str, p: [f32; 2]) -> Option<Vec<f32>> {
+    match global {
+        "hz_Vertex" | "hz_MultiTexCoord0" => Some(vec![p[0], p[1], 0.0, 1.0]),
+        "vaPosition" => Some(vec![p[0], p[1], 0.0]),
+        "vaUV0" => Some(p.to_vec()),
+        _ => None,
+    }
+}
+
 /// Where the program draws, which decides the conventions of 5.5.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -374,6 +406,17 @@ fn uses_name(code: &str, name: &str) -> bool {
 
 /// Translates the two stages, refusing any preparation rewrite that invalidates its stage's map.
 fn translate(
+    vertex: &Preprocessed,
+    fragment: &Preprocessed,
+    target: Target,
+    gbuffers: Option<&GbuffersInputs>,
+    shadow: bool,
+    limits: InterfaceLimits,
+) -> Result<Program, Vec<Error>> {
+    translate_inner(vertex, fragment, target, gbuffers, shadow, limits)
+}
+
+pub(super) fn translate_inner(
     vertex: &Preprocessed,
     fragment: &Preprocessed,
     target: Target,
@@ -747,7 +790,7 @@ fn translate(
     // The pack's vertex stage for one vertex: its inputs, its `main`, `gl_Position` in wgpu's
     // clip space. Ours runs it once, for `hz_vertex_index` in a gbuffers program; the game's
     // `after` may run it again (`GbuffersInputs::after`).
-    let mut vertex_main = String::from("\nvoid hz_vertex() {\n");
+    let mut vertex_main = format!("\nvoid {VERTEX_RUN}() {{\n");
     if let Some(vp) = &merged_v_prelude {
         // Default standard compatibility inputs, zero pack attributes, then call the mod's init
         // function and propagate core-profile `va*` attributes from whatever init wrote.
@@ -844,7 +887,7 @@ fn translate(
     }
     write!(
         vertex_main,
-        "    hz_main();\n    gl_Position = vec4(gl_Position.x, {flip}gl_Position.y, (gl_Position.z + gl_Position.w) * 0.5, gl_Position.w);\n}}\n\nvoid main() {{\n"
+        "    {PACK_MAIN}();\n    gl_Position = vec4(gl_Position.x, {flip}gl_Position.y, (gl_Position.z + gl_Position.w) * 0.5, gl_Position.w);\n}}\n\nvoid main() {{\n"
     )
     .unwrap();
     if gbuffers.is_some() {
@@ -1505,6 +1548,7 @@ fn work_group_size(code: &str) -> Result<String, String> {
 struct ConstantSize<'w> {
     words: &'w [&'w str],
     at: usize,
+    depth: u32,
 }
 
 impl<'w> ConstantSize<'w> {
@@ -1514,9 +1558,24 @@ impl<'w> ConstantSize<'w> {
 
     /// The expression's value, whatever its range.
     fn value(words: &'w [&'w str]) -> Option<i64> {
-        let mut p = Self { words, at: 0 };
+        let mut p = Self {
+            words,
+            at: 0,
+            depth: 0,
+        };
         let v = p.sum()?;
         (p.at == words.len()).then_some(v)
+    }
+
+    fn enter<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        self.depth += 1;
+        if self.depth > naga::front::glsl::MAX_RECURSION_DEPTH {
+            self.depth -= 1;
+            return None;
+        }
+        let out = f(self);
+        self.depth -= 1;
+        out
     }
 
     fn peek(&self) -> Option<&'w str> {
@@ -1559,13 +1618,13 @@ impl<'w> ConstantSize<'w> {
 
     fn unary(&mut self) -> Option<i64> {
         if self.eat("-") {
-            return self.unary()?.checked_neg();
+            return self.enter(Self::unary)?.checked_neg();
         }
         if self.eat("+") {
-            return self.unary();
+            return self.enter(Self::unary);
         }
         if self.eat("(") {
-            let v = self.sum()?;
+            let v = self.enter(Self::sum)?;
             return self.eat(")").then_some(v);
         }
         let word = self.peek()?;
@@ -1575,11 +1634,11 @@ impl<'w> ConstantSize<'w> {
                 if !self.eat("(") {
                     return None;
                 }
-                let a = self.sum()?;
+                let a = self.enter(Self::sum)?;
                 if !self.eat(",") {
                     return None;
                 }
-                let b = self.sum()?;
+                let b = self.enter(Self::sum)?;
                 if !self.eat(")") {
                     return None;
                 }
@@ -5077,6 +5136,468 @@ in VertexData {{ {member} }} vIn;
             Target::Window,
         );
         assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    fn check_shipped_writers(module: &naga::Module) {
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .subgroup_operations(naga::valid::SubgroupOperationSet::all())
+            .subgroup_stages(naga::valid::ShaderStages::all())
+            .validate(module)
+            .expect("module must validate");
+        let entry = &module.entry_points[0];
+        let stage = entry.stage;
+        let point = entry.name.clone();
+
+        let spv_opts = naga::back::spv::Options {
+            lang_version: (1, 3),
+            flags: naga::back::spv::WriterFlags::LABEL_VARYINGS
+                | naga::back::spv::WriterFlags::FORCE_POINT_SIZE,
+            ..Default::default()
+        };
+        let spv_pipe = naga::back::spv::PipelineOptions {
+            shader_stage: stage,
+            entry_point: point.clone(),
+        };
+        naga::back::spv::write_vec(module, &info, &spv_opts, Some(&spv_pipe))
+            .expect("SPIR-V writer must accept boundary module");
+
+        let hlsl_opts = naga::back::hlsl::Options {
+            shader_model: naga::back::hlsl::ShaderModel::V6_0,
+            fake_missing_bindings: true,
+            ..Default::default()
+        };
+        let hlsl_pipe = naga::back::hlsl::PipelineOptions {
+            entry_point: Some((stage, point)),
+        };
+        let mut hlsl_out = String::new();
+        naga::back::hlsl::Writer::new(&mut hlsl_out, &hlsl_opts, &hlsl_pipe)
+            .write(module, &info, None)
+            .expect("HLSL writer must accept boundary module");
+
+        let msl_opts = naga::back::msl::Options {
+            lang_version: (2, 4),
+            fake_missing_bindings: true,
+            ..Default::default()
+        };
+        naga::back::msl::write_string(
+            module,
+            &info,
+            &msl_opts,
+            &naga::back::msl::PipelineOptions::default(),
+        )
+        .expect("MSL writer must accept boundary module");
+    }
+
+    #[test]
+    fn deeply_nested_statements_are_refused_with_location_before_translation() {
+        let limit = naga::front::glsl::MAX_RECURSION_DEPTH as usize;
+        let do_fragment = format!(
+            "#version 120\nvoid main() {{\n    {}gl_FragColor = vec4(1.0);{}\n}}\n",
+            "do ".repeat(limit),
+            " while (false);".repeat(limit),
+        );
+        let errors = program(
+            &[("composite.vsh", VSH_120), ("composite.fsh", &do_fragment)],
+            Target::Window,
+        )
+        .err()
+        .expect("deeply nested do statements must be refused");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "composite.fsh");
+        assert_eq!(errors[0].line, 3);
+        assert_eq!(errors[0].stage, Some(ShaderStage::Fragment));
+        assert!(
+            errors[0].message.contains("Shader nesting exceeds"),
+            "{}",
+            errors[0].message
+        );
+
+        let half = limit / 2;
+        let braced_fragment = format!(
+            "#version 120\nvoid main() {{\n    bool c = true;\n    {}{{ {}gl_FragColor = vec4(1.0); }}\n}}\n",
+            "if (c) ".repeat(half),
+            "if (c) ".repeat(limit - half),
+        );
+        let errors = program(
+            &[
+                ("composite.vsh", VSH_120),
+                ("composite.fsh", &braced_fragment),
+            ],
+            Target::Window,
+        )
+        .err()
+        .expect("brace-less statements inside outer control braces must be refused");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "composite.fsh");
+        assert_eq!(errors[0].line, 4);
+        assert_eq!(errors[0].stage, Some(ShaderStage::Fragment));
+        assert!(
+            errors[0].message.contains("Shader nesting exceeds"),
+            "{}",
+            errors[0].message
+        );
+
+        let else_if_fragment = format!(
+            "#version 120\nvoid main() {{\n    bool c = true;\n    if (c) {{ gl_FragColor = vec4(1.0); }}{}\n}}\n",
+            " else if (c) { gl_FragColor = vec4(1.0); }".repeat(limit),
+        );
+        let errors = program(
+            &[
+                ("composite.vsh", VSH_120),
+                ("composite.fsh", &else_if_fragment),
+            ],
+            Target::Window,
+        )
+        .err()
+        .expect("deep else-if chain must be refused");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "composite.fsh");
+        assert_eq!(errors[0].line, 4);
+        assert!(
+            errors[0].message.contains("Shader nesting exceeds"),
+            "{}",
+            errors[0].message
+        );
+    }
+
+    #[test]
+    fn deeply_nested_stage_is_refused_with_location_before_translation() {
+        let depth = naga::front::glsl::MAX_RECURSION_DEPTH as usize;
+        let fragment = format!(
+            "#version 120\nvoid main() {{\n    float x = {}1.0{};\n    gl_FragColor = vec4(x);\n}}\n",
+            "(".repeat(depth),
+            ")".repeat(depth),
+        );
+        let errors = program(
+            &[("composite.vsh", VSH_120), ("composite.fsh", &fragment)],
+            Target::Window,
+        )
+        .err()
+        .expect("deeply nested fragment stage must be refused");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "composite.fsh");
+        assert_eq!(errors[0].line, 3);
+        assert_eq!(errors[0].stage, Some(ShaderStage::Fragment));
+        assert!(
+            errors[0].message.contains("Shader nesting exceeds"),
+            "{}",
+            errors[0].message
+        );
+    }
+
+    #[test]
+    fn deep_left_associative_expression_chain_is_refused_with_location() {
+        // Parses iteratively in `parse_binary`'s loop (`recursion_depth <= 2`), so only the
+        // structural HIR expression height check catches it before recursive lowering.
+        let ops = naga::front::glsl::MAX_RECURSION_DEPTH as usize + 1;
+        let fragment = format!(
+            "#version 120\nvoid main() {{\n    float x = 0.001;\n    float y = x{};\n    gl_FragColor = vec4(y);\n}}\n",
+            " + x".repeat(ops),
+        );
+        let errors = program(
+            &[("composite.vsh", VSH_120), ("composite.fsh", &fragment)],
+            Target::Window,
+        )
+        .err()
+        .expect("left-associative expression chain past height limit must be refused");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "composite.fsh");
+        assert_eq!(errors[0].line, 4);
+        assert_eq!(errors[0].stage, Some(ShaderStage::Fragment));
+        assert!(
+            errors[0].message.contains("Shader nesting exceeds"),
+            "{}",
+            errors[0].message
+        );
+    }
+
+    #[test]
+    fn wide_shallow_shader_passes_translation_validation_and_shipped_writers() {
+        // Over 300 total operators and 300 sequential `if` blocks, all at shallow depth.
+        let mut body = String::from("    float acc = 0.0;\n    float x = 0.25;\n");
+        for i in 0..80 {
+            writeln!(
+                body,
+                "    vec4 v{i} = vec4(x + 1.0, x * 2.0, x - 3.0, x / 4.0);\n    \
+                 if (v{i}.x > 0.0) {{ acc += dot(v{i}, vec4(0.25)); }}"
+            )
+            .unwrap();
+        }
+        let fragment =
+            format!("#version 120\nvoid main() {{\n{body}    gl_FragColor = vec4(acc);\n}}\n");
+        let built = program(
+            &[("composite.vsh", VSH_120), ("composite.fsh", &fragment)],
+            Target::Window,
+        )
+        .expect("wide shallow shader must succeed");
+        check_shipped_writers(&built.fragment);
+    }
+
+    #[test]
+    fn stage_at_nesting_limit_translates_on_shader_pack_stack() {
+        // Matches `sunrise_threads::GAME_THREAD_STACK_BYTES` (8 MiB), the smallest production
+        // thread stack that runs the shader translator (main thread via `packaging/windows/exe.rs`
+        // and the `"Shader pack"` worker at `gfx/shader_pack.rs:380`).
+        const SHADER_PACK_STACK_BYTES: usize = 8 * 1024 * 1024;
+        let handle = std::thread::Builder::new()
+            .stack_size(SHADER_PACK_STACK_BYTES)
+            .spawn(|| {
+                let limit = naga::front::glsl::MAX_RECURSION_DEPTH as usize;
+                let expected_msg = format!("Shader nesting exceeds {limit} levels");
+                for delta in 0..=1 {
+                    let depth = limit + delta;
+                    // 1. Parentheses: 1 (`parse_statement`) + `limit - 1 + delta` (`LeftParen`)
+                    //    = `limit + delta`.
+                    let parens = format!(
+                        "#version 120\nvoid main() {{\n    float x = {}1.0{};\n    gl_FragColor = vec4(x);\n}}\n",
+                        "(".repeat(limit - 1 + delta),
+                        ")".repeat(limit - 1 + delta),
+                    );
+                    // 2. Left-associative binary chain: HIR height 0 (leaf `x`) + `limit + delta`
+                    //    (`+ x` nodes) = `limit + delta`; `parse_binary` is iterative (parser
+                    //    depth stays 1).
+                    let chain = format!(
+                        "#version 120\nvoid main() {{\n    float x = 0.001;\n    float y = x{};\n    gl_FragColor = vec4(y);\n}}\n",
+                        " + x".repeat(limit + delta),
+                    );
+                    // 3. Braced nested `do` statements: each `do { ... } while (false);` takes 2
+                    //    levels (`do` + `{ ... }`), innermost `gl_FragColor = vec4(1.0);` takes 3
+                    //    (`parse_statement` + `parse_assignment` + `parse_function_call_args`),
+                    //    and `blocks` outer `{ ... }` blocks make up the remainder:
+                    //    `blocks + 2 * loops + 3 = limit + delta` (1 + 2*98 + 3 = 200; +1 block
+                    //    gives 201).
+                    let loops = (limit - 3) / 2;
+                    let blocks = depth - 2 * loops - 3;
+                    let nested_do = format!(
+                        "#version 120\nvoid main() {{\n    {}{}gl_FragColor = vec4(1.0);{}{}\n}}\n",
+                        "{".repeat(blocks),
+                        "do {".repeat(loops),
+                        "} while (false);".repeat(loops),
+                        "}".repeat(blocks),
+                    );
+                    for (case, expected_line, fragment) in [
+                        ("parens", 3, &parens),
+                        ("chain", 4, &chain),
+                        ("braced_nested_do", 3, &nested_do),
+                    ] {
+                        let result = program(
+                            &[("composite.vsh", VSH_120), ("composite.fsh", fragment)],
+                            Target::Window,
+                        );
+                        if delta == 0 {
+                            let built = result.unwrap_or_else(|errors| {
+                                panic!(
+                                    "boundary shader `{case}` at depth {depth} must translate: \
+                                     {errors:?}"
+                                )
+                            });
+                            check_shipped_writers(&built.fragment);
+                        } else {
+                            let Err(errors) = result else {
+                                panic!(
+                                    "boundary shader `{case}` at depth {depth} must be refused"
+                                );
+                            };
+                            assert_eq!(errors.len(), 1, "{case} depth {depth}: {errors:?}");
+                            assert_eq!(
+                                errors[0].file, "composite.fsh",
+                                "{case} depth {depth}: {errors:?}"
+                            );
+                            assert_eq!(
+                                errors[0].line, expected_line,
+                                "{case} depth {depth}: {errors:?}"
+                            );
+                            assert_eq!(
+                                errors[0].stage,
+                                Some(ShaderStage::Fragment),
+                                "{case} depth {depth}: {errors:?}"
+                            );
+                            assert_eq!(
+                                errors[0].message, expected_msg,
+                                "{case} depth {depth}: {errors:?}"
+                            );
+                        }
+                    }
+                }
+            })
+            .unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn struct_chain_at_nesting_limit_translates_on_shader_pack_stack() {
+        const SHADER_PACK_STACK_BYTES: usize = 8 * 1024 * 1024;
+        let handle = std::thread::Builder::new()
+            .stack_size(SHADER_PACK_STACK_BYTES)
+            .spawn(|| {
+                let limit = naga::front::glsl::MAX_RECURSION_DEPTH as usize;
+                let expected_msg = format!("Shader nesting exceeds {limit} levels");
+                for delta in 0..=1 {
+                    // A struct's depth is one more than its deepest member's, a type without
+                    // arrays or structs has 0: `S0 { float }` is 1 and `S<k>` (holding one
+                    // `S<k-1>`) is `k + 1`. `limit + delta` structs end at `S<limit + delta - 1>`,
+                    // depth `limit + delta`: 200 is accepted, 201 is refused at that struct.
+                    // Line 1 is `#version`, `S<k>` is on line `k + 2`.
+                    let count = limit + delta;
+                    let mut fragment = String::from("#version 120\n");
+                    fragment.push_str("struct S0 { float a; };\n");
+                    for k in 1..count {
+                        writeln!(fragment, "struct S{k} {{ S{} a; }};", k - 1).unwrap();
+                    }
+                    fragment.push_str("void main() {\n    gl_FragColor = vec4(1.0);\n}\n");
+                    let result = program(
+                        &[("composite.vsh", VSH_120), ("composite.fsh", &fragment)],
+                        Target::Window,
+                    );
+                    if delta == 0 {
+                        result.unwrap_or_else(|errors| {
+                            panic!("struct chain of depth {count} must translate: {errors:?}")
+                        });
+                    } else {
+                        let Err(errors) = result else {
+                            panic!("struct chain of depth {count} must be refused");
+                        };
+                        assert_eq!(errors.len(), 1, "{errors:?}");
+                        assert_eq!(errors[0].file, "composite.fsh", "{errors:?}");
+                        assert_eq!(
+                            errors[0].line,
+                            u32::try_from(count + 1).unwrap(),
+                            "{errors:?}"
+                        );
+                        assert_eq!(errors[0].message, expected_msg, "{errors:?}");
+                    }
+                }
+            })
+            .unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn deeply_nested_compute_stage_is_refused_with_location_before_translation() {
+        let depth = naga::front::glsl::MAX_RECURSION_DEPTH as usize;
+        let compute = format!(
+            "#version 430\nlayout(local_size_x = 1) in;\nvoid main() {{\n    float x = {}1.0{};\n}}\n",
+            "(".repeat(depth),
+            ")".repeat(depth),
+        );
+        let pack =
+            Pack::from_zip_bytes("nest.zip", zip(&[("shaders/composite.csh", &compute)])).unwrap();
+        let errors = translate_compute(&preprocess(&pack, "composite.csh", &Macros::standard()))
+            .err()
+            .expect("deeply nested compute stage must be refused");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "composite.csh");
+        assert_eq!(errors[0].line, 4);
+        assert_eq!(errors[0].stage, Some(ShaderStage::Compute));
+        assert!(
+            errors[0].message.contains("Shader nesting exceeds"),
+            "{}",
+            errors[0].message
+        );
+    }
+
+    #[test]
+    fn compute_stage_at_nesting_limit_translates_on_shader_pack_stack() {
+        const SHADER_PACK_STACK_BYTES: usize = 8 * 1024 * 1024;
+        let handle = std::thread::Builder::new()
+            .stack_size(SHADER_PACK_STACK_BYTES)
+            .spawn(|| {
+                let depth = naga::front::glsl::MAX_RECURSION_DEPTH as usize - 1;
+                let compute = format!(
+                    "#version 430\nlayout(local_size_x = 1) in;\nvoid main() {{\n    float x = {}1.0{};\n}}\n",
+                    "(".repeat(depth),
+                    ")".repeat(depth),
+                );
+                let pack =
+                    Pack::from_zip_bytes("nest.zip", zip(&[("shaders/composite.csh", &compute)]))
+                        .unwrap();
+                let built =
+                    translate_compute(&preprocess(&pack, "composite.csh", &Macros::standard()))
+                        .expect("compute stage at limit must translate");
+                check_shipped_writers(&built.module);
+            })
+            .unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn deeply_nested_pre_naga_walkers_are_bounded() {
+        let over = naga::front::glsl::MAX_RECURSION_DEPTH as usize + 1;
+        // ConstantSize (work_group_size / layout qualifier constant expression).
+        let mut words = vec!["("; over];
+        words.push("1");
+        words.extend(std::iter::repeat_n(")", over));
+        assert_eq!(ConstantSize::eval(&words), None);
+
+        // image_parameters::Rewriter::calls.
+        let image_shader = format!(
+            "#version 430\nlayout(rgba8) uniform image2D img;\n\
+             float f(image2D i, float x) {{ return x; }}\n\
+             void main() {{ float y = {}1.0{}; }}\n",
+            "f(img, ".repeat(over),
+            ")".repeat(over),
+        );
+        assert!(image_parameters::rewrite(&image_shader).is_err());
+
+        // array_constructors::walk stops recursing at the limit and naga refuses the shader.
+        let array_ctor = format!(
+            "#version 430\nvoid main() {{\n    float x = {}1.0{}[0];\n    gl_FragColor = vec4(x);\n}}\n",
+            "float[1](".repeat(over),
+            ")".repeat(over),
+        );
+        let errors = program(
+            &[("composite.vsh", VSH_120), ("composite.fsh", &array_ctor)],
+            Target::Window,
+        )
+        .err()
+        .expect("deeply nested array constructors must be refused");
+        assert!(
+            errors[0].message.contains("Shader nesting exceeds"),
+            "{}",
+            errors[0].message
+        );
+    }
+
+    #[test]
+    fn failed_deep_program_is_skipped_without_aborting_pack_load() {
+        let over = naga::front::glsl::MAX_RECURSION_DEPTH as usize + 1;
+        let bad_composite = format!(
+            "#version 120\nvoid main() {{\n    float x = 0.001;\n    float y = x{};\n    gl_FragColor = vec4(y);\n}}\n",
+            " + x".repeat(over),
+        );
+        let good_final = "#version 120\nvoid main() {\n    gl_FragColor = vec4(1.0);\n}\n";
+        let pack = Pack::from_zip_bytes(
+            "skip-deep.zip",
+            zip(&[
+                ("shaders/composite.vsh", VSH_120),
+                ("shaders/composite.fsh", &bad_composite),
+                ("shaders/final.vsh", VSH_120),
+                ("shaders/final.fsh", good_final),
+            ]),
+        )
+        .unwrap();
+        let post = crate::load_post(
+            &pack,
+            "",
+            &crate::Properties::default(),
+            &Macros::standard(),
+            &Default::default(),
+        );
+        assert!(
+            !post.programs.iter().any(|p| p.name == "composite"),
+            "failing composite program must be skipped"
+        );
+        assert!(
+            post.programs.iter().any(|p| p.name == "final"),
+            "sibling valid final program must still load"
+        );
+        assert!(
+            post.notes
+                .iter()
+                .any(|n| n.contains("composite.fsh") && n.contains("Shader nesting exceeds")),
+            "{:?}",
+            post.notes
+        );
     }
 }
 

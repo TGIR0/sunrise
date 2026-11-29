@@ -617,8 +617,7 @@ impl ClientGame<'_> {
                     widgets::join_for_narration(&[&title.plain(), &message.plain()]),
                 )
             });
-            let mut confirm = Confirm::new(&atlas.font, (w, h), &title, &message);
-            confirm.declare_no();
+            let confirm = Confirm::new(&atlas.font, (w, h), &title, &message);
             confirm.draw(batch, atlas, cursor, [&disconnect, &back]);
             self.draw_overlay_mounted_widgets(batch, "dialog");
             return;
@@ -643,18 +642,7 @@ impl ClientGame<'_> {
                 let (bx, by) = (((w - 200.0) / 2.0).trunc(), top + 33.0);
                 let hover = ui::hovered(cursor, bx, by, 200.0, 20.0);
                 widgets::with_native_action(1 << 32, || {
-                    ui::action_button(
-                        batch,
-                        atlas,
-                        widgets::Action::Back,
-                        bx,
-                        by,
-                        200.0,
-                        20.0,
-                        &label,
-                        active,
-                        hover,
-                    );
+                    ui::button(batch, atlas, bx, by, 200.0, 20.0, &label, active, hover);
                 });
             }
             self.draw_overlay_mounted_widgets(batch, "dialog");
@@ -1040,14 +1028,7 @@ impl ClientGame<'_> {
                         (!clipped || in_area(cursor.1)) && ui::hovered(cursor, x, y, bw, bh);
                     let b = buttons[index];
                     widgets::with_native_action((7 << 32) | (index as u64), || {
-                        if open.dialog.escape_button() == Some(index) {
-                            let action = widgets::Action::Cancel;
-                            ui::action_button(
-                                batch, atlas, action, x, y, bw, bh, &b.label, true, hover,
-                            );
-                        } else {
-                            ui::button(batch, atlas, x, y, bw, bh, &b.label, true, hover);
-                        }
+                        ui::button(batch, atlas, x, y, bw, bh, &b.label, true, hover);
                     });
                     if let Some(t) = &b.tooltip {
                         widgets::last_narratable(|n| n.hint = Some(t.plain()));
@@ -1392,11 +1373,14 @@ impl ClientGame<'_> {
 
     /// Directly activate the selected Dialog child by its bound native action tag without
     /// coordinate re-hit-testing (never falling through to `Part::Line` text clicks or siblings).
+    /// `capture_drag` is true only for a live primary-button pointer press, so a programmatic
+    /// `press(id)` never retargets an in-flight physical field selection or slider drag.
     pub(in crate::game) fn dialog_press_child(
         &mut self,
         tag: u64,
         mapped_cursor: (f32, f32),
         original_rect: [f32; 4],
+        capture_drag: bool,
     ) -> Result<bool> {
         let kind = tag >> 32;
         let payload = (tag & 0xFFFF_FFFF) as usize;
@@ -1443,7 +1427,9 @@ impl ClientGame<'_> {
                         open.focus = Some(input);
                         edit.focused = true;
                         edit.click(&self.client.gui.atlas, mapped_cursor.0, false, false);
-                        open.selecting = Some(input);
+                        if capture_drag {
+                            open.selecting = Some(input);
+                        }
                         Ok(true)
                     }
                     Some(Some(Field::Multi(edit))) => {
@@ -1451,7 +1437,9 @@ impl ClientGame<'_> {
                         [edit.x, edit.y, edit.width, edit.height] = [x, y, w, h];
                         edit.set_focused(true);
                         edit.click(&self.client.gui.atlas.font, mapped_cursor, shift, false);
-                        open.selecting = Some(input);
+                        if capture_drag {
+                            open.selecting = Some(input);
+                        }
                         Ok(true)
                     }
                     _ => Ok(false),
@@ -1484,7 +1472,9 @@ impl ClientGame<'_> {
                 let [x, _, w, _] = original_rect;
                 if let Some(v) = open.values.get_mut(input) {
                     open.focus = Some(input);
-                    open.dragging = Some(input);
+                    if capture_drag {
+                        open.dragging = Some(input);
+                    }
                     *v = InputValue::Slider(ui::slider_value(x, w, mapped_cursor.0) as f32);
                     Ok(true)
                 } else {
@@ -1510,6 +1500,72 @@ impl ClientGame<'_> {
                 Ok(true)
             }
             _ => Ok(false),
+        }
+    }
+
+    pub(in crate::game) fn dialog_drag_child(
+        &mut self,
+        tag: u64,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+    ) -> bool {
+        if self.client.dialogs.0.warning || self.client.dialogs.0.waiting.is_some() {
+            return false;
+        }
+        let kind = tag >> 32;
+        let payload = (tag & 0xFFFF_FFFF) as usize;
+        let shift = self.client.modifiers.shift_key();
+        let Some(open) = self.client.dialogs.0.open.as_mut() else {
+            return false;
+        };
+        match kind {
+            3 if open.selecting == Some(payload) => {
+                if let Some(Some(field)) = open.fields.get_mut(payload) {
+                    match field {
+                        Field::Line(edit) => edit.drag_to(&self.client.gui.atlas, mapped_cursor.0),
+                        Field::Multi(edit) => {
+                            edit.drag(&self.client.gui.atlas.font, mapped_cursor, shift)
+                        }
+                    }
+                    return true;
+                }
+                false
+            }
+            6 if open.dragging == Some(payload) => {
+                let [sx, _, sw, _] = original_rect;
+                if let Some(value) = open.values.get_mut(payload) {
+                    *value = InputValue::Slider(ui::slider_value(sx, sw, mapped_cursor.0) as f32);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::game) fn dialog_release_child(&mut self, tag: u64) -> bool {
+        if self.client.dialogs.0.warning || self.client.dialogs.0.waiting.is_some() {
+            return false;
+        }
+        let kind = tag >> 32;
+        let payload = (tag & 0xFFFF_FFFF) as usize;
+        let Some(open) = self.client.dialogs.0.open.as_mut() else {
+            return false;
+        };
+        match kind {
+            3 if open.selecting == Some(payload) => {
+                open.selecting = None;
+                if let Some(Some(Field::Multi(edit))) = open.fields.get_mut(payload) {
+                    edit.release();
+                }
+                true
+            }
+            6 if open.dragging == Some(payload) => {
+                open.dragging = None;
+                self.play_audio_button_click();
+                true
+            }
+            _ => false,
         }
     }
 

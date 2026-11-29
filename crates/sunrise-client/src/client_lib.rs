@@ -249,3 +249,187 @@ pub use sunrise_sim::world_spawn;
 
 #[cfg(test)]
 mod brewing_speed_load_tests;
+
+#[cfg(test)]
+mod item_damage_alloc_tests {
+    use crate::item_damage::{
+        ResolvedDamageType, stack_can_be_hurt_by, stack_can_be_hurt_by_resolved,
+        stack_can_be_hurt_by_with_synced,
+    };
+    use crate::item_data::parse_stack;
+
+    #[test]
+    fn local_and_synced_damage_resistance_queries_allocate_nothing() {
+        let (_, probe) = sunrise_threads::allocation_probe::measure(|| {
+            let canary = std::hint::black_box(Vec::<u8>::with_capacity(64));
+            drop(canary);
+        });
+        assert!(
+            probe.calls > 0 && probe.bytes >= 64,
+            "client-lib counting allocator must observe allocations: {probe:?}"
+        );
+
+        let catalog = sunrise_world::damage_source::Catalog::from_json(
+            &serde_json::json!({
+                "data_version": sunrise_world::DATA_VERSION,
+                "types": [
+                    {
+                        "id": "minecraft:in_fire",
+                        "message_id": "inFire",
+                        "exhaustion": "3dcccccd",
+                        "scaling": "when_caused_by_living_non_player",
+                        "effects": "burning",
+                        "death_message_type": "default"
+                    },
+                    {
+                        "id": "minecraft:cactus",
+                        "message_id": "cactus",
+                        "exhaustion": "3dcccccd",
+                        "scaling": "when_caused_by_living_non_player",
+                        "effects": "poking",
+                        "death_message_type": "default"
+                    }
+                ]
+            }),
+            &serde_json::json!({
+                "minecraft:is_fire": r#"{"values":["minecraft:in_fire"]}"#
+            }),
+        )
+        .unwrap();
+        let mut synced = sunrise_protocol::registry::Dynamic::default();
+        synced.registries.insert(
+            "minecraft:damage_type".to_owned(),
+            vec![
+                ("minecraft:in_fire".to_owned(), None),
+                ("minecraft:cactus".to_owned(), None),
+            ],
+        );
+        synced.tags.insert(
+            "minecraft:damage_type".to_owned(),
+            [
+                ("minecraft:is_fire".to_owned(), vec![0]),
+                ("example:heat".to_owned(), vec![0]),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let default_is_fire = serde_json::json!({"types": "#minecraft:is_fire"});
+        let default_shorthand = serde_json::json!({"types": "#is_fire"});
+        let stacks = [
+            parse_stack(r#"{id:"minecraft:netherite_sword",count:1}"#)
+                .unwrap()
+                .unwrap(),
+            parse_stack(
+                r#"{id:"minecraft:netherite_sword",count:1,components:{"!minecraft:damage_resistant":{}}}"#,
+            )
+            .unwrap()
+            .unwrap(),
+            parse_stack(
+                r##"{id:"minecraft:stick",count:1,components:{"minecraft:damage_resistant":{types:"#example:heat"}}}"##,
+            )
+            .unwrap()
+            .unwrap(),
+            parse_stack(
+                r##"{id:"minecraft:stick",count:1,components:{"minecraft:damage_resistant":{types:"#is_fire"}}}"##,
+            )
+            .unwrap()
+            .unwrap(),
+            parse_stack(
+                r#"{id:"minecraft:stick",count:1,components:{"minecraft:damage_resistant":{types:"minecraft:in_fire"}}}"#,
+            )
+            .unwrap()
+            .unwrap(),
+        ];
+
+        let resolved_in_fire =
+            ResolvedDamageType::from_synced(&synced, "minecraft:in_fire").unwrap();
+        let resolved_missing =
+            ResolvedDamageType::from_synced(&synced, "minecraft:missing").unwrap();
+
+        let (results, allocations) = sunrise_threads::allocation_probe::measure(|| {
+            let local_default = stack_can_be_hurt_by(
+                Some(&default_is_fire),
+                &catalog,
+                &stacks[0],
+                "minecraft:in_fire",
+            );
+            let local_removed = stack_can_be_hurt_by(
+                Some(&default_is_fire),
+                &catalog,
+                &stacks[1],
+                "minecraft:in_fire",
+            );
+            let resolved_custom_tag = stack_can_be_hurt_by_resolved(
+                None,
+                &resolved_in_fire,
+                &stacks[2],
+                "minecraft:in_fire",
+            );
+            let resolved_shorthand_patch = stack_can_be_hurt_by_resolved(
+                None,
+                &resolved_in_fire,
+                &stacks[3],
+                "minecraft:in_fire",
+            );
+            let resolved_direct = stack_can_be_hurt_by_resolved(
+                None,
+                &resolved_in_fire,
+                &stacks[4],
+                "minecraft:in_fire",
+            );
+            let resolved_shorthand_default = stack_can_be_hurt_by_resolved(
+                Some(&default_shorthand),
+                &resolved_in_fire,
+                &stacks[0],
+                "minecraft:in_fire",
+            );
+            let resolved_absent = stack_can_be_hurt_by_resolved(
+                Some(&default_is_fire),
+                &resolved_missing,
+                &stacks[0],
+                "minecraft:missing",
+            );
+            let synced_shorthand_query = stack_can_be_hurt_by_with_synced(
+                None,
+                &catalog,
+                Some(&synced),
+                &stacks[4],
+                "in_fire",
+            );
+            let synced_other = stack_can_be_hurt_by_with_synced(
+                Some(&default_is_fire),
+                &catalog,
+                Some(&synced),
+                &stacks[0],
+                "minecraft:cactus",
+            );
+            (
+                local_default,
+                local_removed,
+                resolved_custom_tag,
+                resolved_shorthand_patch,
+                resolved_direct,
+                resolved_shorthand_default,
+                resolved_absent,
+                synced_shorthand_query,
+                synced_other,
+            )
+        });
+        assert_eq!(
+            results,
+            (
+                Some(false),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false),
+                None,
+                None,
+                Some(true),
+            )
+        );
+        assert_eq!(allocations.calls, 0, "{allocations:?}");
+        assert_eq!(allocations.bytes, 0);
+    }
+}

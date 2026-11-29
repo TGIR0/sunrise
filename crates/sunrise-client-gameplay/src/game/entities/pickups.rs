@@ -41,6 +41,10 @@ pub(in crate::game) enum Collector {
 
 pub struct Pickup {
     pub(in crate::game) taken: Taken,
+    /// Extracted render state for `Taken::Item` (`(scene_light, on_fire)`), captured when
+    /// `ClientPacketListener.handleTakeItemEntity` calls `extractEntity(from, 1.0F)` to build the
+    /// `ItemPickupParticle`.
+    pub(in crate::game::client_side) item_render: Option<(u8, bool)>,
     collector: Collector,
     life: u32,
     target: [f64; 3],
@@ -87,7 +91,7 @@ impl ClientGame<'_> {
                 (p.position, f64::from(p.dimensions.eye_height))
             }
             Collector::Mob(id) => {
-                let m = self.common.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
                 (m.position, m.eye_height())
             }
         };
@@ -107,6 +111,18 @@ impl ClientGame<'_> {
         collector: Collector,
         target: [f64; 3],
     ) {
+        let item_render = match &taken {
+            Taken::Item(item) => {
+                let scene_light = self.dropped_item_eye_light([
+                    item.position.x,
+                    item.position.y,
+                    item.position.z,
+                ]);
+                let on_fire = self.dropped_item_is_on_fire(item);
+                Some((scene_light, on_fire))
+            }
+            _ => None,
+        };
         let kind = match taken {
             Taken::Item(_) => "item",
             Taken::Orb(_) => "orb",
@@ -116,6 +132,7 @@ impl ClientGame<'_> {
         *self.client.pickups.0.made.entry(kind).or_default() += 1;
         self.client.pickups.0.added.push(Pickup {
             taken,
+            item_render,
             collector,
             life: 0,
             target,
@@ -175,6 +192,7 @@ mod tests {
     fn flies_along_the_square_of_its_age_to_the_moving_target() {
         let mut p = Pickup {
             taken: orb_at(0.0, 64.0, 0.0),
+            item_render: None,
             collector: Collector::Player,
             life: 0,
             target: [3.0, 65.0, 0.0],

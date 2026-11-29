@@ -25,6 +25,7 @@ impl ClientGame<'_> {
     pub fn remote_update_tags(&mut self, tags: &UpdateTags) {
         if let Some(r) = self.client.remote.as_mut() {
             Arc::make_mut(&mut r.registries).add_tags(tags);
+            r.refresh_fire_damage();
         }
         self.install_server_items();
         self.client_refresh_infiniburn();

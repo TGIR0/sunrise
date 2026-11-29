@@ -114,8 +114,9 @@ mod tests {
         assert!(out.is_empty());
         let error = conditions.check_errors().unwrap_err();
         assert!(
-            error
-                .contains("data/demo/loot_table/file.json: unknown load conditions [unknown:pool]"),
+            error.contains(
+                "data/demo/loot_table/file.json#1: unknown load conditions [unknown:pool]"
+            ),
             "{error}"
         );
     }

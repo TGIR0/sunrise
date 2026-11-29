@@ -489,13 +489,15 @@ fn next_serial() -> u64 {
 }
 use std::path::PathBuf;
 
-/// Mod-declared network inventories captured for a client session: synced custom
-/// registries and synced data maps. Production callers pass [`Self::installed`];
-/// loopback tests pass their own inventories.
+/// Mod-declared network inventories and client decode bounds captured for a client session:
+/// synced custom registries, synced data maps, and the receiving client's active block-state
+/// registry size. Production callers pass [`Self::installed`] with
+/// [`Self::with_block_state_count`]; loopback tests pass their own inventories.
 #[derive(Clone, Debug, Default)]
 pub struct LocalInventory {
     pub custom_registries: crate::custom_registry_net::LocalRegistries,
     pub data_maps: crate::data_map_net::LocalDataMaps,
+    pub block_state_count: Option<usize>,
 }
 
 impl LocalInventory {
@@ -504,7 +506,14 @@ impl LocalInventory {
         Self {
             custom_registries: crate::custom_registry_net::LocalRegistries::installed(),
             data_maps: crate::data_map_net::LocalDataMaps::installed(),
+            block_state_count: None,
         }
+    }
+
+    /// Attach the receiving client's active `Block.BLOCK_STATE_REGISTRY` entry count.
+    pub fn with_block_state_count(mut self, count: usize) -> Self {
+        self.block_state_count = Some(count);
+        self
     }
 }
 
@@ -2016,6 +2025,7 @@ impl PlayIo {
 struct ClientboundDecodeNames<'a> {
     registries: &'a dyn Names,
     items: &'a ItemData,
+    block_state_count: Option<usize>,
 }
 impl Names for ClientboundDecodeNames<'_> {
     fn name(&self, registry: &str, id: i32) -> Option<String> {
@@ -2035,6 +2045,9 @@ impl Names for ClientboundDecodeNames<'_> {
             return self.items.defaults().entries().contains_key(name);
         }
         self.registries.contains_entry(registry, name)
+    }
+    fn block_state_count(&self) -> Option<usize> {
+        self.block_state_count
     }
 }
 
@@ -2079,6 +2092,7 @@ fn receive_play(
         let decode_names = ClientboundDecodeNames {
             registries: registries.as_ref(),
             items: resources,
+            block_state_count: inventory.block_state_count,
         };
         let packet = match play::Clientbound::decode_reader(
             id,
@@ -2347,6 +2361,7 @@ fn configure(
     let decode_names = ClientboundDecodeNames {
         registries: &NoNames,
         items: resources,
+        block_state_count: inventory.block_state_count,
     };
     // Nothing goes out before the server has spoken on the channel (its Query or Offer) or
     // named itself Sunrise by brand: a vanilla server is sent what vanilla's client sends,

@@ -1071,7 +1071,9 @@ impl mod_api::Hooks for Controllers {
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        let snap = SharedSnapshot::take(host);
+        let Some(snap) = SharedSnapshot::read_loaded() else {
+            return;
+        };
         let Ok(mut rt) = RUNTIME.lock() else {
             return;
         };
@@ -1131,14 +1133,13 @@ impl mod_api::Hooks for Controllers {
         if let Ok(mut actions) = ACTIONS.lock() {
             actions.clear();
         }
-        let Ok(mut sh) = SHARED.lock() else {
-            return;
-        };
-        sh.ensure_loaded(host);
         if event.screen.id == "options" {
-            drop(sh);
             SettingsUi::mount_controls_button(host, event.screen.rect, event.widgets);
         } else if event.screen.mod_screen == Some(MOD_ID) {
+            let Ok(mut sh) = SHARED.lock() else {
+                return;
+            };
+            sh.ensure_loaded(host);
             let settings = sh.settings.clone();
             let device = sh.device.clone().or_else(|| {
                 sh.in_use.then(|| Device {

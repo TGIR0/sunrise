@@ -535,9 +535,8 @@ fn copy_builtins_from(
             ));
         }
         let applies = match manifest.side {
-            Side::Both => true,
+            Side::Both | Side::Server => true,
             Side::Client => installation_side == Side::Client,
-            Side::Server => installation_side == Side::Server,
             _ => false,
         };
         if !applies {
@@ -940,12 +939,22 @@ mod tests {
             "id='sunrise_shared'\nname='Shared'\nversion='0.1.0'\nside='both'\nbuiltin=true\nlibrary=true\n",
         )
         .unwrap();
+        // A `side = "server"` built-in stages on both client (for single-player integrated server)
+        // and dedicated server.
+        let srv = src.join("mods/pregen_probe");
+        fs::create_dir_all(&srv).unwrap();
+        fs::write(
+            srv.join("sunrise-mod.toml"),
+            "id='sunrise_pregen_probe'\nname='Pregen'\nversion='0.1.0'\nside='server'\nbuiltin=true\n",
+        )
+        .unwrap();
 
         let client_out = scratch.join("client");
         let client_files = copy_builtins_from(&src, &client_out, Side::Client).unwrap();
         assert_eq!(
             client_files,
             [
+                "sunrise-native-mods/sunrise_pregen_probe/sunrise-mod.toml",
                 "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json",
                 "sunrise-native-mods/sunrise_probe/sunrise-mod.toml",
                 "sunrise-native-mods/sunrise_shared/sunrise-mod.toml",
@@ -955,7 +964,10 @@ mod tests {
         let server_files = copy_builtins_from(&src, &server_out, Side::Server).unwrap();
         assert_eq!(
             server_files,
-            ["sunrise-native-mods/sunrise_shared/sunrise-mod.toml"]
+            [
+                "sunrise-native-mods/sunrise_pregen_probe/sunrise-mod.toml",
+                "sunrise-native-mods/sunrise_shared/sunrise-mod.toml",
+            ]
         );
         assert!(
             !server_out

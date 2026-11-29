@@ -3,6 +3,8 @@
 use crate::*;
 
 /// Player-targeted sends, exposed naturally through [`PlayerRef::send_payload`].
+// hidden: a handle's backend, reached through `BackendMut`; mods call the handle, never this trait
+#[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait PayloadsBackendMut {
     /// Side: server.
@@ -93,7 +95,8 @@ pub trait PayloadsClientHost {
     /// `ICommonPacketListener.getConnectionType()`.
     ///
     /// `Sunrise` is returned only when Sunrise's negotiation ran and matched — never from the
-    /// server's brand string alone. Returns `None` with no connection or before configuration
-    /// negotiation has finished for the current phase.
+    /// server's brand string alone. Returns `None` with no connection or before the first
+    /// negotiation finishes. Kept across reconfiguration until a new negotiation completes,
+    /// and kept for disconnect callbacks (`client_player_logging_out`).
     fn server_connection_type(&self) -> Option<ConnectionType>;
 }

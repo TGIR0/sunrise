@@ -275,10 +275,9 @@ impl OptionsUi {
                 true,
             );
         }
-        ui::action_button(
+        ui::button(
             batch,
             atlas,
-            crate::widgets::Action::Done,
             w / 2.0 - 100.0,
             h - 28.0,
             200.0,
@@ -360,7 +359,7 @@ impl OptionsUi {
                 tooltip = Some((lines, [wd.x, wd.y, wd.w, wd.h], positioner, is_focused));
             }
             match &wd.kind {
-                WKind::Button { label, active, act } => {
+                WKind::Button { label, active, .. } => {
                     ui::focused_button(
                         batch,
                         atlas,
@@ -369,7 +368,6 @@ impl OptionsUi {
                         *active,
                         pointer_over,
                         is_focused,
-                        matches!(act, Act::Done).then_some(crate::widgets::Action::Done),
                     );
                     crate::widgets::last_narratable(|n| {
                         narrate_widget(n, s, wd, hover, list_key, framebuffer);

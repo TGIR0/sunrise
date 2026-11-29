@@ -9,9 +9,10 @@ use std::{
 static ENABLED: AtomicBool = AtomicBool::new(false);
 const ONGOING: u8 = 1;
 const FRAME: u8 = 2;
+const ONGOING_CPU: u8 = 4;
 thread_local! {
     static SPANS: RefCell<Vec<Span>> = const { RefCell::new(Vec::new()) };
-    /// Wall-only recording on this thread: the ongoing setting and the scoped frame override.
+    /// Recording on this thread: capture, thread CPU, and the scoped frame override.
     static HERE: Cell<u8> = const { Cell::new(0) };
     /// Block-entity load writes and item-render entity visits in this raw-flight frame.
     static BLOCK_ENTITY_WORK: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
@@ -36,7 +37,8 @@ const NOTES_KEPT: usize = 3;
 pub struct Span {
     pub name: &'static str,
     pub ms: f32,
-    pub cpu_ms: f32,
+    /// CPU time is absent unless the span measured both endpoints.
+    pub cpu_ms: Option<f32>,
     /// How many timed spans it ran inside (0: none): `tick_mobs` is inside `tick`.
     pub depth: u8,
 }
@@ -53,12 +55,23 @@ pub fn enabled() -> bool {
 /// frame ([`take`]).
 pub fn record_here(on: bool) {
     HERE.with(|h| {
-        h.set(if on {
-            h.get() | ONGOING
-        } else {
-            h.get() & !ONGOING
-        })
+        let mode = h.get() & !(ONGOING | ONGOING_CPU);
+        h.set(if on { mode | ONGOING } else { mode });
     });
+}
+
+/// Record each span's wall and thread CPU times on this thread until the capture ends.
+pub fn record_here_with_cpu() -> RecordingMode {
+    RecordingMode(HERE.with(|h| h.replace(h.get() | ONGOING | ONGOING_CPU)) & !FRAME)
+}
+
+/// The ongoing timing mode to restore on the thread that returned it.
+#[derive(Clone, Copy, Default)]
+pub struct RecordingMode(u8);
+
+/// Restores the ongoing mode without changing the current frame override.
+pub fn restore_here(mode: RecordingMode) {
+    HERE.with(|h| h.set((h.get() & FRAME) | mode.0));
 }
 
 /// Record wall time during a measured frame without changing the ongoing setting.
@@ -121,11 +134,10 @@ impl Drop for FrameRecording {
 pub fn recording_here() -> bool {
     ENABLED.load(Ordering::Relaxed) || timeline::on() || HERE.with(Cell::get) != 0
 }
-/// The thread's CPU time when spans are on for every thread (`SUNRISE_SPIKES`): spans recorded
-/// by `record_here` alone keep wall time only.
+/// Read thread CPU time for global spike collection and captures that request it.
 #[inline]
 fn cpu_if_enabled() -> Option<Duration> {
-    if ENABLED.load(Ordering::Relaxed) {
+    if ENABLED.load(Ordering::Relaxed) || HERE.get() & ONGOING_CPU != 0 {
         thread_cpu()
     } else {
         None
@@ -175,7 +187,7 @@ impl Drop for Guard {
         let ms = elapsed.as_secs_f32() * 1000.0;
         let cpu_ms = cpu
             .and_then(|start| Some((thread_cpu()?, start)))
-            .map_or(ms, |(end, start)| (end - start).as_secs_f32() * 1000.0);
+            .map(|(end, start)| end.saturating_sub(start).as_secs_f32() * 1000.0);
         DEPTH.with(|d| d.set(depth));
         timeline::span(name, started, elapsed, depth);
         push(Span {
@@ -263,7 +275,7 @@ impl Laps {
         let ms = elapsed.as_secs_f32() * 1000.0;
         let cpu_ms = now_cpu
             .zip(*cpu)
-            .map_or(ms, |(end, start)| (end - start).as_secs_f32() * 1000.0);
+            .map(|(end, start)| end.saturating_sub(start).as_secs_f32() * 1000.0);
         let depth = DEPTH.with(Cell::get);
         timeline::span(name, *started, elapsed, depth);
         nest_since(*mark, depth);
@@ -281,6 +293,7 @@ impl Laps {
 pub struct SpanTotal {
     wall: Duration,
     cpu: Duration,
+    cpu_unmeasured: bool,
     depth: Option<u8>,
 }
 
@@ -293,9 +306,11 @@ impl SpanTotal {
         if let Some((started, cpu)) = sample {
             let elapsed = started.elapsed();
             self.wall += elapsed;
-            self.cpu += cpu
-                .zip(cpu_if_enabled())
-                .map_or(elapsed, |(start, end)| end - start);
+            if let Some((start, end)) = cpu.zip(cpu_if_enabled()) {
+                self.cpu += end.saturating_sub(start);
+            } else {
+                self.cpu_unmeasured = true;
+            }
             self.depth = Some(DEPTH.with(Cell::get));
         }
     }
@@ -307,6 +322,7 @@ impl SpanTotal {
     #[inline]
     pub fn add_wall(&mut self, elapsed: Duration) {
         self.wall += elapsed;
+        self.cpu_unmeasured = true;
         self.depth = Some(DEPTH.with(Cell::get));
     }
 
@@ -322,7 +338,7 @@ impl SpanTotal {
             push(Span {
                 name,
                 ms: self.wall.as_secs_f32() * 1000.0,
-                cpu_ms: self.cpu.as_secs_f32() * 1000.0,
+                cpu_ms: (!self.cpu_unmeasured).then_some(self.cpu.as_secs_f32() * 1000.0),
                 depth,
             });
         }
@@ -401,7 +417,7 @@ pub fn merge(spans: &[Span]) -> Vec<Span> {
         match sums.iter_mut().find(|s| s.name == span.name) {
             Some(sum) => {
                 sum.ms += span.ms;
-                sum.cpu_ms += span.cpu_ms;
+                sum.cpu_ms = sum.cpu_ms.zip(span.cpu_ms).map(|(a, b)| a + b);
             }
             None => sums.push(span),
         }
@@ -855,9 +871,34 @@ mod tests {
         assert!(super::take_notes().is_empty(), "taking them clears them");
     }
 
+    #[cfg(any(unix, all(windows, target_arch = "x86_64")))]
+    #[test]
+    fn capture_laps_measure_a_sleep_as_waiting() {
+        let _switch = spans_switch();
+        super::enable(false);
+        let previous = super::record_here_with_cpu();
+        let mut laps = super::laps();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        laps.lap("sleeping lap");
+        super::restore_here(previous);
+
+        let spans = super::take_raw();
+        let [lap] = spans.as_slice() else {
+            panic!("expected one recorded lap");
+        };
+        assert!(lap.ms >= 20.0, "wall took {} ms", lap.ms);
+        assert!(
+            lap.ms - lap.cpu_ms.unwrap() >= 15.0,
+            "wall {} ms, CPU {} ms",
+            lap.ms,
+            lap.cpu_ms.unwrap()
+        );
+    }
+
     #[test]
     fn recording_one_frame_does_not_change_ongoing_recording() {
         let _switch = spans_switch();
+        super::enable(false);
         super::time("before", || ());
         {
             let _frame = super::record_frame();
@@ -870,11 +911,10 @@ mod tests {
         }
         super::time("ongoing", || ());
         super::record_here(false);
-        let names: Vec<_> = super::take_raw()
-            .into_iter()
-            .map(|span| span.name)
-            .collect();
+        let recorded = super::take_raw();
+        let names: Vec<_> = recorded.iter().map(|span| span.name).collect();
         assert_eq!(names, ["frame", "ongoing"]);
+        assert!(recorded.iter().all(|span| span.cpu_ms.is_none()));
     }
 
     #[test]
@@ -912,25 +952,25 @@ mod tests {
                 Span {
                     name: "tick",
                     ms: 2.0,
-                    cpu_ms: 2.0,
+                    cpu_ms: Some(2.0),
                     depth: 0,
                 },
                 Span {
                     name: "submit",
                     ms: 30.0,
-                    cpu_ms: 0.2,
+                    cpu_ms: Some(0.2),
                     depth: 0,
                 },
                 Span {
                     name: "tick",
                     ms: 3.0,
-                    cpu_ms: 2.9,
+                    cpu_ms: Some(2.9),
                     depth: 0,
                 },
                 Span {
                     name: "hud",
                     ms: 0.3,
-                    cpu_ms: 0.3,
+                    cpu_ms: Some(0.3),
                     depth: 0,
                 },
             ]);
@@ -941,7 +981,7 @@ mod tests {
             Span {
                 name: "submit",
                 ms: 30.0,
-                cpu_ms: 0.2,
+                cpu_ms: Some(0.2),
                 depth: 0,
             }
         );
@@ -1019,7 +1059,7 @@ mod tests {
         let span = |name, ms, depth| Span {
             name,
             ms,
-            cpu_ms: ms,
+            cpu_ms: Some(ms),
             depth,
         };
         let frame = [
@@ -1187,6 +1227,6 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].name, "wall_only_test");
         assert!(recorded[0].ms >= 4.9);
-        assert_eq!(recorded[0].cpu_ms, 0.0);
+        assert_eq!(recorded[0].cpu_ms, None);
     }
 }

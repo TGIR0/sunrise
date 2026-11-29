@@ -53,6 +53,10 @@ class SlowFrameTests(unittest.TestCase):
                "spans": [["submit", 0, 110.0, 1.0], ["tick", 0, 12.0, 11.0], ["hud", 0, 0.4, 0.4]]}
         self.assertEqual(frame_line(row), "slow frame 130.0 ms, cpu 18.0 ms: submit 110.0/1.0, tick 12.0")
 
+    def test_frame_and_span_cpu_can_be_unmeasured(self):
+        row = {"wall_ms": 40.0, "cpu_ms": None, "spans": [["render", 0, 35.0, None], ["tick", 0, 5.0, 1.0]]}
+        self.assertEqual(frame_line(row), "slow frame 40.0 ms, cpu not measured: render 35.0 (CPU not measured), tick 5.0/1.0")
+
     def test_the_slowest_frames_over_the_threshold_come_first_and_are_counted(self):
         rows = [{"wall_ms": w, "cpu_ms": 1.0, "before_capture": False, "spans": [["render", 0, w, w]]}
                 for w in (30.0, 90.0, 60.0, 45.0, 20.0, 5.0)]

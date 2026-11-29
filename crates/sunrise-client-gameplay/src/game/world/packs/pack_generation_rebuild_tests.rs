@@ -1,5 +1,6 @@
 //! `ShaderPackState::generation` continues across a renderer rebuild: a pack installed on the
-//! replacement renderer never repeats a generation the previous renderer reported (#6313).
+//! replacement renderer continues from the generation the previous renderer reported (#6313); the
+//! counter wraps at `u32::MAX`, as the `pack_generation` doc says.
 use super::cloud_pack_fixture::{INNER, write_pack};
 use crate::game::ClientGame;
 use crate::game::model_baking_completed_tests::reload;

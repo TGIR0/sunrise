@@ -30,7 +30,7 @@ pub(super) fn compile(
     declared: &[Vec<dependencies::Dependency>],
     resolution: &dependencies::Resolution,
     options: Options<'_>,
-) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
+) -> Result<Option<(PathBuf, Vec<PathBuf>, Vec<(PathBuf, PathBuf)>)>, String> {
     let (runtime, api) = (package.runtime.as_path(), package.api.as_path());
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let deps = api.join("deps");
@@ -85,9 +85,16 @@ pub(super) fn compile(
     if options.check_only {
         return Ok(None);
     }
-    let mut installed = prebuilt::runtime_libraries(rust, sdk, runtime)?;
+    let prebuilt::RuntimeFiles {
+        libraries: mut installed,
+        packages,
+    } = prebuilt::runtime_files(rust, sdk, runtime)?;
     for &index in &resolution.order {
         installed.push(rlibs[projects[index].bundle.manifest.id.as_str()].clone());
     }
-    Ok(Some((runtime.join(BIN).join(crate::CLIENT), installed)))
+    Ok(Some((
+        runtime.join(BIN).join(crate::CLIENT),
+        installed,
+        packages,
+    )))
 }

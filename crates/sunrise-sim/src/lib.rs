@@ -27,6 +27,7 @@ pub use sunrise_game_data::nbt_path;
 pub use sunrise_game_data::scoreboard;
 pub use sunrise_game_data::snbt;
 pub use sunrise_game_data::text;
+pub use sunrise_game_data::top_k;
 pub use sunrise_items::blocks;
 pub use sunrise_items::bundle;
 pub use sunrise_items::cooldowns;

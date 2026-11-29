@@ -640,8 +640,15 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     assert_eq!(variants(&renderer), 0, "no pack");
 
     // Loading a pack leaves no pack variants until the first pack frame draws.
+    assert_eq!(renderer.running_shader_pack(), None, "no pack runs yet");
     load_pack(&mut renderer, &|_| {});
     assert_eq!(variants(&renderer), 0, "loaded, before its first frame");
+    // The first build installed to run, for the dimension it was loaded for.
+    assert_eq!(
+        renderer.running_shader_pack(),
+        Some((0, 1)),
+        "the first build"
+    );
     let shown = render(&mut renderer, &one);
     eprintln!("MOD_PIPELINE_PACK_STATE_PIXEL pack on {shown:?}");
     assert_eq!(
@@ -653,6 +660,11 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     // Turned off: pack variants drop at once, and a reload builds none.
     renderer.set_shader_pack(0, None, &[]).unwrap();
     assert_eq!(variants(&renderer), 0, "turned off");
+    assert_eq!(
+        renderer.running_shader_pack(),
+        None,
+        "turned off: none runs"
+    );
     let off = pipelines(73, 1);
     renderer.build_mod_pipelines(&off, &|_| None).unwrap();
     assert_eq!(
@@ -669,6 +681,11 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     // Set at once (`set_shader_pack`): pack variant builds on the first pack frame.
     set_pack(&mut renderer);
     assert_eq!(
+        renderer.running_shader_pack(),
+        Some((0, 2)),
+        "a new build, numbered after"
+    );
+    assert_eq!(
         render(&mut renderer, &off),
         COLOR,
         "pack on again: the mod's quad"
@@ -678,6 +695,7 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     // Refused (a pack whose thread could not start): gone at once.
     renderer.pack_thread_failed(0, "refused", &std::io::Error::other("test"));
     assert_eq!(variants(&renderer), 0, "refused");
+    assert_eq!(renderer.running_shader_pack(), None, "refused: none runs");
     assert_eq!(
         render(&mut renderer, &off),
         COLOR,
@@ -689,6 +707,12 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     load_pack(&mut renderer, &|renderer| {
         renderer.build_mod_pipelines(&two, &|_| None).unwrap();
     });
+    // A refused build is not numbered: the next one to run is the third.
+    assert_eq!(
+        renderer.running_shader_pack(),
+        Some((0, 3)),
+        "the third build that runs"
+    );
     assert_eq!(
         render(&mut renderer, &two),
         COLOR,

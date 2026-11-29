@@ -214,6 +214,9 @@ pub enum Blend {
     /// An OptiFine CIT glint layer (`cit_glint`), blended as entry `n` of
     /// `GlintTextures::blends` says.
     CitGlint(u8),
+    /// Alpha blending of [`HudBatch::quad_tiled`] quads: one sprite of the atlas repeated across
+    /// each quad by the shader, so the geometry doesn't grow with the repeats.
+    Tiled,
 }
 impl Blend {
     pub(super) fn scissor(self) -> Option<[u32; 4]> {
@@ -231,6 +234,8 @@ pub enum AtlasBlend {
     Invert,
     Additive,
     Vignette,
+    /// [`Blend::Tiled`] on the page.
+    Tiled,
 }
 
 /// What a `Blend::EndPortal` fill samples: the atlas rects (u0, v0, width,
@@ -422,6 +427,34 @@ impl HudBatch {
                 depth: 0.0,
                 glint_uv: [0.0, 0.0],
                 light,
+                text: 0,
+            });
+        }
+    }
+    /// A quad over which the shader repeats `sprite` (drawn by [`Blend::Tiled`] or
+    /// [`AtlasBlend::Tiled`]): `repeats` is each corner's place on the repeating grid, in
+    /// repeats of the sprite (`[1.5, 0.0]` is half way across the second), and every pixel
+    /// samples the sprite's texel at that place of its own centre, as one quad per repeat would.
+    /// The quad's vertices carry the sprite's atlas origin in `glint_uv` and its atlas extent in
+    /// `light` (two non-negative `f16`, width in the low half), which the shader's wrap decodes
+    /// with integer arithmetic, as GLSL 330 has no `unpackHalf2x16`.
+    pub fn quad_tiled(
+        &mut self,
+        p: [[f32; 2]; 4],
+        repeats: [[f32; 2]; 4],
+        sprite: &Rect,
+        color: u32,
+    ) {
+        let bits = |v: f32| u32::from(half::f16::from_f32(v).to_bits());
+        let extent = bits(sprite.u1 - sprite.u0) | (bits(sprite.v1 - sprite.v0) << 16);
+        for i in [0, 1, 2, 0, 2, 3] {
+            self.vertices.push(HudVertex {
+                pos: p[i],
+                uv: repeats[i],
+                color,
+                depth: 0.0,
+                glint_uv: [sprite.u0, sprite.v0],
+                light: extent,
                 text: 0,
             });
         }

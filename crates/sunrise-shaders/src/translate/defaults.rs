@@ -83,27 +83,28 @@ pub(super) fn merge<'a>(
 }
 
 fn flatten(module: &Module, value: Handle<Expression>, out: &mut Vec<[u8; 4]>) -> Option<()> {
-    match &module.global_expressions[value] {
-        Expression::Literal(literal) => out.push(match *literal {
-            Literal::F32(v) => v.to_le_bytes(),
-            Literal::I32(v) => v.to_le_bytes(),
-            Literal::U32(v) => v.to_le_bytes(),
-            Literal::Bool(v) => u32::from(v).to_le_bytes(),
+    let mut stack = vec![value];
+    while let Some(expr) = stack.pop() {
+        match &module.global_expressions[expr] {
+            Expression::Literal(literal) => out.push(match *literal {
+                Literal::F32(v) => v.to_le_bytes(),
+                Literal::I32(v) => v.to_le_bytes(),
+                Literal::U32(v) => v.to_le_bytes(),
+                Literal::Bool(v) => u32::from(v).to_le_bytes(),
+                _ => return None,
+            }),
+            Expression::Constant(c) => stack.push(module.constants[*c].init),
+            Expression::Compose { components, .. } => {
+                stack.extend(components.iter().rev().copied());
+            }
+            Expression::Splat { size, value } => {
+                for _ in 0..*size as usize {
+                    stack.push(*value);
+                }
+            }
+            Expression::ZeroValue(ty) => zeros(module, &module.types[*ty].inner, out)?,
             _ => return None,
-        }),
-        Expression::Constant(c) => flatten(module, module.constants[*c].init, out)?,
-        Expression::Compose { components, .. } => {
-            for &component in components {
-                flatten(module, component, out)?;
-            }
         }
-        Expression::Splat { size, value } => {
-            for _ in 0..*size as usize {
-                flatten(module, *value, out)?;
-            }
-        }
-        Expression::ZeroValue(ty) => zeros(module, &module.types[*ty].inner, out)?,
-        _ => return None,
     }
     Some(())
 }

@@ -167,8 +167,10 @@ impl ClientGame<'_> {
             };
             self.mod_mappings_input(name, action, false);
         }
-        let key = key.unwrap_or("key.keyboard.unknown");
-        self.native_input_key(key, layout_key, raw_code, action, modifiers);
+        if !self.client.synthetic_input.get() {
+            let key = key.unwrap_or("key.keyboard.unknown");
+            self.native_input_key(key, layout_key, raw_code, action, modifiers);
+        }
     }
     /// The control socket's `key KEY down|up|tap|repeat`, through `key_input` as a window key
     /// goes: a tap is a press, then a release. A script types on a QWERTY layout.

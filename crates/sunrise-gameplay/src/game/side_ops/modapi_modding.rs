@@ -135,6 +135,9 @@ impl SideOps for crate::game::server_side::ServerState {
     fn side_remote_registry_names(&self) -> Option<sunrise_protocol::registry::SyncedNames<'_>> {
         None
     }
+    fn side_remote_fire_damage(&self) -> Option<&sunrise_sim::item_damage::ResolvedDamageType> {
+        None
+    }
     fn side_server_registry_protocol_id(
         &self,
         registry: &Identifier,

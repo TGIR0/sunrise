@@ -61,7 +61,7 @@ pub struct SpanRow {
 
 /// A span of a tick: name, depth, wall ms, cpu ms.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TickSpanRow(pub String, pub u32, pub f64, pub f64);
+pub struct TickSpanRow(pub String, pub u32, pub f64, pub Option<f64>);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,7 +69,7 @@ pub struct TickRow {
     pub id: String,
     pub t: f64,
     pub wall_ms: f64,
-    pub cpu_ms: f64,
+    pub cpu_ms: Option<f64>,
     pub before_capture: bool,
     pub complete: bool,
     pub spans: Vec<TickSpanRow>,

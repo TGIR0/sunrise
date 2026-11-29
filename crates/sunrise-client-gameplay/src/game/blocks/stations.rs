@@ -1067,6 +1067,32 @@ impl crate::game::ClientGame<'_> {
             self.remote_anvil_rename();
         }
     }
+    /// Directly activate the anvil rename box by its bound native action without coordinate
+    /// re-hit-testing (`EditBox.onClick`).
+    pub(in crate::game) fn anvil_name_press_child(
+        &mut self,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+    ) -> bool {
+        let open = self
+            .common
+            .station
+            .as_ref()
+            .is_some_and(|s| s.kind == Kind::Anvil);
+        if !open {
+            return false;
+        }
+        let shift = self.has_shift_down();
+        let Some(ui) = self.client.station_ui.as_mut() else {
+            return false;
+        };
+        ui.rename.x = original_rect[0];
+        ui.rename.y = original_rect[1];
+        ui.rename.width = original_rect[2];
+        ui.rename
+            .click(&self.client.gui.atlas, mapped_cursor.0, shift, false);
+        true
+    }
     /// A click in the anvil's name box (`EditBox.onClick`).
     pub(in crate::game::client_side) fn anvil_name_click(&mut self, ox: f32, oy: f32) -> bool {
         let open = self
@@ -1120,7 +1146,9 @@ impl crate::game::ClientGame<'_> {
         edit.message = message;
         edit.text_color = u32::MAX;
         edit.max_length = anvil::NAME_CHARS;
-        edit.draw(batch, &self.client.gui.atlas, None);
+        crate::game::client_side::screen_widgets::InventoryNativeAction::AnvilName.with_tag(|| {
+            edit.draw(batch, &self.client.gui.atlas, None);
+        });
     }
 
     // ---------------------------------------------------------------- drawing

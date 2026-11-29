@@ -200,6 +200,9 @@ pub struct Remote {
     pub builtin: Arc<Builtin>,
     pub(in crate::game) lang: Arc<Language>,
     pub registries: Arc<Dynamic>,
+    /// Pre-resolved `minecraft:in_fire` membership against `registries`, refreshed when synced
+    /// registries or tags are applied so render/lighting passes do not scan the registry or tags.
+    pub(in crate::game) fire_damage: Option<sunrise_sim::item_damage::ResolvedDamageType>,
     /// Data-driven mob variant tables decoded from `registries` in server sync order.
     pub variants: Arc<sunrise_sim::mobs::variants::VariantTables>,
     /// The block, item and fluid tags of `registries` by name, as native mods read them
@@ -726,16 +729,17 @@ impl crate::game::ClientGame<'_> {
     /// client `skipAttackInteraction` hurts it and stops the attack there.
     pub fn remote_attacked_object(&self, id: i32) -> Option<(String, bool)> {
         let id = id as u32;
-        if let Some(b) = self.common.boats.iter().find(|b| b.id == id) {
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
             return Some((b.entity_type(), false));
         }
-        if let Some(c) = self.common.carts.iter().find(|c| c.id == id) {
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
             return Some((c.kind.id().to_owned(), false));
         }
-        if self.common.armor_stands.iter().any(|a| a.id == id) {
+        if self.common.entities.armor_stands.iter().any(|a| a.id == id) {
             return Some(("minecraft:armor_stand".to_owned(), true));
         }
         self.common
+            .entities
             .crystals
             .iter()
             .any(|c| c.id == id)

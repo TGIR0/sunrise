@@ -1003,6 +1003,7 @@ mod tests {
             owner: "guest_test",
             slots: 3,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![2],

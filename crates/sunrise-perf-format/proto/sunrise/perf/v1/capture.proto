@@ -333,6 +333,7 @@ message SlowEvent {
   float cpu_ms = 6;
   // The 8 largest spans.
   repeated SpanCost top = 7;
+  bool cpu_unmeasured = 8;
 }
 
 message SpanCost {
@@ -341,6 +342,7 @@ message SpanCost {
   float wall_ms = 2;
   float cpu_ms = 3;
   uint32 depth = 4;
+  bool cpu_unmeasured = 5;
 }
 
 // The only free text in a capture: profile mark NAME.
@@ -352,6 +354,8 @@ message Mark {
 
 enum WarningCode {
   WARNING_CODE_UNSPECIFIED = 0;
+  // The active sampler failed to produce the side's table at stop.
+  WARNING_CODE_SAMPLE_TABLE_UNAVAILABLE = 8;
   // The connected server does not run Sunrise, so only the client side was captured.
   WARNING_CODE_SERVER_NOT_SUNRISE = 1;
   // The server refused the request: operator level 4 is required.
@@ -364,6 +368,8 @@ enum WarningCode {
   WARNING_CODE_TIMELINE_CAPPED = 5;
   // GPU timing was asked for but the device or the run gave no pass times.
   WARNING_CODE_GPU_UNAVAILABLE = 6;
+  // A zero Linux RLIMIT_RTTIME forced stack sampling to use wall-clock timers.
+  WARNING_CODE_RTTIME_WALL_ONLY = 7;
 }
 
 message Warning {
@@ -430,6 +436,8 @@ message SpanBlock {
   repeated float cpu_ms = 10;
   // Units of the block in which the span ran.
   repeated uint32 seen = 11;
+  // Zero-based rows with incomplete CPU measurements.
+  repeated uint32 cpu_unmeasured_rows = 12;
 }
 
 // Columnar spans of one thread over about one second, in start order; the arrays are parallel.
@@ -457,6 +465,7 @@ message SpanTotal {
   double cpu_ms = 5;
   // Units in which the span ran.
   uint64 seen = 6;
+  bool cpu_unmeasured = 7;
 }
 
 // counts[i] holds the units with a wall time in [edges_ms[i-1], edges_ms[i]), the first from 0; the last bucket is open.
@@ -472,6 +481,7 @@ message WorstUnit {
   float wall_ms = 3;
   float cpu_ms = 4;
   repeated SpanCost spans = 5;
+  bool cpu_unmeasured = 6;
 }
 
 message TimingSummary {
@@ -495,6 +505,7 @@ message SpanSummary {
   double wall_ms_total = 8;
   double cpu_ms_total = 9;
   TimingSummary timing = 10;
+  bool cpu_total_unmeasured = 11;
 }
 
 // Chunk-worker CPU by job kind.

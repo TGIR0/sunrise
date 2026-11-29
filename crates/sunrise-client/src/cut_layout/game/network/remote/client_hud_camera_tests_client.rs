@@ -3,14 +3,18 @@ use crate::game::remote::tests::client_hud_camera_tests::MOB;
 use crate::game::remote::tests::client_hud_camera_tests::WATCHED;
 use crate::game::remote::tests::client_hud_camera_tests::attributes;
 use crate::game::remote::tests::client_hud_camera_tests::data;
+#[cfg(test)]
 use crate::game::remote::tests::client_hud_camera_tests::drawn_groups;
 use crate::game::remote::tests::client_hud_camera_tests::id;
 use crate::game::remote::tests::client_hud_camera_tests::mount;
 use crate::game::remote::tests::client_hud_camera_tests::num;
 use crate::game::remote::tests::client_hud_camera_tests::spawn;
+#[cfg(test)]
+use crate::game::server_side::native_entity_refs::tests::with_client_game;
 use sunrise_client::level_loading::Reason;
 use sunrise_client_gameplay::game::client_side::remote_client::session_state::RemoteDimensionEntry;
 use sunrise_core::geometry::Vec3;
+use sunrise_gameplay_common::game::native_lifecycle_common::NativeLifecycle;
 use sunrise_items::items::ItemStack;
 use sunrise_protocol::{
     connection::Pipe,
@@ -19,10 +23,6 @@ use sunrise_protocol::{
     packets::play::{self, Clientbound as C, SpawnInfo},
 };
 use sunrise_sim::motion::PlayerMotion;
-use {
-    crate::game::server_side::native_entity_refs::tests::with_client_game,
-    sunrise_gameplay_common::game::native_lifecycle_common::NativeLifecycle,
-};
 
 /// `Hud.getPlayerVehicleWithHealth` and `Hud.getAirBubbleYLine`: the watched rider can
 /// ride the dragon or the local player, but a boat leaves the food and air rows unchanged.
@@ -67,7 +67,7 @@ fn a_watched_rider_gets_hearts_for_the_dragon_and_local_player_but_not_a_boat() 
                 data(game, WATCHED, vec![(1, serializer::INT, Value::Int(150))]);
                 spawn(game, DRAGON, "minecraft:ender_dragon");
                 // Seed the live dragon, not its generic mob metadata.
-                game.dragon.as_mut().unwrap().health = 37.25;
+                game.entities.dragon.as_mut().unwrap().health = 37.25;
                 spawn(game, BOAT, "minecraft:oak_boat");
                 game.handle_packet(C::SetCamera(play::SetCamera { camera_id: WATCHED }))
                     .unwrap();
@@ -90,7 +90,10 @@ fn a_watched_rider_gets_hearts_for_the_dragon_and_local_player_but_not_a_boat() 
                         passengers: vec![WATCHED],
                     }))
                     .unwrap();
-                    assert_eq!(game.mobs[watched].extra.mount, Some(vehicle as u32));
+                    assert_eq!(
+                        game.entities.mobs[watched].extra.mount,
+                        Some(vehicle as u32)
+                    );
                     assert_eq!(game.camera_vehicle(camera).is_some(), expected.is_some());
                     assert_eq!(
                         game.camera_vehicle_health(camera)

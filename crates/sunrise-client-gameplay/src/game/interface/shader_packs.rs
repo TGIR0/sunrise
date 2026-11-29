@@ -916,6 +916,42 @@ impl NamedIds {
     }
 }
 
+/// The line a finished pack build logs: its programs, the time it took and, once it runs,
+/// the dimension (legacy id) and build number it runs as (`Renderer::running_shader_pack`), which
+/// `screenshot-sequence`'s reply names too, so a capture can be tied to the build that drew it.
+fn pack_load_line(
+    name: &str,
+    programs: &[String],
+    millis: u128,
+    running: Option<(i32, u64)>,
+) -> String {
+    let mut line = format!(
+        "shader pack {name}: {} programs ({}) in {millis} ms",
+        programs.len(),
+        programs.join(" ")
+    );
+    if let Some((dimension, build)) = running {
+        line += &format!(", dimension {dimension}, build {build}");
+    }
+    line
+}
+
+#[cfg(test)]
+mod pack_load_line_tests {
+    #[test]
+    fn the_load_line_names_the_dimension_and_build_it_runs_as() {
+        let programs = ["deferred".to_owned(), "final".to_owned()];
+        assert_eq!(
+            super::pack_load_line("BSL.zip", &programs, 581, Some((-1, 3))),
+            "shader pack BSL.zip: 2 programs (deferred final) in 581 ms, dimension -1, build 3"
+        );
+        assert_eq!(
+            super::pack_load_line("BSL.zip", &programs, 9, None),
+            "shader pack BSL.zip: 2 programs (deferred final) in 9 ms"
+        );
+    }
+}
+
 impl PackIds {
     /// Whether an entry names a tag: only then do the ids follow the world's tags.
     fn names_tags(&self) -> bool {
@@ -1236,11 +1272,11 @@ impl crate::game::ClientGame<'_> {
                     for note in notes {
                         log::warn!("shader pack {name}: {note}");
                     }
+                    let running =
+                        (self.client.renderer.0.as_ref()).and_then(|r| r.running_shader_pack());
                     log::info!(
-                        "shader pack {name}: {} programs ({}) in {} ms",
-                        programs.len(),
-                        programs.join(" "),
-                        started.elapsed().as_millis()
+                        "{}",
+                        pack_load_line(&name, &programs, started.elapsed().as_millis(), running)
                     );
                 }
                 Ok(None) => remember(&path, fingerprint(&path), mode, false),
@@ -3200,7 +3236,7 @@ fn projectile_body_uses_its_own_shader_entity_id() {
             arrow(None),
             arrow(Some(("minecraft:glowing", 200))),
         ] {
-            game.creatures.projectiles.push(Projectile::new(
+            game.entities.projectiles.push(Projectile::new(
                 kind,
                 sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5),
                 None,

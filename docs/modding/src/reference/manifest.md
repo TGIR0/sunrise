@@ -44,7 +44,9 @@ my_mod.smod
   other entry, without a check of the file list.
 
 There is no mod-id directory level inside the archive. `sunrise-mod.toml` is the only manifest and the only
-source of the mod's id and version; Cargo's package name and version are not mod identity. IDs are plain
+source of the mod's id and version; Cargo's package name and version are not mod identity. Built-in Sunrise
+extras and libraries under `extras/` use `builtin = true` (with optional `default_enabled = false`, and
+`library = true` for shared built-in libraries) and are linked statically into `sunrise-official`. IDs are plain
 `[a-z0-9_]{1,64}` names, also used as resource namespaces. The native builder writes its own tool manifest
 in its staging area when needed.
 

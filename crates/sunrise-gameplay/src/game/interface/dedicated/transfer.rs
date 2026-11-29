@@ -188,6 +188,30 @@ impl crate::game::ServerGame<'_> {
             Ok(v) => v,
             Err(e) => return json!({ "error": format!("the request is not JSON: {e}") }),
         };
+        // The held player's level, which a recentring import asks readiness against: the level in
+        // place, or the parked one it is held in (the server swaps the levels between ticks).
+        let Some(hub) = self.server.lan.as_ref().map(|host| &host.hub) else {
+            return json!({ "error": "the server is not open to players" });
+        };
+        let dimension = (hub.guests.iter())
+            .find(|g| g.uuid == uuid && g.held && !g.placed)
+            .map_or_else(|| hub.config.dimension.clone(), |g| g.dimension.clone());
+        let parked = (dimension != hub.config.dimension)
+            .then(|| self.server.levels.0.parked.get(&Dim::from_id(&dimension)))
+            .flatten();
+        let ticking = parked.map_or_else(
+            || self.server.chunk_ticking.tickets.levels(),
+            |p| p.ticket_levels(),
+        );
+        let world: &sunrise_level::world::World = match parked {
+            Some(p) => &p.world,
+            None => &self.common.world,
+        };
+        let streaming: &sunrise_level::chunk_streamer::ChunkState = match parked {
+            Some(p) => &p.streaming,
+            None => &self.server.streaming,
+        };
+        let in_place = parked.is_some() || dimension == hub.config.dimension;
         let Some(host) = self.server.lan.as_mut() else {
             return json!({ "error": "the server is not open to players" });
         };
@@ -207,11 +231,18 @@ impl crate::game::ServerGame<'_> {
                 "retried": true,
             });
         }
+        let level = in_place.then(|| sunrise_sim::lan::hub::LevelNow {
+            dimension: &dimension,
+            world,
+            streaming: Some(streaming),
+            ticking: Some(&ticking),
+        });
         let result = sunrise_sim::lan::import::import_player(
             &mut host.hub,
             self.common.motion.attributes(),
             uuid,
             &request,
+            level,
         );
         match result {
             Ok(done) => {
@@ -432,7 +463,11 @@ mod tests {
         native_guest_turn_tests::{open_fixture_hub, with_guests},
     };
     use mod_api::{Flow, Hooks, HostSide, ModEntry, ServerHost};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicI32, AtomicUsize},
+        mpsc::{Receiver, channel},
+    };
     use sunrise_core::{
         geometry::Vec3,
         nbt::Tag,
@@ -446,9 +481,153 @@ mod tests {
         packets::{Empty, configuration as cfg, handshake, login},
     };
     use sunrise_sim::lan::{
+        Joined, Out, PlayerSender,
         configuration_tasks::{PreparedSpawn, SpawnLevel, SpawnTask},
+        guest::Guest,
         playerdata,
     };
+
+    const NETHER: &str = "minecraft:the_nether";
+    const HELD_UUID: u128 = 0x123e4567_e89b_12d3_a456_426614174000;
+
+    /// The centre and forget packets waiting in a guest's channel, in order, as the kit cases
+    /// write them.
+    fn centres_and_forgets(rx: &Receiver<Out>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut one = |body: &[u8]| {
+            let mut r = sunrise_protocol::buf::Reader::new(body);
+            let id = r.varint().unwrap();
+            match C::decode(id, r.rest()) {
+                Ok(C::SetChunkCacheCenter(p)) => out.push(format!("center {} {}", p.x, p.z)),
+                Ok(C::ForgetLevelChunk(p)) => out.push(format!("forget {} {}", p.pos[0], p.pos[1])),
+                _ => {}
+            }
+        };
+        while let Ok(o) = rx.try_recv() {
+            match o {
+                Out::Packet(b) => one(&b),
+                Out::Packets(bs) => bs.iter().for_each(|b| one(b)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// `player-import` for a player held in a parked level (the Nether, the Overworld in place, as
+    /// between two levels' ticks) asks the held player's own level's readiness before its view
+    /// follows the record: what became ready there since its last poll lands against the old view,
+    /// as a vanilla move's `updateChunkTracking` does after the executor's readiness. The centre
+    /// and forgets are the JVM kit's case `ready_before_a_view_exit`: (0, 0) sent, (2, 0) ready just
+    /// before a move from (0, 0) to (7, 0), which drops it silently and forgets the rest of the old
+    /// view.
+    #[test]
+    #[ignore = "daily"]
+    fn a_held_players_import_in_a_parked_level_forgets_as_a_vanilla_move_does() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../sunrise-sim/src/lan/hub/chunk_send_cases.json"
+        ))
+        .unwrap();
+        let case = (cases.as_array().unwrap().iter())
+            .find(|c| c["name"] == "ready_before_a_view_exit")
+            .unwrap();
+        let vanilla: Vec<&str> = (case["vanilla"].as_array().unwrap().iter())
+            .map(|l| l.as_str().unwrap())
+            .skip_while(|l| *l != "tick 2")
+            .skip(1)
+            .take_while(|l| !l.starts_with("tick "))
+            .filter(|l| l.starts_with("center ") || l.starts_with("forget "))
+            .collect();
+        assert_eq!(vanilla.first(), Some(&"center 7 0"));
+
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            // The Nether parked, the Overworld in place.
+            game.enter_level(Dim::Nether).unwrap();
+            game.enter_level(Dim::Overworld).unwrap();
+            assert_eq!(game.dim, Dim::Overworld);
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            assert_eq!(hub.config.dimension, "minecraft:overworld");
+            hub.transfers = Some(arrivals::Transfers::new(arrivals::Settings::default()));
+
+            // The record: a fixture guest's, in the Nether at chunk (7, 0) (x 120.5 is block 120),
+            // exported under the arriving player's unique id.
+            let source = hub.guests.iter().position(|g| g.uuid == 13).unwrap();
+            hub.guests.update(source, |g| {
+                g.uuid = HELD_UUID;
+                g.position = [120.5, 64.0, 8.5];
+                g.dimension = NETHER.into();
+            });
+            let record = arrivals::export_record(hub, source, true, Default::default()).unwrap();
+            hub.guests.update(source, |g| {
+                g.uuid = 13;
+                g.dimension = "minecraft:overworld".into();
+            });
+
+            // The arrival: expected, then held in the Nether, unplaced, viewing (0, 0) at distance 2
+            // with (0, 0) sent.
+            let args = format!("{HELD_UUID:032x}");
+            assert_eq!(
+                arrivals::expect_request(hub, &args, std::time::Instant::now())["ok"],
+                true
+            );
+            let (tx, rx) = channel();
+            let mut held = Guest::new(
+                Joined {
+                    conn: 20,
+                    uuid: HELD_UUID,
+                    name: "Alex".into(),
+                    properties: Vec::new(),
+                    info: cfg::ClientInformation::new(2),
+                    brand: "vanilla".into(),
+                    sender: PlayerSender::new(tx, Arc::new(AtomicUsize::new(0))),
+                    latency: Arc::new(AtomicI32::new(0)),
+                    address: "127.0.0.1:25565".parse().unwrap(),
+                    expected: true,
+                },
+                20,
+                [8.5, 64.0, 8.5],
+                2,
+            );
+            held.dimension = NETHER.into();
+            held.held = true;
+            held.placed = false;
+            held.center = Some((0, 0));
+            held.tracked_view = Some(((0, 0), 2));
+            held.sent_chunks = [(0, 0)].into_iter().collect();
+            hub.guests.push(held);
+
+            // In the parked Nether: (2, 0)'s 3×3 lit and resident, and (0, 0); then, between ticks
+            // just before the import, (2, 0) becomes ready against the view at (0, 0).
+            let lit = |world: &mut sunrise_level::world::World, (x, z): (i32, i32)| {
+                let mut chunk = sunrise_level::chunk::Chunk::empty(x, z);
+                chunk.lit = true;
+                world.chunks.insert((x, z), Arc::new(chunk));
+            };
+            let nether = game.server.levels.0.parked_world_mut_of(NETHER).unwrap();
+            lit(nether, (0, 0));
+            for x in 1..=3 {
+                for z in -1..=1 {
+                    if (x, z) != (2, 0) {
+                        lit(nether, (x, z));
+                    }
+                }
+            }
+            nether.chunks.track_send_ready(true);
+            let _ = nether.chunks.take_send_ready();
+            lit(nether, (2, 0));
+
+            let request = json!({ "record": record, "place": false });
+            let reply = game.run_player_request("player-import", &format!("{args} {request}"));
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["recentered"], true, "{reply}");
+            assert_eq!(
+                centres_and_forgets(&rx),
+                vanilla,
+                "the import's centre and forgets are vanilla's move's"
+            );
+            let hub = &game.server.lan.as_ref().unwrap().hub;
+            assert_eq!(hub.config.dimension, "minecraft:overworld");
+        });
+    }
 
     const CONN: u32 = 12;
     const UUID: u128 = 12;

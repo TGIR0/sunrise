@@ -866,38 +866,6 @@ pub fn button(
         |rect| crate::widgets::Narratable::button(label.plain(), rect, active),
     );
 }
-/// A [`button`] with a job on its screen: its controller button and glyph come from `action`, so
-/// a new screen gets them by drawing this for its Done, Back, Cancel or Apply.
-#[allow(clippy::too_many_arguments)]
-pub fn action_button(
-    batch: &mut HudBatch,
-    atlas: &HudAtlas,
-    action: crate::widgets::Action,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &Text,
-    active: bool,
-    hover: bool,
-) {
-    button_core(
-        batch,
-        atlas,
-        [x, y, w, h],
-        label,
-        ButtonVisualState {
-            active,
-            hovered: hover,
-            focused: false,
-        },
-        ButtonStyle {
-            action: Some(action),
-            ..ButtonStyle::default()
-        },
-        |rect| crate::widgets::Narratable::button(label.plain(), rect, active).hovered(hover),
-    );
-}
 /// A [`button`] with optional custom art and narration. `narration` builds the record from the
 /// button's rectangle, only while the narrator records (for example as a `CycleButton`).
 #[allow(clippy::too_many_arguments)]
@@ -950,6 +918,8 @@ pub struct ButtonLabelLayout {
     pub offset: Option<[f32; 2]>,
     pub now_ms: i64,
     pub color: u32,
+    /// `UnicodeGlyphButton`'s `glyphScale`: the label's scale about its top-left, 1.0 for plain.
+    pub glyph_scale: f32,
 }
 
 /// Button label placement at `now_ms`, shared between [`button`] and icon-bearing buttons
@@ -971,18 +941,30 @@ pub fn button_label_at(
             (((left + right) / 2.0).trunc(), right)
         }
     };
-    scrolling_text_with_offset(
-        batch,
-        atlas,
-        label,
-        LabelPlacement {
-            center_x,
-            clip: [left + layout.room, y, right, y + h],
-            offset: layout.offset,
-        },
-        layout.now_ms,
-        layout.color,
-    );
+    let clip = [left + layout.room, y, right, y + h];
+    if (layout.glyph_scale - 1.0).abs() <= f32::EPSILON {
+        scrolling_text_with_offset(
+            batch,
+            atlas,
+            label,
+            LabelPlacement {
+                center_x,
+                clip,
+                offset: layout.offset,
+            },
+            layout.now_ms,
+            layout.color,
+        );
+        return;
+    }
+    // A scaled glyph is centred like the label and clipped to the same box; it does not scroll.
+    let text = label.resolved();
+    let width = atlas.font.width_text(&text) * layout.glyph_scale;
+    let x = center_x - width / 2.0;
+    let y = y + (h - 9.0 * layout.glyph_scale) / 2.0 + 1.0;
+    let start = batch.vertices.len();
+    text_scaled(batch, atlas, &text, x, y, layout.glyph_scale, layout.color);
+    batch.clip_since(start, clip[0], clip[1], clip[2], clip[3]);
 }
 
 /// Extra visual/narration parameters for a styled or mounted button (`ButtonState` /
@@ -995,8 +977,9 @@ pub struct ButtonStyle<'a> {
     pub override_render_highlighted_sprite: Option<bool>,
     pub tab_order_group: i32,
     pub tooltip_narration: Option<&'a str>,
-    pub action: Option<crate::widgets::Action>,
     pub icon: Option<ButtonIcon>,
+    /// `UnicodeGlyphButton`'s `glyphScale`: the label's scale, 1.0 for plain buttons.
+    pub glyph_scale: f32,
 }
 
 impl Default for ButtonStyle<'_> {
@@ -1008,8 +991,8 @@ impl Default for ButtonStyle<'_> {
             override_render_highlighted_sprite: None,
             tab_order_group: 0,
             tooltip_narration: None,
-            action: None,
             icon: None,
+            glyph_scale: 1.0,
         }
     }
 }
@@ -1094,7 +1077,6 @@ pub(crate) fn focused_button(
     active: bool,
     hover: bool,
     focused: bool,
-    action: Option<crate::widgets::Action>,
 ) {
     button_core(
         batch,
@@ -1106,10 +1088,7 @@ pub(crate) fn focused_button(
             hovered: hover,
             focused,
         },
-        ButtonStyle {
-            action,
-            ..ButtonStyle::default()
-        },
+        ButtonStyle::default(),
         |rect| {
             crate::widgets::Narratable::button(label.plain(), rect, active)
                 .hovered(hover || focused)
@@ -1161,8 +1140,8 @@ fn button_core(
                 override_render_highlighted_sprite: props.override_render_highlighted_sprite,
                 tab_order_group,
                 tooltip_narration: props.tooltip_narration.as_deref(),
-                action: style.action,
                 icon: style.icon,
+                glyph_scale: style.glyph_scale,
             };
             button_draw_resolved(
                 batch,
@@ -1205,16 +1184,7 @@ fn button_draw_resolved(
     style: ButtonStyle<'_>,
     narration: impl FnOnce([f32; 4]) -> crate::widgets::Narratable,
 ) {
-    let room = if let Some(action) = style.action {
-        crate::widgets::declare_action(action, [x, y, w, h], active);
-        if active {
-            crate::widgets::action_glyph_room()
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
+    let room = 0.0_f32;
     let plain = label.plain();
     crate::widgets::record(&plain, [x, y, w, h], active);
     // An icon button has no label to record, and A presses it all the same.
@@ -1292,6 +1262,7 @@ fn button_draw_resolved(
                 offset,
                 now_ms: crate::hud_overlays::now_ms(),
                 color,
+                glyph_scale: style.glyph_scale,
             },
         );
     }
@@ -3297,7 +3268,6 @@ mod tests {
                 focused: false,
             },
             ButtonStyle {
-                action: Some(crate::widgets::Action::Options),
                 icon: Some(ButtonIcon::Trailing {
                     sprite: "icon/trailing",
                     size: 16.0,
@@ -3402,31 +3372,6 @@ mod tests {
         assert_eq!(narration.items.len(), 1);
         assert_eq!(narration.items[0].rect, moved_rect);
         crate::widgets::put(saved);
-    }
-
-    #[test]
-    fn a_glyph_leaves_a_label_that_fits_centred() {
-        let atlas = atlas();
-        crate::widgets::set_action_glyphs(true);
-        let label = Text::literal("Done");
-        let mut plain = HudBatch::scratch([640, 480]);
-        button(
-            &mut plain, &atlas, 10.0, 20.0, 150.0, 20.0, &label, true, false,
-        );
-        let mut declared = HudBatch::scratch([640, 480]);
-        action_button(
-            &mut declared,
-            &atlas,
-            crate::widgets::Action::Done,
-            10.0,
-            20.0,
-            150.0,
-            20.0,
-            &label,
-            true,
-            false,
-        );
-        assert_eq!(quads(&plain), quads(&declared));
     }
 
     #[test]

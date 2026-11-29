@@ -11,12 +11,8 @@ ids = [
   "method:prelude::ScreensClientHost::screen_targets",
   "method:prelude::ClientViewClientHost::turn_player",
   "type:InputType",
-  "type:ScreenAction",
-  "type:ScreenActionRole",
   "type:ScreenFocus",
   "type:ScreenScrollArea",
-  "type:ScreenTargetKind",
-  "type:ScreenTargetRect",
   "type:ScreenTargets",
 ]
 why = "Exposes vanilla-anchored client input injection (KeyboardHandler.keyPress/charTyped, MouseHandler.onMove/onButton/onScroll, Entity.turn), OS cursor hiding, and screen focus/target/input-capture/InputType reads so client input mods drive menus and gameplay through the typed API."

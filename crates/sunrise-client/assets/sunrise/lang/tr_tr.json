@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "Dünyadaki sesler, 247 ses kanalının 16'sını boş bırakır; böylece bir ses seli (büyük bir patlama) menü tıklamalarını susturamaz.",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "Bir ayar listesindeki düğmenin üzerinde kaydırma tekerleği değerini değiştirir. Kapalıyken, vanilla'daki gibi, tekerlek listeyi kaydırır.",
   "sunrise.extras.wheel_cycles_settings": "Kaydırma tekerleği ayarları değiştirir",
-  "sunrise.extras.zoom": "Yakınlaştırma",
   "sunrise.friends.code_ready": "Davet kodunuz hazır: Oyun Menüsü, Arkadaşlarla Oyna. Kopyalayın ve arkadaşlarınıza gönderin.",
   "sunrise.friends.copied": "Kopyalandı",
   "sunrise.friends.copy_code": "Kodu Kopyala",

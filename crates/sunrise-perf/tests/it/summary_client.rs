@@ -25,6 +25,7 @@ fn a_client_summary_counts_frames_not_ticks() {
             unit: Unit::Frame as i32,
             count: 100,
             spans: vec![SpanTotal {
+                cpu_unmeasured: false,
                 name: 2,
                 parent: 0,
                 depth: 0,

@@ -358,13 +358,6 @@ impl crate::game::ClientGame<'_> {
         ];
         for (i, label) in labels.iter().enumerate() {
             let hover = ui::hovered(self.client.cursor, xs[i], fy, FOOTER_BUTTONS[i], 20.0);
-            if i == 3 {
-                sunrise_client::widgets::declare_action(
-                    sunrise_client::widgets::Action::Done,
-                    [xs[i], fy, FOOTER_BUTTONS[i], 20.0],
-                    true,
-                );
-            }
             sunrise_client::widgets::with_native_action((2 << 32) | (i as u64), || {
                 ui::button(
                     batch,

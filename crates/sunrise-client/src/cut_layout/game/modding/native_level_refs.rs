@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "client")]
@@ -2282,7 +2282,7 @@ mod tests {
                 !game.world.inhabited.contains_key(&(8, 7)),
                 "without the flag it is no spawning chunk"
             );
-            assert!(game.mobs.is_empty(), "the local cap refuses");
+            assert!(game.entities.mobs.is_empty(), "the local cap refuses");
             // The cap itself: no player within 128 blocks of the chunk.
             let players: Vec<SpawnPlayer> = game
                 .level_players()
@@ -2698,7 +2698,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod environment_read_tests {
     #[cfg(feature = "client")]
     use mod_api::{BiomeSearch, LevelRef, WorldEpoch};

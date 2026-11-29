@@ -421,12 +421,12 @@ pub mod tests {
     use sunrise_gameplay_common::game::mods::mod_list;
     #[cfg(test)]
     use sunrise_gameplay_common::game::mods::{
-        DeclarationError, DeclarationFailures, DeclarationKind, DeclarationRefusal,
-        DisabledServingHost, ExecutionRole, Installed, MissingJar, ModsState, RegistrationContext,
-        ServedContentLoadError, ServedContentStage, collect_key_mappings, content_layer_owner,
-        content_overlay, content_root, live_switch_of, living_mod_types, mob_effect_entries,
-        native_declared, native_mods_detail, not_built, refuse_primary_namespace_claims,
-        register_mob_effects, validate_entity_type_families, validate_startup_packages, verdict,
+        DeclarationError, DeclarationFailures, DeclarationKind, DeclarationRefusal, ExecutionRole,
+        Installed, MissingJar, ModsState, RegistrationContext, ServedContentLoadError,
+        ServedContentStage, collect_key_mappings, content_layer_owner, content_overlay,
+        content_root, live_switch_of, living_mod_types, mob_effect_entries, native_declared,
+        native_mods_detail, not_built, refuse_primary_namespace_claims, register_mob_effects,
+        validate_entity_type_families, validate_startup_packages, verdict,
     };
     #[allow(unused_imports)]
     use sunrise_mod_package::runtime::Runtime;
@@ -1667,19 +1667,6 @@ pub mod tests {
         assert_eq!(waiting_reenable, ["horizon_java"]);
         assert!(effective_reenable.contains("horizon_java"));
         assert!(restarted.code_disabled(&reenable, "horizon_java"));
-
-        // Defend the invariant if a caller bypasses select() with a disabled host still selected.
-        let mut bypassed = active.clone();
-        bypassed.capture_code_switches(&startup_disabled);
-        let err = validate_startup_packages(&bypassed).unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<DisabledServingHost>(),
-            Some(&DisabledServingHost {
-                content: "runes".into(),
-                host: "horizon_java".into(),
-            }),
-            "{err}"
-        );
     }
 
     #[test]

@@ -172,6 +172,13 @@ pub enum RawSend {
     Closed,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum StringSend {
+    Sent,
+    Full(v1::StringEntry),
+    Closed,
+}
+
 /// The producers' end of a writer thread's bounded channel.
 #[derive(Clone)]
 pub struct FieldSender {
@@ -183,18 +190,38 @@ impl FieldSender {
     /// Queues `field` without waiting: a full channel drops it and counts it for its side; a `Stop` alone waits for room.
     pub fn send(&self, field: Field) -> bool {
         if let Field::Stop(_) = field {
-            return self.tx.send(Item::Field(field)).is_ok();
+            return self.send_required(field).is_ok();
         }
         match self.tx.try_send(Item::Field(field)) {
             Ok(()) => true,
             Err(TrySendError::Full(Item::Field(field))) => {
-                self.dropped
-                    .slot(field.side())
-                    .fetch_add(1, Ordering::Relaxed);
+                self.record_drop(field.side());
                 false
             }
             Err(TrySendError::Full(Item::Raw(_)) | TrySendError::Disconnected(_)) => false,
         }
+    }
+
+    /// Offers a string without waiting and returns it only when the channel is full.
+    pub fn try_send_string(&self, entry: v1::StringEntry) -> StringSend {
+        match self.tx.try_send(Item::Field(Field::String(entry))) {
+            Ok(()) => StringSend::Sent,
+            Err(TrySendError::Full(Item::Field(Field::String(entry)))) => StringSend::Full(entry),
+            Err(TrySendError::Disconnected(_)) => StringSend::Closed,
+            Err(TrySendError::Full(_)) => unreachable!(),
+        }
+    }
+
+    /// Accounts for an ordinary field skipped while its definitions are waiting for space.
+    pub fn record_drop(&self, side: Side) {
+        self.dropped.slot(side).fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Waits for room in the bounded channel while finalizing a capture.
+    pub fn send_required(&self, field: Field) -> io::Result<()> {
+        self.tx
+            .send(Item::Field(field))
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 
     /// Queues bytes that are whole top-level fields, never dropping them: a full channel hands them back.
@@ -215,7 +242,7 @@ impl FieldSender {
 /// A `CaptureWriter` on its own thread, fed through a channel of `CHANNEL_CAPACITY` fields.
 pub struct WriterThread<W> {
     sender: FieldSender,
-    handle: JoinHandle<io::Result<W>>,
+    handle: JoinHandle<io::Result<(W, bool)>>,
 }
 
 impl<W: Write + Send + 'static> WriterThread<W> {
@@ -246,15 +273,24 @@ impl<W: Write + Send + 'static> WriterThread<W> {
 
     /// Writes what is queued and closes the stream; waits until every other `FieldSender` is dropped.
     pub fn finish(self) -> io::Result<W> {
+        self.finish_with_sample_status(Ok(())).map(|(out, _)| out)
+    }
+
+    /// Joins the writer, gives its error precedence over the final send, and reports any missing sample table.
+    pub fn finish_with_sample_status(self, sent: io::Result<()>) -> io::Result<(W, bool)> {
         drop(self.sender);
-        self.handle
+        let finished = self
+            .handle
             .join()
-            .map_err(|_| io::Error::other("the capture writer thread panicked"))?
+            .map_err(|_| io::Error::other("the capture writer thread panicked"))??;
+        sent?;
+        Ok(finished)
     }
 }
 
-fn run<W: Write>(out: W, rx: Receiver<Item>, dropped: &Dropped) -> io::Result<W> {
+fn run<W: Write>(out: W, rx: Receiver<Item>, dropped: &Dropped) -> io::Result<(W, bool)> {
     let mut writer = CaptureWriter::new(out)?;
+    let mut samples_missing = false;
     for item in rx {
         let field = match item {
             Item::Raw(fields) => {
@@ -273,7 +309,9 @@ fn run<W: Write>(out: W, rx: Receiver<Item>, dropped: &Dropped) -> io::Result<W>
             }
             field => field,
         };
+        samples_missing |= matches!(&field, Field::Warning(warning)
+            if warning.code() == v1::WarningCode::SampleTableUnavailable);
         writer.write(field)?;
     }
-    writer.finish()
+    Ok((writer.finish()?, samples_missing))
 }

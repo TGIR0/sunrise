@@ -1037,8 +1037,7 @@ pub(crate) fn dock_note(
 }
 
 /// Done, Undo or Apply at the foot of the page list, registered for a controller. Its label
-/// leaves `room` at its left for a controller's glyph: a button that declared its job gets one,
-/// as vanilla's do (`ui::action_button`), which a half-width Undo or Apply needs.
+/// leaves `room` at its left for an overlay glyph when requested.
 pub(crate) fn foot_button(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -1243,9 +1242,6 @@ pub(crate) struct Binding {
 pub(crate) enum Reset {
     /// The row has none (a key, as Key Binds lists it).
     None,
-    /// Greyed: the binding is its default already.
-    #[allow(dead_code)]
-    Default,
     /// Live: the binding differs from its default.
     Changed,
 }
@@ -2324,7 +2320,9 @@ impl<S: Screen> Shell<S> {
                 let Some(position) = track else {
                     return Vec::new();
                 };
-                self.dragging = Some(row.id);
+                if !crate::widgets::is_programmatic_widget_press() {
+                    self.dragging = Some(row.id);
+                }
                 self.screen.slide(s, row.id, position);
                 self.did(&[DRAGGED]);
                 vec![DRAGGED]
@@ -2755,22 +2753,14 @@ impl<S: Screen> Shell<S> {
         // Undo and Apply, over Done, only once there is something for them to do. A controller's
         // X presses Apply where there is one, else Undo.
         for (target, rect) in self.foot(&cols) {
-            use crate::widgets::Action as Declared;
-            let (label, declared, primary) = match target {
-                Target::Undo => (UNDO, (!self.pending).then_some(Declared::Apply), false),
-                Target::Apply => (APPLY, Some(Declared::Apply), true),
-                _ => (DONE, Some(Declared::Done), true),
+            let (label, primary) = match target {
+                Target::Undo => (UNDO, false),
+                Target::Apply => (APPLY, true),
+                _ => (DONE, true),
             };
             let label = Text::literal(lang::get(label));
             let flags = (self.shows_focus(target), primary);
-            let room = match declared {
-                Some(declared) => {
-                    crate::widgets::declare_action(declared, rect, true);
-                    crate::widgets::action_glyph_room()
-                }
-                None => 0.0,
-            };
-            foot_button(batch, atlas, rect, &label, cursor, flags, room);
+            foot_button(batch, atlas, rect, &label, cursor, flags, 0.0);
         }
         pages
     }

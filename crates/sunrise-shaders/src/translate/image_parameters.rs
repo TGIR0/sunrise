@@ -27,6 +27,7 @@ struct Rewriter {
     functions: Vec<Function>,
     resources: BTreeSet<String>,
     instances: BTreeMap<(usize, Vec<String>), Instance>,
+    depth: u32,
 }
 fn word(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -89,6 +90,20 @@ fn args(tokens: &[&str], open: usize, end: usize) -> Vec<String> {
 }
 impl Rewriter {
     fn calls(&mut self, text: &str) -> Result<String, String> {
+        self.depth += 1;
+        if self.depth > naga::front::glsl::MAX_RECURSION_DEPTH {
+            self.depth -= 1;
+            return Err(format!(
+                "image parameter call nesting exceeds {} levels",
+                naga::front::glsl::MAX_RECURSION_DEPTH
+            ));
+        }
+        let result = self.calls_inner(text);
+        self.depth -= 1;
+        result
+    }
+
+    fn calls_inner(&mut self, text: &str) -> Result<String, String> {
         let tokens = lex(text);
         let mut out = String::new();
         let mut i = 0;
@@ -299,6 +314,7 @@ pub(super) fn rewrite(text: &str) -> Result<String, String> {
         functions,
         resources,
         instances: BTreeMap::new(),
+        depth: 0,
     };
     let mut chunks = Vec::new();
     let mut first = 0;

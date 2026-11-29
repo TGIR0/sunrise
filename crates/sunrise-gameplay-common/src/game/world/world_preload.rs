@@ -131,11 +131,13 @@ pub(in crate::game) fn preload_launch_world(
                 enabled_features,
             );
             let enabled: Vec<_> = stack.enabled_packs().collect();
-            let conditions = crate::game::load_conditions::worldgen_load_conditions(
+            let Ok(conditions) = crate::game::load_conditions::worldgen_load_conditions(
                 &base_conditions,
                 &resources,
                 &enabled,
-            );
+            ) else {
+                return;
+            };
             let Ok((overrides, _)) = preload_overrides(&stack.data_packs(Vec::new()), &conditions)
             else {
                 return;

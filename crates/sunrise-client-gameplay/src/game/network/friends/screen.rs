@@ -269,13 +269,6 @@ pub(in crate::game::client_side) fn draw(
     }
     for b in buttons {
         let hover = b.active && ui::hovered(cursor, b.x, b.y, b.w, 20.0);
-        if matches!(b.action, Action::Done) {
-            sunrise_client::widgets::declare_action(
-                sunrise_client::widgets::Action::Done,
-                [b.x, b.y, b.w, 20.0],
-                b.active,
-            );
-        }
         sunrise_client::widgets::with_native_action(b.action.tag(), || {
             ui::button(
                 batch,

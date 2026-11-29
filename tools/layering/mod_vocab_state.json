@@ -1,4 +1,9 @@
 {
+  "__private.rs::REQUIRED_BUILTINS": {
+    "type": "std::sync::OnceLock<std::collections::BTreeSet<String>>",
+    "category": "set-once socket",
+    "reason": "Process state, not world or mod state: the IDs of linked built-in mods that startup auto-selected because an enabled mod requires them, set once at startup from the linked built-ins and read by live switch reconciliation to keep them active."
+  },
   "__private/platform.rs::PLATFORM": {
     "type": "OnceLock<Platform>",
     "category": "set-once socket",
@@ -85,7 +90,7 @@
     "reason": "Test installations retain one resolved block table per distinct payload, shared by full equality, so repeated fixtures do not each keep a copy; production builds keep their one install's own table."
   },
   "content/registry_keys.rs::share_names::SHARED": {
-    "type": "std::sync::Mutex<Vec<Arc<Table>>>",
+    "type": "std::sync::Mutex<Vec<Names>>",
     "category": "test-support",
     "reason": "Test installations retain one registry key table per distinct payload, shared by full equality, so repeated fixtures do not each keep a copy; compiled only for tests and the testing feature, so production builds hold no pool."
   },
@@ -258,5 +263,15 @@
     "type": "OnceLock<()>",
     "category": "set-once socket",
     "reason": "One-shot latch ensuring installed TicketActivation startup authority can only be claimed once before native mods load."
+  },
+  "client/widgets_label.rs::LAYOUT_CACHE": {
+    "type": "RefCell<Vec<LayoutEntry>>",
+    "category": "bounded layout cache",
+    "reason": "Per-thread cache of the last split label layouts keyed by message, width and row budget, so a steady frame reuses the styled lines and their measured widths instead of re-splitting; it holds no live registration or world state."
+  },
+  "client/widgets_label.rs::default_font::FONT": {
+    "type": "OnceLock<Option<Identifier>>",
+    "category": "immutable lookup cache",
+    "reason": "The default GUI font identifier parsed once on first use; it never changes after initialization."
   }
 }

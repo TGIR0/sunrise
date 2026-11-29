@@ -382,6 +382,94 @@ fn code_only_inventory_changes_cache_roots_and_recipe_conditions_without_content
     assert_eq!(recipes(&first), ["code_only"]);
 }
 
+#[test]
+fn assets_only_mod_skips_table_rebuild_and_serves_its_assets() {
+    use mod_api::Side;
+    use sunrise_mod_package::{Package, content::Content, enabled::EnabledMods};
+
+    let fixture = Fixture::new("assets-only-fast-path");
+    let base = fixture.0.join("base");
+    let jars = fixture.0.join("jars");
+    let cache = fixture.0.join("cache");
+    // Deliberately minimal facts.json: `Plan::new` + `tables()` would fail or rewrite it.
+    fixture.write("base/facts.json", r#"{"sentinel":true}"#);
+
+    let mod_dir = fixture.0.join("lang_only");
+    fixture.write(
+        "lang_only/sunrise-mod.toml",
+        "id = 'lang_only'\nname = 'Lang Only'\nversion = '1.0.0'\nside = 'client'\n",
+    );
+    fixture.write(
+        "lang_only/assets/lang_only/lang/en_us.json",
+        r#"{"lang_only.greeting":"Hello"}"#,
+    );
+    let pkg = Package::read(&mod_dir).unwrap();
+    let content = Content::read(&mod_dir, &pkg.manifest).unwrap();
+    let lang_mod = ContentMod {
+        id: "lang_only".into(),
+        content,
+        jars: Vec::new(),
+    };
+    let inventory = EnabledMods::new([("lang_only".into(), Side::Client)]);
+
+    let root = super::super::resource_root(
+        &base,
+        &jars,
+        std::slice::from_ref(&lang_mod),
+        &cache,
+        &inventory,
+    )
+    .unwrap();
+    assert_ne!(root, base);
+    assert_eq!(EnabledMods::read(&root).unwrap(), inventory);
+    assert_eq!(
+        fs::read_to_string(root.join(super::super::GENERATED_FILES)).unwrap(),
+        "[]"
+    );
+    assert!(
+        !root
+            .join(sunrise_items::content_namespaces::MARKER)
+            .exists(),
+        "assets-only mod must not trigger the table/namespace rebuild"
+    );
+    #[cfg(unix)]
+    assert!(
+        fs::symlink_metadata(root.join("facts.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "base tables must stay linked rather than rewritten"
+    );
+
+    // Passive assets are still resolved and readable from the mod's source.
+    let resources = super::super::resolved_server_resources(
+        &base,
+        root,
+        &jars,
+        std::slice::from_ref(&lang_mod),
+        cache.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        resources
+            .source()
+            .read_to_string("assets/lang_only/lang/en_us.json")
+            .unwrap(),
+        r#"{"lang_only.greeting":"Hello"}"#
+    );
+
+    // Empty inventory with an assets-only mod returns the base root directly.
+    let direct = super::super::resource_root(
+        &base,
+        &jars,
+        std::slice::from_ref(&lang_mod),
+        &cache,
+        &EnabledMods::default(),
+    )
+    .unwrap();
+    assert_eq!(direct, base);
+}
+
 /// A biome modifier a code mod declares applies over the content root with no data pack at
 /// all, and a root whose mods ship no modifier file still keeps its biomes as they were.
 #[test]

@@ -230,7 +230,9 @@ pub fn resolve_block_definitions(
     resolve_block_definitions_with_role(registry, None)
 }
 
-/// [`resolve_block_definitions`], restricting block-entity ticker selectors to `role`'s logical side.
+/// [`resolve_block_definitions`] for a process of `role`. The block-entity ticker bake covers both
+/// logical sides wherever a client can host an integrated server, and only the server on a
+/// dedicated one.
 pub fn resolve_block_definitions_for_role(
     registry: &sunrise_world::registry::BlockRegistry,
     role: crate::game::execution_role::ExecutionRole,

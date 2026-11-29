@@ -82,6 +82,7 @@ pub fn main() -> sunrise_client::Result<()> {
             velocity: Vec3::ZERO,
             ground: Default::default(),
             age: 0,
+            synced_fire: false,
             stack_revision: 0,
             lifespan: ItemEntity::LIFETIME,
             pickup_delay: 0,

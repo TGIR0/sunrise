@@ -6,6 +6,47 @@ impl crate::game::ClientGame<'_> {
         batch.centered_origin(Creative::WIDTH, Creative::HEIGHT)
     }
 
+    /// Directly activate a creative screen widget (page buttons or search box) by its bound
+    /// native action tag without coordinate re-hit-testing.
+    pub(in crate::game) fn creative_press_child(
+        &mut self,
+        tag: u64,
+        right: bool,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+    ) -> bool {
+        match tag {
+            1 | 2 => {
+                if right {
+                    return false;
+                }
+                let step: i64 = if tag == 1 { -1 } else { 1 };
+                let page = self.client.creative_screen.0.page as i64 + step;
+                if (0..self.client.creative_screen.0.pages() as i64).contains(&page) {
+                    self.play_audio_button_click();
+                    self.client.creative_screen.0.set_page(page as u32);
+                    self.refresh_saved_hotbars();
+                    true
+                } else {
+                    false
+                }
+            }
+            3 => {
+                if right || !self.client.creative_screen.0.tab().search {
+                    return false;
+                }
+                let shift = self.has_shift_down();
+                let search = &mut self.client.creative_screen.0.search;
+                search.x = original_rect[0];
+                search.y = original_rect[1];
+                search.width = original_rect[2];
+                search.click(&self.client.gui.atlas, mapped_cursor.0, shift, false);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::game) fn click_creative(&mut self, right: bool) -> bool {
         if self.mod_browser_press(right) {
             return true;
@@ -335,7 +376,9 @@ impl crate::game::ClientGame<'_> {
                 search.focused = true;
                 search.text_color = u32::MAX;
                 search.max_length = clipboard::CREATIVE_SEARCH_CHARS;
-                search.draw(batch, atlas, None);
+                sunrise_client::widgets::with_native_action(3, || {
+                    search.draw(batch, atlas, None);
+                });
             } else {
                 let search = &mut self.client.creative_screen.0.search;
                 search.x = ox + 82.0;
@@ -348,7 +391,9 @@ impl crate::game::ClientGame<'_> {
                 if sunrise_client::widgets::narrating() {
                     search.message = screen_info::tr("itemGroup.search", &[]);
                 }
-                search.draw(batch, atlas, None);
+                sunrise_client::widgets::with_native_action(3, || {
+                    search.draw(batch, atlas, None);
+                });
             }
         }
         // The hovered stack, and whether it is a grid slot (`CustomCreativeSlot`).
@@ -541,17 +586,19 @@ fn draw_creative_page_buttons(
             crate::game::ClientGame::creative_page_button(ox, oy, cursor, pages) == Some(step);
         let page = current_page as i64 + step;
         let active = (0..pages as i64).contains(&page);
-        sunrise_client::ui::button(
-            batch,
-            atlas,
-            x,
-            y,
-            20.0,
-            20.0,
-            &sunrise_game_data::text::Text::literal(label),
-            active,
-            hover,
-        );
+        sunrise_client::widgets::with_native_action(if step < 0 { 1 } else { 2 }, || {
+            sunrise_client::ui::button(
+                batch,
+                atlas,
+                x,
+                y,
+                20.0,
+                20.0,
+                &sunrise_game_data::text::Text::literal(label),
+                active,
+                hover,
+            );
+        });
     }
 }
 

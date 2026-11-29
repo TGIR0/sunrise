@@ -672,6 +672,14 @@ top cell still applies, so night, `darkness` and coloured lights still tint it. 
 keeps its glint. It lasts until `unlit(false)` or the end of the draw; `terrain_model` keeps its
 own shading option.
 
+To fade or tint an item, such as a result fading in as it cools, call
+`BlockEntityDrawContext::item_tinted` with `item`'s arguments and a `0xAARRGGBB` multiplier. Every
+vertex the item draws is multiplied, tinted layers included. Below an alpha of 255 the item blends
+as `entityTranslucent` does, with depth writes, in submission order (not sorted), before banner
+patterns and the glint overlay, with improved transparency on or off. An enchanted item's glint
+draws after it at its own strength and does not raise the faded alpha. `0xFFFFFFFF` draws what
+`item` draws; a zero alpha draws nothing and returns false.
+
 To draw a texture of your own (a dynamic texture a mod made), get a render type from
 `RenderAssets::entity_solid`, `entity_cutout` or `entity_translucent` with the texture's id and call
 `BlockEntityDrawContext::textured_quad(render_type, corners, uv, tint)`. Unlike `quad`, the UVs are

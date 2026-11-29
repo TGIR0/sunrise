@@ -65,7 +65,8 @@ pub fn bind(registry: &BlockRegistry) -> Result<(), String> {
     Ok(())
 }
 
-/// Bind the numeric bridge restricting block-entity ticker selectors to `role`'s logical side.
+/// Bind the numeric bridge, baking block-entity ticker selectors for every logical side a process
+/// with `role` hosts: the server always, the client unless `role` is a dedicated server.
 pub fn bind_for_role(
     registry: &BlockRegistry,
     role: crate::game::execution_role::ExecutionRole,
@@ -84,7 +85,8 @@ pub(crate) fn prepare(registry: &BlockRegistry) -> Result<Arc<Index>, String> {
     prepare_with_role(registry, None)
 }
 
-/// Prepare without activating thread-local state, evaluating only `role`'s ticker selectors.
+/// Prepare without activating thread-local state, baking ticker selectors for every logical side a
+/// process with `role` hosts: the server always, the client unless `role` is a dedicated server.
 pub fn prepare_for_role(
     registry: &BlockRegistry,
     role: crate::game::execution_role::ExecutionRole,
@@ -118,7 +120,12 @@ fn prepare_with_role(
     }
     #[cfg(test)]
     let blocks = forward.iter().map(|state| state.block()).collect();
-    let mod_tickers = prepare_mod_tickers(registry, &forward, role);
+    let mod_tickers = prepare_mod_tickers(
+        registry,
+        &forward,
+        role,
+        sunrise_game_data::block_entity_types::current(),
+    );
     Ok(Arc::new(Index {
         forward,
         mod_tickers,
@@ -140,25 +147,30 @@ pub fn mod_ticker_states(side: LogicalSide) -> Arc<ModTickerStates> {
     )
 }
 
-/// Bake `EntityBlock.getTicker` for the registered type and every state of its accepted blocks.
+/// Bake `EntityBlock.getTicker` for each registered type and every state of its accepted blocks,
+/// over an explicit type table so a test bakes without installing one process-wide.
+///
+/// The bake covers both logical sides in a process with a client, and only the server on a
+/// dedicated server (`role`); `None` is a process that may host either.
 fn prepare_mod_tickers(
     registry: &BlockRegistry,
     values: &[BlockState],
     role: Option<crate::game::execution_role::ExecutionRole>,
+    types: Option<&sunrise_game_data::block_entity_types::BlockEntityTypes>,
 ) -> [Arc<ModTickerStates>; 2] {
-    use sunrise_game_data::block_entity_types;
     use sunrise_level::fast_hash::FxHashMap;
     let mut tables = [ModTickerStates::default(), ModTickerStates::default()];
-    let eval_server = role.is_none_or(|r| r.is_logical_server());
-    let eval_client = role.is_none_or(|r| r.is_client());
-    let Some(types) = block_entity_types::current() else {
+    // A bake is shared by every registry interned from the same metadata snapshot, so it covers
+    // every side this process can host. A client can open a single-player world, whose integrated
+    // server reuses this bake: it needs the server table. Only a dedicated server has no client.
+    let eval_client = role.is_none_or(|r| !r.is_dedicated_server());
+    let Some(types) = types else {
         return tables.map(Arc::new);
     };
     let mut by_block = FxHashMap::<_, Vec<_>>::default();
     for (block, kind) in types.memberships() {
         if let Some(binding) = types.registered(kind)
-            && ((eval_server && binding.server_ticker.is_some())
-                || (eval_client && binding.client_ticker.is_some()))
+            && (binding.server_ticker.is_some() || (eval_client && binding.client_ticker.is_some()))
         {
             by_block.entry(block).or_default().push(binding);
         }
@@ -182,7 +194,7 @@ fn prepare_mod_tickers(
         };
         for binding in bindings {
             for (table, (kind, side, enabled)) in tables.iter_mut().zip([
-                (binding.server_ticker, LogicalSide::Server, eval_server),
+                (binding.server_ticker, LogicalSide::Server, true),
                 (binding.client_ticker, LogicalSide::Client, eval_client),
             ]) {
                 if !enabled {
@@ -499,5 +511,73 @@ impl<C: ?Sized> TryIntoEngine<C> for BlockState {
                 .ok_or(BlockStateError::Unavailable)?
                 .to_engine(*self)
         })
+    }
+}
+
+#[cfg(test)]
+mod integrated_server_ticker_tests {
+    use super::*;
+    use crate::game::execution_role::ExecutionRole;
+    use sunrise_game_data::block_entity_types::BlockEntityTypes;
+
+    /// A single-player client bakes before its integrated server exists. The bake is shared
+    /// through the registry, so a client bake must already carry the server table, and a
+    /// dedicated server must not pay for a client table.
+    #[test]
+    fn a_client_bake_keeps_the_server_table_for_an_integrated_server() {
+        mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+        let facts = r#"{"defaults":{"minecraft:air":1,"minecraft:stone":0},"states":[["s",false,false,"","minecraft:stone"],["a",true,false,"","minecraft:air"]]}"#;
+        let registry = BlockRegistry::from_facts_json(facts.as_bytes()).unwrap();
+        super::super::resolve_block_definitions(&registry).unwrap();
+        let values: Vec<BlockState> = (0..registry.len())
+            .map(|id| {
+                registry
+                    .state(BlockStateId(id as u32))
+                    .unwrap()
+                    .try_into_api()
+                    .unwrap()
+            })
+            .collect();
+
+        let key = mod_api::__private::parts_installation::block_entity_type_key(0);
+        let mut types = BlockEntityTypes::new(
+            [("minecraft:stone".to_owned(), "test:machine".to_owned())].into(),
+            vec!["test:machine".to_owned()],
+            ["test:machine".to_owned()],
+        );
+        types.bind_tick_parts(|_| (Some(key), Some(key)));
+        let types = Some(&types);
+
+        // The machine is state 0 and its type's numeric wire id is 0.
+        let entry = (0, 0);
+        for role in [
+            Some(ExecutionRole::Client),
+            Some(ExecutionRole::IntegratedServer),
+            None,
+        ] {
+            let tables = prepare_mod_tickers(&registry, &values, role, types);
+            assert_eq!(
+                tables[0].get(&entry),
+                Some(&Ticking::Yes),
+                "server table for {role:?}"
+            );
+            assert_eq!(
+                tables[1].get(&entry),
+                Some(&Ticking::Yes),
+                "client table for {role:?}"
+            );
+        }
+        let dedicated = prepare_mod_tickers(
+            &registry,
+            &values,
+            Some(ExecutionRole::DedicatedServer),
+            types,
+        );
+        assert_eq!(dedicated[0].get(&entry), Some(&Ticking::Yes));
+        assert_eq!(
+            dedicated[1].get(&entry),
+            None,
+            "a dedicated server bakes no client table"
+        );
     }
 }

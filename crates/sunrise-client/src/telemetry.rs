@@ -430,7 +430,7 @@ mod tests {
         let span = |name, ms, depth| Span {
             name,
             ms,
-            cpu_ms: ms,
+            cpu_ms: Some(ms),
             depth,
         };
         let mut session = Session::default();

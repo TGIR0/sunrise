@@ -340,6 +340,7 @@ impl crate::game::ClientGame<'_> {
             r.chunk_format =
                 Arc::new(ChunkFormat::new(&r.dimension, biomes, bits).in_column(column));
             r.registries = registries;
+            r.refresh_fire_damage();
             r.variants = variants;
             r.biome_keys = biome_keys;
             r.resolve_clocks();

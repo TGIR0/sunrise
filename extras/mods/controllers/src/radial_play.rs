@@ -170,12 +170,25 @@ impl RadialRuntime {
             .client_server()
             .is_some_and(|s| !s.integrated_local || s.is_lan);
         match action {
-            // Vanilla Quick Actions requires a server-defined quick_actions dialog; on local solo
-            // worlds without one, show the hint.
-            RadialAction::QuickActions if !is_multiplayer => Some(WHY_QUICK_ACTIONS),
+            // Vanilla Quick Actions (`Minecraft.getQuickActionsDialog`) opens when the synced
+            // `minecraft:dialog` registry's `minecraft:quick_actions` tag is non-empty.
+            RadialAction::QuickActions if !Self::has_quick_actions(host) => Some(WHY_QUICK_ACTIONS),
             RadialAction::SocialInteractions if !is_multiplayer => Some(WHY_SOCIAL),
             _ => None,
         }
+    }
+
+    fn has_quick_actions(host: &dyn ClientHost) -> bool {
+        use std::sync::LazyLock;
+        static DIALOG_REGISTRY: LazyLock<mod_api::Identifier> =
+            LazyLock::new(|| mod_api::Identifier::parse("minecraft:dialog").expect("valid id"));
+        static QUICK_ACTIONS_TAG: LazyLock<mod_api::Identifier> = LazyLock::new(|| {
+            mod_api::Identifier::parse("minecraft:quick_actions").expect("valid id")
+        });
+        matches!(
+            host.tags().registry_tag(&DIALOG_REGISTRY, &QUICK_ACTIONS_TAG),
+            mod_api::TagMembers::Members(entries) if !entries.is_empty()
+        )
     }
 
     pub(crate) fn runs_now(host: &dyn ClientHost, action: RadialAction) -> bool {

@@ -1332,20 +1332,6 @@ impl ClientGame<'_> {
                 hover(x, 196.0, bw, 20.0),
             );
         };
-        let action_button = |batch: &mut HudBatch, action, x: f32, bw: f32, label: &str| {
-            ui::action_button(
-                batch,
-                atlas,
-                action,
-                x,
-                196.0,
-                bw,
-                20.0,
-                &Text::literal(label),
-                true,
-                hover(x, 196.0, bw, 20.0),
-            );
-        };
         match book {
             BookScreen::Edit {
                 signing: true,
@@ -1496,12 +1482,12 @@ impl ClientGame<'_> {
                     );
                 });
                 widgets::with_native_action(3, || {
-                    action_button(
+                    button(
                         batch,
-                        widgets::Action::Cancel,
                         w / 2.0 + 2.0,
                         98.0,
                         &tr("gui.cancel", "Cancel"),
+                        true,
                     );
                 });
             }
@@ -1633,13 +1619,7 @@ impl ClientGame<'_> {
                     );
                 });
                 widgets::with_native_action(5, || {
-                    action_button(
-                        batch,
-                        widgets::Action::Done,
-                        w / 2.0 + 2.0,
-                        98.0,
-                        &tr("gui.done", "Done"),
-                    );
+                    button(batch, w / 2.0 + 2.0, 98.0, &tr("gui.done", "Done"), true);
                 });
             }
             BookScreen::View {
@@ -1672,13 +1652,7 @@ impl ClientGame<'_> {
                 // build permission, else BookViewScreen's wide Done.
                 if lectern.is_some() && self.may_build() {
                     widgets::with_native_action(6, || {
-                        action_button(
-                            batch,
-                            widgets::Action::Done,
-                            w / 2.0 - 100.0,
-                            98.0,
-                            &tr("gui.done", "Done"),
-                        );
+                        button(batch, w / 2.0 - 100.0, 98.0, &tr("gui.done", "Done"), true);
                     });
                     widgets::with_native_action(7, || {
                         button(
@@ -1691,12 +1665,12 @@ impl ClientGame<'_> {
                     });
                 } else {
                     widgets::with_native_action(6, || {
-                        action_button(
+                        button(
                             batch,
-                            widgets::Action::Done,
                             (w - 200.0) / 2.0,
                             200.0,
                             &tr("gui.done", "Done"),
+                            true,
                         );
                     });
                 }

@@ -1,18 +1,10 @@
 //! Extension tag records come from the same explicit inputs as the package and book catalogs.
 use mod_surface::ExtensionTag;
-use serde::{Deserialize, de::DeserializeOwned};
 use std::{collections::BTreeSet, fs, path::Path};
 
 const DIRECTORY: &str = "crates/sunrise-mod-vocab/extension-tags";
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Family {
-    Tags(Vec<ExtensionTag>),
-    Source(String),
-}
-
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
+fn read_tags(path: &Path) -> Result<Vec<ExtensionTag>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -24,10 +16,7 @@ pub fn read(root: &Path) -> Result<Vec<ExtensionTag>, String> {
     for entry in entries {
         let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
         if path.extension().is_some_and(|ext| ext == "json") && path.is_file() {
-            tags.extend(match read_json(&path)? {
-                Family::Tags(rows) => rows,
-                Family::Source(source) => read_json(&root.join(source))?,
-            });
+            tags.extend(read_tags(&path)?);
         }
     }
     let mut seen = BTreeSet::new();

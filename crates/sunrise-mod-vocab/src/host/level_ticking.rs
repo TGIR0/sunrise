@@ -101,3 +101,14 @@ pub trait LevelTickingBackendMut {
     #[decline_unavailable]
     fn with_level_random(&mut self, level: LevelRef, draw: RandomDraw<'_>);
 }
+/// The handles' client writes of the `level_ticking` area, implemented by the game and reached through [`ClientBackendMut`].
+// hidden: a handle's backend, reached through `ClientBackendMut`; mods call the handle, never this trait
+#[doc(hidden)]
+#[sunrise_mod_api_macros::host_area]
+pub trait LevelTickingClientBackendMut {
+    /// Side: client.
+    /// Lend the client level's live stream (`ClientLevel.random`) to `draw`. Run no callback
+    /// when the handle is stale or the client has no loaded level. See [`LevelRef::with_random`].
+    #[decline_unavailable]
+    fn with_level_random(&mut self, level: LevelRef, draw: RandomDraw<'_>);
+}

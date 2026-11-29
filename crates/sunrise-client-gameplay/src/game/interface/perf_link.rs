@@ -9,7 +9,9 @@ use sunrise_client::client_perf::request::{
     Failed, GpuSwitch, ProfileSide, StartOptions, Started, Stopped,
 };
 use sunrise_game_data::Result;
-use sunrise_gameplay_common::game::profile_capture_common::{reply_text, reports_dir, shown};
+use sunrise_gameplay_common::game::profile_capture_common::{
+    reply_text, reports_dir, shown, stopped_reply,
+};
 use sunrise_perf_format::{FieldSender, PartMerger, RawSend, files, v1::WarningCode};
 use sunrise_protocol::packets::{configuration::CustomPayload, play::Serverbound as S};
 use sunrise_sim::perf_net::{CHANNEL, Outcome, Refusal, Reply, Request, Unsent, Wanted};
@@ -375,10 +377,18 @@ impl ClientGame<'_> {
 
     /// The server's file is whole: the window's capture can finish, or the file of its own is kept.
     fn part_done(&mut self) {
-        let Some(Incoming { dest, reply, .. }) = self.client.profile.incoming.take() else {
+        let Some(Incoming {
+            dest,
+            reply,
+            merger,
+            ..
+        }) = self.client.profile.incoming.take()
+        else {
             return;
         };
+        let samples_missing = merger.samples_missing();
         let Dest::Own { file, path } = dest else {
+            self.client.profile.remote_samples_missing = samples_missing;
             log::info!("Sunrise: the server's profile is part of this capture");
             return;
         };
@@ -389,13 +399,16 @@ impl ClientGame<'_> {
         let text = match kept {
             Ok(deleted) => {
                 log::info!("Sunrise: {}", files::saved_line(&path));
-                reply_text(&Stopped {
-                    ok: true,
-                    sides: vec![ProfileSide::Server],
-                    path: shown(&path),
-                    open_at: sunrise_client::client_perf::request::viewer(),
-                    removed: deleted.iter().map(|p| shown(p)).collect(),
-                })
+                stopped_reply(
+                    Stopped {
+                        ok: true,
+                        sides: vec![ProfileSide::Server],
+                        path: shown(&path),
+                        open_at: sunrise_client::client_perf::request::viewer(),
+                        removed: deleted.iter().map(|p| shown(p)).collect(),
+                    },
+                    samples_missing,
+                )
             }
             Err(e) => reply_text(&Failed {
                 error: e.to_string(),
@@ -422,6 +435,7 @@ impl ClientGame<'_> {
                     if !held.is_empty() {
                         let _ = sink.sender.try_send_raw(held);
                     }
+                    self.client.profile.remote_samples_missing |= merger.samples_missing();
                     sink.incomplete(&merger);
                 }
                 Dest::Own { file, path } => {

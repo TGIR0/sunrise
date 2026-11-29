@@ -249,6 +249,7 @@ impl crate::game::ClientGame<'_> {
                 && self.container_button_up(*button);
         }
         let mouse = if !self.menu_focus_synthetic_pointer()
+            && !self.client.synthetic_input.get()
             && let WindowEvent::MouseInput { state, button, .. } = &event
         {
             Some((

@@ -525,8 +525,7 @@ impl crate::game::ClientGame<'_> {
         sunrise_client::widgets::begin_screen(|| {
             super::screen_info::confirm("pack_prompt", &title.plain(), &message.plain())
         });
-        let mut layout = prompt.layout(atlas, (w, h));
-        layout.declare_no();
+        let layout = prompt.layout(atlas, (w, h));
         layout.draw(batch, atlas, self.client.cursor, [&yes, &no]);
         self.draw_overlay_mounted_widgets(batch, "server_pack_prompt");
     }

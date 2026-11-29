@@ -72,6 +72,7 @@ fn generate_with_vocab(
         None => Catalog::load_tracked(root, inputs)?,
     };
     let areas = host::load_tracked(root, inputs)?;
+    host::check_backend_visibility(root, &areas)?;
     let areas_code = host::areas_source_from(root, &areas)?;
     let parts_collected = super::parts::collect_tracked(root, inputs)?;
     let exports = super::exports::sources_tracked(
@@ -323,7 +324,7 @@ fn export_module_move_invalidates_tracked_inputs_without_tracking_unrelated_file
     .unwrap();
     fs::write(
         src.join("host/sample.rs"),
-        "pub trait SampleHost {}\npub trait SampleServerHost {}\npub trait SampleClientHost {}\npub trait SampleBackend {}\npub trait SampleBackendMut {}\npub trait SampleClientBackendMut {}\n",
+        "pub trait SampleHost {}\npub trait SampleServerHost {}\npub trait SampleClientHost {}\n#[doc(hidden)]\npub trait SampleBackend {}\n#[doc(hidden)]\npub trait SampleBackendMut {}\n#[doc(hidden)]\npub trait SampleClientBackendMut {}\n",
     )
     .unwrap();
     fs::write(
@@ -432,5 +433,19 @@ fn export_module_move_invalidates_tracked_inputs_without_tracking_unrelated_file
     assert!(
         root_exports.contains(&file_root.to_string_lossy().into_owned()),
         "{root_exports}"
+    );
+
+    // An un-hidden handle backend trait is still readable by the catalog reader,
+    // while head-side vocab generation refuses it.
+    fs::write(
+        src.join("host/sample.rs"),
+        "pub trait SampleHost {}\npub trait SampleServerHost {}\npub trait SampleClientHost {}\n#[doc(hidden)]\npub trait SampleBackend {}\npub trait SampleBackendMut {}\n#[doc(hidden)]\npub trait SampleClientBackendMut {}\n",
+    )
+    .unwrap();
+    assert!(host::load(&root).is_ok());
+    let err = generate(&root, &out, Target::Vocab).unwrap_err();
+    assert!(
+        err.contains("SampleBackendMut") && err.contains("#[doc(hidden)]"),
+        "expected un-hidden backend refusal, got: {err}"
     );
 }

@@ -2282,10 +2282,11 @@ impl ClientGame<'_> {
                     );
                     submit_material_model_copy(
                         &mut scope,
-                        faces,
+                        faces.iter(),
                         pose,
                         copy.light,
                         options,
+                        |index| faces.default_tint(index),
                         |name| {
                             layers
                                 .get(name)
@@ -2355,17 +2356,24 @@ fn submit_opaque_model_copy(
         .retain_valid_since(start);
 }
 
-fn submit_material_model_copy(
+fn submit_material_model_copy<'a>(
     scope: &mut sunrise_client::gfx::EntityQuadScope<'_>,
-    faces: &[sunrise_client::models::catalog::BakedFace],
+    faces: impl IntoIterator<Item = &'a sunrise_client::models::catalog::BakedFace>,
     pose: Mat4,
     light: u32,
     options: terrain_model::NativeModelRenderOptions<'_>,
+    default_tint: impl Fn(i32) -> Option<u32>,
     sprite_layer: impl Fn(&str) -> Option<u32>,
 ) {
-    terrain_model::draw_model(faces, pose, light, options, sprite_layer, |quad| {
-        scope.submit_quad(quad)
-    });
+    terrain_model::draw_model_tinted(
+        faces,
+        pose,
+        light,
+        options,
+        default_tint,
+        sprite_layer,
+        |quad| scope.submit_quad(quad),
+    );
 }
 /// Refuse a `Vertices` draw whose engine-generated indices (`Quads`, `Lines`, `TriangleFan`)
 /// would need a larger index buffer than the device allows, as a draw with no vertex-step
@@ -2560,7 +2568,11 @@ mod tests {
             false,
         )
         .expect("software Vulkan entity pixels");
-        let (vertices, ranges) = game.client.standalone_geometry.prepared_upload();
+        let (vertices, ranges) =
+            super::super::native_block_entity_draw::StandaloneGeometry::prepared_upload_for(
+                &game.client.client_pack,
+                &game.client.gui,
+            );
         let gpu = sunrise_client::gfx::entity_pixel_test::render_instance(
             sunrise_client::gfx::entity_pixel_test::PreparedInstanceDraw {
                 vertices: &vertices,
@@ -2872,7 +2884,19 @@ mod tests {
                         let faces = game.model_faces(slot).unwrap();
                         faces
                             .iter()
-                            .map(|face| (face.quad.tint_index, face.quad.color))
+                            .map(|face| {
+                                let colour = match faces.default_tint(face.quad.tint_index) {
+                                    Some(tint) => {
+                                        let base = face.quad.color.map_or(u32::MAX, |v| v as u32);
+                                        Some(sunrise_client::hud_layout::multiply(
+                                            base,
+                                            0xFF00_0000 | tint,
+                                        ) as i32)
+                                    }
+                                    None => face.quad.color,
+                                };
+                                (face.quad.tint_index, colour)
+                            })
                             .collect::<Vec<_>>()
                     };
                     let tinted = |faces: &[(i32, Option<i32>)]| {
@@ -2980,7 +3004,11 @@ mod tests {
             let render = |game: &ClientGame<'_>| {
                 let staged = game.client.prepared_model_draws.borrow();
                 assert_eq!(staged.len(), 1, "the far copy must be culled");
-                let (vertices, ranges) = game.client.standalone_geometry.prepared_upload();
+                let (vertices, ranges) =
+                    super::super::native_block_entity_draw::StandaloneGeometry::prepared_upload_for(
+                        &game.client.client_pack,
+                        &game.client.gui,
+                    );
                 sunrise_client::gfx::entity_pixel_test::render_instance(
                     sunrise_client::gfx::entity_pixel_test::PreparedInstanceDraw {
                         vertices: &vertices,
@@ -4441,6 +4469,7 @@ mod tests {
         super::super::native_terrain_model::draw_terrain_model(
             &mut draw,
             &[make_baked()],
+            |_| None,
             |_| Some(7),
             TerrainModelOptions::default(),
             |_, _, _| {},
@@ -4473,6 +4502,7 @@ mod tests {
                 Mat4::IDENTITY,
                 0xF0F0,
                 terrain_model::NativeModelRenderOptions::default(),
+                |_| None,
                 |_| Some(7),
             );
         }
@@ -4535,6 +4565,7 @@ mod tests {
                 Mat4::IDENTITY,
                 0xF0F0,
                 terrain_model::NativeModelRenderOptions::default(),
+                |_| None,
                 |_| Some(7),
             );
         }

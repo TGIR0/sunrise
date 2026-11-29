@@ -1403,6 +1403,21 @@ A status or control screen that has no item slots at all can omit the player inv
 
 `player_inventory` defaults to `true`. Result, crafting, linked-slot and recipe-book mappings name declared
 container slots, never the optional player group. A mapping to an absent slot is refused at load.
+
+A machine that works on what the player wears, as Ender IO's wired charger does, sets `player_equipment`
+(default `false`; it needs `player_inventory`). After the 36 inventory slots come the player's four armour
+slots from head to feet, then the off hand, as `InventoryMenu` adds them; existing slot indices don't move.
+They follow vanilla's `ArmorSlot` rules on the server and in the client's prediction: an armour slot takes
+only what equips there and one at a time, armour with Curse of Binding stays on outside creative, and a change
+plays the equip sound. A shift-click from the inventory tries the container first, then puts an equippable
+stack on, as `InventoryMenu` does: to its empty armour slot, else to an empty off hand; one from the armour or
+off hand goes to the inventory. The screen places them with `armor_x`/`armor_y` and `offhand_x`/`offhand_y`
+([screens](client/screens.md)). Only a block's menu shows them: `player.open_mod_menu` refuses such a type
+with `PlayerEquipmentWithoutBlock`.
+
+```json
+{ "slots": 4, "player_equipment": true }
+```
 The `data_slots` count is separate from `slots`. Larger declarations can be stored on the server,
 but each sync packet retains its index range: 0 through 32,767 for a block-backed menu and
 0 through 65,535 for the negotiated blockless payload.
@@ -1421,7 +1436,7 @@ a slot accepts or how clicks and item transfers work.
 
 It is the menu type `<id>:<name>`, with its network id after vanilla's. A mod block's container opens it when its
 `menu` names it with as many slots ([native mods](native-mods.md), `r.block_container(&block, container)`). The menu holds
-its slots, then the player's 36 if `player_inventory` is on. A shift-click from the inventory goes to the first slots with room, never a result
+its slots, then the player's 36 if `player_inventory` is on, then their armour and off hand if `player_equipment` is. A shift-click from the inventory goes to the first slots with room, never a result
 slot, and one on the container goes to the inventory, as a chest's does. `results` fence players only: hoppers follow the
 block entity container's faces and insertion rules, not the menu's `inputs` list. A block-backed menu syncs the block entity's
 `data` (16-bit on the network, as vanilla's). A [blockless menu](world/machine-menu-data.md#blockless-status-menus)

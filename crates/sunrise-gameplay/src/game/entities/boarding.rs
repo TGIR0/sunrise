@@ -118,6 +118,7 @@ impl ServerGame<'_> {
                 .any(|row| matches((row.vehicle_order, row.id, false)))
             || self
                 .common
+                .entities
                 .bolts
                 .iter()
                 .filter(|b| b.mount == Some(vehicle))
@@ -143,6 +144,18 @@ impl ServerGame<'_> {
                 g.vehicle
             };
             if rides == Some(vehicle) && matches(g.vehicle_order, g.entity_id as u32) {
+                return true;
+            }
+        }
+        // This game's own player while a guest's turn holds its place: the turn keeps its rider
+        // link in the displaced frame (a guest's frame carries the guest's UUID, the window
+        // player's none), and its place stays in `riding_order`.
+        for frame in self.server.lan_displaced_players.0.iter() {
+            if frame.uuid.is_none()
+                && frame.riding == Some(vehicle)
+                && let Some(body) = &frame.body
+                && matches(self.server.riding_order, body.entity_id as u32)
+            {
                 return true;
             }
         }
@@ -175,6 +188,11 @@ impl ServerGame<'_> {
         {
             return guest.vehicle;
         }
+        if let Some(frame) = self.server.lan_displaced_players.0.iter().find(|f| {
+            f.uuid.is_none() && f.body.as_ref().is_some_and(|b| b.entity_id as u32 == rider)
+        }) {
+            return frame.riding;
+        }
         self.vehicle_of_any(rider)
     }
 
@@ -203,22 +221,34 @@ impl ServerGame<'_> {
         let Some(conn) = self.server.lan_acting else {
             return;
         };
-        if let Some(i) = self.common.boats.iter().position(|b| b.id == vehicle) {
+        if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|b| b.id == vehicle)
+        {
             let seat = self.position_boat_player(i);
             if let Some(p) = self.common.player.as_mut() {
                 p.position = seat;
             }
-        } else if let Some(c) = self.common.carts.iter().find(|c| c.id == vehicle) {
+        } else if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == vehicle) {
             let seat = sunrise_gameplay_common::game::minecarts::player_cart_seat(c.position);
             if let Some(p) = self.common.player.as_mut() {
                 p.position = seat;
             }
-        } else if let Some(c) = self.common.cushions.iter().find(|c| c.id == vehicle) {
+        } else if let Some(c) = self
+            .common
+            .entities
+            .cushions
+            .iter()
+            .find(|c| c.id == vehicle)
+        {
             let seat = c.seat();
             if let Some(p) = self.common.player.as_mut() {
                 p.position = seat;
             }
-        } else if self.common.mobs.iter().any(|m| m.id == vehicle) {
+        } else if self.common.entities.mobs.iter().any(|m| m.id == vehicle) {
             self.position_rider();
         }
         let Some(p) = self.common.player.as_mut() else {
@@ -229,6 +259,7 @@ impl ServerGame<'_> {
         let seat = [p.position.x, p.position.y, p.position.z];
         let effects: Vec<_> = self
             .common
+            .entities
             .mobs
             .iter()
             .find(|m| m.id == vehicle)

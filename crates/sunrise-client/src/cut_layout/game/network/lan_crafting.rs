@@ -476,6 +476,7 @@ mod recipe_check_tests {
                 owner: "test",
                 slots: 10,
                 player_inventory: true,
+                player_equipment: false,
                 data_slots: 0,
                 owned_slots: None,
                 results: vec![],

@@ -424,6 +424,9 @@ pub struct Renderer {
     pub(crate) hdr_lighting_setting: bool,
     /// The shader pack's post-processing, and the dimension (legacy id) it was loaded for.
     pub(crate) pack_post: Option<(i32, Option<pack_post::PackPost>)>,
+    /// How many shader-pack builds have been installed to run (`install_shader_pack`): the
+    /// running one's number (`running_shader_pack`).
+    pub(crate) pack_builds: u64,
     /// A `shaders/` pack whose pipelines build on a thread of their own (`load_shader_pack`).
     pub(crate) pack_loading: Option<PackLoading>,
     /// Pack builds dropped before they ended, joined before the renderer goes.

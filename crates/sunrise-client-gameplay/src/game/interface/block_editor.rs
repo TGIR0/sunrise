@@ -19,20 +19,6 @@ pub(in crate::game) type Pos = (i32, i32, i32);
 /// `Screen.extractRenderState`'s grey for the labels: `-6250336`.
 pub(in crate::game) const LABEL: u32 = 0xFFA0_A0A0;
 
-/// The job of an edit screen's footer button `id`, given the ids of its Done and Cancel.
-pub(in crate::game) fn footer_action(
-    id: u8,
-    done: u8,
-    cancel: u8,
-) -> Option<sunrise_client::widgets::Action> {
-    use sunrise_client::widgets::Action;
-    match id {
-        _ if id == done => Some(Action::Done),
-        _ if id == cancel => Some(Action::Cancel),
-        _ => None,
-    }
-}
-
 /// A widget of an edit screen at GUI pixels.
 pub(in crate::game) enum Item {
     Label {
@@ -59,8 +45,6 @@ pub(in crate::game) enum Item {
         w: f32,
         label: Text,
         active: bool,
-        /// Its job on the screen, for the controller.
-        action: Option<sunrise_client::widgets::Action>,
     },
     /// A multi-line message (`FittingMultiLineTextWidget`), wrapped to `w`
     /// and cut to what fits `h`.
@@ -270,6 +254,7 @@ impl crate::game::ClientGame<'_> {
         struct CoincidentEditor {
             log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
             slider: f32,
+            second_slider: f32,
         }
         impl Editor for CoincidentEditor {
             fn edits(&mut self) -> &mut [EditBox] {
@@ -284,7 +269,6 @@ impl crate::game::ClientGame<'_> {
                         w: 80.0,
                         label: Text::literal("Alpha"),
                         active: true,
-                        action: None,
                     },
                     Item::Button {
                         id: 2,
@@ -293,7 +277,6 @@ impl crate::game::ClientGame<'_> {
                         w: 80.0,
                         label: Text::literal("Beta"),
                         active: true,
-                        action: None,
                     },
                     Item::Slider {
                         id: 3,
@@ -302,6 +285,14 @@ impl crate::game::ClientGame<'_> {
                         w: 100.0,
                         label: Text::literal("Gain"),
                         value: self.slider,
+                    },
+                    Item::Slider {
+                        id: 4,
+                        x: 100.0,
+                        y: 164.0,
+                        w: 100.0,
+                        label: Text::literal("Mix"),
+                        value: self.second_slider,
                     },
                 ]
             }
@@ -317,7 +308,11 @@ impl crate::game::ClientGame<'_> {
                 Outcome::Stay
             }
             fn slide(&mut self, id: u8, value: f32) {
-                self.slider = value;
+                if id == 4 {
+                    self.second_slider = value;
+                } else {
+                    self.slider = value;
+                }
                 self.log.lock().unwrap().push(format!("slider:{id}"));
             }
             fn done(&mut self, _entity: &mut BlockEntity, _pos: Pos) -> Outcome {
@@ -339,6 +334,7 @@ impl crate::game::ClientGame<'_> {
             Box::new(CoincidentEditor {
                 log: std::sync::Arc::clone(&log),
                 slider: 0.25,
+                second_slider: 0.5,
             }),
         );
         log
@@ -424,13 +420,9 @@ impl crate::game::ClientGame<'_> {
                 w: bw,
                 label,
                 active,
-                action,
             } = item
             {
                 let hover = ui::hovered(cursor, *x, *y, *bw, 20.0);
-                if let Some(action) = *action {
-                    sunrise_client::widgets::declare_action(action, [*x, *y, *bw, 20.0], *active);
-                }
                 sunrise_client::widgets::with_native_action(u64::from(*id), || {
                     ui::button(batch, atlas, *x, *y, *bw, 20.0, label, *active, hover);
                 });
@@ -592,11 +584,14 @@ impl crate::game::ClientGame<'_> {
 
     /// Directly activate the selected BlockEditor child by its bound native action tag without
     /// coordinate re-hit-testing. Remapped coordinates are used only to interpret slider/edit value.
+    /// `capture_drag` is true only for a live primary-button pointer press, so a programmatic
+    /// `press(id)` never retargets an in-flight physical slider drag.
     pub(in crate::game) fn block_editor_press_child(
         &mut self,
         tag: u64,
         mapped_cursor: (f32, f32),
         original_rect: [f32; 4],
+        capture_drag: bool,
     ) -> bool {
         let kind = tag >> 32;
         let payload = (tag & 0xFFFF_FFFF) as usize;
@@ -623,7 +618,9 @@ impl crate::game::ClientGame<'_> {
                 let Some(mut screen) = self.client.block_editor.0.take() else {
                     return false;
                 };
-                screen.dragging = Some((id, x, w));
+                if capture_drag {
+                    screen.dragging = Some((id, x, w));
+                }
                 screen.editor.slide(id, value);
                 self.client.block_editor.0 = Some(screen);
                 true
@@ -646,6 +643,45 @@ impl crate::game::ClientGame<'_> {
             }
             _ => false,
         }
+    }
+
+    pub(in crate::game) fn block_editor_drag_child(
+        &mut self,
+        tag: u64,
+        mapped_cursor: (f32, f32),
+    ) -> bool {
+        if (tag >> 32) != 1 {
+            return false;
+        }
+        let target_id = (tag & 0xFFFF_FFFF) as u8;
+        if let Some(screen) = self.client.block_editor.0.as_mut()
+            && let Some((id, sx, sw)) = screen.dragging
+            && id == target_id
+        {
+            screen
+                .editor
+                .slide(id, ui::slider_value(sx, sw, mapped_cursor.0) as f32);
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::game) fn block_editor_release_child(&mut self, tag: u64) -> bool {
+        if (tag >> 32) != 1 {
+            return false;
+        }
+        let target_id = (tag & 0xFFFF_FFFF) as u8;
+        self.client
+            .block_editor
+            .0
+            .as_mut()
+            .is_some_and(|screen| match screen.dragging {
+                Some((id, _, _)) if id == target_id => {
+                    screen.dragging = None;
+                    true
+                }
+                _ => false,
+            })
     }
 
     pub(in crate::game) fn block_editor_cancel_drag(&mut self) {

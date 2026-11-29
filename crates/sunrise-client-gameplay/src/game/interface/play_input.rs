@@ -345,6 +345,9 @@ impl crate::game::ClientGame<'_> {
         scroll: [f64; 2],
         steps: [i32; 2],
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return false;
+        }
         let mut canceled = false;
         self.native_mouse_scrolling(
             scroll,

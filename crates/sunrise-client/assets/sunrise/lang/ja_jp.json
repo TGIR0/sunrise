@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "世界中のサウンドは 247 サウンド チャンネルのうち 16 チャンネルを解放しているため、それらの洪水 (大爆発) がメニュー クリックを沈黙させることはできません。",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "設定リストのボタンの上でスクロールホイールを回すと値が変わります。オフでは、バニラと同様にホイールでリストをスクロールします。",
   "sunrise.extras.wheel_cycles_settings": "スクロール ホイールで設定を変更します",
-  "sunrise.extras.zoom": "ズーム",
   "sunrise.friends.code_ready": "招待コードの準備が整いました: ゲーム メニュー、友達とプレイ。コピーして友達に送信してください。",
   "sunrise.friends.copied": "コピーされました",
   "sunrise.friends.copy_code": "コードをコピーする",

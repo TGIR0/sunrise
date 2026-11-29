@@ -368,10 +368,10 @@ impl crate::game::ClientGame<'_> {
             // old handles and adopts the epoch already given to Load listeners.
             self.native_lifecycle_open_at(level.handle.epoch());
             self.native_lifecycle_world_ready();
-            self.common.mobs.clear();
+            self.common.entities.mobs.clear();
             self.clear_remote_objects();
             self.clear_remote_projectiles();
-            self.common.dropped.clear();
+            self.common.entities.dropped.clear();
             self.clear_client_level_particles();
             if let Some(r) = self.client.remote.as_mut() {
                 r.heard_level = Some(spawn.dimension.clone());
@@ -525,14 +525,14 @@ impl crate::game::ClientGame<'_> {
         self.remove_local_player_body();
         self.common.spawn = None;
         self.common.level.world_spawn_dimension = None;
-        self.common.mobs.clear();
+        self.common.entities.mobs.clear();
         self.clear_remote_objects();
         self.clear_remote_projectiles();
-        self.common.creatures.projectiles.clear();
-        self.common.dropped.clear();
+        self.common.entities.projectiles.clear();
+        self.common.entities.dropped.clear();
         self.clear_client_level_particles();
-        self.common.orbs.clear();
-        self.common.falling.clear();
+        self.common.entities.orbs.clear();
+        self.common.entities.falling.clear();
         self.set_client_mining(None);
         self.common.container = None;
         self.common.carried = None;
@@ -644,13 +644,13 @@ impl crate::game::ClientGame<'_> {
         self.remove_local_player_body();
         self.common.spawn = None;
         self.common.level.world_spawn_dimension = None;
-        self.common.mobs.clear();
+        self.common.entities.mobs.clear();
         self.clear_remote_objects();
         self.clear_remote_projectiles();
-        self.common.creatures.projectiles.clear();
-        self.common.dropped.clear();
+        self.common.entities.projectiles.clear();
+        self.common.entities.dropped.clear();
         self.clear_client_level_particles();
-        self.common.falling.clear();
+        self.common.entities.falling.clear();
         self.set_client_mining(None);
         self.common.container = None;
         self.common.carried = None;
@@ -766,6 +766,8 @@ impl crate::game::ClientGame<'_> {
         if announce && !is_local {
             self.connection_starts(address, name, lan);
         }
+        let inventory = sunrise_client_lib::net::LocalInventory::installed()
+            .with_block_state_count(self.common.pack.assets.registry.len());
         let session = match (local, cookies) {
             (Some(pipe), _) => Session::connect_local(
                 pipe,
@@ -775,7 +777,7 @@ impl crate::game::ClientGame<'_> {
                 lang.clone(),
                 item_data,
                 Arc::clone(&self.client.client_reports.0),
-                sunrise_client_lib::net::LocalInventory::installed(),
+                inventory,
             ),
             (None, Some(cookies)) => Session::connect_transferred(
                 address,
@@ -786,7 +788,7 @@ impl crate::game::ClientGame<'_> {
                 cookies,
                 item_data,
                 Arc::clone(&self.client.client_reports.0),
-                sunrise_client_lib::net::LocalInventory::installed(),
+                inventory,
             ),
             (None, None) => {
                 let connect = if lan {
@@ -802,7 +804,7 @@ impl crate::game::ClientGame<'_> {
                     lang.clone(),
                     item_data,
                     Arc::clone(&self.client.client_reports.0),
-                    sunrise_client_lib::net::LocalInventory::installed(),
+                    inventory,
                 )
             }
         };
@@ -960,6 +962,7 @@ impl crate::game::ClientGame<'_> {
             status: init.status,
             lang: init.lang,
             registries: Arc::new(Dynamic::default()),
+            fire_damage: None,
             variants: Arc::new(sunrise_sim::mobs::variants::VariantTables::default()),
             tags: None,
             enchantments: None,

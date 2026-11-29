@@ -134,6 +134,9 @@ pub enum ErrorKind {
     /// `layout(location = N)`, take one past `u32::MAX`.
     #[error("Interface variable takes a location past {}", u32::MAX)]
     LocationTooLarge,
+    /// The shader exceeded the frontend's stack-safety nesting or expression-height limit.
+    #[error("Shader nesting exceeds {} levels", super::MAX_RECURSION_DEPTH)]
+    RecursionLimitExceeded,
     /// A semantic error was detected in the shader.
     #[error("{0}")]
     SemanticError(Cow<'static, str>),

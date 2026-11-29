@@ -1728,7 +1728,14 @@ pub fn worldgen_overrides_over(
     // After every pack, so a failing higher file never uncovers a lower one. A condition that
     // fails to decode is recorded in `conditions`: the owning registry load refuses on
     // `check_errors`, as `ConditionalOps` fails the registry's decode.
-    out.admit_conditions(|file, kind, id| conditions.allows_id(file, kind, id));
+    out.admit_conditions(|file, pack, kind, id| {
+        let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+        let path_str = format!("data/{ns}/{kind}/{path}.json");
+        match pack {
+            Some(pack) => conditions.allows_file(file, &format!("pack {pack}: {path_str}")),
+            None => conditions.allows_file(file, &path_str),
+        }
+    });
     for (kind, files) in not_read {
         warnings.push(format!("{kind}: {files} files the generator does not read"));
     }

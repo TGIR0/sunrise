@@ -15,10 +15,7 @@ use crate::osk::{self, Keyboard};
 use crate::pad_cursor;
 use crate::pad_glyph::Glyphs;
 use crate::snap;
-use mod_api::{
-    ClientHost, ClientModifiers, GuiCanvas, KeyAction, ScreenActionRole, ScreenScrollArea,
-    ScreenTargetKind, ScreenTargetRect,
-};
+use mod_api::{ClientHost, ClientModifiers, GuiCanvas, KeyAction, ScreenScrollArea};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -26,21 +23,18 @@ use std::time::Instant;
 /// How far the stick must lean to step focus.
 const STICK_STEP: f32 = 0.55;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MenuTarget {
+    pub(crate) rect: Rect,
+    pub(crate) is_slot: bool,
+}
+
 fn target_center(rect: Rect) -> (f32, f32) {
     (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
 }
 
-fn target_kind_str(kind: ScreenTargetKind) -> &'static str {
-    match kind {
-        ScreenTargetKind::Button => "button",
-        ScreenTargetKind::Slider => "slider",
-        ScreenTargetKind::Field => "field",
-        ScreenTargetKind::Row => "row",
-        ScreenTargetKind::Slot => "slot",
-        ScreenTargetKind::Tab { selected: true } => "tab*",
-        ScreenTargetKind::Tab { selected: false } => "tab",
-        _ => "button",
-    }
+fn target_kind_str(is_slot: bool) -> &'static str {
+    if is_slot { "slot" } else { "widget" }
 }
 
 fn area_holds(area: &ScreenScrollArea, rect: Rect) -> bool {
@@ -356,21 +350,42 @@ impl MenuState {
         let _ = host.set_os_cursor_hidden(!show);
     }
 
-    /// Collect interactive targets on the open screen directly from `host.screen_targets()`.
-    pub(crate) fn visible_targets(host: &dyn ClientHost) -> Vec<ScreenTargetRect> {
-        host.screen_targets()
-            .targets
+    /// Collect interactive targets on the open screen from `host.screen_targets().slots` and
+    /// `host.screen_widgets().children()`.
+    pub(crate) fn visible_targets(host: &mut dyn ClientHost) -> Vec<MenuTarget> {
+        let mut out: Vec<MenuTarget> = host
+            .screen_targets()
+            .slots
             .into_iter()
-            .filter(|t| t.rect[2] > 0.0 && t.rect[3] > 0.0)
-            .collect()
+            .filter(|r| r[2] > 0.0 && r[3] > 0.0)
+            .map(|rect| MenuTarget {
+                rect,
+                is_slot: true,
+            })
+            .collect();
+        if let Some(widgets) = host.screen_widgets() {
+            for child in widgets.children() {
+                if !child.visible || !child.is_active() {
+                    continue;
+                }
+                let r = child.rect;
+                if r[2] <= 0.0 || r[3] <= 0.0 {
+                    continue;
+                }
+                if !out.iter().any(|t| same_rect(t.rect, r)) {
+                    out.push(MenuTarget {
+                        rect: r,
+                        is_slot: false,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Whether vanilla Options -> Key Binds is currently waiting for a key press.
     fn engine_waiting_for_key(host: &mut dyn ClientHost) -> bool {
         if host.observed_screen_id().map(|s| s.id).as_deref() != Some("options") {
-            return false;
-        }
-        if !host.screen_targets().actions.is_empty() {
             return false;
         }
         let messages: Vec<mod_api::Text> = host
@@ -390,10 +405,7 @@ impl MenuState {
         })
     }
 
-    fn pointer_first_target(
-        host: &dyn ClientHost,
-        targets: &[ScreenTargetRect],
-    ) -> Option<ScreenTargetRect> {
+    fn pointer_first_target(host: &dyn ClientHost, targets: &[MenuTarget]) -> Option<MenuTarget> {
         // On inventory/creative screens, start on the player's selected hotbar slot if possible.
         if let Some(player) = host.local_player()
             && let Some(selected) = player.selected_slot(host)
@@ -420,16 +432,11 @@ impl MenuState {
     /// Walk engine focus onto `target_rect` via vanilla Tab / Shift+Tab injection, preferring
     /// the direction that crosses fewer partially clipped rows in any scroll area.
     pub(crate) fn focus_rect_by_tab(&mut self, host: &mut dyn ClientHost, target_rect: Rect) {
-        let snap = host.screen_targets();
-        let targets: Vec<ScreenTargetRect> = snap
-            .targets
-            .into_iter()
-            .filter(|t| t.rect[2] > 0.0 && t.rect[3] > 0.0)
-            .collect();
+        let areas = host.screen_targets().scroll_areas;
+        let targets = Self::visible_targets(host);
         let Some(want) = targets.iter().position(|t| same_rect(t.rect, target_rect)) else {
             return;
         };
-        let areas = snap.scroll_areas;
         let clipped_in_scroll = |idx: usize| {
             let r = targets[idx].rect;
             areas.iter().any(|a| area_holds(a, r) && !area_shows(a, r))
@@ -479,34 +486,25 @@ impl MenuState {
     fn focus_prompt_or_first(&mut self, host: &mut dyn ClientHost) {
         let screen_id = host.observed_screen_id().map(|s| s.id).unwrap_or_default();
         if is_prompt_screen(&screen_id) {
-            let snap = host.screen_targets();
-            let preferred = snap
-                .targets
-                .iter()
-                .find(|t| t.kind == ScreenTargetKind::Field)
-                .filter(|_| host.is_input_captured() || screen_id == "dialog")
-                .map(|t| t.rect)
-                .or_else(|| {
-                    snap.actions
-                        .iter()
-                        .find(|a| {
-                            a.enabled
-                                && matches!(
-                                    a.role,
-                                    ScreenActionRole::Cancel | ScreenActionRole::Back
-                                )
-                        })
-                        .or_else(|| {
-                            snap.actions
-                                .iter()
-                                .find(|a| a.enabled && a.role == ScreenActionRole::Done)
-                        })
-                        .map(|a| a.rect)
+            let children = host
+                .screen_widgets()
+                .map(|w| w.children().to_vec())
+                .unwrap_or_default();
+            let find_role = |want: &[ScreenAction]| {
+                children.iter().find_map(|c| {
+                    if !c.visible || !c.is_active() {
+                        return None;
+                    }
+                    let msg = c.message.as_ref()?;
+                    let role = crate::actions::classify_action_text(host, msg)?;
+                    want.contains(&role).then_some(c.rect)
                 })
+            };
+            let preferred = find_role(&[ScreenAction::Cancel, ScreenAction::Back])
+                .or_else(|| find_role(&[ScreenAction::Done]))
                 .or_else(|| {
-                    snap.targets
-                        .iter()
-                        .filter(|t| t.rect[2] > 0.0 && t.rect[3] > 0.0)
+                    Self::visible_targets(host)
+                        .into_iter()
                         .min_by_key(|t| (t.rect[1].round() as i32, t.rect[0].round() as i32))
                         .map(|t| t.rect)
                 });
@@ -523,14 +521,14 @@ impl MenuState {
         }
     }
 
-    fn over_target(host: &dyn ClientHost) -> bool {
+    fn over_target(host: &mut dyn ClientHost) -> bool {
         let cur = host.cursor();
         Self::visible_targets(host)
             .iter()
             .any(|t| rect_contains(t.rect, (cur[0], cur[1])))
     }
 
-    fn glide_to(&mut self, host: &dyn ClientHost, to: (f32, f32)) {
+    fn glide_to(&mut self, host: &mut dyn ClientHost, to: (f32, f32)) {
         let cur = host.cursor();
         self.glide = Some(((cur[0], cur[1]), to, Instant::now()));
     }
@@ -555,11 +553,7 @@ impl MenuState {
     fn recipe_book_showing(host: &dyn ClientHost) -> bool {
         host.observed_screen_id()
             .is_some_and(|s| s.id == "inventory")
-            && host
-                .screen_targets()
-                .targets
-                .iter()
-                .any(|t| matches!(t.kind, ScreenTargetKind::Tab { .. }))
+            && host.recipe_book().is_some_and(|b| b.visible)
     }
 
     fn has_typing_screen(host: &dyn ClientHost) -> bool {
@@ -654,18 +648,20 @@ impl MenuState {
             Output::Done if Self::enter_keeps_typing(host) => {
                 self.osk = None;
                 self.osk_dismissed = true;
-                let done = host
-                    .screen_targets()
-                    .actions
-                    .into_iter()
-                    .find(|a| a.role == ScreenActionRole::Done && a.enabled);
-                if let Some(done) = done {
-                    self.inject_click(
-                        host,
-                        target_center(done.rect),
-                        false,
-                        ClientModifiers::default(),
-                    );
+                let children = host
+                    .screen_widgets()
+                    .map(|w| w.children().to_vec())
+                    .unwrap_or_default();
+                let done = children.iter().find_map(|c| {
+                    if !c.visible || !c.is_active() {
+                        return None;
+                    }
+                    let msg = c.message.as_ref()?;
+                    (crate::actions::classify_action_text(host, msg) == Some(ScreenAction::Done))
+                        .then_some(c.rect)
+                });
+                if let Some(rect) = done {
+                    self.inject_click(host, target_center(rect), false, ClientModifiers::default());
                 } else {
                     let _ = host.close_screen();
                 }
@@ -895,7 +891,7 @@ impl MenuState {
             }
             Button::South if focusing => {
                 let focus = focus.expect("focusing");
-                if focus.kind == ScreenTargetKind::Field || host.is_input_captured() {
+                if host.is_input_captured() {
                     self.open_keyboard(host, settings);
                 } else if focus.slider_editing {
                     self.inject_key_tap(host, "key.keyboard.enter", ClientModifiers::default());
@@ -905,26 +901,15 @@ impl MenuState {
             }
             Button::South | Button::West if is_pointer_screen(host) => {
                 self.take_pointer(host);
-                let cur = host.cursor();
-                let over_field = button == Button::South
-                    && !focusing
-                    && Self::visible_targets(host).iter().any(|t| {
-                        t.kind == ScreenTargetKind::Field && rect_contains(t.rect, (cur[0], cur[1]))
-                    });
-                if over_field {
-                    self.inject_click(host, (cur[0], cur[1]), false, ClientModifiers::default());
+                self.inject_pointer_button(
+                    host,
+                    button == Button::West,
+                    true,
+                    ClientModifiers::default(),
+                );
+                if button == Button::South && !focusing && host.is_input_captured() {
+                    self.inject_pointer_button(host, false, false, ClientModifiers::default());
                     self.open_keyboard(host, settings);
-                } else {
-                    self.inject_pointer_button(
-                        host,
-                        button == Button::West,
-                        true,
-                        ClientModifiers::default(),
-                    );
-                    if button == Button::South && !focusing && host.is_input_captured() {
-                        self.inject_pointer_button(host, false, false, ClientModifiers::default());
-                        self.open_keyboard(host, settings);
-                    }
                 }
             }
             // Y in an inventory: Shift+left-click (quick move).
@@ -1001,9 +986,7 @@ impl MenuState {
             self.pos = Some((cur[0], cur[1]));
             return;
         }
-        if (focus.kind == ScreenTargetKind::Field || host.is_input_captured())
-            && matches!(button, Button::DPadLeft | Button::DPadRight)
-        {
+        if host.is_input_captured() && matches!(button, Button::DPadLeft | Button::DPadRight) {
             let targets = Self::visible_targets(host);
             let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
             if let Some(i) = focus_step_horizontal(focus.rect, button == Button::DPadRight, &rects)
@@ -1040,7 +1023,7 @@ impl MenuState {
             let targets = Self::visible_targets(host);
             let centres: Vec<(f32, f32)> = targets
                 .iter()
-                .filter(|t| t.kind == ScreenTargetKind::Slot)
+                .filter(|t| t.is_slot)
                 .map(|t| target_center(t.rect))
                 .collect();
             if snap::nearest(cur_pt, &centres, 0.5).is_some() {
@@ -1067,11 +1050,7 @@ impl MenuState {
         // scroll one notch before letting the crosshair leave the area.
         let from = self.glide.map_or(cur_pt, |(_, to, _)| to);
         let snap = host.screen_targets();
-        let targets: Vec<ScreenTargetRect> = snap
-            .targets
-            .into_iter()
-            .filter(|t| t.rect[2] > 0.0 && t.rect[3] > 0.0)
-            .collect();
+        let targets = Self::visible_targets(host);
         if matches!(button, Button::DPadUp | Button::DPadDown)
             && host
                 .observed_screen_id()
@@ -1084,9 +1063,9 @@ impl MenuState {
             let up = button == Button::DPadUp;
             let on_non_slot = targets
                 .iter()
-                .any(|t| t.kind != ScreenTargetKind::Slot && rect_contains(t.rect, from));
+                .any(|t| !t.is_slot && rect_contains(t.rect, from));
             let has_further_in_area = targets.iter().any(|t| {
-                t.kind != ScreenTargetKind::Slot
+                !t.is_slot
                     && area_holds(area, t.rect)
                     && (target_center(t.rect).0 - from.0).abs() < 12.0
                     && if up {
@@ -1115,17 +1094,11 @@ impl MenuState {
         };
         let on_slot = targets.iter().any(|t| {
             let c = target_center(t.rect);
-            t.kind == ScreenTargetKind::Slot
-                && (c.0 - from.0).abs() <= 0.5
-                && (c.1 - from.1).abs() <= 0.5
+            t.is_slot && (c.0 - from.0).abs() <= 0.5 && (c.1 - from.1).abs() <= 0.5
         });
         if self.repeats > 0
             && on_slot
-            && gamepad::repeat_crosses_slots(
-                from,
-                centres[i],
-                targets[i].kind == ScreenTargetKind::Slot,
-            )
+            && gamepad::repeat_crosses_slots(from, centres[i], targets[i].is_slot)
         {
             return;
         }
@@ -1140,9 +1113,7 @@ impl MenuState {
         let mut arrows: Vec<Rect> = targets
             .iter()
             .filter(|t| {
-                t.kind == ScreenTargetKind::Button
-                    && (t.rect[2] - 12.0).abs() < 0.5
-                    && (t.rect[3] - 17.0).abs() < 0.5
+                !t.is_slot && (t.rect[2] - 12.0).abs() < 0.5 && (t.rect[3] - 17.0).abs() < 0.5
             })
             .map(|t| t.rect)
             .collect();
@@ -1150,20 +1121,13 @@ impl MenuState {
         let arrow = match arrows.as_slice() {
             [prev, next] => Some(if forward { *next } else { *prev }),
             [only] => {
-                // Single arrow visible: determine Back vs Forward against the recipe book's
-                // horizontal midpoint (search field center, else tab x + 95.5).
-                let mid_x = targets
+                let min_x = targets
                     .iter()
-                    .find(|t| t.kind == ScreenTargetKind::Field)
-                    .map(|f| f.rect[0] + f.rect[2] / 2.0)
-                    .or_else(|| {
-                        targets
-                            .iter()
-                            .find(|t| matches!(t.kind, ScreenTargetKind::Tab { .. }))
-                            .map(|t| t.rect[0] + 95.5)
-                    })
+                    .filter(|t| !t.is_slot)
+                    .map(|t| t.rect[0])
+                    .reduce(f32::min)
                     .unwrap_or(only[0]);
-                let is_forward = only[0] > mid_x;
+                let is_forward = only[0] > min_x + 60.0;
                 (is_forward == forward).then_some(*only)
             }
             _ => None,
@@ -1195,113 +1159,21 @@ impl MenuState {
         }
         // Vanilla TabNavigationBar (`CreateWorldScreen`, `StatsScreen`, `Realms`).
         if matches!(screen_id.as_str(), "world_create" | "stats") {
-            let focus_mode = !is_pointer_screen(host);
-            let target_rect = focus_mode
-                .then(|| {
-                    let tabs: Vec<(Rect, bool)> = Self::visible_targets(host)
-                        .into_iter()
-                        .filter_map(|t| match t.kind {
-                            ScreenTargetKind::Tab { selected } => Some((t.rect, selected)),
-                            _ => None,
-                        })
-                        .collect();
-                    gamepad::tab_step(&tabs, next).map(|i| tabs[i].0)
-                })
-                .flatten();
             let mut bits = primary_modifier().bits;
             if !next {
                 bits |= 1;
             }
             self.inject_key_tap(host, "key.keyboard.tab", ClientModifiers::new(bits));
-            if let Some(rect) = target_rect {
-                self.focus_rect_by_tab(host, rect);
-                let cur = host.cursor();
-                self.pos = Some((cur[0], cur[1]));
-            }
             return;
         }
-        // Sunrise settings shell pages (including collapsed shader-screen strips and scrolling
-        // sidebars): PageDown / PageUp steps to the next or previous listed page and wraps.
+        // Sunrise settings shell pages: PageDown / PageUp steps to the next or previous page.
         if screen_id == "options" {
-            let has_tabs = host
-                .screen_targets()
-                .targets
-                .iter()
-                .any(|t| matches!(t.kind, ScreenTargetKind::Tab { .. }));
-            if has_tabs {
-                let key = if next {
-                    "key.keyboard.page.down"
-                } else {
-                    "key.keyboard.page.up"
-                };
-                self.inject_key_tap(host, key, ClientModifiers::default());
-                return;
-            }
-        }
-        // Non-TabNavigationBar tabbed screens (Creative, recipe book, Advancements, Social):
-        // click the target tab rect (scrolling a sidebar if needed).
-        let snap = host.screen_targets();
-        let tabs: Vec<(Rect, bool)> = snap
-            .targets
-            .iter()
-            .filter_map(|t| match t.kind {
-                ScreenTargetKind::Tab { selected } => Some((t.rect, selected)),
-                _ => None,
-            })
-            .collect();
-        if tabs.is_empty() {
-            return;
-        }
-        let back = self.pos;
-        let selected_idx = tabs.iter().position(|t| t.1);
-        let sidebar_area = selected_idx.and_then(|idx| {
-            snap.scroll_areas
-                .iter()
-                .find(|a| area_holds(a, tabs[idx].0))
-                .copied()
-        });
-        let rect = if let (Some(idx), Some(area)) = (selected_idx, sidebar_area) {
-            let scroll_at = target_center(area.rect);
-            if next && idx + 1 == tabs.len() {
-                if area.can_scroll_down() {
-                    self.inject_scroll(host, scroll_at, 0.0, -1.0);
-                    tabs[idx].0
-                } else {
-                    let steps = (area.scroll_amount / 18.0).ceil().clamp(1.0, 32.0) as usize;
-                    for _ in 0..steps {
-                        self.inject_scroll(host, scroll_at, 0.0, 1.0);
-                    }
-                    tabs[0].0
-                }
-            } else if !next && idx == 0 {
-                if area.can_scroll_up() {
-                    self.inject_scroll(host, scroll_at, 0.0, 1.0);
-                    tabs[0].0
-                } else {
-                    for _ in 0..32 {
-                        self.inject_scroll(host, scroll_at, 0.0, -1.0);
-                    }
-                    tabs[tabs.len() - 1].0
-                }
+            let key = if next {
+                "key.keyboard.page.down"
             } else {
-                let Some(i) = gamepad::tab_step(&tabs, next) else {
-                    return;
-                };
-                tabs[i].0
-            }
-        } else {
-            let Some(i) = gamepad::tab_step(&tabs, next) else {
-                return;
+                "key.keyboard.page.up"
             };
-            tabs[i].0
-        };
-        self.inject_click(host, target_center(rect), false, ClientModifiers::default());
-        if !is_pointer_screen(host) {
-            self.focus_rect_by_tab(host, rect);
-            let cur = host.cursor();
-            self.pos = Some((cur[0], cur[1]));
-        } else if let Some(at) = back {
-            self.inject_pointer_move(host, at);
+            self.inject_key_tap(host, key, ClientModifiers::default());
         }
     }
 
@@ -1322,7 +1194,10 @@ impl MenuState {
             .and_then(|r| targets.scroll_areas.iter().find(|a| area_holds(a, r)))
             .or_else(|| targets.scroll_areas.first());
         if let Some(area) = area {
-            let covered: Vec<Rect> = targets.targets.into_iter().map(|t| t.rect).collect();
+            let covered: Vec<Rect> = Self::visible_targets(host)
+                .into_iter()
+                .map(|t| t.rect)
+                .collect();
             let at = gamepad::scroll_point(area.rect, &covered);
             self.inject_scroll(host, at, dx, dy);
         } else if host.observed_screen_id().map(|s| s.id).as_deref() == Some("chat") {
@@ -1737,7 +1612,7 @@ impl MenuState {
         let cur = host.cursor();
         let targets = Self::visible_targets(host);
         let target_json =
-            |t: &ScreenTargetRect| json!({ "rect": t.rect, "kind": target_kind_str(t.kind) });
+            |t: &MenuTarget| json!({ "rect": t.rect, "kind": target_kind_str(t.is_slot) });
         let glyphs_on = in_use
             && self.osk.is_none()
             && self.pos.is_some()
@@ -1747,7 +1622,7 @@ impl MenuState {
             host.mod_screen() == Some(crate::MOD_ID) && crate::settings_ui::is_holding_slider();
         json!({
             "mode": if focus_mode { "focus" } else { "pointer" },
-            "focus": focus.map(|f| json!({ "rect": f.rect, "kind": target_kind_str(f.kind) })),
+            "focus": focus.map(|f| json!({ "rect": f.rect, "slider_editing": f.slider_editing })),
             "holding_slider": focus.is_some_and(|f| f.slider_editing) || mod_slider,
             "pointer": self.pos.map(|_| [cur[0], cur[1]]),
             "keyboard": self.osk.is_some(),

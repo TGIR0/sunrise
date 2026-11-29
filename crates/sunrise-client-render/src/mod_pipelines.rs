@@ -8,10 +8,11 @@
 //! load; an optional one is logged and left out. A frame reads none of this by name.
 use mod_api::{
     BUILTIN_RENDER_TYPE_IDS, BlendFactor, ColorTargetState, DepthCompare, Identifier,
-    LayeringTransform, PackPassSlot, PackUniformType, PackUniformValue, PipelineBlend,
-    PipelineModifier, PipelineModifierRef, PipelineState, PipelineTexture, PipelineTextureError,
-    PrimitiveTopology, RenderPipeline, RenderPipelineError, RenderPipelineRef, RenderSetup,
-    RenderTypeError, RenderTypeRef, TextureTransform,
+    LayeringTransform, OutlineProperty, PackPassSlot, PackUniformType, PackUniformValue,
+    PipelineBlend, PipelineModifier, PipelineModifierRef, PipelineState, PipelineTexture,
+    PipelineTextureError, PrimitiveTopology, RenderPipeline, RenderPipelineError,
+    RenderPipelineRef, RenderSetup, RenderTypeError, RenderTypeRef, RenderTypeTextureSource,
+    TextureTransform,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -800,6 +801,68 @@ impl ResolvedRenderType<'_> {
         match self {
             Self::Builtin(_) => TextureTransform::Default,
             Self::Custom { setup, .. } => setup.texture_transform,
+        }
+    }
+
+    /// Whether this render type lights its geometry by the lightmap (`RenderSetup.useLightmap`,
+    /// which `RenderType.draw` binds to `Sampler2`). Of the built-ins, `RenderTypes.eyes` and
+    /// `lightning` have none.
+    pub fn uses_lightmap(&self) -> bool {
+        match self {
+            Self::Builtin(builtin) => !matches!(
+                builtin,
+                BuiltinRenderType::Eyes | BuiltinRenderType::Lightning
+            ),
+            Self::Custom { setup, .. } => setup.use_lightmap,
+        }
+    }
+}
+
+/// What a render type's geometry adds to a glowing entity's outline (vanilla 26.3
+/// `OutlineBufferSource.getBuffer`, which asks `RenderType.isOutline` and then
+/// `RenderType.outline()`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderTypeOutline<'a> {
+    /// Nothing: `OutlineProperty.NONE`, or `AFFECTS_OUTLINE` with no texture binding of its
+    /// outline texture name (`RenderType.outline()` is empty).
+    None,
+    /// `IS_OUTLINE`: the render type is itself an outline pass (`RenderType.isOutline`), drawn
+    /// into the outline and not as colour.
+    Itself,
+    /// `AFFECTS_OUTLINE`: `RenderTypes.outline` of the named texture binding, which masks the
+    /// silhouette by its alpha. `None` for a built-in with an outline, whose mask is its own
+    /// `Sampler0`, the atlas its geometry samples.
+    Masked(Option<&'a RenderTypeTextureSource>),
+}
+
+impl<'a> ResolvedRenderType<'a> {
+    /// What this render type's geometry adds to a glowing entity's outline. Of the built-ins,
+    /// `eyes`, `energySwirl` and `lightning` are `OutlineProperty.NONE`; the rest are masked by
+    /// their own texture.
+    pub fn outline(&self) -> RenderTypeOutline<'a> {
+        match *self {
+            Self::Builtin(
+                BuiltinRenderType::Eyes
+                | BuiltinRenderType::EnergySwirl
+                | BuiltinRenderType::Lightning,
+            ) => RenderTypeOutline::None,
+            Self::Builtin(_) => RenderTypeOutline::Masked(None),
+            Self::Custom { setup, .. } => match &setup.outline {
+                OutlineProperty::None => RenderTypeOutline::None,
+                OutlineProperty::IsOutline => RenderTypeOutline::Itself,
+                OutlineProperty::AffectsOutline { texture } => {
+                    // `RenderSetup.outlineTextureName`, `"Sampler0"` unless named.
+                    let name = texture.as_deref().unwrap_or("Sampler0");
+                    setup
+                        .textures
+                        .iter()
+                        .find(|binding| binding.name == name)
+                        .map_or(RenderTypeOutline::None, |binding| {
+                            RenderTypeOutline::Masked(Some(&binding.source))
+                        })
+                }
+                _ => RenderTypeOutline::None,
+            },
         }
     }
 }
@@ -3464,6 +3527,11 @@ void main() {
         let cutout = gen1.render_type_slot_in(&custom, item_cutout).unwrap();
         assert!(!cutout.is_translucent());
         assert_eq!(cutout.layering(), LayeringTransform::None);
+        // The setup's lightmap and outline reach the resolved type.
+        assert!(resolved.uses_lightmap());
+        assert_eq!(resolved.outline(), RenderTypeOutline::None);
+        assert!(cutout.uses_lightmap());
+        assert_eq!(cutout.outline(), RenderTypeOutline::Masked(None));
         assert_eq!(
             gen2.render_type_slot_in(&custom, glow_rt).unwrap_err(),
             RenderTypeError::Stale
@@ -3472,6 +3540,95 @@ void main() {
             gen1.resolve_render_type_in(&custom, &id("example:nope")),
             Err(RenderTypeError::Unknown)
         );
+    }
+
+    /// `RenderSetup.useLightmap` and `OutlineProperty` as the item draws read them: a setup
+    /// without `use_lightmap` binds no lightmap; `NONE` adds nothing to the outline, `IS_OUTLINE`
+    /// is the outline itself, and `AFFECTS_OUTLINE` is masked by its named texture binding, or
+    /// adds nothing when the setup has no binding of that name (`RenderType.outline()` empty).
+    /// The built-ins follow `RenderTypes`.
+    #[test]
+    fn a_render_types_lightmap_and_outline_follow_its_setup() {
+        use mod_api::{SamplerAddress, SamplerFilter};
+        let mask = RenderTypeTextureSource::StandaloneTexture(id("example:mask"));
+        let atlas = RenderTypeTextureSource::AtlasSprite(id("example:item/glow"));
+        let setup = || RenderSetup::new(id("example:rt"), id("example:glow"));
+        let bound = |setup: RenderSetup, name: &str, source: &RenderTypeTextureSource| {
+            setup.with_texture(
+                name,
+                source.clone(),
+                SamplerFilter::Nearest,
+                SamplerAddress::ClampToEdge,
+            )
+        };
+        let affects = |texture: Option<&str>| OutlineProperty::AffectsOutline {
+            texture: texture.map(String::from),
+        };
+        let cases = [
+            (setup(), false, RenderTypeOutline::None),
+            (
+                setup()
+                    .use_lightmap(true)
+                    .outline(OutlineProperty::IsOutline),
+                true,
+                RenderTypeOutline::Itself,
+            ),
+            // No `Sampler0` binding: no outline.
+            (
+                setup().outline(affects(None)),
+                false,
+                RenderTypeOutline::None,
+            ),
+            (
+                bound(setup(), "Sampler0", &atlas).outline(affects(None)),
+                false,
+                RenderTypeOutline::Masked(Some(&atlas)),
+            ),
+            (
+                bound(bound(setup(), "Sampler0", &atlas), "Mask", &mask)
+                    .outline(affects(Some("Mask"))),
+                false,
+                RenderTypeOutline::Masked(Some(&mask)),
+            ),
+            // A named mask the setup does not bind: no outline, even with a `Sampler0`.
+            (
+                bound(setup(), "Sampler0", &atlas).outline(affects(Some("Mask"))),
+                false,
+                RenderTypeOutline::None,
+            ),
+        ];
+        for (setup, lightmap, outline) in &cases {
+            let resolved = ResolvedRenderType::Custom {
+                slot: 0,
+                setup,
+                mod_pipeline_slot: None,
+            };
+            assert_eq!(resolved.uses_lightmap(), *lightmap, "{setup:?}");
+            assert_eq!(resolved.outline(), *outline, "{setup:?}");
+        }
+        for (builtin, lightmap, outline) in [
+            (
+                BuiltinRenderType::EntityCutout,
+                true,
+                RenderTypeOutline::Masked(None),
+            ),
+            (
+                BuiltinRenderType::ItemTranslucent,
+                true,
+                RenderTypeOutline::Masked(None),
+            ),
+            (BuiltinRenderType::Eyes, false, RenderTypeOutline::None),
+            (
+                BuiltinRenderType::EnergySwirl,
+                true,
+                RenderTypeOutline::None,
+            ),
+            (BuiltinRenderType::Lightning, false, RenderTypeOutline::None),
+        ] {
+            let resolved = ResolvedRenderType::Builtin(builtin);
+            assert_eq!(resolved.uses_lightmap(), lightmap, "{builtin:?}");
+            assert_eq!(resolved.outline(), outline, "{builtin:?}");
+        }
     }
 
     #[test]

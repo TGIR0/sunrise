@@ -76,6 +76,117 @@ pub fn with_custom_stats(mut builtin: Builtin) -> Builtin {
     builtin
 }
 pub const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
+pub const DAMAGE_TYPE_REGISTRY: &str = "minecraft:damage_type";
+
+/// Whether `registry` is a dynamic data-pack registry excluded from the static-layer
+/// condition context (`WorldLoader.load` / `ResourceManagerRegistryLoadTask`).
+pub fn is_dynamic_registry(registry: &str) -> bool {
+    registry == BIOME_REGISTRY
+        || registry == DAMAGE_TYPE_REGISTRY
+        || REGISTRY_KINDS.iter().any(|table| table.key == registry)
+}
+
+/// Discovered static-layer registry IDs and bound tags shared by content-root materialization,
+/// worldgen/dimension condition loading, startup `WorldRest`, and staged world entry.
+#[derive(Default)]
+pub struct StaticLayerView {
+    pub ids: BTreeMap<String, std::collections::BTreeSet<String>>,
+    pub tags: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    pub prebound_tags: BTreeMap<String, BTreeMap<String, bool>>,
+}
+
+impl StaticLayerView {
+    /// Apply the discovered static registry IDs and complete bound tags (prebound plus static)
+    /// to `base` in one `with_tags` call.
+    pub fn apply_to(
+        &self,
+        base: &sunrise_world::conditions::LoadConditions,
+    ) -> sunrise_world::conditions::LoadConditions {
+        let tags = self
+            .prebound_tags
+            .iter()
+            .map(|(registry, tags)| {
+                (
+                    registry.as_str(),
+                    tags.iter()
+                        .map(|(tag, held)| (tag.as_str(), *held))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .chain(self.tags.iter().map(|(registry, tags)| {
+                (
+                    registry.as_str(),
+                    tags.iter()
+                        .map(|(tag, members)| (tag.as_str(), !members.is_empty()))
+                        .collect::<Vec<_>>(),
+                )
+            }));
+        base.clone()
+            .with_registries(
+                self.ids
+                    .iter()
+                    .map(|(registry, ids)| (registry.as_str(), ids.iter().map(String::as_str))),
+            )
+            .with_tags(tags)
+    }
+}
+
+/// Discover all static built-in registries from `Builtin::find(root)` and all frozen mod custom
+/// static registries from `custom_registry_directories()`, excluding dynamic registries
+/// (`is_dynamic_registry`), and bind their tags from `root` + `tag_overlay` through
+/// [`registry_tag_bindings`] (preserving `prebound_tags` in the returned view without re-binding
+/// those registries).
+pub fn bind_static_layer<'a, I>(
+    root: &Path,
+    tag_overlay: &sunrise_world::loot::PackOverlay<'_>,
+    prebound_tags: impl IntoIterator<Item = (&'a str, I)>,
+) -> Result<StaticLayerView, String>
+where
+    I: IntoIterator<Item = (&'a str, bool)>,
+{
+    let mut view = StaticLayerView::default();
+    for (registry, tags) in prebound_tags {
+        view.prebound_tags.insert(
+            registry.to_owned(),
+            tags.into_iter()
+                .map(|(tag, held)| (tag.to_owned(), held))
+                .collect(),
+        );
+    }
+    let builtin = Builtin::find(root)
+        .map(|path| Builtin::load(&path))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    let builtin = with_custom_stats(builtin);
+    for (key, ids) in &builtin.registries {
+        if is_dynamic_registry(key) {
+            continue;
+        }
+        view.ids.insert(
+            key.clone(),
+            ids.names
+                .iter()
+                .filter(|id| !id.is_empty())
+                .cloned()
+                .collect(),
+        );
+    }
+    for dir in mod_api::__private::custom_registry_directories() {
+        view.ids.insert(
+            dir.id().to_owned(),
+            dir.entry_ids().iter().map(ToString::to_string).collect(),
+        );
+    }
+    for (registry, ids) in &view.ids {
+        if view.prebound_tags.contains_key(registry) {
+            continue;
+        }
+        let bound = registry_tag_bindings(root, tag_overlay, registry, |id| ids.contains(id))?;
+        view.tags.insert(registry.clone(), bound);
+    }
+    Ok(view)
+}
 /// The table a client plays a server with: `known`, the biomes of the
 /// server's biome registry that it lacks built from their data, and the ones
 /// it has whose data differs from its own file (a pack's or a mod's

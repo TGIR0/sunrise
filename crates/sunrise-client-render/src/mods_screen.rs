@@ -1107,16 +1107,9 @@ impl ModsScreen {
 
         // The footer.
         let labels = [tr("sunrise.mods.open_folder"), tr("gui.back")];
-        for (i, (r, label)) in g.footer.into_iter().zip(&labels).enumerate() {
+        for (r, label) in g.footer.into_iter().zip(&labels) {
             let hover = d::inside(mouse, r[0], r[1], r[2], r[3]);
             crate::widgets::widget_cursor(hover, true);
-            if i == 1 {
-                crate::widgets::declare_action(
-                    crate::widgets::Action::Back,
-                    [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32],
-                    true,
-                );
-            }
             d::button(
                 &mut out, m, label, r[0], r[1], r[2], r[3], true, hover, now_ms,
             );

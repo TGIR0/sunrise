@@ -232,6 +232,93 @@ pub trait DrawContext {
     fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
         unimplemented!("DrawContext::draw_menu_background")
     }
+    /// [`draw_menu_background`](Self::draw_menu_background), then - when `piping` - vanilla's list
+    /// header and footer separators, as `BackgroundWithPipingWidget` draws them: a two-pixel
+    /// header immediately above `rect` and a two-pixel footer immediately below it, both as wide
+    /// as `rect`, in the same in-world or menu style. `piping` false draws exactly what
+    /// `draw_menu_background` does. A negative or non-finite rectangle draws nothing when piping.
+    fn draw_menu_background_with_piping(&mut self, rect: [f32; 4], in_world: bool, piping: bool) {
+        self.draw_menu_background(rect, in_world);
+        if piping && rect.iter().all(|v| v.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0 {
+            self.fill([rect[0], rect[1] - 2.0, rect[2], 2.0], 0xFF000000);
+            self.fill([rect[0], rect[1] + rect[3], rect[2], 2.0], 0xFF000000);
+        }
+    }
+    /// `GuiGraphics.drawScrollingString`: `text` centred in `rect` (`[x, y, w, h]` in GUI
+    /// pixels, as [`fill`](Self::fill) takes it) when it fits, in `argb`; when it is wider than
+    /// the rectangle, its left edge is pinned to `rect` and the line slides back and forth on the
+    /// GUI clock inside a clip to `rect`, as vanilla's `ActiveTextCollector.defaultScrollingHelper`
+    /// does. A zero or negative width or height draws nothing. [`TextFormError`] when the text's
+    /// component metadata cannot be represented.
+    fn scrolling_text(
+        &mut self,
+        text: &Text,
+        rect: [f32; 4],
+        argb: u32,
+    ) -> Result<(), TextFormError> {
+        let _ = (text, rect, argb);
+        unimplemented!("DrawContext::scrolling_text")
+    }
+    /// `IFontExtension.ellipsize`: `text` when it fits `width` GUI pixels, else its longest start
+    /// that fits with `"..."` after it. When even the ellipsis is at least as wide as `width`,
+    /// the text is trimmed without one, so the result stays inside `width` where a character
+    /// allows. The styles of the kept spans are kept, and the ellipsis is unstyled. A non-finite
+    /// or negative width returns empty text. [`TextFormError`] when the text's component metadata
+    /// cannot be represented.
+    fn ellipsize(&self, text: &Text, width: f32) -> Result<Text, TextFormError> {
+        let _ = (text, width);
+        unimplemented!("DrawContext::ellipsize")
+    }
+    /// `GuiGraphicsExtractor.textWithWordWrap`'s layout: `text` split into lines no wider than
+    /// `width` GUI pixels, breaking at spaces where possible and inside a word only when it is
+    /// wider than the line. The width is floored to whole GUI pixels first, so a fractional width
+    /// gives the same layout as its floor. A single glyph wider than the whole width is kept on
+    /// its own line rather than split (vanilla `StringSplitter`'s exception), so that line can be
+    /// wider than `width`. Each line keeps the component styles it was built from, and an empty
+    /// or non-finite width, or text with no characters, returns an empty list. A line break
+    /// consumes the space it broke at. [`TextFormError`] when the text's component metadata cannot
+    /// be represented.
+    fn wrap_text(&self, text: &Text, width: f32) -> Result<Vec<Text>, TextFormError> {
+        let _ = (text, width);
+        unimplemented!("DrawContext::wrap_text")
+    }
+    /// `Font.width(Component)`: the width of styled `text` in GUI pixels, as the default font
+    /// measures it (component styles and children included). 0 for text with no drawn glyphs.
+    fn text_width_styled(&self, text: &Text) -> f32 {
+        let _ = text;
+        0.0
+    }
+    /// `GuiGraphicsExtractorExtension.blitInscribed`: sprite `name` at its largest size that keeps
+    /// its aspect ratio inside `rect` (`[x, y, w, h]` in GUI pixels), centred in it. False when
+    /// the sprite is unknown or the rectangle has no area.
+    fn sprite_inscribed(&mut self, name: &str, rect: [f32; 4]) -> bool {
+        let _ = (name, rect);
+        unimplemented!("DrawContext::sprite_inscribed")
+    }
+    /// `GuiGraphics.blitSprite` of the whole sprite `name` into `dst` (`[x, y, w, h]` in GUI
+    /// pixels), honouring the sprite's `gui.scaling`: nine-sliced, tiled, or stretched when it
+    /// has none. Every texel is multiplied by `tint` (`0xAARRGGBB`) when there is one. False when
+    /// the sprite is unknown or the rectangle has no area. Use [`Self::sprite_region`] for a raw
+    /// stretched sub-region instead of the metadata-aware whole sprite.
+    fn sprite_whole(&mut self, name: &str, dst: [f32; 4], tint: Option<u32>) -> bool {
+        let _ = (name, dst, tint);
+        unimplemented!("DrawContext::sprite_whole")
+    }
+    /// A raw stretched sub-region of sprite `name`: `src` (`[x, y, w, h]` in sprite pixels) drawn
+    /// into `dst` (`[x, y, w, h]` in GUI pixels), every texel multiplied by `tint`
+    /// (`0xAARRGGBB`) when there is one. Unlike [`Self::sprite_whole`] this ignores the sprite's
+    /// `gui.scaling`, so it is the right primitive for a texture region a widget resizes itself.
+    /// False when the sprite is unknown or either rectangle has no area.
+    fn sprite_region(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        tint: Option<u32>,
+    ) -> bool {
+        let _ = (name, src, dst, tint);
+        unimplemented!("DrawContext::sprite_region")
+    }
     /// Repeats sprite `sprite` across `rect` (`[x, y, w, h]` in GUI pixels) with each tile
     /// sized `size` GUI pixels square, tinted by `argb`. False when the sprite is not in the HUD atlas.
     /// API @API:screen_transparent_background@.
@@ -465,6 +552,33 @@ pub trait BlockEntityDrawContext {
         seed: i32,
     ) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_item")
+    }
+    /// [`Self::item`] with every vertex it draws, tinted layers included, multiplied by the
+    /// straight-alpha `0xAARRGGBB` `argb`, as a buffer source that multiplies each vertex colour
+    /// draws it: an item fading in or out, a ghost item, a tinted display. The display transform,
+    /// owner, seed and light are [`Self::item`]'s. `0xFFFFFFFF` draws exactly what [`Self::item`]
+    /// draws.
+    ///
+    /// Below an alpha of 255, the item's quads draw as `RenderTypes.entityTranslucent` blends:
+    /// alpha blended with depth writes, in the entity pass before banner patterns and the
+    /// glint overlay, so a patterned shield keeps its base, patterns and glint in order. They are
+    /// drawn in submission order, not sorted, and stay in that pass with improved transparency on
+    /// too. Each pixel's coverage is the asked alpha times the texture's: an enchanted item's
+    /// glint draws after it at the same depth, adding light as vanilla's glint render types do,
+    /// at its own strength and without raising that coverage.
+    ///
+    /// A zero alpha (`argb >> 24 == 0`) draws nothing and returns false: the stack is not
+    /// resolved, so its model hooks do not run for that call. Otherwise false as [`Self::item`]
+    /// answers.
+    fn item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        unimplemented!("BlockEntityDrawContext::draw_item_tinted")
     }
     /// What is drawn next turns by itself: `degrees_per_tick` degrees each tick of the
     /// animation clock (`animation_time`; a shaft at `rpm` turns `rpm * 0.3`), about `axis`

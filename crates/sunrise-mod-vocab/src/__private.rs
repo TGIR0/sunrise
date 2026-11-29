@@ -36,6 +36,21 @@ pub mod native {
     }
 }
 
+static REQUIRED_BUILTINS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+    std::sync::OnceLock::new();
+
+/// Record built-in mod IDs that startup auto-selected because an enabled mod required them.
+/// Live switch reconciliation (`ModsState::reconcile_code_switches`) keeps these active even
+/// when their saved toggle is off.
+pub fn install_required_builtins(ids: std::collections::BTreeSet<String>) {
+    let _ = REQUIRED_BUILTINS.set(ids);
+}
+
+/// Whether `id` is a built-in mod that startup auto-selected as required by an enabled mod.
+pub fn is_required_builtin(id: &str) -> bool {
+    REQUIRED_BUILTINS.get().is_some_and(|ids| ids.contains(id))
+}
+
 /// Switch an installed mod's dispatches on or off, returning whether it was found.
 pub fn set_mod_enabled(id: &str, on: bool) -> bool {
     crate::set_mod_enabled(id, on)

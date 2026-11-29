@@ -257,7 +257,7 @@ impl crate::game::ClientGame<'_> {
             forward: falling_forward,
         } = *setup;
         let tables = &self.client.client_pack.context.mesh.tables;
-        for f in &self.common.falling[run] {
+        for f in &self.common.entities.falling[run] {
             if self.hides_as_camera(f.id) {
                 continue;
             }
@@ -623,17 +623,22 @@ impl crate::game::ClientGame<'_> {
             })
         };
         laps.lap("eg_prep");
-        for item in &self.common.dropped {
+        let item_now = std::time::Instant::now();
+        let item_range_sq = self.dropped_item_range_sq();
+        for item in &self.common.entities.dropped {
             if self.hides_as_camera(item.id) {
                 continue;
             }
-            if item.fire_ticks > 0
-                && self
-                    .stack_can_be_hurt_by(&item.stack, "minecraft:in_fire")
-                    .unwrap_or(true)
-            {
+            if self.dropped_item_is_on_fire(item) {
                 let at = item.previous.lerp(item.position, alpha);
-                if !fire_visible([at.x, at.y, at.z], 0.25, 0.25) {
+                if !self.dropped_item_visible(
+                    item,
+                    [at.x, at.y, at.z],
+                    camera,
+                    item_range_sq,
+                    item_now,
+                ) || !fire_visible([at.x, at.y, at.z], 0.25, 0.25)
+                {
                     continue;
                 }
                 sunrise_client::fire_render::flames(
@@ -643,17 +648,13 @@ impl crate::game::ClientGame<'_> {
                     camera,
                     fire_yaw,
                     &self.client.gui.atlas.sprites,
-                    self.common.world.light(
-                        at.x.floor() as i32,
-                        at.y.floor() as i32,
-                        at.z.floor() as i32,
-                    ),
+                    self.dropped_item_eye_light([at.x, at.y, at.z]),
                     &mut out,
                 );
             }
         }
         laps.lap("eg_fire_items");
-        for stand in &self.common.armor_stands {
+        for stand in &self.common.entities.armor_stands {
             if self.hides_as_camera(stand.id) {
                 continue;
             }
@@ -713,6 +714,7 @@ impl crate::game::ClientGame<'_> {
                     // A dragon summoned outside the End draws at its join slot too.
                     if let Some(dragon) = self
                         .common
+                        .entities
                         .dragon
                         .as_ref()
                         .filter(|d| !self.hides_as_camera(d.id))
@@ -722,7 +724,7 @@ impl crate::game::ClientGame<'_> {
                 }
                 F::Crystal => {
                     if let Some(frame) = &crystal_frame {
-                        for crystal in &self.common.crystals[range] {
+                        for crystal in &self.common.entities.crystals[range] {
                             self.end_crystal_geometry(crystal, frame, camera, &mut out);
                         }
                     }
@@ -730,11 +732,11 @@ impl crate::game::ClientGame<'_> {
                 F::Item => {
                     // `ItemEntityRenderer`.
                     self.mark_entity(out.len(), "minecraft:item");
-                    self.dropped_item_geometry(camera, alpha, &mut out, range);
+                    self.dropped_item_geometry_at(camera, alpha, item_now, &mut out, range);
                 }
                 F::Orb => {
                     self.mark_entity(out.len(), "minecraft:experience_orb");
-                    let live = self.common.orbs[range]
+                    let live = self.common.entities.orbs[range]
                         .iter()
                         .filter(|o| !self.hides_as_camera(o.id))
                         .map(|o| {
@@ -799,7 +801,7 @@ impl crate::game::ClientGame<'_> {
         self.mark_motion(out.len(), 0);
         laps.lap("eg_other_creatures");
         // These billboards stay in their later pass, outside the ordered body runs.
-        for m in &self.common.mobs {
+        for m in &self.common.entities.mobs {
             if self.hides_as_camera(m.id) {
                 continue;
             }
@@ -905,6 +907,7 @@ impl crate::game::ClientGame<'_> {
             let mut casters: Vec<(glam::DVec3, glam::DVec3, f32, f32)> =
                 sunrise_client::shadows::mob_casters(
                     self.common
+                        .entities
                         .mobs
                         .iter()
                         .filter(|m| !self.hides_as_camera(m.id)),
@@ -916,6 +919,7 @@ impl crate::game::ClientGame<'_> {
             let item = sunrise_client::shadows::shadow_params("minecraft:item");
             casters.extend(
                 self.common
+                    .entities
                     .dropped
                     .iter()
                     .filter(|i| !self.hides_as_camera(i.id))
@@ -927,6 +931,7 @@ impl crate::game::ClientGame<'_> {
             let orb = sunrise_client::shadows::shadow_params("minecraft:experience_orb");
             casters.extend(
                 self.common
+                    .entities
                     .orbs
                     .iter()
                     .filter(|o| !self.hides_as_camera(o.id))
@@ -1544,7 +1549,7 @@ impl crate::game::ClientGame<'_> {
                     // keyboard's focus made up is not the mouse: it fires
                     // nothing.
                     let scroll = [scaled(raw_x), scaled(raw_y)];
-                    if !self.menu_focus_synthetic_pointer() {
+                    if !self.menu_focus_synthetic_pointer() && !self.client.synthetic_input.get() {
                         let modifiers = glfw_modifiers(self.client.modifiers);
                         if let Some(receiver) = self.observed_input_screen() {
                             let mut canceled = false;
@@ -1744,7 +1749,9 @@ impl crate::game::ClientGame<'_> {
                     if pressed {
                         self.mod_browser_other_press(button == MouseButton::Left);
                     }
-                    if let Some(receiver) = &receiver {
+                    if !self.client.synthetic_input.get()
+                        && let Some(receiver) = &receiver
+                    {
                         let mut canceled = false;
                         if pressed {
                             self.native_screen_mouse_button_pressed_pre(
@@ -1921,6 +1928,11 @@ impl crate::game::ClientGame<'_> {
                     self.observe_fullscreen();
                     self.sync_ime();
                     let now = Instant::now();
+                    let cpu_at_redraw = if cfg!(windows) && !self.client.profile.perf.capturing() {
+                        None
+                    } else {
+                        sunrise_level::spans::thread_cpu()
+                    };
                     sunrise_threads::work::tick_start();
                     let elapsed = now.duration_since(self.common.previous);
                     self.client.frame_ticks = elapsed.as_secs_f32() * 20.0;
@@ -1929,7 +1941,9 @@ impl crate::game::ClientGame<'_> {
                     if let Some(frame) = &booked {
                         self.record_perf_frame(
                             elapsed.as_secs_f32() * 1000.0,
-                            frame.cpu_ms,
+                            cpu_at_redraw.zip(frame.cpu_at_redraw).map(|(end, start)| {
+                                end.saturating_sub(start).as_secs_f32() * 1000.0
+                            }),
                             frame.gpu_ms,
                             &frame.spans,
                         );
@@ -2013,7 +2027,7 @@ impl crate::game::ClientGame<'_> {
                         } else {
                             None
                         };
-                        own_work = Some((ms(cpu), gpu));
+                        own_work = Some(gpu);
                         if rendered {
                             let g = &self.client.settings.sunrise;
                             // The scale while Dynamic Resolution moves it on its own.
@@ -2132,9 +2146,9 @@ impl crate::game::ClientGame<'_> {
                         log::warn!("Sunrise: couldn't save the world icon: {error}");
                     }
                     self.record_streaming_work(rendered, block_entity_work, &frame_spans);
-                    if let Some((cpu_ms, gpu_ms)) = own_work {
+                    if let Some(gpu_ms) = own_work {
                         self.client.profile.unbooked = Some(profile_capture::UnbookedFrame {
-                            cpu_ms,
+                            cpu_at_redraw,
                             gpu_ms,
                             spans: frame_spans,
                         });
@@ -2932,6 +2946,7 @@ impl crate::game::ClientGame<'_> {
     /// `true` when an early handler consumed the event.
     fn screen_mouse_moved(&mut self, delta: [f32; 2]) -> bool {
         if self.menu_focus_synthetic_pointer()
+            || self.client.synthetic_input.get()
             || delta == [0.0; 2]
             || self.client.screen_grab
             || !mod_api::__private::listened(mod_api::HookId::ScreenMouseMovedPre)
@@ -3625,7 +3640,7 @@ impl crate::game::ClientGame<'_> {
                 p.position.y += lift_dy(body);
             }
         }
-        for m in &mut self.common.mobs {
+        for m in &mut self.common.entities.mobs {
             if !m.removed {
                 let body = m.bounds();
                 if body.intersects(bounds) {
@@ -3633,32 +3648,42 @@ impl crate::game::ClientGame<'_> {
                 }
             }
         }
-        for i in 0..self.common.dropped.len() {
-            let body = self.common.dropped[i].bounds();
-            if body.intersects(bounds) {
-                let dy = lift_dy(body);
-                self.common.dropped.update(i, |item| item.position.y += dy);
-            }
-        }
-        for i in 0..self.common.boats.len() {
-            let body = self.common.boats[i].bounds();
-            if body.intersects(bounds) {
-                let dy = lift_dy(body);
-                self.common.boats.update(i, |boat| boat.position.y += dy);
-            }
-        }
-        for i in 0..self.common.carts.len() {
-            let body = self.common.carts[i].bounds();
-            if body.intersects(bounds) {
-                let dy = lift_dy(body);
-                self.common.carts.update(i, |cart| cart.position.y += dy);
-            }
-        }
-        for i in 0..self.common.armor_stands.len() {
-            let body = self.common.armor_stands[i].bounds();
+        for i in 0..self.common.entities.dropped.len() {
+            let body = self.common.entities.dropped[i].bounds();
             if body.intersects(bounds) {
                 let dy = lift_dy(body);
                 self.common
+                    .entities
+                    .dropped
+                    .update(i, |item| item.position.y += dy);
+            }
+        }
+        for i in 0..self.common.entities.boats.len() {
+            let body = self.common.entities.boats[i].bounds();
+            if body.intersects(bounds) {
+                let dy = lift_dy(body);
+                self.common
+                    .entities
+                    .boats
+                    .update(i, |boat| boat.position.y += dy);
+            }
+        }
+        for i in 0..self.common.entities.carts.len() {
+            let body = self.common.entities.carts[i].bounds();
+            if body.intersects(bounds) {
+                let dy = lift_dy(body);
+                self.common
+                    .entities
+                    .carts
+                    .update(i, |cart| cart.position.y += dy);
+            }
+        }
+        for i in 0..self.common.entities.armor_stands.len() {
+            let body = self.common.entities.armor_stands[i].bounds();
+            if body.intersects(bounds) {
+                let dy = lift_dy(body);
+                self.common
+                    .entities
                     .armor_stands
                     .update(i, |stand| stand.position.y += dy);
             }
@@ -5634,7 +5659,5 @@ use sunrise_gameplay_common::game::game_mode_common::GameModeCommonGameExt1 as _
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::integrated_common::IntegratedCommonGameExt1 as _;
-
-use sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_hooks::build_creative_mode_tab_contents::GameHooks as _;

@@ -206,11 +206,10 @@ impl Opt {
             Opt::HideMatchedNames
                 | Opt::OnlySecureChat
                 // Saved, but no Sunrise system reads them yet: no Realms, no
-                // friends list, no directional audio.
+                // friends list.
                 | Opt::RealmsNotifications
                 | Opt::InGameNotification
                 | Opt::SharePresence
-                | Opt::DirectionalAudio
                 // Saved, but nothing in rendering reads it yet.
                 | Opt::ChunkBuilder
         )
@@ -2818,8 +2817,10 @@ impl OptionsUi {
         }
         // Vanilla `AbstractWidget.isValidClickButton`: a non-primary press declined by a slider
         // leaves focus and dragging intact so the later primary release still runs through
-        // `release_resolved`'s liveness check.
-        if !right {
+        // `release_resolved`'s liveness check. Programmatic `ScreenWidgets::press(id)` likewise
+        // never clears or replaces an active physical drag owner.
+        let capture_drag = !right && !crate::widgets::is_programmatic_widget_press();
+        if capture_drag {
             self.active_pointer = None;
         }
         let (events, handled) = if crate::widgets::has_input_overrides() {
@@ -2836,7 +2837,7 @@ impl OptionsUi {
                         crate::widgets::with_selected_engine_widget(&target.key, || {
                             self.click_unrevised(s, atlas, mx, my, size, framebuffer, right)
                         });
-                    if !right && handled && self.sub_page_key() == target.page_key {
+                    if capture_drag && handled && self.sub_page_key() == target.page_key {
                         self.active_pointer = Some(target);
                     }
                     (events, handled)
@@ -3122,7 +3123,9 @@ impl OptionsUi {
         if ui::scrollbar_thumb(top, bottom, content, self.scroll).is_some()
             && ui::hovered((x, y), self.scrollbar_x(size.0), top, 6.0, bottom - top)
         {
-            self.scrollbar_drag_y = Some(y);
+            if !crate::widgets::is_programmatic_widget_press() {
+                self.scrollbar_drag_y = Some(y);
+            }
             return (events, true);
         }
         let mut counts: std::collections::HashMap<(String, crate::widgets::WidgetBucket), u32> =
@@ -3280,7 +3283,9 @@ impl OptionsUi {
                 }
                 WKind::Slider { opt, .. } => {
                     self.can_change_value = true;
-                    self.dragging = Some(*opt);
+                    if !crate::widgets::is_programmatic_widget_press() {
+                        self.dragging = Some(*opt);
+                    }
                     let v = ui::slider_value(wd.x, wd.w, x);
                     self.slider_value = Some((*opt, v as f32, Instant::now()));
                     drag_slider(*opt, s, v, &mut events);
@@ -4960,6 +4965,7 @@ mod tests {
             Opt::SaveChatDrafts,
             Opt::MusicToast,
             Opt::CtrlClickEmulatesRightClick,
+            Opt::DirectionalAudio,
         ] {
             assert!(opt.available(), "{opt:?} is read and must be clickable");
         }
@@ -4969,7 +4975,6 @@ mod tests {
             Opt::RealmsNotifications,
             Opt::InGameNotification,
             Opt::SharePresence,
-            Opt::DirectionalAudio,
             Opt::ChunkBuilder,
         ] {
             assert!(!opt.available(), "{opt:?} still has no reader");
@@ -6410,67 +6415,6 @@ mod tests {
             on.vertices.len(),
             off.vertices.len(),
         );
-    }
-
-    #[test]
-    fn extras_reaches_the_zoom_mod_that_replaced_the_extra() {
-        let atlas = atlas();
-        let mut s = Settings::default();
-        let mut ui = OptionsUi::default();
-        ui.show(Page::Extras);
-        let english = || lang::Language::load(&[], "en_us");
-        // Without the mod, Gameplay shows nothing for it.
-        let labels = lang::scoped(english(), || ui.sunrise.row_labels(&s)).0;
-        assert!(
-            !labels.iter().any(|l| l.starts_with("Zoom")),
-            "Gameplay shows Zoom without the mod: {labels:?}"
-        );
-        // Built in, Zoom's settings live on its page: Extras opens that page.
-        s.mods.installed.push(crate::mod_list::Installed {
-            id: "zoom".into(),
-            title: "Zoom 2.0.0".into(),
-            description: String::new(),
-            problem: None,
-            dev: false,
-            native: Some(crate::mod_list::NativePage {
-                mappings: Vec::new(),
-                settings: vec![crate::mod_list::NativeSetting {
-                    key: "trails".into(),
-                    label: "Trails".into(),
-                    tooltip: None,
-                    value: crate::mod_list::NativeSettingValue::Toggle(true),
-                    category: None,
-                    visible_when: None,
-                }],
-                own_screen: false,
-            }),
-        });
-        let labels = lang::scoped(english(), || ui.sunrise.row_labels(&s)).0;
-        assert!(labels.iter().any(|l| l == "Settings"), "{labels:?}");
-        // The mod's switch is beside it, so Extras keeps the Zoom setting it had.
-        assert!(labels.iter().any(|l| l.starts_with("Zoom: ")), "{labels:?}");
-        let size = (480.0, 480.0);
-        let on = s.mods.is_on(0);
-        let at = ui
-            .sunrise
-            .point_at(&s, size, SunriseRow::Extra(ExtraRow::Zoom(0)));
-        assert_eq!(
-            ui.click(&mut s, &atlas, at.0, at.1, size, [960, 960], false, false),
-            vec![Event::ButtonClick, Event::Changed]
-        );
-        assert_ne!(s.mods.is_on(0), on);
-        let at = ui
-            .sunrise
-            .point_at(&s, size, SunriseRow::Extra(ExtraRow::ZoomSettings(0)));
-        assert_eq!(
-            ui.click(&mut s, &atlas, at.0, at.1, size, [960, 960], false, false),
-            vec![
-                Event::ButtonClick,
-                Event::ButtonClick,
-                Event::NativeSettings(0)
-            ]
-        );
-        assert_eq!(ui.page(), Page::NativeMod(0));
     }
 
     /// OptionsScreen's Video Settings button opens VideoSettingsScreen, not Sunrise's graphics

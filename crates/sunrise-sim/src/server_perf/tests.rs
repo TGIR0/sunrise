@@ -45,7 +45,7 @@ fn span(name: &'static str, ms: f32) -> Span {
     Span {
         name,
         ms,
-        cpu_ms: ms,
+        cpu_ms: Some(ms),
         depth: 0,
     }
 }
@@ -396,7 +396,7 @@ fn nested(name: &'static str, ms: f32, cpu_ms: f32, depth: u8) -> Span {
     Span {
         name,
         ms,
-        cpu_ms,
+        cpu_ms: Some(cpu_ms),
         depth,
     }
 }
@@ -652,8 +652,8 @@ fn spans_inside_other_spans_keep_their_parents_and_a_root_under_two_parents_is_t
             ("deep", 2, 1.0),
         ]
     );
-    // Without a thread CPU clock a tick's CPU time is its wall time.
-    assert_eq!(c.spans[0].cpu_ms_total, 9.0);
+    assert!(c.spans[0].cpu_total_unmeasured);
+    assert_eq!(c.spans[0].cpu_ms_total, 0.0);
 }
 
 /// Connection 1 is on from the start; connection 2 joins at 3 s and leaves after 8 s.
@@ -1240,5 +1240,123 @@ fn memory_snapshots_keep_their_labels_paths_values_and_capture_time() {
             .unwrap()
             .memory_snapshot_ns,
         0
+    );
+}
+
+#[test]
+fn live_capture_retries_deferred_strings_in_order() {
+    use std::io::{self, Write};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct NotifyingDisk(Vec<u8>, mpsc::Sender<()>);
+    impl Write for NotifyingDisk {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            let _ = self.1.send(());
+            Ok(())
+        }
+    }
+
+    let (begin, blocked) = mpsc::channel();
+    let (flushed, writes) = mpsc::channel();
+    let writer = WriterThread::spawn_with(NotifyingDisk(Vec::new(), flushed), move || {
+        blocked.recv_timeout(Duration::from_secs(1)).unwrap();
+    })
+    .unwrap();
+    let tx = writer.sender();
+    let mut perf = ServerPerf::new(0.0, 250.0);
+    perf.join_capture(0.0, 0.0, tx.clone(), PathBuf::new(), options(10.0))
+        .unwrap();
+    for _ in 0..sunrise_perf_format::CHANNEL_CAPACITY {
+        if !tx.send(Field::Mark(Mark {
+            side: S::Server as i32,
+            ..Mark::default()
+        })) {
+            break;
+        }
+    }
+    let session = perf.session.as_mut().unwrap();
+    let first = session.strings.intern("deferred first");
+    session.entries();
+    let second = session.strings.intern("deferred second");
+    session.entries();
+    assert_eq!(session.pending_strings.len(), 2);
+
+    begin.send(()).unwrap();
+    for _ in 0..3 {
+        writes.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+    perf.tick(0.1, 1.0, None, WorldCounts::default, Vec::new);
+    assert!(perf.session.as_ref().unwrap().pending_strings.is_empty());
+    stop(&mut perf, 0.2, R::Normal).unwrap().unwrap();
+    drop(perf);
+    drop(tx);
+    let capture = sunrise_perf::read_capture(&writer.finish().unwrap().0).unwrap();
+    assert_eq!(text(&capture, first), "deferred first");
+    assert_eq!(text(&capture, second), "deferred second");
+    let ids: Vec<_> = capture.strings.iter().map(|entry| entry.id).collect();
+    assert!(ids.windows(2).all(|ids| ids[0] < ids[1]));
+}
+
+#[cfg(any(unix, all(windows, target_arch = "x86_64")))]
+#[test]
+fn integrated_capture_separates_waited_and_unmeasured_cpu_time() {
+    let scratch = Scratch::new("integrated-span-cpu");
+    let mut perf = ServerPerf::with_role(Role::INTEGRATED, 0.0, 0.0);
+    let path = perf.start_capture(0.0, &scratch.0, options(10.0)).unwrap();
+    let before = sunrise_level::spans::record_here_with_cpu();
+    let cpu_start = sunrise_level::spans::thread_cpu().unwrap();
+    let mut laps = sunrise_level::spans::laps();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    laps.lap("server wait");
+    let cpu = sunrise_level::spans::thread_cpu()
+        .unwrap()
+        .saturating_sub(cpu_start);
+    sunrise_level::spans::restore_here(before);
+
+    let mut spans = sunrise_level::spans::take_raw();
+    let mut wall_only = sunrise_level::spans::SpanTotal::default();
+    wall_only.add_wall(std::time::Duration::from_millis(1));
+    wall_only.record("server wall only");
+    spans.extend(sunrise_level::spans::take_raw());
+    perf.tick(
+        1.0,
+        30.0,
+        Some(TickDetail {
+            cpu_ms: Some(cpu.as_secs_f32() * 1000.0),
+            spans,
+        }),
+        WorldCounts::default,
+        Vec::new,
+    );
+    stop(&mut perf, 2.0, R::Normal).unwrap().unwrap();
+
+    let capture = read(&path);
+    let rows = &capture.spans[0].spans;
+    let row = |name| {
+        rows.iter()
+            .find(|row| text(&capture, row.name) == name)
+            .unwrap()
+    };
+    let slept = row("server wait");
+    assert!(!slept.cpu_unmeasured);
+    assert!(slept.wall_ms - slept.cpu_ms >= 15.0);
+    assert!(row("server wall only").cpu_unmeasured);
+    let block = &capture.span_blocks[0];
+    assert_eq!(block.cpu_unmeasured_rows.len(), 1);
+    assert_eq!(
+        text(&capture, block.span[block.cpu_unmeasured_rows[0] as usize]),
+        "server wall only"
+    );
+    assert!(capture.slow[0].top.iter().any(|span| span.cpu_unmeasured));
+    assert!(
+        capture.spans[0].worst[0]
+            .spans
+            .iter()
+            .any(|span| span.cpu_unmeasured)
     );
 }

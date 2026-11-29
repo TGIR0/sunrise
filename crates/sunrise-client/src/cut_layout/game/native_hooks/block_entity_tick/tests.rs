@@ -208,7 +208,7 @@ fn a_scope_transaction_aborts_subject_and_dropped_item_edits_together() {
             [0.0; 3],
             0,
         );
-        let drop_id = game.dropped[0].id;
+        let drop_id = game.entities.dropped[0].id;
         let item = game.item_entity(game.entity(drop_id).unwrap()).unwrap();
         let count = item.with_stack(game, |stack| stack.count()).unwrap();
         game.world.modified.clear();
@@ -492,7 +492,7 @@ pub(crate) fn check_edit_then_replace(commit: bool, observer: Option<ModEntry>) 
             assert_eq!(game.world.block(POS.0, POS.1, POS.2), replacement);
             assert!(game.world.block_entities.get(&POS).is_none());
             assert_eq!(game.inventory[0], Some(taken));
-            let [drop] = game.dropped.as_ref() else {
+            let [drop] = game.entities.dropped.as_ref() else {
                 panic!("expected exactly the item left in the replaced container");
             };
             assert_eq!(drop.stack, left);
@@ -503,7 +503,7 @@ pub(crate) fn check_edit_then_replace(commit: bool, observer: Option<ModEntry>) 
                 [Some(taken), Some(left)]
             );
             assert!(game.inventory[0].is_none());
-            assert!(game.dropped.is_empty());
+            assert!(game.entities.dropped.is_empty());
         }
     });
 }
@@ -645,13 +645,19 @@ fn reentrant_removal_does_not_spill_the_same_saved_pot_twice() {
 
             assert_eq!(game.world.block(POS.0, POS.1, POS.2), game.world.air);
             assert!(crate::game::spill_common::saved_entity(&game.world, AT).is_none());
-            assert!(game.dropped.len() > 1);
+            assert!(game.entities.dropped.len() > 1);
             assert!(
-                game.dropped
+                game.entities
+                    .dropped
                     .iter()
                     .all(|drop| drop.stack.item == stock.item)
             );
-            let spilled: u32 = game.dropped.iter().map(|drop| drop.stack.count).sum();
+            let spilled: u32 = game
+                .entities
+                .dropped
+                .iter()
+                .map(|drop| drop.stack.count)
+                .sum();
             assert_eq!(spilled, 64);
         });
     });
@@ -777,7 +783,7 @@ fn spill_join_keeps_the_replacement_furnace_and_its_contents() {
             );
             assert_eq!(replacement.name(game).as_deref(), Some(LABEL));
             assert_eq!(replacement.lock(game), Some(&lock));
-            let [spilled_drop] = game.dropped.as_ref() else {
+            let [spilled_drop] = game.entities.dropped.as_ref() else {
                 panic!("expected exactly one drop, from the original chest");
             };
             assert_eq!(spilled_drop.stack, spilled);
@@ -872,7 +878,7 @@ fn strict_bulk_replacement_aborts_the_block_handle_and_inventory_together() {
             game.world.block_entities.get(&POS).unwrap().slots(),
             [Some(stack)]
         );
-        assert!(game.dropped.is_empty());
+        assert!(game.entities.dropped.is_empty());
         assert!(game.world.bulk_log.is_empty());
         assert!(game.world.modified.is_empty());
     });
@@ -921,7 +927,7 @@ fn strict_bulk_commit_publishes_whole_chunks_without_drops() {
             game.world.block_entities.get(&POS),
             Some(BlockEntity::Chest(_))
         ));
-        assert!(game.dropped.is_empty());
+        assert!(game.entities.dropped.is_empty());
         assert!(game.world.bulk_log.contains(&CHUNK));
         assert!(game.world.block_log.as_ref().unwrap().is_empty());
     });
@@ -1004,7 +1010,7 @@ fn ordinary_replacement_between_strict_edits_uses_its_own_resident_row() {
                 .all(Option::is_none)
         );
         assert!(game.world.bulk_log.contains(&CHUNK));
-        let [drop] = game.dropped.as_ref() else {
+        let [drop] = game.entities.dropped.as_ref() else {
             panic!("one ordinary spill, none from strict")
         };
         assert_eq!(
@@ -1125,6 +1131,72 @@ pub(crate) fn with_ticker_mods(
         let root =
             sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
         with_game_at(root.prepared().to_owned(), |game| test(game, &effects));
+    });
+}
+
+/// The single-player order: the client loads the pack and bakes the tick tables before its
+/// integrated server exists, then the integrated server is built on those same resources and
+/// reuses the shared bake. The native Part must still tick there (#6984).
+#[test]
+#[ignore = "daily"]
+fn a_client_loaded_pack_ticks_native_block_entities_on_the_integrated_server() {
+    const NAME: &str = "cut_layout::game::server_side::native_hooks_server::block_entity_tick::tick_tests::a_client_loaded_pack_ticks_native_block_entities_on_the_integrated_server";
+    // The fixture installs a process-wide block-entity type table, so it runs in its own process.
+    if run_fresh_cases(NAME, "SUNRISE_CLIENT_BAKE_TICK", &["run"]) {
+        return;
+    }
+    use sunrise_gameplay::game::native_entity_refs::tests::load_fixture_server_resources_uncached;
+    use sunrise_gameplay_common::game::Options;
+    use sunrise_gameplay_common::game::execution_role::ExecutionRole;
+    use sunrise_gameplay_common::game::test_fixtures::offline_profiles;
+    use sunrise_level::sim_settings::SimSettings;
+
+    let effects = Effects::default();
+    let mods: mod_api::Mods = vec![ModEntry::new("view_tick", Box::new(effects.clone()))].into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        mod_api::__private::mark_game_thread();
+        let base = sunrise_gameplay::game::native_entity_refs::tests::fixture_root();
+        let root =
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
+
+        // A client loading a single-player pack: its bake is the client role's.
+        let (resources, pack) =
+            load_fixture_server_resources_uncached(root.prepared(), ExecutionRole::Client);
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = root.prepared().to_owned();
+        options.execution_role = ExecutionRole::IntegratedServer;
+        options.game_dir = Some(std::env::current_dir().unwrap().join("game"));
+        let mut game = sunrise_gameplay::game::ServerGame::new(
+            &resources,
+            pack,
+            options,
+            SimSettings::default(),
+            None,
+            offline_profiles,
+        )
+        .unwrap();
+        game.native_lifecycle
+            .begin_open(Some(mod_api::Authority::IntegratedServer));
+        sunrise_gameplay::game::native_entity_refs::tests::resolve_parts(&game).unwrap();
+
+        // The server binds its side at world load, then a player places the machine.
+        game.bind_server_ticking_states();
+        game.world
+            .chunks
+            .insert(CHUNK, Arc::new(Chunk::empty(0, 0)));
+        let level = game.level(game.dim.id()).unwrap();
+        let machine = game.pack.assets.registry.default_state(MACHINE).unwrap();
+        assert!(
+            game.level_set_block(level, AT, machine, BlockUpdateFlags::NONE)
+                .unwrap()
+        );
+        game.tick_block_entities().unwrap();
+        game.tick_block_entities().unwrap();
+        assert!(
+            effects.ticks.load(Ordering::Relaxed) > 0,
+            "the native Part ticked on the integrated server from the client-loaded pack"
+        );
     });
 }
 

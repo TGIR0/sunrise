@@ -6,7 +6,7 @@ use crate::gamepad::{Button, MenuJob, Rect};
 use crate::pad_glyph::{self, Glyph, Glyphs};
 use mod_api::client::widgets::{ScreenChild, ScreenWidgetId};
 use mod_api::text::TextContent;
-use mod_api::{ClientHost, GuiCanvas, ScreenActionRole, ScreenTargetKind, Text};
+use mod_api::{ClientHost, GuiCanvas, Text};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -19,18 +19,6 @@ pub(crate) enum Action {
     Apply,
     Options,
     Exit,
-}
-
-fn action_from_role(role: ScreenActionRole) -> Option<Action> {
-    match role {
-        ScreenActionRole::Done => Some(Action::Done),
-        ScreenActionRole::Back => Some(Action::Back),
-        ScreenActionRole::Cancel => Some(Action::Cancel),
-        ScreenActionRole::Apply => Some(Action::Apply),
-        ScreenActionRole::Options => Some(Action::Options),
-        ScreenActionRole::Exit => Some(Action::Exit),
-        _ => None,
-    }
 }
 
 /// One discovered action button on the current screen.
@@ -92,17 +80,27 @@ pub(crate) fn glyph_at(
     })
 }
 
-const MOD_SCREEN_KEY_ROLES: &[(&str, Action)] = &[
+const SCREEN_KEY_ROLES: &[(&str, Action)] = &[
     ("gui.done", Action::Done),
+    ("menu.returnToGame", Action::Done),
+    ("gui.ok", Action::Done),
+    ("gui.acknowledge", Action::Done),
+    ("gui.toTitle", Action::Done),
     ("gui.back", Action::Back),
     ("gui.cancel", Action::Cancel),
+    ("gui.no", Action::Cancel),
     ("sunrise.options.undo", Action::Apply),
+    ("gui.apply", Action::Apply),
+    ("menu.options", Action::Options),
+    ("menu.quit", Action::Exit),
+    ("menu.returnToMenu", Action::Exit),
+    ("menu.disconnect", Action::Exit),
 ];
 
-/// Classify one of this mod's own buttons (`ModScreen("sunrise_controllers")`) into a screen action.
-fn classify_mod_screen_text(host: &dyn ClientHost, text: &Text) -> Option<Action> {
+/// Classify a screen button message into a controller action role from its translation key or text.
+pub(crate) fn classify_action_text(host: &dyn ClientHost, text: &Text) -> Option<Action> {
     if let TextContent::Translatable { key, .. } = &text.content
-        && let Some((_, action)) = MOD_SCREEN_KEY_ROLES.iter().find(|(k, _)| *k == key)
+        && let Some((_, action)) = SCREEN_KEY_ROLES.iter().find(|(k, _)| *k == key)
     {
         return Some(*action);
     }
@@ -111,7 +109,7 @@ fn classify_mod_screen_text(host: &dyn ClientHost, text: &Text) -> Option<Action
     if trimmed.is_empty() {
         return None;
     }
-    for &(key, action) in MOD_SCREEN_KEY_ROLES {
+    for &(key, action) in SCREEN_KEY_ROLES {
         if let Some(translated) = host.translate(key)
             && translated.trim() == trimmed
         {
@@ -119,10 +117,12 @@ fn classify_mod_screen_text(host: &dyn ClientHost, text: &Text) -> Option<Action
         }
     }
     match trimmed {
-        "Done" => Some(Action::Done),
+        "Done" | "Back to Game" | "OK" => Some(Action::Done),
         "Back" => Some(Action::Back),
-        "Cancel" => Some(Action::Cancel),
-        "Undo" => Some(Action::Apply),
+        "Cancel" | "No" => Some(Action::Cancel),
+        "Undo" | "Apply" => Some(Action::Apply),
+        "Options..." => Some(Action::Options),
+        "Quit Game" | "Save and Quit to Title" | "Disconnect" => Some(Action::Exit),
         _ => None,
     }
 }
@@ -187,7 +187,6 @@ impl ActionsState {
         self.originals.retain(|id, _| live_ids.contains(id));
         self.decorated.retain(|id| live_ids.contains(id));
 
-        let is_own_screen = host.mod_screen() == Some(crate::MOD_ID);
         let mut declared = Vec::new();
         let mut labelled = Vec::new();
         for child in &children {
@@ -201,32 +200,13 @@ impl ActionsState {
             if !plain.is_empty() {
                 labelled.push((plain, child.rect));
             }
-            if is_own_screen
-                && !binding_wait
-                && let Some(action) = classify_mod_screen_text(host, &orig)
-            {
+            if !binding_wait && let Some(action) = classify_action_text(host, &orig) {
                 declared.push(DeclaredAction {
                     id: Some(child.id),
                     action,
                     rect: child.rect,
                     enabled: child.is_active(),
                 });
-            }
-        }
-        if !is_own_screen && !binding_wait {
-            for a in host.screen_targets().actions {
-                if let Some(action) = action_from_role(a.role) {
-                    let id = children
-                        .iter()
-                        .find(|c| c.visible && same_rect(c.rect, a.rect))
-                        .map(|c| c.id);
-                    declared.push(DeclaredAction {
-                        id,
-                        action,
-                        rect: a.rect,
-                        enabled: a.enabled,
-                    });
-                }
             }
         }
         self.declared = declared;
@@ -332,17 +312,12 @@ impl ActionsState {
         let focus = host.screen_focus().filter(|_| focus_mode);
         let confirm = Glyph::menu(MenuJob::Confirm, glyphs);
         let mut out = Vec::new();
-        // A on a focused text field opens the keyboard, and on a slider takes hold of it:
-        // draw at the right end so the text stays in view.
-        if let Some(focus) = focus {
-            let show_confirm = focus.kind == ScreenTargetKind::Field
-                || (focus.kind == ScreenTargetKind::Slider && !focus.slider_editing)
-                || host.is_input_captured();
-            if show_confirm
-                && let Some((x, y)) = glyph_at(focus.rect, pad_glyph::width(confirm), view, true)
-            {
-                out.push((confirm, x, y));
-            }
+        // A on a focused text field opens the keyboard: draw at the right end so text stays clear.
+        if let Some(focus) = focus
+            && host.is_input_captured()
+            && let Some((x, y)) = glyph_at(focus.rect, pad_glyph::width(confirm), view, true)
+        {
+            out.push((confirm, x, y));
         }
         for job in ACTION_JOBS {
             let Some(d) = action_for_job(job, &self.declared) else {

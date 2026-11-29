@@ -115,6 +115,9 @@ impl Renderer {
             let programs = p.programs().into_iter().map(str::to_owned).collect();
             (programs, p.notes.clone())
         });
+        if post.is_some() {
+            self.pack_builds += 1;
+        }
         self.pack_post = Some((dimension, post));
         Ok(report)
     }
@@ -221,6 +224,15 @@ impl Renderer {
         match &self.pack_post {
             Some((_, Some(post))) => post.bound_mod_slots(),
             _ => &[],
+        }
+    }
+    /// The running shader pack's dimension (legacy id: 0, -1 the Nether, 1 the End) and build
+    /// number (the count of builds installed to run, this one included); `None` while none runs
+    /// (none picked, one still building, or one refused).
+    pub fn running_shader_pack(&self) -> Option<(i32, u64)> {
+        match &self.pack_post {
+            Some((dimension, Some(_))) => Some((*dimension, self.pack_builds)),
+            _ => None,
         }
     }
     /// The running shader pack's kind: `iris` (a `shaders/` pack).

@@ -80,6 +80,10 @@ mod linux {
             }
         }
 
+        pub fn rttime_wall_only(&self) -> bool {
+            self.0.rttime_wall_only()
+        }
+
         pub fn hz(options: &SamplerOptions) -> u32 {
             options.hz.unwrap_or(sampler::DEFAULT_HZ)
         }
@@ -140,6 +144,10 @@ mod other {
     impl Sampling {
         pub fn start(_: &'static str, _: f64, _: f32, _: &SamplerOptions) -> Option<Self> {
             None
+        }
+
+        pub fn rttime_wall_only(&self) -> bool {
+            false
         }
 
         pub fn hz(_: &SamplerOptions) -> u32 {

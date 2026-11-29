@@ -120,19 +120,10 @@ Vanilla has none of these, and the engine stays 1:1 vanilla, so they are platfor
 exposes. Ports to consoles and handhelds need them, and other projects can build on them.
 
 - **Controllers:** the pad backend (gilrs), bindings, deadzones and the look curve, button glyphs, the pad's menu
-  navigation and cursor, the controller settings, DualSense output. Today in `sunrise-client-input/src/gamepad.rs`,
-  `game/pad.rs`, `game/pad_*.rs` and `game/pad/`, `pad_cursor.rs`, `pad_glyph.rs`, `controller_ui.rs`, and
-  `sunrise-dualsense`. The engine's hooks:
-  - **Actions.** Every input the game reads is an `Action`, vanilla's key mappings (`sunrise-client-input/src/actions.rs`),
-    and code asks whether an action is held (`held.rs`), never a key. A pad presses and holds actions like a
-    keyboard does. This hook exists today.
-  - **Movement and look.** An analog move vector and a look delta that the player's movement reads instead of
-    keys (today `game/pad.rs` calls `gamepad::move_vector` and `Game::look_turn` itself).
-  - **Menu focus.** Screens say which widget has focus and take "move focus" and "press" (today the pad's
-    cursor drives vanilla's screens through mouse events).
-
-  The last two become a registered input source, a trait in the engine that the platform's pad code implements,
-  in M6. Until then the pad code stays in its own modules, so that move is a pure file move.
+  navigation and cursor, the controller settings, and DualSense output live in the built-in Sunrise extra mod
+  `extras/mods/controllers/` (using `sunrise-dualsense` and the public client mod API: `ClientInputClientHost`,
+  `ScreensClientHost`, `ClientViewClientHost`, and `ScreenRenderPostEvent`). The engine keeps only vanilla
+  keyboard/mouse focus and the general typed input/screen primitives on `ClientHost`.
 - **UI pages:** a general API for pages a mod, a port or the Sunrise layer adds (the settings shell, its rows,
   search and undo, today `settings_shell.rs` and `extras_ui.rs`'s pages). The engine exposes screens: open one, draw on
   the GUI layer, take input and focus. The platform gives the page API stable types (as #1608 does for the mod
@@ -150,7 +141,7 @@ Sunrise's own extras and its product, and every built-in address of an outside s
   telemetry and benchmark uploads, releases and updates, the hosting supervisor, the launcher.
 - **Examples:** `sunrise-addresses`, `sunrise-friends`, `sunrise-relay`, `sunrise-telemetry`,
   `sunrise-perf-share`, `sunrise-perf-overlay`, `sunrise-release-sign`, `sunrise-server`,
-  `sunrise-heartbeat`, `sunrise-official`, `sunrise-discord`, `sunrise-reconnect`, `https://github.com/sunrise-org/sunrise-launcher`. Still in
+  `sunrise-heartbeat`, `sunrise-official`, `sunrise-discord`, `sunrise-reconnect`, `extras/mods/*`, `https://github.com/sunrise-org/sunrise-launcher`. Still in
   engine crates today:
   `game/extras.rs` and `game/extras/`, `extras_ui.rs`, `chat_options.rs`.
 - **Rules:**
@@ -193,7 +184,7 @@ lookups; the platform owns profiling, resource access and Parts authoring. See t
 | A mod hook or host interface | engine + platform | `sunrise-mod-vocab` owns the engine vocabulary and dispatch; `sunrise-mod-api` re-exports it for mods and links the native mod to the platform |
 | A mod package format | platform | `sunrise-mod-package` |
 | A shader or resource pack format vanilla doesn't read | platform | `sunrise-shaders`, `sunrise-optifine`, `sunrise-polytone`, or a new platform crate |
-| Controller support: a device, bindings, glyphs, pad menus | platform | the pad modules, on the engine's input hooks ([Controllers](#controllers-and-ui-pages)) |
+| Controller support: a device, bindings, glyphs, pad menus | Sunrise built-in extra | `extras/mods/controllers/`, on the public client mod API ([Controllers](#controllers-and-ui-pages)) |
 | Splitscreen | official native mod (planned) | removed from the engine and launcher; the mod will use the existing mod API and native patch route |
 | A render pipeline capability vanilla's path doesn't use but a higher layer can't add without rebuilding the pipeline (the compositor) | engine | `gfx.rs` and `gfx/`, doing nothing on vanilla's path |
 | A UI page others can add to, a HUD widget framework | platform | the page API, `hud_kit.rs` and `hud_kit/` |
@@ -213,7 +204,7 @@ also goes behind `sunrise-extras`. That keeps each later move a pure file move.
 The target, after the split. It is not built yet: nothing moves before the split below is done.
 
 **What a build of this repository gives.** A complete game: vanilla play, the platform (mods, shader packs,
-controllers, HDR, the dedicated server) and no Sunrise layer. That means no extras, telemetry or Discord,
+HDR, the dedicated server) and no Sunrise layer. That means no extras (including built-in extras under `extras/`), telemetry or Discord,
 no built-in outside address, and no launcher. Forks and builds from source get exactly
 that. sunrise-plain becomes a plain build of this repository.
 
@@ -623,7 +614,7 @@ plain data (id, name, version, authors, licence and its link, homepage, issues, 
 Sunrise's extras are Sunrise-layer code. Each one is a candidate to become an optional native mod that players add
 themselves, or stays a module linked into the official build, as auto-reconnect is (crate `sunrise-reconnect`). The list is here so new work doesn't add to them. See [extras.md](extras.md) for each one:
 
-- zoom (OptiFine-style), own name tag;
+- own name tag;
 - Mouse Tweaks controls, sorting, scroll-wheel settings, smooth chat;
 - UI-sound channels, the music page;
 - the AI agent page;

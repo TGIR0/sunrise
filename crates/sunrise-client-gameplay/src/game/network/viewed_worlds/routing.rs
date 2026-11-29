@@ -18,6 +18,8 @@ use sunrise_protocol::{
         ViewedLevelsError,
     },
 };
+#[cfg(feature = "client")]
+use sunrise_protocol::{buf::Reader, item::Names};
 use sunrise_sim::viewed_levels_net::MAX_LEVELS;
 use sunrise_world::{
     dimension_type::{CardinalLight, DimensionFacts},
@@ -175,7 +177,25 @@ pub(super) fn default_clock(r: &Remote, dimension: &DimensionType) -> Option<i32
 }
 
 #[cfg(feature = "client")]
+struct BlockStateNames(usize);
+
+#[cfg(feature = "client")]
+impl Names for BlockStateNames {
+    fn name(&self, _: &str, _: i32) -> Option<String> {
+        None
+    }
+
+    fn block_state_count(&self) -> Option<usize> {
+        Some(self.0)
+    }
+}
+
+#[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {
+    fn viewed_decode_names(&self) -> BlockStateNames {
+        BlockStateNames(self.common.pack.assets.registry.len())
+    }
+
     /// A `sunrise:levels` play payload's data: routed, or the connection closes with the reason.
     pub(in crate::game::client_side) fn viewed_levels_payload(
         &mut self,
@@ -196,9 +216,10 @@ impl crate::game::ClientGame<'_> {
         negotiated: bool,
     ) -> Result<(), RouteError> {
         let sounds = super::sounds::listened();
+        let names = self.viewed_decode_names();
         let messages = runs
             .iter()
-            .map(|(_, data)| Message::decode_with(data, REVISION, sounds))
+            .map(|(_, data)| Message::decode_with_names(data, REVISION, sounds, Some(&names)))
             .collect::<Result<Vec<_>, _>>()?;
         let has_groups = messages.iter().any(|message| {
             matches!(message, Message::Run { packets, .. }
@@ -249,7 +270,8 @@ impl crate::game::ClientGame<'_> {
         if sections.is_empty() {
             return Err(invalid());
         }
-        let packet = C::decode(*id, body).map_err(RouteError::Groups)?;
+        let packet = C::decode_reader(*id, Reader::new(body).with_names(&names))
+            .map_err(RouteError::Groups)?;
         let [(primary, _), rest @ ..] = runs else {
             return Err(invalid());
         };
@@ -265,10 +287,12 @@ impl crate::game::ClientGame<'_> {
 
     pub fn route_viewed_levels(&mut self, data: &[u8]) -> Result<(), RouteError> {
         // A run's sounds are kept only for a listener: without one they are skipped unread.
-        self.route_viewed_message(Message::decode_with(
+        let names = self.viewed_decode_names();
+        self.route_viewed_message(Message::decode_with_names(
             data,
             REVISION,
             super::sounds::listened(),
+            Some(&names),
         )?)
     }
 
@@ -314,8 +338,9 @@ impl crate::game::ClientGame<'_> {
                         self.viewed_level_sound(level, id, body)?;
                         continue;
                     }
-                    let packet =
-                        C::decode(id, body).map_err(|_| ViewedLevelsError::MalformedPacket(id))?;
+                    let names = self.viewed_decode_names();
+                    let packet = C::decode_reader(id, Reader::new(body).with_names(&names))
+                        .map_err(|_| ViewedLevelsError::MalformedPacket(id))?;
                     self.apply_viewed_world_packet(level, packet, &[])?;
                 }
                 Ok(())

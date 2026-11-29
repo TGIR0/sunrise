@@ -57,7 +57,7 @@ SIGN = (2, -40, 2)
 LINES = [
     {'translate': 'key.sneak'},
     {'translate': 'sunrise.mods.screen.sunrise.authors'},
-    {'translate': 'sunrise.extras.zoom'},
+    {'translate': 'sunrise.pages.mods'},
     {'keybind': 'key.jump'},
     # Four lines is the sign's limit: the next probe is a second sign.
 ]

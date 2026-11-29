@@ -652,6 +652,26 @@ pub enum ItemModelNode {
         models: Vec<(String, ItemModelNode)>,
     },
 }
+
+impl ItemModelNode {
+    /// Whether this model node produces the same layers for any owner, level,
+    /// seed, time, or mod callback when the stack has default components.
+    pub fn is_static(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Model(leaf) => leaf.tints.iter().all(TintSource::is_static),
+            Self::Composite { models, .. } => models.iter().all(Self::is_static),
+            Self::Condition { .. }
+            | Self::Select { .. }
+            | Self::RangeDispatch { .. }
+            | Self::Special { .. }
+            | Self::RegisteredSpecial { .. }
+            | Self::FluidContainer(_)
+            | Self::BundleSelectedItem
+            | Self::Registered { .. } => false,
+        }
+    }
+}
 /// One `when` value on a [`SwitchCase`]: canonical JSON for built-in properties, or a typed
 /// [`RegisteredSelectKey`] decoded by a registered select property's case decoder.
 #[derive(Clone, Debug)]
@@ -935,6 +955,12 @@ pub enum TintSource {
     Registered(RegisteredTintSource),
 }
 impl TintSource {
+    /// Whether this tint source depends only on the item's own components and
+    /// immutable pack tables (never on entity owner, world state, or a mod callback).
+    pub fn is_static(&self) -> bool {
+        !matches!(self, Self::Team(_) | Self::Registered(_))
+    }
+
     fn decode_with(v: &Value, decoders: &ItemModelDecoders<'_>) -> Result<Self> {
         let m = object(v)?;
         let kind = ident(required(m, "type")?)?;
@@ -1638,6 +1664,23 @@ impl ItemModels {
     /// `ItemModelResolver.swapAnimationScale`.
     pub fn swap_animation_scale(&self, stack: &StackView) -> f32 {
         self.properties(stack).2
+    }
+    /// Whether a plain stack of `item` (default components, zero damage) has a
+    /// purely static model tree whose GUI layers never depend on owner, level,
+    /// seed, time, or mod callbacks.
+    pub fn is_static_plain_item(&self, item: &str) -> bool {
+        let Some(Value::String(id)) = self
+            .prototypes
+            .get(item)
+            .and_then(|p| p.get("minecraft:item_model"))
+        else {
+            return false;
+        };
+        let definition = match id.split_once(':') {
+            Some((namespace, _)) if !namespace.is_empty() => self.definitions.get(id.as_str()),
+            _ => identifier(id).ok().and_then(|k| self.definitions.get(&k)),
+        };
+        definition.is_some_and(|d| d.model.is_static())
     }
     /// The skull kind a `minecraft:head` model at the top of `item`'s default item model names
     /// (`minecraft:item_model`): how a native mod's skull item, whose block the game does not

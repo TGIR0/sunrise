@@ -475,32 +475,14 @@ impl crate::game::ServerGame<'_> {
             items.retain_unbound_tags(self.items());
         }
         class_tags::install(&mut items, self.common.res.facts());
-        let mut view = load_conditions::RegistryView {
-            ids: Default::default(),
-            tags: items
-                .bound_tags()
-                .map(|(registry, tags)| {
-                    let tags = tags.map(|(tag, held)| (tag.to_owned(), held));
-                    (registry.to_owned(), tags.collect())
-                })
-                .collect(),
+        use sunrise_sim::lan::data::{
+            BIOME_REGISTRY, REGISTRY_KINDS, SyncData, bind_static_layer, is_dynamic_registry,
         };
-        use sunrise_sim::lan::data::{BIOME_REGISTRY, REGISTRY_KINDS, SyncData};
-        let builtin = sunrise_protocol::registry::Builtin::find(root)
-            .map(|path| sunrise_protocol::registry::Builtin::load(&path))
-            .transpose()?
-            .map(sunrise_sim::lan::data::with_custom_stats)
-            .unwrap_or_default();
-        for (key, ids) in &builtin.registries {
-            view.ids.insert(
-                key.clone(),
-                ids.names
-                    .iter()
-                    .filter(|id| !id.is_empty())
-                    .cloned()
-                    .collect(),
-            );
-        }
+        let static_layer = bind_static_layer(root, &tag_files, items.bound_tags())?;
+        let mut view = load_conditions::RegistryView {
+            ids: static_layer.ids,
+            tags: static_layer.prebound_tags,
+        };
         view.ids.insert(
             "minecraft:item".into(),
             items.items.keys().map(ToString::to_string).collect(),
@@ -519,12 +501,6 @@ impl crate::game::ServerGame<'_> {
             EntityTypeTags::REGISTRY.into(),
             items.entity_type_tags.ids().iter().cloned().collect(),
         );
-        for dir in mod_api::__private::custom_registry_directories() {
-            view.ids.insert(
-                dir.id().to_owned(),
-                dir.entry_ids().iter().map(ToString::to_string).collect(),
-            );
-        }
         let mut pack_tags = sunrise_sim::lan::data::PackTags::new();
         let mut banner_tags = std::collections::BTreeMap::new();
         let gameplay_tags = WorldTables::PACK_TAG_REGISTRIES
@@ -533,6 +509,44 @@ impl crate::game::ServerGame<'_> {
             .filter(|directory| !matches!(*directory, "item" | "entity_type" | "damage_type"))
             .collect::<std::collections::BTreeSet<_>>();
         let mut timeline_tags = std::collections::BTreeMap::new();
+        let mut record_bound_tags =
+            |registry: &str,
+             tags: std::collections::BTreeMap<String, Vec<String>>,
+             view: &mut load_conditions::RegistryView| {
+                if registry == "minecraft:timeline" {
+                    timeline_tags = tags.clone();
+                }
+                view.tags.insert(
+                    registry.to_owned(),
+                    tags.iter()
+                        .map(|(tag, members)| (tag.clone(), !members.is_empty()))
+                        .collect(),
+                );
+                if registry == "minecraft:banner_pattern" {
+                    banner_tags.clone_from(&tags);
+                }
+                if let Some(directory) = registry
+                    .strip_prefix("minecraft:")
+                    .and_then(|name| gameplay_tags.get(name))
+                {
+                    pack_tags.insert(
+                        (*directory).to_owned(),
+                        tags.into_iter()
+                            .map(|(tag, members)| (tag, members.into_iter().collect()))
+                            .collect(),
+                    );
+                } else if !registry.starts_with("minecraft:") {
+                    pack_tags.insert(
+                        registry.to_owned(),
+                        tags.into_iter()
+                            .map(|(tag, members)| (tag, members.into_iter().collect()))
+                            .collect(),
+                    );
+                }
+            };
+        for (registry, tags) in static_layer.tags {
+            record_bound_tags(&registry, tags, &mut view);
+        }
         let mut bind_tags = |registry: &str,
                              view: &mut load_conditions::RegistryView|
          -> Result<()> {
@@ -541,74 +555,16 @@ impl crate::game::ServerGame<'_> {
                 sunrise_sim::lan::data::registry_tag_bindings(root, &tag_files, registry, |id| {
                     ids.is_some_and(|ids| ids.contains(id))
                 })?;
-            if registry == "minecraft:timeline" {
-                timeline_tags = tags.clone();
-            }
-            view.tags.insert(
-                registry.to_owned(),
-                tags.iter()
-                    .map(|(tag, members)| (tag.clone(), !members.is_empty()))
-                    .collect(),
-            );
-            if registry == "minecraft:banner_pattern" {
-                banner_tags.clone_from(&tags);
-            }
-            if let Some(directory) = registry
-                .strip_prefix("minecraft:")
-                .and_then(|name| gameplay_tags.get(name))
-            {
-                pack_tags.insert(
-                    (*directory).to_owned(),
-                    tags.into_iter()
-                        .map(|(tag, members)| (tag, members.into_iter().collect()))
-                        .collect(),
-                );
-            } else if !registry.starts_with("minecraft:") {
-                pack_tags.insert(
-                    registry.to_owned(),
-                    tags.into_iter()
-                        .map(|(tag, members)| (tag, members.into_iter().collect()))
-                        .collect(),
-                );
-            }
+            record_bound_tags(registry, tags, view);
             Ok(())
         };
-        // Item, block, fluid and entity type tags already came from Items' loader.
-        let static_registries = builtin
-            .registries
-            .keys()
-            .map(String::as_str)
-            .chain(gameplay_tags.iter().filter_map(|directory| {
-                view.ids
-                    .get_key_value(&format!("minecraft:{directory}"))
-                    .map(|(key, _)| key.as_str())
-            }))
-            .chain(
-                mod_api::__private::custom_registry_directories()
-                    .iter()
-                    .map(|dir| dir.id()),
-            )
-            .filter(|&key| {
-                !matches!(key, BIOME_REGISTRY | "minecraft:damage_type")
-                    && !REGISTRY_KINDS.iter().any(|table| table.key == key)
-                    && !view.tags.contains_key(key)
-            })
-            .map(str::to_owned)
-            .collect::<std::collections::BTreeSet<_>>();
-        for registry in &static_registries {
-            bind_tags(registry, &mut view)?;
-        }
         // WORLD_REGISTRIES codecs see static holders (not their own pending entries)
         // and NeoForge's ResourceManagerRegistryLoadTask uses VANILLA_SET.
         let frozen = self.server.world_tables.0.as_ref().filter(|_| reload);
-        let fixed = REGISTRY_KINDS.iter().map(|table| table.key);
-        for registry in fixed
-            .clone()
-            .chain(["minecraft:damage_type", BIOME_REGISTRY])
-        {
-            view.ids.remove(registry);
-            view.tags.remove(registry);
-        }
+        view.ids
+            .retain(|registry, _| !is_dynamic_registry(registry));
+        view.tags
+            .retain(|registry, _| !is_dynamic_registry(registry));
         let registry_base = base_conditions.with_features(["minecraft:vanilla"]);
         let registry_conditions = view.conditions(&registry_base);
         let registry_overlay = sunrise_world::loot::PackOverlay {
@@ -688,7 +644,11 @@ impl crate::game::ServerGame<'_> {
                 .map(|(_, definition)| definition.name.clone())
                 .collect(),
         );
-        for registry in fixed.chain([BIOME_REGISTRY]) {
+        for registry in REGISTRY_KINDS
+            .iter()
+            .map(|table| table.key)
+            .chain([BIOME_REGISTRY])
+        {
             bind_tags(registry, &mut view)?;
         }
         // Painting.create's candidates: the world's painting_variant registry (the

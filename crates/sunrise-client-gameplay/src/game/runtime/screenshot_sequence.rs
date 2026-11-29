@@ -40,6 +40,19 @@ impl Sequence {
     }
 }
 
+/// The pack a sequence draws, as its reply names it: the running pack's kind (`none` without
+/// one), the picked file, and the dimension (legacy id) and build number it runs as
+/// (`Renderer::running_shader_pack`, which the pack's load line names too); taken when the
+/// sequence starts, which ends with an error if the pack changes while it draws.
+fn sequence_pack(kind: Option<&str>, picked: &str, running: Option<(i32, u64)>) -> Value {
+    json!({
+        "kind": kind.unwrap_or("none"),
+        "name": (!picked.is_empty()).then_some(picked),
+        "dimension": running.map(|(dimension, _)| dimension),
+        "build": running.map(|(_, build)| build),
+    })
+}
+
 /// `FRAMES STEP_MS PATH`; the path is the rest of the line and may hold spaces.
 fn parse(args: &str) -> Result<(u32, f64, PathBuf)> {
     let usage = "screenshot-sequence FRAMES STEP_MS PATH, or screenshot-sequence cancel";
@@ -171,6 +184,7 @@ impl crate::game::ClientGame<'_> {
         }
         let picked = self.client.native_shaders.picked.clone();
         let kind = renderer.shader_pack_kind();
+        let running = renderer.running_shader_pack();
         if !picked.is_empty() && kind.is_none() {
             return Err("the shader pack isn't running (still loading, or it failed)".into());
         }
@@ -185,10 +199,7 @@ impl crate::game::ClientGame<'_> {
             reply: reply.clone(),
             scene,
             camera: None,
-            pack: json!({
-                "kind": kind.unwrap_or("none"),
-                "name": (!picked.is_empty()).then_some(picked),
-            }),
+            pack: sequence_pack(kind, &picked, running),
         });
         Ok(None)
     }
@@ -504,5 +515,17 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_reply_names_the_running_packs_dimension_and_build() {
+        assert_eq!(
+            super::sequence_pack(Some("iris"), "/g/shaderpacks/BSL.zip", Some((-1, 3))),
+            serde_json::json!({"kind": "iris", "name": "/g/shaderpacks/BSL.zip", "dimension": -1, "build": 3})
+        );
+        assert_eq!(
+            super::sequence_pack(None, "", None),
+            serde_json::json!({"kind": "none", "name": null, "dimension": null, "build": null})
+        );
     }
 }

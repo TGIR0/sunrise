@@ -122,7 +122,7 @@ pub(super) fn stage_and_cargo(
     resolution: &dependencies::Resolution,
     options: Options<'_>,
     check_only: bool,
-) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
+) -> Result<Option<(PathBuf, Vec<PathBuf>, Vec<(PathBuf, PathBuf)>)>, String> {
     let sdk = options.sdk;
     let template = api::template(&game.join(super::api_route::TEMPLATE))?;
     check_log_template(&template, sdk.native_log)?;
@@ -611,7 +611,10 @@ pub(super) fn stage_and_cargo(
     }
     let binary = game.join("bin").join(crate::CLIENT);
     let release = target_dir.join(rust.target()).join("release");
-    let mut runtime = prebuilt::runtime_libraries(rust, sdk, game)?;
+    let prebuilt::RuntimeFiles {
+        libraries: mut runtime,
+        packages,
+    } = prebuilt::runtime_files(rust, sdk, game)?;
     for &index in &resolution.order {
         let project = &projects[index];
         let library = release.join(prebuilt::dylib_name(&project.crate_name()));
@@ -656,7 +659,7 @@ pub(super) fn stage_and_cargo(
             runtime.push(library);
         }
     }
-    Ok(Some((binary, runtime)))
+    Ok(Some((binary, runtime, packages)))
 }
 
 fn existing_owned_stage(stage: &Path) -> Result<bool, String> {
@@ -1302,7 +1305,7 @@ mod tests {
             false,
         );
         if approve {
-            let (binary, _) = result.unwrap().unwrap();
+            let (binary, _, _) = result.unwrap().unwrap();
             assert!(binary.is_file());
             eprintln!("compiled wrapper {}", binary.display());
         } else {

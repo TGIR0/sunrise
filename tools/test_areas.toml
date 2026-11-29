@@ -190,7 +190,7 @@ harnesses = [
   "lan*", "server_*", "remote_*", "dedicated_*", "online_mode", "secure_chat", "wire_stream", "item_wire",
   "stop_sound_wire", "protocol_*", "friends_integration", "management_protocol", "user_cache", "player_sync",
   "*_guest", "guest_*", "connected_guest_advancement_save", "disconnect_crafting", "entity_sound_packet",
-  "synced_*", "test_pos_guest", "gamemode_split", "network",
+  "synced_*", "test_pos_guest", "gamemode_split", "network", "chunk_send", "chunk_send_kit", "boat_shared",
 ]
 # Every LAN check runs through a guest: all of them belong here as well.
 lan = ["*"]
@@ -385,7 +385,7 @@ cargo = [
 ]
 harnesses = [
   "*render*", "*model*", "*particle*", "*sound*", "sound_*", "ambient_sound", "audio_attributes", "music",
-  "situational_music", "subtitle", "source_silence", "zombie_cure_sound", "camera", "first_person", "frame_*",
+  "situational_music", "subtitle", "source_silence", "zombie_cure_sound", "camera", "camera_effects", "first_person", "frame_*",
   "hud", "tab_list", "locator_bar", "chat_screen", "screen_build", "title_debug", "options", "toggle_keys",
   "interaction_input", "game_loop", "mipmap", "sprite_animation", "gui_sprite_scaling", "resource_pack", "pack_*", "server_resource_pack",
   "translucency", "block_tint", "face_visibility", "breaking_model", "crack_feedback", "stack_foil", "text_*",

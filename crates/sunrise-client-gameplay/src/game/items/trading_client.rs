@@ -144,13 +144,18 @@ impl ClientGame<'_> {
                 && local.0 < 93.0 + SHIFT
                 && local.1 >= 18.0 + 20.0 * row as f32
                 && local.1 < 38.0 + 20.0 * row as f32;
-            draw_trade_offer_button(
-                batch,
-                &self.client.gui.atlas,
-                [bx, by, 88.0, 20.0],
-                hover,
-                focused == Some(row),
-            );
+            crate::game::client_side::screen_widgets::InventoryNativeAction::MerchantTrade(
+                row as u32,
+            )
+            .with_tag(|| {
+                draw_trade_offer_button(
+                    batch,
+                    &self.client.gui.atlas,
+                    [bx, by, 88.0, 20.0],
+                    hover,
+                    focused == Some(row),
+                );
+            });
             let y = oy + 16.0 + 1.0 + 20.0 * row as f32 + 2.0;
             let base = offer.base_cost_a.stack.clone();
             let cost_a = costs[index].clone();
@@ -269,6 +274,28 @@ impl ClientGame<'_> {
         if let Some(tooltip) = browser_tip {
             self.draw_mod_browser_tooltip(batch, tooltip);
         }
+        true
+    }
+    /// Directly press a merchant trade offer button by its bound row index (`0..7`), without
+    /// coordinate re-hit-testing (`MerchantScreen.TradeOfferButton.onPress`).
+    pub(in crate::game) fn merchant_press_child(&mut self, row: usize) -> bool {
+        let Some(index) = self
+            .common
+            .station
+            .as_mut()
+            .and_then(|s| s.merchant.as_mut())
+            .and_then(|m| {
+                let index = row + m.scroll;
+                (row < 7 && index < m.session.offers.len()).then(|| {
+                    m.focused = Some(row);
+                    index
+                })
+            })
+        else {
+            return false;
+        };
+        self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+        self.try_move_items(index);
         true
     }
     /// Clicks on the offer list; true when one was hit. A press on the

@@ -241,23 +241,11 @@ impl crate::game::ClientGame<'_> {
     /// drew. False when none is registered for the type, when it returns an `Err` for this draw
     /// (it stays active for later draws), or when it has been disabled for the session after a
     /// panic: the type draws its own model.
-    pub(in crate::game::client_side) fn mod_living_renderer_geometry(
-        &self,
-        mob: &Mob,
-        partial: f32,
-        camera: DVec3,
-        light: u32,
-        in_level: bool,
-        out: &mut Vec<Vertex>,
-    ) -> bool {
-        self.mod_living_renderer_geometry_with_view(
-            mob, partial, camera, None, light, in_level, out,
-        )
-    }
-
-    /// [`Self::mod_living_renderer_geometry`] with an explicit [`mod_api::WorldRenderView`].
+    ///
+    /// Reuses a pre-extracted [`mod_api::EntityRenderState`] when provided so replacement renderer
+    /// and entity layers share one extraction and run render-state modifiers once per view.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::game) fn mod_living_renderer_geometry_with_view(
+    pub(in crate::game) fn mod_living_renderer_geometry_with_state(
         &self,
         mob: &Mob,
         partial: f32,
@@ -265,19 +253,28 @@ impl crate::game::ClientGame<'_> {
         explicit_view: Option<&mod_api::WorldRenderView<'_>>,
         light: u32,
         in_level: bool,
+        extracted: Option<&mod_api::EntityRenderState>,
         out: &mut Vec<Vertex>,
     ) -> bool {
         let Some(resolved) = super::native_entity_renderers::living_renderer(mob) else {
             return false;
         };
         let view_camera = explicit_view.map_or(render_origin, |v| DVec3::from(v.camera.position));
-        let entity = entity_render_state(mob, mob.id, partial, view_camera);
+        let owned;
+        let entity = match extracted {
+            Some(state) => state,
+            None => {
+                owned =
+                    self.extract_living_render_state(mob, mob.id, partial, view_camera, in_level);
+                &owned
+            }
+        };
         let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);
-        self.mod_entity_renderer_geometry_with_view(
+        self.mod_entity_renderer_geometry_prepared(
             &resolved,
-            &entity,
+            entity,
             &mob.kind.id,
             feet - render_origin,
             in_level.then_some(feet),
@@ -325,10 +322,42 @@ impl crate::game::ClientGame<'_> {
         light: u32,
         out: &mut Vec<Vertex>,
     ) -> Option<std::ops::Range<usize>> {
+        self.mod_layer_geometry_with_state(
+            mob,
+            who,
+            model,
+            layers,
+            stock_ctx,
+            partial,
+            render_origin,
+            explicit_view,
+            light,
+            None,
+            out,
+        )
+    }
+
+    /// [`Self::mod_layer_geometry_with_view`] reusing a pre-extracted
+    /// [`mod_api::EntityRenderState`] shared with any replacement renderer on the same entity.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game) fn mod_layer_geometry_with_state(
+        &self,
+        mob: &Mob,
+        who: Option<PlayerRender<'_>>,
+        model: Option<&dyn FrameModel>,
+        layers: Option<super::native_entity_layers::Layers>,
+        stock_ctx: &super::native_entity_layers::StockLayerContext<'_>,
+        partial: f32,
+        render_origin: DVec3,
+        explicit_view: Option<&mod_api::WorldRenderView<'_>>,
+        light: u32,
+        extracted: Option<&mod_api::EntityRenderState>,
+        out: &mut Vec<Vertex>,
+    ) -> Option<std::ops::Range<usize>> {
         if let Some(layers) = layers {
             let local = who.as_ref().is_some_and(|who| who.local);
             let id = render_id(mob.id, local, self.own_entity_id());
-            return self.registered_layer_geometry_with_view(
+            return self.registered_layer_geometry_with_state(
                 mob,
                 id,
                 &layers,
@@ -338,6 +367,7 @@ impl crate::game::ClientGame<'_> {
                 render_origin,
                 explicit_view,
                 light,
+                extracted,
                 out,
             );
         }

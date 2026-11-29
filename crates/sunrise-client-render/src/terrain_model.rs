@@ -124,6 +124,20 @@ pub fn draw_model(
     light: u32,
     options: NativeModelRenderOptions<'_>,
     sprite: impl Fn(&str) -> Option<u32>,
+    emit: impl FnMut([Vertex; 4]) -> bool,
+) {
+    draw_model_tinted(faces, pose, light, options, |_| None, sprite, emit);
+}
+
+/// [`draw_model`] over any face iterator, multiplying each tinted face's baked colour by
+/// `default_tint(quad.tint_index)` before applying `options.tint` and `options.color`.
+pub fn draw_model_tinted<'a>(
+    faces: impl IntoIterator<Item = &'a BakedFace>,
+    pose: Mat4,
+    light: u32,
+    options: NativeModelRenderOptions<'_>,
+    default_tint: impl Fn(i32) -> Option<u32>,
+    sprite: impl Fn(&str) -> Option<u32>,
     mut emit: impl FnMut([Vertex; 4]) -> bool,
 ) {
     if !pose.is_finite() {
@@ -217,7 +231,10 @@ pub fn draw_model(
             Vec3::ZERO
         };
         let normal_bits = normal.z.to_ne_bytes().map(|b| b as i8);
-        let argb = quad.color.map_or(u32::MAX, |v| v as u32);
+        let mut argb = quad.color.map_or(u32::MAX, |v| v as u32);
+        if let Some(default) = default_tint(quad.tint_index) {
+            argb = crate::hud_layout::multiply(argb, 0xFF00_0000 | default);
+        }
         let mut color = (argb & 0xff00_ff00) | (argb >> 16 & 0xff) | (argb & 0xff) << 16;
         if quad.tint_index >= 0 {
             let tint = options.tint;

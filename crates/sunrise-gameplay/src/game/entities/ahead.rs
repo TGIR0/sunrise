@@ -179,7 +179,7 @@ fn move_alone(
     found: &mut Vec<u32>,
     near: &mut Vec<Aabb>,
 ) -> Option<Moved> {
-    if item.fire_ticks != 0 {
+    if item.fire_ticks != 0 || item.synced_fire {
         return None;
     }
     obstacles.near_shared(reach(item), found, near);
@@ -261,7 +261,15 @@ impl Moves {
                 revision: game.common.world.revision,
             };
         }
-        let todo: Vec<usize> = (0..items.len()).filter(|&i| ticks(&items[i])).collect();
+        let todo: Vec<usize> = (0..items.len())
+            .filter(|&i| {
+                ticks(&items[i])
+                    && !game
+                        .common
+                        .persist_raw(items[i].id)
+                        .is_some_and(|t| sunrise_sim::entity_nbt::flag(t, "HasVisualFire"))
+            })
+            .collect();
         let tables = game.item_tables();
         let done = sunrise_sim::parallel::par_map(&todo, MIN_ITEMS / 4, |part, out| {
             let (mut found, mut near) = (Vec::new(), Vec::new());

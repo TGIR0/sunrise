@@ -49,8 +49,12 @@ The pose stack starts in the entity's frame: at its feet, turned with its body, 
 compose its parents' poses and use `visible` if the attachment should disappear with the body part.
 Independent layers can draw without a body part. The model is borrowed only for `submit`. `draw`
 also has the partial tick, game time and entity light. Every entity of a target shares the one
-layer, so keep per-entity values out of it. A layer has no `Host`; one that needs the world reads
-it in a hook and keeps what it read.
+layer, so keep per-entity values out of it. A layer has no `Host`; to pass world or entity data into host-less `submit`, register a
+render-state modifier in `Hooks::register_render_state_modifiers` with a shared
+`RenderDataKey<T>`, write owned values via `state.set_render_data(&key, value)` during
+extraction, and read them back with `entity.render_data(&key)` in `submit`. Modifiers run once
+per entity draw and share the extracted state with any replacement renderer on the same entity.
+Native-only (not on wasm).
 
 ## 2. Add or hide layers
 

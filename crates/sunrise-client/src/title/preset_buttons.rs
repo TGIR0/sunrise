@@ -167,30 +167,24 @@ impl Title {
             buttons.push(btn);
         }
         // Options... and Quit Game are added after the icon row (`TitleScreen.init`).
-        buttons.push(
-            button_tr(
-                cx - 100.0,
-                y + 96.0 + below,
-                98.0,
-                "menu.options",
-                "Options...",
-                true,
-                3,
-            )
-            .does(crate::widgets::Action::Options),
-        );
-        buttons.push(
-            button_tr(
-                cx + 2.0,
-                y + 96.0 + below,
-                98.0,
-                "menu.quit",
-                "Quit Game",
-                true,
-                2,
-            )
-            .does(crate::widgets::Action::Exit),
-        );
+        buttons.push(button_tr(
+            cx - 100.0,
+            y + 96.0 + below,
+            98.0,
+            "menu.options",
+            "Options...",
+            true,
+            3,
+        ));
+        buttons.push(button_tr(
+            cx + 2.0,
+            y + 96.0 + below,
+            98.0,
+            "menu.quit",
+            "Quit Game",
+            true,
+            2,
+        ));
         buttons
     }
     pub(super) fn buttons(&self, w: f32, h: f32) -> Vec<Button> {
@@ -262,8 +256,7 @@ impl Title {
                         &lang::get_or("gui.back", "Back"),
                         true,
                         12,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::Create {
@@ -287,8 +280,7 @@ impl Title {
                     &lang::get("gui.done"),
                     true,
                     94,
-                )
-                .does(crate::widgets::Action::Done),
+                ),
                 b(
                     w / 2.0 + 5.0,
                     h - 28.0,
@@ -296,8 +288,7 @@ impl Title {
                     &lang::get("gui.cancel"),
                     true,
                     95,
-                )
-                .does(crate::widgets::Action::Back),
+                ),
             ],
             Mode::Edit {
                 world,
@@ -363,8 +354,7 @@ impl Title {
                         &lang::get_or("gui.cancel", "Cancel"),
                         true,
                         36,
-                    )
-                    .does(crate::widgets::Action::Cancel),
+                    ),
                 ];
                 // Sunrise's opt-in (#2554), in the row vanilla leaves empty above Save.
                 if *adopt_regions {
@@ -399,8 +389,7 @@ impl Title {
                         &lang::get_or("gui.cancel", "Cancel"),
                         true,
                         100,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::Delete { .. } => {
@@ -423,8 +412,7 @@ impl Title {
                         &lang::get_or("gui.cancel", "Cancel"),
                         true,
                         38,
-                    )
-                    .does(crate::widgets::Action::Cancel),
+                    ),
                 ]
             }
             Mode::LowDiskSpace { .. } => {
@@ -447,8 +435,7 @@ impl Title {
                         &lang::get_or("gui.back", "Back"),
                         true,
                         95,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::PackValidationFailed { .. } => {
@@ -469,8 +456,7 @@ impl Title {
                         &lang::get_or("dataPack.validation.reset", "Reset to Default"),
                         true,
                         105,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::MissingMods { .. } => {
@@ -487,8 +473,7 @@ impl Title {
                         &lang::get("sunrise.missing_mods.dont_open"),
                         true,
                         101,
-                    )
-                    .does(crate::widgets::Action::Cancel),
+                    ),
                     b(
                         if narrow {
                             center
@@ -535,8 +520,7 @@ impl Title {
                         &lang::get("sunrise.biome_regions.missing.dont_open"),
                         true,
                         97,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::Recover { issues, .. } => {
@@ -559,8 +543,7 @@ impl Title {
                         &lang::get_or("gui.back", "Back"),
                         true,
                         91,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::Recovered { success: true, .. } => {
@@ -583,8 +566,7 @@ impl Title {
                         &lang::get_or("gui.back", "Back"),
                         true,
                         93,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::Recovered { success: false, .. } => {
@@ -592,17 +574,14 @@ impl Title {
                 let y = (90.0 + self.message_lines.get() as f32 * 9.0 + 12.0)
                     .max(h / 6.0 + 96.0)
                     .min(h - 24.0);
-                vec![
-                    b(
-                        (w / 2.0).floor() - 75.0,
-                        y,
-                        150.0,
-                        &lang::get_or("gui.back", "Back"),
-                        true,
-                        93,
-                    )
-                    .does(crate::widgets::Action::Back),
-                ]
+                vec![b(
+                    (w / 2.0).floor() - 75.0,
+                    y,
+                    150.0,
+                    &lang::get_or("gui.back", "Back"),
+                    true,
+                    93,
+                )]
             }
             Mode::Error { alert, .. } => {
                 let lines = self.message_lines.get();
@@ -614,17 +593,14 @@ impl Title {
                 } else {
                     confirm_top(h, lines) + 41.0 + lines as f32 * 9.0
                 };
-                vec![
-                    b(
-                        (w / 2.0).floor() - 75.0,
-                        y,
-                        150.0,
-                        &lang::get_or("gui.back", "Back"),
-                        true,
-                        39,
-                    )
-                    .does(crate::widgets::Action::Back),
-                ]
+                vec![b(
+                    (w / 2.0).floor() - 75.0,
+                    y,
+                    150.0,
+                    &lang::get_or("gui.back", "Back"),
+                    true,
+                    39,
+                )]
             }
             Mode::BackupBeforeUpgrade { .. } => {
                 // BackupConfirmScreen.init: the buttons sit under the text at fixed offsets.
@@ -656,8 +632,7 @@ impl Title {
                         &lang::get_or("gui.cancel", "Cancel"),
                         true,
                         42,
-                    )
-                    .does(crate::widgets::Action::Cancel),
+                    ),
                 ]
             }
             Mode::OptimizeConfirm { .. } => {
@@ -691,8 +666,7 @@ impl Title {
                         &lang::get_or("gui.cancel", "Cancel"),
                         true,
                         45,
-                    )
-                    .does(crate::widgets::Action::Cancel),
+                    ),
                 ]
             }
             // No `does`: Escape is inert here on purpose, so B is too. A on the button stops it.
@@ -723,8 +697,7 @@ impl Title {
                         &lang::get_or("gui.back", "Back"),
                         true,
                         71,
-                    )
-                    .does(crate::widgets::Action::Back),
+                    ),
                 ]
             }
             Mode::Onboarding(_) => self.onboarding_buttons(w, h),
@@ -754,11 +727,7 @@ impl Title {
             Mode::Multiplayer(screen) => screen
                 .buttons(w, h)
                 .into_iter()
-                .map(|(x, y, bw, label, enabled, id)| {
-                    let mut button = b(x, y, bw, &label, enabled, id);
-                    button.action = crate::multiplayer::button_action(id);
-                    button
-                })
+                .map(|(x, y, bw, label, enabled, id)| b(x, y, bw, &label, enabled, id))
                 .collect(),
             Mode::Realms(screen) => screen
                 .buttons(w, h)
@@ -785,7 +754,6 @@ fn button(x: f32, y: f32, w: f32, label: &str, enabled: bool, id: u8) -> Button 
         id,
         icon: None,
         trailing: None,
-        action: None,
     }
 }
 
@@ -801,6 +769,5 @@ fn button_tr(x: f32, y: f32, w: f32, key: &str, fallback: &str, enabled: bool, i
         id,
         icon: None,
         trailing: None,
-        action: None,
     }
 }

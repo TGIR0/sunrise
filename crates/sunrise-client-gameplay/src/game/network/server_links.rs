@@ -293,10 +293,9 @@ impl crate::game::ClientGame<'_> {
         let (bx, by) = back_button(w, h);
         let hover = ui::hovered(self.client.cursor, bx, by, 200.0, 20.0);
         sunrise_client::widgets::with_native_action(2 << 32, || {
-            ui::action_button(
+            ui::button(
                 batch,
                 atlas,
-                sunrise_client::widgets::Action::Back,
                 bx,
                 by,
                 200.0,
@@ -460,14 +459,6 @@ impl crate::game::ClientGame<'_> {
             batch.text_styled(atlas, line, *x, *y, u32::MAX, true);
         }
         let labels = confirm_link_labels(self.client.links_ui.trusted);
-        // Its third button answers no, as Escape does.
-        if let Some(&(x, y)) = layout.buttons.get(2) {
-            sunrise_client::widgets::declare_action(
-                sunrise_client::widgets::Action::Cancel,
-                [x, y, 100.0, 20.0],
-                true,
-            );
-        }
         for (i, ((x, y), key)) in layout.buttons.iter().zip(labels).enumerate() {
             let hover = ui::hovered(self.client.cursor, *x, *y, 100.0, 20.0);
             sunrise_client::widgets::with_native_action(i as u64, || {
@@ -560,13 +551,6 @@ impl crate::game::ClientGame<'_> {
             .enumerate()
         {
             let hover = ui::hovered(self.client.cursor, x, y, 150.0, 20.0);
-            if key == "gui.back" {
-                sunrise_client::widgets::declare_action(
-                    sunrise_client::widgets::Action::Back,
-                    [x, y, 150.0, 20.0],
-                    true,
-                );
-            }
             sunrise_client::widgets::with_native_action(i as u64, || {
                 ui::button(
                     batch,

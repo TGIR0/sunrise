@@ -3,7 +3,7 @@
 use super::text_layout::LabelLayout;
 use crate::game::ClientGame;
 use mod_api::{
-    GuiBlitRegion, GuiCanvas, GuiDrawError, GuiEntity, GuiEntityError, GuiEntityView,
+    FluidStack, GuiBlitRegion, GuiCanvas, GuiDrawError, GuiEntity, GuiEntityError, GuiEntityView,
     GuiSpriteRegion, GuiVertex, ItemStack, Text, TextLayoutSize, TextLayoutSpec,
 };
 use sunrise_client::{
@@ -169,6 +169,62 @@ impl GameGuiCanvas<'_, '_> {
     }
 }
 
+impl GameGuiCanvas<'_, '_> {
+    /// [`GuiCanvas::fluid`] once the fluid's still sprite and `0xAARRGGBB` tint are known: the
+    /// sprite (a packed block atlas name, `minecraft:` optional, else a registered atlas's; the
+    /// missing sprite when the atlas has neither) tiled at its own pixel size from the top left
+    /// of the sorted `rect`, the last column and row cut, as JEI's `drawTiledSprite` does. The
+    /// fill is one [`HudBatch::quad_tiled`] over the part of `rect` the canvas's clip (its
+    /// scissor, else the screen) can show, whose shader repeats the sprite, so its geometry is
+    /// six vertices whatever `rect`, the pose's scale or the screen's size: see
+    /// [`fluid_fill`]. The repeat phases are taken at the clip, and corners are posed in `f64`
+    /// before narrowing, so a far-off `rect` keeps its tiles.
+    fn paint_fluid(&mut self, still: &str, tint: u32, rect: [f32; 4]) -> Result<(), GuiDrawError> {
+        let [x1, y1] = rect_end(rect)?;
+        let atlas = self.atlas;
+        let Some(tile) = atlas
+            .texture_rect(still)
+            .or_else(|| atlas.sprites.get(sunrise_client::hud::MISSING_SPRITE))
+            .copied()
+            .filter(|tile| tile.w > 0 && tile.h > 0)
+        else {
+            return Ok(());
+        };
+        let page = atlas.texture_atlas_page(still);
+        let (left, right) = (rect[0].min(x1), rect[0].max(x1));
+        let (top, bottom) = (rect[1].min(y1), rect[1].max(y1));
+        let [sx0, sy0, sx1, sy1] =
+            self.scissor
+                .unwrap_or([0.0, 0.0, self.batch.width, self.batch.height]);
+        let clip = [
+            sx0.max(0.0),
+            sy0.max(0.0),
+            sx1.min(self.batch.width),
+            sy1.min(self.batch.height),
+        ];
+        let fill = [left, top, right, bottom].map(f64::from);
+        let tile_size = [tile.w, tile.h].map(f64::from);
+        let Some(FluidFill { corners, repeats }) = fluid_fill(self.pose, clip, fill, tile_size)
+        else {
+            return Ok(());
+        };
+        // The corners are already posed, in `f64`.
+        self.paint_in_pose(IDENTITY, |batch, _| {
+            let start = batch.vertices.len();
+            batch.quad_tiled(corners, repeats, &tile, abgr(tint));
+            let blend = match page {
+                Some(page) => sunrise_client::hud::Blend::AtlasPage(
+                    page,
+                    sunrise_client::hud::AtlasBlend::Tiled,
+                ),
+                None => sunrise_client::hud::Blend::Tiled,
+            };
+            batch.blend_since(start, blend);
+            Ok(())
+        })
+    }
+}
+
 /// Multiplies the vertices from `start` on by `tint` (packed ABGR), as `item_tinted` does. An
 /// OptiFine CIT glint layer's vertices (`Blend::CitGlint`) carry the layer's slot in red and its
 /// intensity in alpha, so only their alpha is multiplied, by the tint's alpha: the slot stays,
@@ -191,6 +247,81 @@ fn tint_vertices(batch: &mut HudBatch, start: usize, tint: u32) {
         };
         vertex.color = multiply_abgr(vertex.color, tint);
     }
+}
+
+/// The one quad a fluid fill draws, from [`fluid_fill`].
+struct FluidFill {
+    /// Screen corners, clockwise from the visible part's local top left.
+    corners: [[f32; 2]; 4],
+    /// Each corner's place on the fill's repeating grid, in repeats of the sprite.
+    repeats: [[f32; 2]; 4],
+}
+
+/// How far into its tile `x` is, on a grid of `size` starting at `origin`. Each remainder is
+/// exact, so a far-off `origin` (`-1e30`) keeps the phase.
+fn tile_phase(x: f64, origin: f64, size: f64) -> f64 {
+    let phase = (x.rem_euclid(size) - origin.rem_euclid(size)).rem_euclid(size);
+    if phase < size { phase } else { 0.0 }
+}
+
+/// `pose_point` in `f64`: (a x + c y + e, b x + d y + f).
+fn pose_f64(pose: Pose, [x, y]: [f64; 2]) -> [f64; 2] {
+    let [a, b, c, d, e, f] = pose.map(f64::from);
+    [a * x + c * y + e, b * x + d * y + f]
+}
+
+/// The inverse of [`pose_f64`]; the translation is taken off first so a far-off one stays exact.
+fn unpose_f64(pose: Pose, [x, y]: [f64; 2]) -> [f64; 2] {
+    let [a, b, c, d, e, f] = pose.map(f64::from);
+    let det = a * d - c * b;
+    let (x, y) = (x - e, y - f);
+    [(d * x - c * y) / det, (a * y - b * x) / det]
+}
+
+/// The quad a fill over the sorted local `[left, top, right, bottom]`, tiled every `tile` GUI
+/// pixels from its top left, draws to show through the screen-space `clip` under `pose`: the
+/// fill meeting the bounding box of the clip's corners mapped back through the inverse pose,
+/// posed, with the repeat phases at that box's edges rather than counted from a distant origin.
+/// A mod's `rect` and pose are any finite `f32` (`1e30` wide, a scale of `1 / 256`); one quad
+/// covers all of it. `None` when nothing can show: an empty clip, a fill outside it, or a
+/// singular pose (which flattens the fill to zero area).
+fn fluid_fill(
+    pose: Pose,
+    [cx0, cy0, cx1, cy1]: [f32; 4],
+    [left, top, right, bottom]: [f64; 4],
+    [tw, th]: [f64; 2],
+) -> Option<FluidFill> {
+    if !(cx1 > cx0 && cy1 > cy0) {
+        return None;
+    }
+    let [a, b, c, d, ..] = pose.map(f64::from);
+    let det = a * d - c * b;
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let corners = |[x0, y0, x1, y1]: [f64; 4]| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let local = corners([cx0, cy0, cx1, cy1].map(f64::from)).map(|p| unpose_f64(pose, p));
+    let min = |axis: usize| local.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+    let max = |axis: usize| {
+        local
+            .iter()
+            .map(|p| p[axis])
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let (x0, x1) = (min(0).max(left), max(0).min(right));
+    let (y0, y1) = (min(1).max(top), max(1).min(bottom));
+    if !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    // Past 2^24 repeats across the quad an `f32` place holds no phase, and the pixel samples
+    // some texel of the sprite; the clamp only keeps the place finite.
+    let narrow = |v: f64| v.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+    let (u0, v0) = (tile_phase(x0, left, tw) / tw, tile_phase(y0, top, th) / th);
+    let (u1, v1) = (u0 + (x1 - x0) / tw, v0 + (y1 - y0) / th);
+    Some(FluidFill {
+        corners: corners([x0, y0, x1, y1]).map(|p| pose_f64(pose, p).map(narrow)),
+        repeats: corners([u0, v0, u1, v1]).map(|p| p.map(narrow)),
+    })
 }
 
 /// Two packed colours multiplied channel by channel, as a shader multiplies a vertex colour by
@@ -520,6 +651,22 @@ impl GuiCanvas for GameGuiCanvas<'_, '_> {
             color: argb,
         };
         self.paint(|batch, _| quad.paint(batch))
+    }
+
+    fn fluid(&mut self, fluid: &FluidStack, rect: [f32; 4]) -> Result<(), GuiDrawError> {
+        rect_end(rect)?;
+        if fluid.key().is_none() {
+            return Err(GuiDrawError::UnknownFluid);
+        }
+        let id = mod_api::__private::fluid_identity_name(&fluid.fluid);
+        // `FluidStateModelSet.get(fluid)` as an item's fluid layer reads it: the engine's one
+        // appearance (a registered model, the look, vanilla's table). A fluid no model knows gets
+        // `ModelBakery.MissingModels.fluid`, `missingno` untinted; the empty fluid draws nothing.
+        match sunrise_client::fluid_models::item_appearance(&id) {
+            Some(appearance) => self.paint_fluid(&appearance.still, appearance.tint as u32, rect),
+            None if id == "minecraft:empty" => Ok(()),
+            None => self.paint_fluid(sunrise_client::hud::MISSING_SPRITE, u32::MAX, rect),
+        }
     }
 
     fn blit(
@@ -1346,6 +1493,330 @@ mod tests {
                 ([10.0, 26.0], 0x0099_8877),
             ]
         );
+    }
+
+    fn fluid_stack(id: &str) -> mod_api::FluidStack {
+        mod_platform::__private::part_tests::game_thread();
+        mod_api::FluidStack::new(mod_api::__private::fluid_key(id).unwrap(), 1000)
+    }
+
+    /// A quarter of the atlas, 16 px square.
+    const TILE: Rect = Rect {
+        u0: 0.0,
+        v0: 0.0,
+        u1: 0.5,
+        v1: 0.5,
+        w: 16,
+        h: 16,
+    };
+
+    /// An atlas holding `names` as packed sprites only, as block models' sprites are: no GUI
+    /// entry, so [`HudAtlas::gui_lookup`] does not answer them.
+    fn block_atlas(names: &[&str]) -> HudAtlas {
+        let mut atlas = HudAtlas::build(&ResourceSource::directory(
+            "/nonexistent/sunrise-test-assets".into(),
+        ))
+        .unwrap();
+        for name in names {
+            atlas.sprites.insert((*name).into(), TILE);
+        }
+        atlas
+    }
+
+    /// `draw` on a canvas in `pose` over `batch`, outside any group, for
+    /// [`GameGuiCanvas::paint_fluid`].
+    fn on_canvas(
+        batch: &mut HudBatch,
+        atlas: &HudAtlas,
+        pose: Pose,
+        draw: impl FnOnce(&mut GameGuiCanvas<'_, '_>) -> Result<(), GuiDrawError>,
+    ) {
+        let head_skins = HeadSkinJournal::default();
+        draw(&mut GameGuiCanvas {
+            batch,
+            atlas,
+            game: None,
+            head_skins: &head_skins,
+            pose,
+            scissor: None,
+            decorating: false,
+        })
+        .unwrap();
+    }
+
+    /// The vertices of a fluid fill's one tiled quad: each vertex's position, place on the
+    /// repeating grid, colour, sprite origin and packed sprite extent.
+    type TiledVertex = ([f32; 2], [f32; 2], u32, [f32; 2], u32);
+
+    fn tiled_vertices(vertices: &[sunrise_client::hud::HudVertex]) -> Vec<TiledVertex> {
+        vertices
+            .iter()
+            .map(|v| (v.pos, v.uv, v.color, v.glint_uv, v.light))
+            .collect()
+    }
+
+    /// What [`HudBatch::quad_tiled`] gives the screen box `[x0, y0, x1, y1]` with `repeats`
+    /// (`[u0, v0, u1, v1]`) of `sprite`, tinted `0xAARRGGBB`.
+    fn tiled(pos: [f32; 4], repeats: [f32; 4], sprite: &Rect, tint: u32) -> Vec<TiledVertex> {
+        let corners = |[x0, y0, x1, y1]: [f32; 4]| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let mut batch = HudBatch::scratch([320, 240]);
+        batch.quad_tiled(corners(pos), corners(repeats), sprite, abgr(tint));
+        tiled_vertices(&batch.vertices)
+    }
+
+    /// Vanilla water and lava draw the block atlas's `block/water_still` and `block/lava_still`,
+    /// packed sprites no GUI entry owns, as an item's fluid layer does: water times its item
+    /// colour 0xFF3F76E4, lava white, each one repeat of its own sprite through the shader's
+    /// tiled sprite draw. Their appearance is vanilla's fixed table, which every load of looks
+    /// rebuilds unchanged, so no other test can alter it.
+    #[test]
+    fn vanilla_water_and_lava_draw_their_block_still_sprites_as_an_items_fluid_layer_does() {
+        let mut atlas = block_atlas(&["block/water_still"]);
+        let lava = Rect {
+            u0: 0.5,
+            u1: 1.0,
+            ..TILE
+        };
+        atlas.sprites.insert("block/lava_still".into(), lava);
+        for (fluid, tint, sprite) in [
+            ("minecraft:water", 0xFF3F_76E4, TILE),
+            ("minecraft:lava", u32::MAX, lava),
+        ] {
+            let stack = fluid_stack(fluid);
+            let mut batch = HudBatch::scratch([320, 240]);
+            GameGuiCanvas::draw(&mut batch, &atlas, None, None, &mut |canvas| {
+                canvas.fluid(&stack, [0.0, 0.0, 16.0, 16.0])
+            })
+            .unwrap();
+            assert_eq!(
+                tiled_vertices(&batch.vertices),
+                tiled([0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 1.0, 1.0], &sprite, tint),
+                "{fluid}: one repeat of its own sprite"
+            );
+            assert_eq!(batch.runs(), [(0..6, HudBlend::Tiled)], "{fluid}");
+        }
+    }
+
+    /// A declared fluid draws the engine's one appearance of it (`look_appearance`, which
+    /// `item_appearance` answers from): its look's model-atlas sprite repeated at its own pixel
+    /// size from the top left, the right and bottom repeats cut, in the canvas pose, times the
+    /// look's tint made opaque. The look is given to the canvas, not installed process-wide.
+    #[test]
+    fn a_declared_fluid_tiles_its_looks_sprite_from_the_top_left_and_cuts_the_last_tiles() {
+        use sunrise_mod_package::content::{FluidLook, FluidModel};
+        let look = |tint| FluidLook {
+            id: "a:oil".into(),
+            sprite: Some("a:block/oil".into()),
+            tint,
+            world: None,
+            bucket_item: None,
+            measures: Default::default(),
+        };
+        // A zero alpha draws opaque, as in the world.
+        let oil = sunrise_client::fluid_models::look_appearance(&look(Some(0x0011_2233)), &[]);
+        assert_eq!(
+            (oil.still.as_str(), oil.tint as u32),
+            ("a:block/oil", 0xFF11_2233)
+        );
+        let atlas = block_atlas(&["a:block/oil"]);
+        let mut batch = HudBatch::scratch([320, 240]);
+        let mut pose = IDENTITY;
+        pose_apply(&mut pose, PoseOp::Translate(100.0, 0.0));
+        on_canvas(&mut batch, &atlas, pose, |canvas| {
+            canvas.paint_fluid(&oil.still, oil.tint as u32, [0.0, 0.0, 24.0, 20.0])
+        });
+        // 1.5 repeats across and 1.25 down: the second column is cut to 8 of 16 pixels.
+        assert_eq!(
+            tiled_vertices(&batch.vertices),
+            tiled(
+                [100.0, 0.0, 124.0, 20.0],
+                [0.0, 0.0, 1.5, 1.25],
+                &TILE,
+                0xFF11_2233
+            )
+        );
+
+        // A sprite with no tint draws white, and a registered model's still sprite wins.
+        let plain = sunrise_client::fluid_models::look_appearance(&look(None), &[]);
+        assert_eq!(plain.tint, -1);
+        let modelled = sunrise_client::fluid_models::look_appearance(
+            &look(None),
+            &[FluidModel {
+                fluid: "a:oil".into(),
+                still: Some("a:block/oil_still".into()),
+                ..FluidModel::default()
+            }],
+        );
+        assert_eq!(modelled.still, "a:block/oil_still");
+    }
+
+    /// Only the part of the rectangle the clip can show is drawn, as one quad on the grid
+    /// anchored at the rectangle's top left: a rectangle a million pixels square under a 40 x 20
+    /// scissor is that scissor's quad with 2.5 x 1.25 repeats, one starting above and left of the
+    /// scissor keeps its grid's phase there, and one outside the clip draws nothing. A rectangle
+    /// from -1e30 across the screen, and one so far off that `x + 16.0` rounds back to `x`
+    /// posed back on screen, keep whole repeats at their exact posed corners.
+    #[test]
+    fn a_huge_or_far_off_fluid_rectangle_tiles_only_where_the_clip_shows_it() {
+        let atlas = block_atlas(&["block/water_still"]);
+        let stack = fluid_stack("minecraft:water");
+        let fill = |scissor: Option<[f32; 4]>, rect: [f32; 4]| {
+            let mut batch = HudBatch::scratch([320, 240]);
+            GameGuiCanvas::draw(&mut batch, &atlas, None, scissor, &mut |canvas| {
+                canvas.fluid(&stack, rect)
+            })
+            .unwrap();
+            tiled_vertices(&batch.vertices)
+        };
+        let water = |pos, repeats| tiled(pos, repeats, &TILE, 0xFF3F_76E4);
+
+        assert_eq!(
+            fill(Some([0.0, 0.0, 40.0, 20.0]), [0.0, 0.0, 1e6, 1e6]),
+            water([0.0, 0.0, 40.0, 20.0], [0.0, 0.0, 2.5, 1.25]),
+            "repeats of the sprite, not one stretched over the rectangle"
+        );
+        assert_eq!(
+            fill(Some([0.0, 0.0, 20.0, 20.0]), [-20.0, -20.0, 1e6, 1e6]),
+            water([0.0, 0.0, 20.0, 20.0], [0.25, 0.25, 1.5, 1.5]),
+            "the grid starts at the rectangle's corner, 4 px before the scissor's"
+        );
+
+        // With no scissor the screen clips: 320 / 16 repeats of one row cut to 8 pixels.
+        assert_eq!(
+            fill(None, [0.0, 0.0, 1e30, 8.0]),
+            water([0.0, 0.0, 320.0, 8.0], [0.0, 0.0, 20.0, 0.5])
+        );
+        assert!(fill(None, [400.0, 0.0, 1e30, 8.0]).is_empty());
+        assert!(fill(Some([0.0, 0.0, 0.0, 0.0]), [0.0, 0.0, 16.0, 16.0]).is_empty());
+
+        // A rectangle from -1e30 to 1e30 crossing the screen: its 16 px phase there is 0.
+        assert_eq!(
+            fill(None, [-1e30, 0.0, 2e30, 16.0]),
+            water([0.0, 0.0, 320.0, 16.0], [0.0, 0.0, 20.0, 1.0])
+        );
+
+        // 2^29 + 16 rounds back to 2^29 in `f32`; posed back on screen in `f64` first, the
+        // quad is four whole repeats.
+        let mut batch = HudBatch::scratch([320, 240]);
+        let mut pose = IDENTITY;
+        pose_apply(&mut pose, PoseOp::Translate(-536_870_912.0, 0.0));
+        on_canvas(&mut batch, &atlas, pose, |canvas| {
+            canvas.paint_fluid(
+                "block/water_still",
+                u32::MAX,
+                [536_870_912.0, 0.0, 64.0, 16.0],
+            )
+        });
+        assert_eq!(
+            tiled_vertices(&batch.vertices),
+            tiled(
+                [0.0, 0.0, 64.0, 16.0],
+                [0.0, 0.0, 4.0, 1.0],
+                &TILE,
+                u32::MAX
+            )
+        );
+    }
+
+    /// A minified fill on a 4K canvas at GUI scale 1 (3840 x 2160 GUI pixels, the review's
+    /// case) is still one quad of six vertices, not one per GUI pixel or per repeat: a
+    /// 1,000,000 px square from 8 at a scale of 1 / 256 covers the screen from 1 / 32 with
+    /// 61,439.5 x 34,559.5 repeats from phase 0, which the shader wraps per pixel, so a device
+    /// pixel's centre `(p + 0.5) * 256` is 8 px into a repeat, where the full tiling puts it.
+    /// A turned minified pose is one quad too.
+    #[test]
+    fn a_minified_fluid_rectangle_on_a_4k_canvas_is_one_quad_of_six_vertices() {
+        let atlas = block_atlas(&["block/water_still"]);
+        let mut batch = HudBatch::new(
+            [3840, 2160],
+            sunrise_client::hud::GuiScale {
+                requested: 1,
+                unicode: false,
+            },
+        );
+        assert_eq!([batch.width, batch.height], [3840.0, 2160.0]);
+        let mut pose = IDENTITY;
+        pose_apply(&mut pose, PoseOp::Scale(1.0 / 256.0, 1.0 / 256.0));
+        on_canvas(&mut batch, &atlas, pose, |canvas| {
+            canvas.paint_fluid(
+                "block/water_still",
+                u32::MAX,
+                [8.0, 8.0, 1_000_000.0, 1_000_000.0],
+            )
+        });
+        assert_eq!(
+            tiled_vertices(&batch.vertices),
+            tiled(
+                [0.031_25, 0.031_25, 3840.0, 2160.0],
+                [0.0, 0.0, 61_439.5, 34_559.5],
+                &TILE,
+                u32::MAX
+            )
+        );
+        assert_eq!(batch.runs(), [(0..6, HudBlend::Tiled)]);
+
+        let mut batch = HudBatch::scratch([320, 240]);
+        pose_apply(&mut pose, PoseOp::Rotate(0.5));
+        on_canvas(&mut batch, &atlas, pose, |canvas| {
+            canvas.paint_fluid("block/water_still", u32::MAX, [-1e9, -1e9, 2e9, 2e9])
+        });
+        assert_eq!(batch.vertices.len(), 6);
+        assert_eq!(batch.runs(), [(0..6, HudBlend::Tiled)]);
+    }
+
+    /// A sprite the atlas lacks draws the missing sprite; an unregistered fluid and a non-finite
+    /// rectangle draw nothing.
+    #[test]
+    fn a_missing_fluid_sprite_draws_missingno_and_unknown_fluids_are_refused() {
+        let mut atlas = block_atlas(&[]);
+        let missing = Rect {
+            u0: 0.5,
+            v0: 0.5,
+            u1: 1.0,
+            v1: 1.0,
+            ..TILE
+        };
+        atlas
+            .sprites
+            .insert(sunrise_client::hud::MISSING_SPRITE.into(), missing);
+        let mut batch = HudBatch::scratch([320, 240]);
+        on_canvas(&mut batch, &atlas, IDENTITY, |canvas| {
+            canvas.paint_fluid("a:block/absent", u32::MAX, [0.0, 0.0, 16.0, 16.0])
+        });
+        assert_eq!(
+            tiled_vertices(&batch.vertices),
+            tiled(
+                [0.0, 0.0, 16.0, 16.0],
+                [0.0, 0.0, 1.0, 1.0],
+                &missing,
+                u32::MAX
+            )
+        );
+
+        let stack = fluid_stack("minecraft:water");
+        let unknown = mod_api::FluidStack {
+            fluid: mod_api::FluidIdentity::of_name("missing:oil").unwrap(),
+            amount: 1000,
+            components: None,
+        };
+        let mut batch = HudBatch::scratch([320, 240]);
+        GameGuiCanvas::draw(&mut batch, &atlas, None, None, &mut |canvas| {
+            assert_eq!(
+                canvas.fluid(&unknown, [0.0, 0.0, 4.0, 4.0]),
+                Err(GuiDrawError::UnknownFluid)
+            );
+            assert_eq!(
+                canvas.fluid(&stack, [0.0, f32::NAN, 4.0, 4.0]),
+                Err(GuiDrawError::NotFinite)
+            );
+            assert_eq!(
+                canvas.fluid(&stack, [f32::MAX, f32::MAX, f32::MAX, f32::MAX]),
+                Err(GuiDrawError::NotFinite)
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(batch.vertices.is_empty());
     }
 
     /// With no game (the renderer-only canvas), `entity` answers `Unavailable`, after refusing a

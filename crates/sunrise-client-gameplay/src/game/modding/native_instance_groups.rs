@@ -376,11 +376,12 @@ impl ClientGame<'_> {
                 };
                 {
                     let mut scope = draw.quad_scope();
-                    terrain_model::draw_model(
-                        faces,
+                    terrain_model::draw_model_tinted(
+                        faces.iter(),
                         copy_pose,
                         emit_light,
                         options,
+                        |index| faces.default_tint(index),
                         |name| {
                             layers
                                 .get(name)

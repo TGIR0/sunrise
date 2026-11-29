@@ -34,7 +34,9 @@ impl crate::game::ClientGame<'_> {
         let (volume, pitch) = if sound == sunrise_items::bundle::INSERT_FAIL {
             (1.0, 1.0)
         } else {
-            (0.8, 0.8 + self.common.world.random.next_float() * 0.4)
+            let roll = self
+                .with_lent_level_random(|game| game.client.particles.0.level_random().next_float());
+            (0.8, 0.8 + roll * 0.4)
         };
         self.play_client_player_sound(sound, volume, pitch);
     }
@@ -539,6 +541,7 @@ impl crate::game::ClientGame<'_> {
                     table: false,
                     cells: 0,
                     plain: false,
+                    equipment: matches!(kind, Kind::Mod(t) if t.player_equipment),
                 };
                 (kind, map)
             } else if self.common.station.is_none() && !self.mount_active() {
@@ -549,6 +552,7 @@ impl crate::game::ClientGame<'_> {
                     table,
                     cells: self.common.craft_size * self.common.craft_size,
                     plain: true,
+                    equipment: false,
                 };
                 (
                     if table {
@@ -985,6 +989,9 @@ struct MenuSlotMap {
     table: bool,
     cells: usize,
     plain: bool,
+    /// A mod menu type's armour (head to feet) and off hand after the inventory
+    /// (`player_equipment`).
+    equipment: bool,
 }
 impl MenuSlotMap {
     fn main(&self) -> usize {
@@ -1011,6 +1018,7 @@ impl MenuSlotMap {
                 g if g >= self.base && g < self.base + self.container => Some(g - self.base),
                 9..36 => Some(main + g - 9),
                 0..9 => Some(main + 27 + g),
+                500..505 if self.equipment => Some(main + 36 + g - 500),
                 _ => None,
             }
         }
@@ -1031,8 +1039,11 @@ impl MenuSlotMap {
             Some(self.base + i)
         } else if i < self.container + 27 {
             Some(9 + i - self.container)
-        } else {
+        } else if i < self.container + 36 {
             Some(i - self.container - 27)
+        } else {
+            // `equipment`: the armour from head to feet, then the off hand.
+            Some(500 + i - self.container - 36)
         }
     }
 }

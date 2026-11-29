@@ -120,6 +120,16 @@ impl From<TargetName> for Target {
     }
 }
 
+/// One built-in package file to install under its relative path beside the game executable
+/// (e.g. `sunrise-native-mods/<id>/sunrise-mod.toml`, `assets/...`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PackageFile {
+    /// Absolute path to the staged file inside the SDK runtime slice.
+    pub source: PathBuf,
+    /// Path relative to the game executable's directory.
+    pub relative: PathBuf,
+}
+
 /// One line of standard output.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
@@ -136,12 +146,15 @@ pub enum Event {
         build_scripts: Vec<String>,
         proc_macros: Vec<String>,
     },
-    /// It built: the executable and the libraries to install beside it, in load order.
+    /// It built: the executable, libraries, and built-in package files to install beside it.
     Built {
         /// The route, as the build record (`native-mods.json`) names it.
         route: String,
         binary: PathBuf,
         libraries: Vec<PathBuf>,
+        /// Built-in package files (`sunrise-native-mods/<id>/...`) to install beside the binary.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        packages: Vec<PackageFile>,
         /// Each library's identity, the build record's `libraries`.
         records: Vec<library_record::Library>,
         /// The mods compiled, in dependency order.
@@ -419,6 +432,7 @@ fn compile(
     let prebuilt::Built {
         binary,
         libraries,
+        packages,
         catalog,
     } = prebuilt::compile(
         &plan.toolchain,
@@ -453,6 +467,10 @@ fn compile(
         records: library_record::collect(&libraries)?,
         binary,
         libraries,
+        packages: packages
+            .into_iter()
+            .map(|(source, relative)| PackageFile { source, relative })
+            .collect(),
         mods: resolution
             .order
             .iter()

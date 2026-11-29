@@ -25,9 +25,8 @@ fn resolve_startup(
 
 fn runs_on_side(declared: Side, installation: Side) -> bool {
     match declared {
-        Side::Both => true,
+        Side::Both | Side::Server => true,
         Side::Client => installation == Side::Client,
-        Side::Server => installation == Side::Server,
         _ => false,
     }
 }
@@ -76,8 +75,11 @@ fn select_active_builtins(
     Ok((entries, metas))
 }
 
-/// Resolve which built-in mods are turned on by required dependencies of enabled mods using the
-/// shared `sunrise_mod_package::dependencies::resolve_effective_mods` resolver.
+/// Resolve which built-in mods are enabled at startup using the shared
+/// `sunrise_mod_package::dependencies::resolve_effective_mods` resolver with the same
+/// `dependency-overrides.toml` and dependency-row side rules as `resolve_startup`.
+///
+/// Returns `(effective_enabled, auto_required_builtins)`.
 fn resolve_required_builtins(
     exe: Option<&Path>,
     built: &[BuiltMod],
@@ -86,7 +88,7 @@ fn resolve_required_builtins(
     dev_mods: &[std::path::PathBuf],
     settings: &mod_list::ModList,
     installation: Side,
-) -> Result<BTreeSet<String>, String> {
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let mut manifests = Vec::new();
     for builtin in builtins {
         manifests.push(builtin.parse_manifest()?);
@@ -108,17 +110,20 @@ fn resolve_required_builtins(
         manifests.push(content.package.manifest);
     }
     if manifests.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok((BTreeSet::new(), BTreeSet::new()));
     }
+    let overrides = Overrides::read(&game_dir.join(mod_list::DIR))?;
     let refs: Vec<&Manifest> = manifests.iter().collect();
     let effective = sunrise_mod_package::dependencies::resolve_effective_mods(
         &refs,
         &settings.enabled,
         &settings.disabled,
         installation,
+        &overrides,
     )
     .map_err(|e| e.to_string())?;
-    Ok(effective.enabled)
+    let auto_required = effective.required_builtins.into_keys().collect();
+    Ok((effective.enabled, auto_required))
 }
 
 /// Whether `manifest` enters `level_mods::set_loaded` (`fml.LoadingModList`).
@@ -171,7 +176,7 @@ pub fn main_with(
     }
     let exe = std::env::current_exe();
     let startup_settings = mod_list::ModList::load(&startup.launch().context.game_dir);
-    let required_enabled = match resolve_required_builtins(
+    let (required_enabled, auto_required_builtins) = match resolve_required_builtins(
         exe.as_deref().ok(),
         built,
         builtins,
@@ -186,6 +191,7 @@ pub fn main_with(
             std::process::exit(1);
         }
     };
+    mod_api::__private::install_required_builtins(auto_required_builtins);
     let (builtin_entries, builtin_built) = match select_active_builtins(
         builtins,
         &startup_settings.enabled,
@@ -385,7 +391,7 @@ mod tests {
             },
             BuiltInMod {
                 manifest_toml: "id='sunrise_server_only'\nname='Server'\nversion='0.1.0'\nside='server'\nbuiltin=true\n",
-                hooks: never_called,
+                hooks: active_hooks,
             },
             BuiltInMod {
                 manifest_toml: "id='distantsunrises'\nname='DS'\nversion='0.1.0'\nside='client'\nbuiltin=true\ndefault_enabled=false\n",
@@ -394,13 +400,33 @@ mod tests {
         ];
         let disabled = BTreeSet::from(["sunrise_off".to_owned()]);
         let empty = BTreeSet::new();
+        // On a client build, both client built-ins and server built-ins (for single-player
+        // integrated server) are selected; disabled and default-off built-ins stay omitted.
         let (entries, metas) =
             select_active_builtins(&builtins, &empty, &disabled, &empty, Side::Client).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].fields().id, "sunrise_on");
-        assert_eq!(metas.len(), 1);
-        assert_eq!(metas[0].id, "sunrise_on");
-        assert!(metas[0].builtin);
+        let ids: Vec<_> = entries.iter().map(|e| e.fields().id).collect();
+        assert_eq!(ids, ["sunrise_on", "sunrise_server_only"]);
+        assert_eq!(metas.len(), 2);
+        assert!(metas.iter().all(|m| m.builtin));
+
+        // On a dedicated server build, `side = "server"` built-ins load and `side = "client"`
+        // built-ins are omitted without calling their hooks factory.
+        let server_builtins = [
+            BuiltInMod {
+                manifest_toml: "id='sunrise_client_only'\nname='Client'\nversion='0.1.0'\nside='client'\nbuiltin=true\n",
+                hooks: never_called,
+            },
+            BuiltInMod {
+                manifest_toml: "id='sunrise_server_only'\nname='Server'\nversion='0.1.0'\nside='server'\nbuiltin=true\n",
+                hooks: active_hooks,
+            },
+        ];
+        let (srv_entries, srv_metas) =
+            select_active_builtins(&server_builtins, &empty, &empty, &empty, Side::Server).unwrap();
+        assert_eq!(srv_entries.len(), 1);
+        assert_eq!(srv_entries[0].fields().id, "sunrise_server_only");
+        assert_eq!(srv_metas.len(), 1);
+        assert_eq!(srv_metas[0].id, "sunrise_server_only");
 
         // Explicit `mod.distantsunrises:true` turns on a `default_enabled = false` built-in.
         let ds_builtin = [BuiltInMod {
@@ -468,5 +494,74 @@ mod tests {
         assert!(record_in_level_mods(&both_builtin));
         assert!(record_in_level_mods(&third_party_both));
         assert!(record_in_level_mods(&third_party_server));
+    }
+
+    #[test]
+    fn resolve_required_builtins_respects_overrides_and_client_side_filter() {
+        use sunrise_mod_package::dependencies::OVERRIDES;
+
+        struct Dummy;
+        impl mod_api::Hooks for Dummy {
+            fn subscribed(&self) -> &'static [Option<mod_api::HookId>] {
+                &[]
+            }
+        }
+        fn dummy_hooks() -> Box<dyn mod_api::Hooks> {
+            Box::new(Dummy)
+        }
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "sunrise-req-builtins-overrides-{}",
+            std::process::id()
+        )));
+        let _ = fs::remove_dir_all(&dir.0);
+        let mods_dir = dir.0.join(mod_list::DIR);
+        fs::create_dir_all(&mods_dir).unwrap();
+        // Existing install drops `missing_dep`; startup must not fail before `resolve_startup`.
+        fs::write(mods_dir.join(OVERRIDES), "[addon]\nmissing_dep='drop'\n").unwrap();
+        // Third-party mod on disk requires:
+        // - `missing_dep` (overridden to drop)
+        // - `srv_only` with `side = "server"` (must be ignored on Side::Client)
+        // - `sunrise_lib` (a default-off built-in that must be auto-selected)
+        let addon_dir = mods_dir.join("addon");
+        fs::create_dir_all(&addon_dir).unwrap();
+        fs::write(
+            addon_dir.join("sunrise-mod.toml"),
+            concat!(
+                "id='addon'\n",
+                "name='Addon'\n",
+                "version='1.0.0'\n",
+                "side='both'\n",
+                "[dependencies]\n",
+                "missing_dep = '>=1.0.0'\n",
+                "srv_only = { version = '>=1.0.0', side = 'server' }\n",
+                "sunrise_lib = '>=0.1.0'\n",
+            ),
+        )
+        .unwrap();
+
+        let builtins = [BuiltInMod {
+            manifest_toml: "id='sunrise_lib'\nname='Lib'\nversion='0.1.0'\nside='client'\nbuiltin=true\ndefault_enabled=false\n",
+            hooks: dummy_hooks,
+        }];
+        let (enabled, auto_required) = resolve_required_builtins(
+            None,
+            &[],
+            &builtins,
+            &dir.0,
+            &[addon_dir],
+            &mod_list::ModList::default(),
+            Side::Client,
+        )
+        .unwrap();
+        assert!(enabled.contains("addon"));
+        assert!(enabled.contains("sunrise_lib"));
+        assert_eq!(auto_required, BTreeSet::from(["sunrise_lib".to_owned()]));
     }
 }

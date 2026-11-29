@@ -572,10 +572,9 @@ pub fn draw_contents(
     // `Done`.
     let [dx, dy, dw, dh] = done(w, h);
     crate::widgets::with_native_action(4u64 << 32, || {
-        ui::action_button(
+        ui::button(
             batch,
             atlas,
-            crate::widgets::Action::Done,
             dx,
             dy,
             dw,

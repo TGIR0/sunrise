@@ -14,7 +14,7 @@ use super::{
     entity_type_rows::EntityTypeRows,
     equipment_piece::{MOB_ARMOR, has_mob_armor_layer, stock_armor_layer},
     native_entity_renderers::RegisteredEntityRenderer,
-    native_mob_draw::{entity_render_state, mob_pose},
+    native_mob_draw::mob_pose,
 };
 use crate::game::ClientGame;
 use glam::DVec3;
@@ -798,6 +798,7 @@ impl crate::game::ClientGame<'_> {
     /// produced a body pose, and may redraw hidden stock layers via [`StockLayerDraw`]. Returns
     /// the vertex range in `out` of any redrawn `Wings` layer (used by the GUI player preview to
     /// disable back-face culling on elytra quads).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::game) fn registered_layer_geometry_with_view(
         &self,
@@ -812,14 +813,57 @@ impl crate::game::ClientGame<'_> {
         light: u32,
         out: &mut Vec<Vertex>,
     ) -> Option<Range<usize>> {
+        self.registered_layer_geometry_with_state(
+            mob,
+            id,
+            layers,
+            model,
+            stock_ctx,
+            partial,
+            render_origin,
+            explicit_view,
+            light,
+            None,
+            out,
+        )
+    }
+
+    /// [`Self::registered_layer_geometry_with_view`] reading an already-extracted
+    /// [`mod_api::EntityRenderState`] when provided, or extracting once otherwise.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game) fn registered_layer_geometry_with_state(
+        &self,
+        mob: &Mob,
+        id: u32,
+        layers: &Layers,
+        model: Option<&dyn FrameModel>,
+        stock_ctx: &StockLayerContext<'_>,
+        partial: f32,
+        render_origin: DVec3,
+        explicit_view: Option<&mod_api::WorldRenderView<'_>>,
+        light: u32,
+        extracted: Option<&mod_api::EntityRenderState>,
+        out: &mut Vec<Vertex>,
+    ) -> Option<Range<usize>> {
         let view_camera = explicit_view.map_or(render_origin, |v| DVec3::from(v.camera.position));
-        let entity = entity_render_state(mob, id, partial, view_camera);
+        let owned;
+        let entity = match extracted {
+            Some(state) => state,
+            None => {
+                owned = self.extract_living_render_state(
+                    mob,
+                    id,
+                    partial,
+                    view_camera,
+                    stock_ctx.in_world,
+                );
+                &owned
+            }
+        };
+        let living = entity.living.as_ref()?;
         let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
-        let pose = mob_pose(
-            feet - render_origin,
-            entity.living.expect("mob living state").body_rot,
-        );
+        let pose = mob_pose(feet - render_origin, living.body_rot);
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);
         let mut wings_range = None;
         for layer in layers.iter() {
@@ -847,7 +891,7 @@ impl crate::game::ClientGame<'_> {
                         out: &mut stock_out,
                         wings_range: None,
                     };
-                    let result = layer.layer.submit(&entity, model, draw, &mut stock);
+                    let result = layer.layer.submit(entity, model, draw, &mut stock);
                     layer_wings = stock.wings_range;
                     result
                 },

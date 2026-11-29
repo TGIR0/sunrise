@@ -147,6 +147,16 @@ pub trait ModapiModdingSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     #[inline(always)]
+    fn side_remote_fire_damage<'s>(
+        &'s self,
+    ) -> Option<&'s sunrise_sim::item_damage::ResolvedDamageType>
+    where
+        '__sg: 's,
+    {
+        <Self::State as SideOps>::side_remote_fire_damage(self.side_state())
+    }
+
+    #[inline(always)]
     fn side_server_registry_protocol_id(
         &self,
         registry: &Identifier,
@@ -542,6 +552,7 @@ pub trait SideOps: Sized {
     ) -> Option<&sunrise_level::effects::PlayerEffects>;
     fn side_guest_used_hand(&self, conn: u32) -> Option<sunrise_sim::first_person_sim::Hand>;
     fn side_remote_registry_names(&self) -> Option<sunrise_protocol::registry::SyncedNames<'_>>;
+    fn side_remote_fire_damage(&self) -> Option<&sunrise_sim::item_damage::ResolvedDamageType>;
     fn side_server_registry_protocol_id(
         &self,
         registry: &Identifier,

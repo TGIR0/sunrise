@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "Звукови у свету остављају слободним 16 од 247 звучних канала, тако да њихова поплава (велика експлозија) не може да утиша кликове менија.",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "Точкић изнад дугмета у листи подешавања мења његову вредност. Искључено, као у ванили, точкић помера листу.",
   "sunrise.extras.wheel_cycles_settings": "Точкић за померање мења подешавања",
-  "sunrise.extras.zoom": "Зум",
   "sunrise.friends.code_ready": "Ваш позивни код је спреман: Мени игре, Играјте се са пријатељима. Копирајте га и пошаљите својим пријатељима.",
   "sunrise.friends.copied": "Копирано",
   "sunrise.friends.copy_code": "Копирај код",

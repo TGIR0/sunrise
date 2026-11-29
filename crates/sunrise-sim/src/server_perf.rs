@@ -1,5 +1,6 @@
 //! A side's .hzperf capture (docs/perf-platform.md §3, §4.1), the dedicated server's or the client's, and the always-on health history and slow ring behind it.
 use crate::perf_types::{self, GpuFrameLog, GpuPerfSnapshot, TimedFramesDto};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -13,11 +14,11 @@ use sunrise_level::spans::Span;
 use sunrise_perf_format::files;
 use sunrise_perf_format::v1::{
     BenchResult, GpuMode, Kind, Mark, MemorySnapshot, Options, Overhead, Side, Start, Stop,
-    StopReason, ThreadSelection, Trigger, Unit, Warning, WarningCode,
+    StopReason, StringEntry, ThreadSelection, Trigger, Unit, Warning, WarningCode,
 };
 use sunrise_perf_format::{
     CounterReporter, Field, FieldSender, Gauges, HealthRecorder, Interner, SlowRecord, SlowRing,
-    SlowSpan, WriterThread, counter_registry,
+    SlowSpan, StringSend, WriterThread, counter_registry,
 };
 
 #[cfg(test)]
@@ -154,6 +155,7 @@ pub struct CaptureEnd {
 pub struct Saved {
     pub path: PathBuf,
     pub deleted: Vec<PathBuf>,
+    pub samples_missing: bool,
 }
 
 /// Where a running capture is, for `profile status`.
@@ -190,6 +192,8 @@ struct Session {
     origin: f64,
     cursor: u64,
     strings: Interner,
+    pending_strings: VecDeque<StringEntry>,
+    writer_closed: bool,
     counters: CounterReporter,
     sampling: Option<Sampling>,
     block_names: Vec<String>,
@@ -258,6 +262,14 @@ impl ServerPerf {
         self.session.is_some()
     }
 
+    /// Whether the running stack sampler switched to wall time because RTTIME is zero.
+    pub fn rttime_wall_only(&self) -> bool {
+        self.session
+            .as_ref()
+            .and_then(|session| session.sampling.as_ref())
+            .is_some_and(Sampling::rttime_wall_only)
+    }
+
     pub fn health(&self) -> &HealthRecorder {
         &self.health
     }
@@ -317,7 +329,7 @@ impl ServerPerf {
                 unit: self.role.unit,
                 counter: self.ticks,
                 wall_ms,
-                cpu_ms: detail.as_ref().and_then(|d| d.cpu_ms).unwrap_or(0.0),
+                cpu_ms: detail.as_ref().and_then(|d| d.cpu_ms),
                 top: detail
                     .iter()
                     .flat_map(|d| sunrise_level::spans::merge(&d.spans))
@@ -336,7 +348,10 @@ impl ServerPerf {
                 session.slow(kept);
             }
         }
-        if let Some(session) = &mut self.session {
+        if let Some(session) = &mut self.session
+            && !session.writer_closed
+        {
+            session.entries();
             session.span_tick(t, self.ticks, wall_ms, detail.as_ref());
             session.pump(&self.health, t);
             session.timeline_tick(t);
@@ -344,7 +359,7 @@ impl ServerPerf {
     }
 
     /// The window's frame that ended at `t`: its CPU ms and the GPU frames timed since the last, written about once a second when the capture times the GPU.
-    pub fn gpu_frames(&mut self, t: f64, cpu_ms: f32, frames: &TimedFramesDto) {
+    pub fn gpu_frames(&mut self, t: f64, cpu_ms: Option<f32>, frames: &TimedFramesDto) {
         let Some(session) = &mut self.session else {
             return;
         };
@@ -352,7 +367,9 @@ impl ServerPerf {
             return;
         }
         let (now, origin) = (Instant::now(), session.origin);
-        session.gpu_log.cpu_frame(cpu_ms);
+        if let Some(cpu_ms) = cpu_ms {
+            session.gpu_log.cpu_frame(cpu_ms);
+        }
         session.gpu_log.add(
             frames,
             |at| t - now.saturating_duration_since(at).as_secs_f64() - origin,
@@ -446,6 +463,8 @@ impl ServerPerf {
             origin,
             cursor: pushed + u64::from(partial),
             strings: Interner::default(),
+            pending_strings: VecDeque::new(),
+            writer_closed: false,
             counters: CounterReporter::new(self.role.side),
             sampling,
             block_names: options.block_names,
@@ -468,6 +487,10 @@ impl ServerPerf {
         start.started_unix_ms = now_ms;
         start.uptime_s = t - self.base;
         let sampled = session.sampling.is_some();
+        let rttime_wall_only = session
+            .sampling
+            .as_ref()
+            .is_some_and(Sampling::rttime_wall_only);
         let threads = match (sampled, options.sampler.all_threads) {
             (false, _) => ThreadSelection::Unspecified,
             (true, false) => ThreadSelection::Main,
@@ -482,7 +505,7 @@ impl ServerPerf {
             },
             threads: threads as i32,
             ticks_over_ms: options.sampler.over_ms.filter(|_| sampled),
-            wall: sampled && options.sampler.wall,
+            wall: sampled && (options.sampler.wall || rttime_wall_only),
             samples: sampled,
             gpu: options.gpu as i32,
             timeline: session.timeline.is_some(),
@@ -491,16 +514,24 @@ impl ServerPerf {
             build.symbols = Sampling::symbols() as i32;
         }
         session.tx.send(Field::Start(start));
+        if rttime_wall_only {
+            session.tx.send(Field::Warning(Warning {
+                side: session.side as i32,
+                t: t - session.origin,
+                code: WarningCode::RttimeWallOnly as i32,
+                args: Vec::new(),
+            }));
+        }
         let mut world = world::snapshot("start", 0.0, &options.levels, None, &mut session.strings);
         world.side = self.role.side as i32;
         session.entries();
-        session.tx.send(Field::World(world));
+        session.send_with_strings(Field::World(world));
         for event in self
             .slow
             .snapshot(self.role.side, origin, &mut session.strings)
         {
             session.entries();
-            session.tx.send(Field::SlowHistory(event));
+            session.send_with_strings(Field::SlowHistory(event));
         }
         session.entries();
         for window in self.health.history(origin) {
@@ -518,16 +549,22 @@ impl ServerPerf {
         session.pump(&self.health, t);
         let stop_t = t - session.origin;
         let overhead = session.close(stop_t, end);
+        let had_sampler = session.sampling.is_some();
         let stopped = session.sampling.take().and_then(Sampling::stop);
+        let samples_missing = had_sampler && stopped.is_none();
         // The file's owner waits for the sides that joined it, so it never finishes on the caller's thread.
-        let ending = if stopped.is_none() && session.writer.is_none() {
-            Ending::Done(session.finish(None, stop_t, reason, overhead))
+        let ending = if stopped.is_none()
+            && session.writer.is_none()
+            && session.pending_strings.is_empty()
+            && !samples_missing
+        {
+            Ending::Done(session.finish(None, stop_t, reason, overhead, false))
         } else {
             let worker = thread::Builder::new()
                 .name("sunrise-perf-finish".into())
                 .spawn(move || {
                     profiler_thread();
-                    session.finish(stopped, stop_t, reason, overhead)
+                    session.finish(stopped, stop_t, reason, overhead, samples_missing)
                 });
             match worker {
                 Ok(handle) => Ending::Running(handle),
@@ -591,7 +628,7 @@ impl ServerPerf {
                 .map(|(name, _)| session.strings.intern(name))
                 .collect();
             session.entries();
-            session.tx.send(Field::Memory(MemorySnapshot {
+            session.send_with_strings(Field::Memory(MemorySnapshot {
                 side: session.side as i32,
                 t: t - session.origin,
                 label,
@@ -659,8 +696,37 @@ fn overhead(spans: &SpanRecorder, end: &CaptureEnd) -> Overhead {
 
 impl Session {
     fn entries(&mut self) {
-        for entry in self.strings.take_new(self.side) {
-            self.tx.send(Field::String(entry));
+        if self.writer_closed {
+            self.strings = Interner::default();
+            return;
+        }
+        self.pending_strings
+            .extend(self.strings.take_new(self.side));
+        while let Some(entry) = self.pending_strings.pop_front() {
+            match self.tx.try_send_string(entry) {
+                StringSend::Sent => {}
+                StringSend::Full(entry) => {
+                    self.pending_strings.push_front(entry);
+                    break;
+                }
+                StringSend::Closed => {
+                    self.writer_closed = true;
+                    self.pending_strings.clear();
+                    self.strings = Interner::default();
+                    break;
+                }
+            }
+        }
+    }
+
+    fn send_with_strings(&self, field: Field) {
+        if self.writer_closed {
+            return;
+        }
+        if self.pending_strings.is_empty() {
+            self.tx.send(field);
+        } else {
+            self.tx.record_drop(self.side);
         }
     }
 
@@ -674,7 +740,7 @@ impl Session {
         };
         if let Some(block) = self.spans.unit(tick, &mut self.strings) {
             self.entries();
-            self.tx.send(Field::SpanBlock(block));
+            self.send_with_strings(Field::SpanBlock(block));
         }
     }
 
@@ -703,16 +769,16 @@ impl Session {
         world.side = self.side as i32;
         self.entries();
         if let Some(block) = last_block {
-            self.tx.send(Field::SpanBlock(block));
+            self.send_with_strings(Field::SpanBlock(block));
         }
-        self.tx.send(Field::Spans(summary));
-        self.tx.send(Field::Workers(workers));
-        self.tx.send(Field::Net(traffic));
+        self.send_with_strings(Field::Spans(summary));
+        self.send_with_strings(Field::Workers(workers));
+        self.send_with_strings(Field::Net(traffic));
         self.gpu(rel, end.gpu.as_ref());
-        self.tx.send(Field::World(world));
+        self.send_with_strings(Field::World(world));
         for mut bench in end.bench {
             bench.side = self.side as i32;
-            self.tx.send(Field::Bench(bench));
+            self.send_with_strings(Field::Bench(bench));
         }
         overhead
     }
@@ -736,14 +802,14 @@ impl Session {
             }));
         }
         for gpu in sections {
-            self.tx.send(Field::Gpu(gpu));
+            self.send_with_strings(Field::Gpu(gpu));
         }
     }
 
     fn gpu_block(&mut self) {
         if let Some(block) = self.gpu_log.take_block(self.side) {
             self.entries();
-            self.tx.send(Field::GpuFrames(block));
+            self.send_with_strings(Field::GpuFrames(block));
         }
     }
 
@@ -759,7 +825,7 @@ impl Session {
     fn send_timeline(&mut self, drained: Drained) {
         self.entries();
         for chunk in drained.chunks {
-            self.tx.send(Field::Timeline(chunk));
+            self.send_with_strings(Field::Timeline(chunk));
         }
         if let Some(warning) = drained.warning {
             self.tx.send(Field::Warning(warning));
@@ -769,7 +835,7 @@ impl Session {
     fn slow(&mut self, record: &SlowRecord) {
         let event = record.to_proto(self.side, self.origin, &mut self.strings);
         self.entries();
-        self.tx.send(Field::Slow(event));
+        self.send_with_strings(Field::Slow(event));
     }
 
     /// Appends the seconds closed since the last call, and counters with them.
@@ -795,9 +861,9 @@ impl Session {
             .report(registry, &mut self.strings, t - self.origin);
         self.entries();
         for def in report.defs {
-            self.tx.send(Field::CounterDef(def));
+            self.send_with_strings(Field::CounterDef(def));
         }
-        self.tx.send(Field::Counters(report.sample));
+        self.send_with_strings(Field::Counters(report.sample));
     }
 
     /// Writes the samples (when there are any) and `Stop`, closes the file and applies retention.
@@ -807,27 +873,50 @@ impl Session {
         stop_t: f64,
         reason: StopReason,
         mut overhead: Overhead,
+        samples_missing: bool,
     ) -> std::io::Result<Saved> {
-        if let Some(stopped) = stopped {
-            let done = stopped.finish(self.side, self.unit, &self.block_names, &mut self.strings);
-            self.entries();
-            self.tx.send(Field::Samples(done.samples));
-            overhead = Overhead {
-                spans_ms_per_tick: overhead.spans_ms_per_tick,
-                spans_share: overhead.spans_share,
-                mob_timing_ms_per_tick: overhead.mob_timing_ms_per_tick,
-                mob_timing_share: overhead.mob_timing_share,
-                timeline_stopped_t: overhead.timeline_stopped_t,
-                memory_snapshot_ns: overhead.memory_snapshot_ns,
-                ..done.overhead
-            };
-        }
-        self.tx.send(Field::Stop(Stop {
-            side: self.side as i32,
-            t: stop_t,
-            reason: reason as i32,
-            overhead: Some(overhead),
-        }));
+        let sent = (|| {
+            if self.writer_closed {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let done = stopped.map(|stopped| {
+                stopped.finish(self.side, self.unit, &self.block_names, &mut self.strings)
+            });
+            for entry in self
+                .pending_strings
+                .drain(..)
+                .chain(self.strings.take_new(self.side))
+            {
+                self.tx.send_required(Field::String(entry))?;
+            }
+            if let Some(done) = done {
+                self.tx.send_required(Field::Samples(done.samples))?;
+                overhead = Overhead {
+                    spans_ms_per_tick: overhead.spans_ms_per_tick,
+                    spans_share: overhead.spans_share,
+                    mob_timing_ms_per_tick: overhead.mob_timing_ms_per_tick,
+                    mob_timing_share: overhead.mob_timing_share,
+                    timeline_stopped_t: overhead.timeline_stopped_t,
+                    memory_snapshot_ns: overhead.memory_snapshot_ns,
+                    ..done.overhead
+                };
+            }
+            if samples_missing {
+                self.tx.send_required(Field::Warning(Warning {
+                    side: self.side as i32,
+                    t: stop_t,
+                    code: WarningCode::SampleTableUnavailable as i32,
+                    args: Vec::new(),
+                }))?;
+            }
+            self.tx.send_required(Field::Stop(Stop {
+                side: self.side as i32,
+                t: stop_t,
+                reason: reason as i32,
+                overhead: Some(overhead),
+            }))?;
+            Ok(())
+        })();
         let Session {
             writer,
             tx,
@@ -837,17 +926,23 @@ impl Session {
         } = self;
         drop(tx);
         let Some(writer) = writer else {
+            sent?;
             return Ok(Saved {
                 path,
                 deleted: Vec::new(),
+                samples_missing,
             });
         };
-        writer.finish()?;
+        let (_, samples_missing) = writer.finish_with_sample_status(sent)?;
         let deleted = match dir {
             Some(dir) => files::retain(&dir, &path, files::KEEP_FILES, files::KEEP_BYTES)?,
             None => Vec::new(),
         };
-        Ok(Saved { path, deleted })
+        Ok(Saved {
+            path,
+            deleted,
+            samples_missing,
+        })
     }
 }
 

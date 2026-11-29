@@ -28,7 +28,7 @@ mod input_trace {
 use input_trace::InputOrigin;
 fn glfw_button(button: i32) -> i32 { button }
 fn glfw_modifiers(modifiers: u32) -> u32 { modifiers }
-struct ClientState { physical_buttons: HashSet<i32>, modifiers: u32, container_owned_up: bool, physical_presses: u64 }
+struct ClientState { physical_buttons: HashSet<i32>, modifiers: u32, container_owned_up: bool, physical_presses: u64, synthetic_input: std::cell::Cell<bool> }
 struct Game { client: ClientState, synthetic: bool, cancel: bool,
               early: bool, calls: Vec<&'static str>, press_millis: Option<u64> }
 impl Game {
@@ -81,7 +81,7 @@ fn dispatch_order_and_bookkeeping() {
             (true, true, false, InputOrigin::User, vec!["handle", "finish"])] {
             let mut game = Game {
                 client: ClientState { physical_buttons: HashSet::from([2]), modifiers: 5,
-                    container_owned_up: false, physical_presses: 0 },
+                    container_owned_up: false, physical_presses: 0, synthetic_input: std::cell::Cell::new(false) },
                 synthetic, cancel, early, calls: vec![], press_millis: None };
             game.dispatch(WindowEvent::MouseInput { state, button: 2 }, origin);
             let pressed = state == ElementState::Pressed;
@@ -98,7 +98,7 @@ fn dispatch_order_and_bookkeeping() {
     }
     let mut game = Game {
         client: ClientState { physical_buttons: HashSet::new(), modifiers: 5,
-            container_owned_up: false, physical_presses: 0 },
+            container_owned_up: false, physical_presses: 0, synthetic_input: std::cell::Cell::new(false) },
         synthetic: false, cancel: true, early: false, calls: vec![], press_millis: None };
     game.dispatch(WindowEvent::Other, InputOrigin::User);
     assert_eq!(game.calls, ["handle", "finish"]);

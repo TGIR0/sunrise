@@ -84,6 +84,9 @@ impl<'a> Reader<'a> {
         self.names
             .is_some_and(|names| names.contains_entry(registry, name))
     }
+    pub(crate) fn block_state_count(&self) -> Option<usize> {
+        self.names?.block_state_count()
+    }
 
     pub fn subreader(&mut self, size: usize) -> Result<Self> {
         Ok(Self {

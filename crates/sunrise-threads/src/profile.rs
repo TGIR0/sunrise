@@ -106,6 +106,7 @@ struct Finished {
 }
 
 pub struct Session {
+    rttime_wall_only: bool,
     config: Config,
     shared: Arc<Shared>,
     stop: mpsc::Sender<()>,
@@ -120,6 +121,7 @@ pub fn start(config: Config) -> io::Result<Session> {
     let mut session = sampler::start(config.sampler, |name| {
         wanted.is_empty() || wanted.iter().any(|w| w == name)
     })?;
+    let rttime_wall_only = session.rttime_wall_only();
     let shared = Arc::new(Shared::default());
     let slow_ns = (config.ticks_over_ms.max(0.0) * 1e6) as u64;
     let block = Duration::from_secs_f32(config.block_s.max(0.001));
@@ -161,6 +163,7 @@ pub fn start(config: Config) -> io::Result<Session> {
             }
         })?;
     Ok(Session {
+        rttime_wall_only,
         config,
         shared,
         stop,
@@ -171,6 +174,11 @@ pub fn start(config: Config) -> io::Result<Session> {
 }
 
 impl Session {
+    /// Whether a zero RTTIME limit switched the sampler to wall-clock mode.
+    pub fn rttime_wall_only(&self) -> bool {
+        self.rttime_wall_only
+    }
+
     pub fn status(&self) -> Status {
         let s = &self.shared;
         Status {

@@ -384,6 +384,7 @@ pub struct SoundPlay {
     pub attenuation: super::SoundAttenuation,
     pub relative: bool,
     pub effects: super::SoundEffects,
+    pub seed: Option<i64>,
 }
 impl From<SoundPlay> for super::SoundPlay {
     fn from(v: SoundPlay) -> Self {
@@ -398,6 +399,7 @@ impl From<SoundPlay> for super::SoundPlay {
             attenuation,
             relative,
             effects,
+            seed,
         } = v;
         Self {
             identifier,
@@ -410,6 +412,7 @@ impl From<SoundPlay> for super::SoundPlay {
             attenuation,
             relative,
             effects,
+            seed,
         }
     }
 }
@@ -491,6 +494,7 @@ impl From<EntityRenderState> for super::EntityRenderState {
             painting: painting.map(Into::into),
             item_frame: item_frame.map(Into::into),
             attachments,
+            render_data: crate::RenderStateData::default(),
         }
     }
 }

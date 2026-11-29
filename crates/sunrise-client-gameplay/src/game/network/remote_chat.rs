@@ -557,8 +557,7 @@ impl crate::game::ClientGame<'_> {
                 &[],
             ),
         ];
-        let mut layout = self.command_prompt_layout(prompt, (w, h));
-        layout.declare_no(1);
+        let layout = self.command_prompt_layout(prompt, (w, h));
         layout.draw(batch, atlas, self.client.cursor, &labels);
         self.draw_overlay_mounted_widgets(batch, "command_prompt");
     }

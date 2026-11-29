@@ -65,6 +65,7 @@ fn a_mod_menu_part_decides_whether_its_menu_stays_open() {
         owner: "test",
         slots: 27,
         player_inventory: true,
+        player_equipment: false,
         data_slots: 0,
         owned_slots: None,
         results: Vec::new(),

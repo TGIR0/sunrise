@@ -934,6 +934,7 @@ fn player_slots_follow_the_container_slots_in_menu_order() {
                 owner: "test",
                 slots: 2,
                 player_inventory,
+                player_equipment: false,
                 data_slots: 0,
                 owned_slots: None,
                 results: vec![],

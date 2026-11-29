@@ -70,17 +70,24 @@ impl crate::game::ClientGame<'_> {
         if ![screen.width, screen.height]
             .into_iter()
             .all(|size| size.is_finite() && size > 0.0)
-            || ![screen.inventory_x, screen.inventory_y]
-                .into_iter()
-                .chain(screen.title_label.into_iter().flatten())
-                .chain(screen.inventory_label.into_iter().flatten())
-                .chain(
-                    screen
-                        .recipe_book_toggle
-                        .into_iter()
-                        .flat_map(|toggle| [toggle.x, toggle.y]),
-                )
-                .all(f32::is_finite)
+            || ![
+                screen.inventory_x,
+                screen.inventory_y,
+                screen.armor_x,
+                screen.armor_y,
+                screen.offhand_x,
+                screen.offhand_y,
+            ]
+            .into_iter()
+            .chain(screen.title_label.into_iter().flatten())
+            .chain(screen.inventory_label.into_iter().flatten())
+            .chain(
+                screen
+                    .recipe_book_toggle
+                    .into_iter()
+                    .flat_map(|toggle| [toggle.x, toggle.y]),
+            )
+            .all(f32::is_finite)
         {
             log::error!("screen for {of}: invalid dimensions or coordinates");
             return false;

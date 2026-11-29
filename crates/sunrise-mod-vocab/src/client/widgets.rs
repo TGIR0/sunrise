@@ -38,6 +38,29 @@ pub use text_edit::{
     java_whitespace, multiline_word_position, utf16_len, utf16_prefix, word_position,
 };
 
+#[path = "widgets_scroll_panel.rs"]
+mod scroll_panel;
+pub use scroll_panel::ScrollPanel;
+
+#[path = "widgets_slider.rs"]
+mod slider;
+pub use slider::Slider;
+
+#[path = "widgets_vanilla.rs"]
+mod vanilla;
+pub use vanilla::{
+    Checkbox, CycleButton, IconLayout, ImageWidget, ResizableImageWidget, SolidColorWidget,
+    SpriteIconButton,
+};
+
+#[path = "widgets_list.rs"]
+mod list;
+pub use list::{DEFAULT_ROW_HEIGHT, SelectionList};
+
+#[path = "widgets_label.rs"]
+mod label;
+pub use label::{LINE_HEIGHT, MultiLineTextWidget, StringWidget};
+
 /// Custom GUI art for a [`Button`], using the sprite ids accepted by [`DrawContext::sprite`].
 #[derive(Clone, Debug, PartialEq, sunrise_mod_api_macros::Wire)]
 #[non_exhaustive]
@@ -164,6 +187,9 @@ pub struct ButtonState {
     pub tab_order_group: i32,
     /// Override for drawing the highlighted button sprite (`AbstractButton.setOverrideRenderHighlightedSprite`).
     pub override_render_highlighted_sprite: Option<bool>,
+    /// The scale of the button's glyph label (`UnicodeGlyphButton`'s `glyphScale`), default 1.0.
+    /// The label is drawn at this scale, centred and clipped to the button.
+    pub glyph_scale: f32,
 }
 
 /// Press callback for a mounted [`Button`] (`Button.OnPress`).
@@ -210,6 +236,7 @@ impl Button {
                 tooltip_delay: Duration::ZERO,
                 tab_order_group: 0,
                 override_render_highlighted_sprite: None,
+                glyph_scale: 1.0,
             },
             on_press: Some(Box::new(on_press)),
             narration: None,
@@ -231,6 +258,7 @@ impl Button {
                 tooltip_delay: Duration::ZERO,
                 tab_order_group: 0,
                 override_render_highlighted_sprite: None,
+                glyph_scale: 1.0,
             },
             on_press: None,
             narration: None,
@@ -290,6 +318,15 @@ impl Button {
     /// Force or suppress the highlighted button sprite (`AbstractButton.setOverrideRenderHighlightedSprite`).
     pub fn override_render_highlighted_sprite(mut self, highlighted: bool) -> Self {
         self.state.override_render_highlighted_sprite = Some(highlighted);
+        self
+    }
+
+    /// Set the scale of the button's glyph label (`UnicodeGlyphButton`'s `glyphScale`). A
+    /// non-finite or non-positive scale is ignored, keeping the current one.
+    pub fn glyph_scale(mut self, scale: f32) -> Self {
+        if scale.is_finite() && scale > 0.0 {
+            self.state.glyph_scale = scale;
+        }
         self
     }
 
@@ -628,6 +665,59 @@ impl std::fmt::Debug for ContextMenuEntry {
     }
 }
 
+/// What a mounted [`ScreenWidget`] narrates to the screen reader while hovered, focused, or when
+/// the player asks for the current control.
+///
+/// The engine turns it into the same narration entries vanilla's controls produce
+/// (`AbstractWidget.defaultButtonNarrationText`, `Checkbox.updateWidgetNarration`,
+/// `CycleButton.updateWidgetNarration`, `ObjectSelectionList.updateWidgetNarration`). A widget
+/// that returns `None` is not narrated.
+#[derive(Clone, Debug, PartialEq)]
+// no wire: render-time narration text built while the screen is drawn.
+#[non_exhaustive]
+pub enum WidgetNarration {
+    /// A push button: "`message` button".
+    Button {
+        /// The button's label.
+        message: Text,
+        /// An inactive button is narrated as unavailable.
+        active: bool,
+    },
+    /// A `CycleButton`: "`message` button", and the value a press moves to.
+    Cycle {
+        /// The message the button shows.
+        message: Text,
+        /// The value a press moves to.
+        next: Text,
+        /// An inactive button is narrated as unavailable.
+        active: bool,
+    },
+    /// A `Checkbox`: "`message` button" and whether a press checks it.
+    Checkbox {
+        /// The checkbox's label.
+        message: Text,
+        /// Whether it is checked.
+        selected: bool,
+        /// An inactive checkbox is narrated as unavailable.
+        active: bool,
+    },
+    /// An `ObjectSelectionList`: its size, and the hovered and selected rows with their
+    /// positions (`AbstractSelectionList.narrateListElementPosition`).
+    List {
+        /// How many rows the list has.
+        total: usize,
+        /// The row under the pointer, with its index.
+        hovered: Option<(usize, Text)>,
+        /// The selected row, with its index.
+        selected: Option<(usize, Text)>,
+    },
+    /// A text label that narrates its message and nothing else.
+    Text {
+        /// The text to read.
+        message: Text,
+    },
+}
+
 /// A custom widget mounted on a screen through [`ScreenWidgets::add_widget`]
 /// (`Renderable` + `GuiEventListener`).
 ///
@@ -776,6 +866,13 @@ pub trait ScreenWidget: Send + 'static {
 
     /// Optional tooltip displayed while hovered or keyboard-focused. Defaults to `None`.
     fn tooltip(&self) -> Option<WidgetTooltip> {
+        None
+    }
+
+    /// What the screen reader narrates for this widget while it is hovered or focused, with the
+    /// pointer at `mouse` for the row a list highlights. Defaults to `None` (not narrated).
+    fn narration(&self, mouse: [f32; 2]) -> Option<WidgetNarration> {
+        let _ = mouse;
         None
     }
 
@@ -979,7 +1076,8 @@ pub trait ScreenWidgets {
     ) -> bool;
 
     /// Run the screen's own activation for `id` (`AbstractButton.onPress`), through the same path
-    /// a pointer click on its resolved rectangle takes.
+    /// a pointer click on its resolved rectangle takes, without beginning or replacing a live
+    /// physical pointer drag or arming container release-skip bookkeeping.
     ///
     /// Returns `false` when `id` is stale or when the widget is not `visible && active`.
     ///
@@ -993,3 +1091,11 @@ pub trait ScreenWidgets {
 #[cfg(test)]
 #[path = "widgets_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "widgets_extra_tests.rs"]
+mod extra_tests;
+
+#[cfg(test)]
+#[path = "widgets_vanilla_tests.rs"]
+mod vanilla_tests;

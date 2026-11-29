@@ -363,6 +363,17 @@ impl<'a> Message<'a> {
         revision: u8,
         sounds: bool,
     ) -> Result<Self, ViewedLevelsError> {
+        Self::decode_with_names(data, revision, sounds, None)
+    }
+
+    /// [`Message::decode_with`], supplying active registry context (`names`) when validating
+    /// nested play packets (for example `BLOCK_STATE` metadata bounds).
+    pub fn decode_with_names(
+        data: &'a [u8],
+        revision: u8,
+        sounds: bool,
+        names: Option<&dyn crate::item::Names>,
+    ) -> Result<Self, ViewedLevelsError> {
         let mut r = Reader::new(data);
         let kind = r.u8()?;
         if kind == FAR && revision >= REVISION_5 {
@@ -409,7 +420,7 @@ impl<'a> Message<'a> {
                         }
                         continue;
                     }
-                    packets.push(check_level_scoped(id, body, revision)?);
+                    packets.push(check_level_scoped(id, body, revision, names)?);
                 }
                 if entries == 0 {
                     return Err(ViewedLevelsError::EmptyRun);
@@ -492,7 +503,7 @@ impl Run {
     pub fn push(&mut self, packet: &[u8]) -> Result<(), ViewedLevelsError> {
         let mut r = Reader::new(packet);
         let id = r.varint()?;
-        check_level_scoped(id, r.rest(), REVISION)?;
+        check_level_scoped(id, r.rest(), REVISION, None)?;
         let len = i32::try_from(packet.len()).map_err(|_| ViewedLevelsError::CutShort)?;
         self.w.varint(len);
         self.w.bytes(packet);
@@ -523,11 +534,12 @@ fn head(kind: u8, level: Level) -> Writer {
 
 /// Refuses a packet (its id and the bytes after it) that is not level-scoped at `revision`, or
 /// that its play clientbound codec does not read exactly.
-fn check_level_scoped(
+fn check_level_scoped<'a>(
     id: i32,
-    body: &[u8],
+    body: &'a [u8],
     revision: u8,
-) -> Result<ScopedPacket<'_>, ViewedLevelsError> {
+    names: Option<&dyn crate::item::Names>,
+) -> Result<ScopedPacket<'a>, ViewedLevelsError> {
     if id == id::CUSTOM_PAYLOAD {
         let mut reader = Reader::new(body);
         let channel = Ident::read_borrowed(&mut reader)
@@ -543,12 +555,17 @@ fn check_level_scoped(
     if !LEVEL_SCOPED.contains(&id) && !sound {
         return Err(ViewedLevelsError::NotLevelScoped(id));
     }
-    let scoped =
-        match Clientbound::decode(id, body).map_err(|_| ViewedLevelsError::MalformedPacket(id))? {
-            Clientbound::GameEvent(e) => WEATHER_EVENTS.contains(&e.event),
-            Clientbound::LevelEvent(e) => !e.global,
-            _ => true,
-        };
+    let mut reader = Reader::new(body);
+    if let Some(names) = names {
+        reader = reader.with_names(names);
+    }
+    let scoped = match Clientbound::decode_reader(id, reader)
+        .map_err(|_| ViewedLevelsError::MalformedPacket(id))?
+    {
+        Clientbound::GameEvent(e) => WEATHER_EVENTS.contains(&e.event),
+        Clientbound::LevelEvent(e) => !e.global,
+        _ => true,
+    };
     if scoped {
         Ok(ScopedPacket::Play(id, body))
     } else {
@@ -1058,6 +1075,48 @@ mod tests {
         assert_eq!(
             Run::new(Level::Bound { slot: 0, epoch: 1 }, &other).err(),
             Some(ViewedLevelsError::NotLevelScoped(id::CUSTOM_PAYLOAD))
+        );
+    }
+
+    #[test]
+    fn a_run_refuses_out_of_range_block_state_metadata_when_names_are_supplied() {
+        use crate::entity_data::{Value, serializer};
+        struct BlockStates(usize);
+        impl crate::item::Names for BlockStates {
+            fn name(&self, _: &str, _: i32) -> Option<String> {
+                None
+            }
+            fn block_state_count(&self) -> Option<usize> {
+                Some(self.0)
+            }
+        }
+
+        let names = BlockStates(4);
+        let valid_meta = Clientbound::SetEntityData(play::SetEntityData {
+            id: 40,
+            values: vec![(9, serializer::BLOCK_STATE, Value::Id(3))],
+        })
+        .encode();
+        let valid_run = received(
+            &Run::new(Level::Bound { slot: 0, epoch: 1 }, &valid_meta)
+                .unwrap()
+                .finish(),
+        );
+        assert!(Message::decode_with_names(&valid_run.data, REVISION, true, Some(&names)).is_ok());
+
+        let invalid_meta = Clientbound::SetEntityData(play::SetEntityData {
+            id: 40,
+            values: vec![(9, serializer::BLOCK_STATE, Value::Id(4))],
+        })
+        .encode();
+        let invalid_run = received(
+            &Run::new(Level::Bound { slot: 0, epoch: 1 }, &invalid_meta)
+                .unwrap()
+                .finish(),
+        );
+        assert_eq!(
+            Message::decode_with_names(&invalid_run.data, REVISION, true, Some(&names)),
+            Err(ViewedLevelsError::MalformedPacket(id::SET_ENTITY_DATA))
         );
     }
 }

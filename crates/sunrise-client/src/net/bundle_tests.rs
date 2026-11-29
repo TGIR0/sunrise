@@ -521,3 +521,166 @@ fn bundled_custom_payloads_and_empty_bundles_assemble_in_order() {
     writer.lock().unwrap().take().unwrap().shutdown();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn invalid_block_state_metadata_fails_wire_decode_with_or_without_a_bundle() {
+    use sunrise_protocol::entity_data::{Value, serializer};
+
+    let lang = Arc::new(
+        [("disconnect.genericReason".to_owned(), "%s".to_owned())]
+            .into_iter()
+            .collect::<Language>(),
+    );
+    let inventory = LocalInventory::default().with_block_state_count(4);
+
+    // An in-range BLOCK_STATE id (3 < 4) decodes and delivers cleanly under this connection's bound.
+    {
+        let (root, data) = empty_item_data("valid-block-state-bound");
+        let (client, server) = Pipe::pair();
+        let (mut reader, writer) = Connection::local(client).split();
+        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
+        let (send, events) = event_channel();
+        let mut server = Connection::local(server);
+        server
+            .send(
+                &play::Clientbound::SetEntityData(play::SetEntityData {
+                    id: 37,
+                    values: vec![(9, serializer::BLOCK_STATE, Value::Id(3))],
+                })
+                .encode(),
+            )
+            .unwrap();
+        drop(server);
+
+        let lang = lang.clone();
+        let writer_for_thread = writer.clone();
+        let send_for_thread = send.clone();
+        let inv = inventory.clone();
+        let handle = std::thread::spawn(move || {
+            receive_play(
+                &mut reader,
+                Arc::default(),
+                &writer_for_thread,
+                &Arc::new(AtomicBool::new(false)),
+                &lang,
+                &send_for_thread,
+                &Cookies::default(),
+                &data,
+                &Arc::new(Mutex::new(None)),
+                &Transport::empty(),
+                &Arc::default(),
+                &Arc::default(),
+                &inv,
+            )
+        });
+        let Event::Packet(packet) = events
+            .recv_timeout_owned(Duration::from_secs(5))
+            .unwrap()
+            .into_parts()
+            .0
+        else {
+            panic!("expected decoded packet");
+        };
+        let play::Clientbound::SetEntityData(meta) = *packet else {
+            panic!("expected decoded SetEntityData");
+        };
+        assert_eq!(meta.id, 37);
+        assert_eq!(
+            meta.values,
+            vec![(9, serializer::BLOCK_STATE, Value::Id(3))]
+        );
+        handle.join().unwrap().unwrap_err();
+        writer.lock().unwrap().take().unwrap().shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // Both negative (-5) and positive out-of-range (4 == bound) ids fail wire decoding with or
+    // without a bundle, without leaking any buffered prefix or metadata.
+    for invalid in [-5, 4] {
+        for bundled in [false, true] {
+            let (root, data) = empty_item_data(if bundled {
+                "invalid-block-state-bundle"
+            } else {
+                "invalid-block-state-absent"
+            });
+            let (client, server) = Pipe::pair();
+            let (mut reader, writer) = Connection::local(client).split();
+            let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
+            let (send, events) = event_channel();
+            let mut server = Connection::local(server);
+            let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
+            if bundled {
+                server.send(&delimiter).unwrap();
+                server
+                    .send(
+                        &play::Clientbound::AddEntity(play::AddEntity {
+                            id: 37,
+                            uuid: 37,
+                            kind: 0,
+                            position: [0.5, 64.0, 0.5],
+                            velocity: [0.0; 3],
+                            pitch: 0,
+                            yaw: 0,
+                            head_yaw: 0,
+                            data: 0,
+                        })
+                        .encode(),
+                    )
+                    .unwrap();
+            }
+            server
+                .send(
+                    &play::Clientbound::SetEntityData(play::SetEntityData {
+                        id: if bundled { 37 } else { 9999 },
+                        values: vec![
+                            (8, serializer::INT, Value::Int(12)),
+                            (9, serializer::BLOCK_STATE, Value::Id(invalid)),
+                        ],
+                    })
+                    .encode(),
+                )
+                .unwrap();
+            if bundled {
+                server.send(&delimiter).unwrap();
+            }
+            drop(server);
+
+            let lang = lang.clone();
+            let writer_for_thread = writer.clone();
+            let send_for_thread = send.clone();
+            let inv = inventory.clone();
+            let error = std::thread::spawn(move || {
+                receive_play(
+                    &mut reader,
+                    Arc::default(),
+                    &writer_for_thread,
+                    &Arc::new(AtomicBool::new(false)),
+                    &lang,
+                    &send_for_thread,
+                    &Cookies::default(),
+                    &data,
+                    &Arc::new(Mutex::new(None)),
+                    &Transport::empty(),
+                    &Arc::default(),
+                    &Arc::default(),
+                    &inv,
+                )
+            })
+            .join()
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error.key.as_deref(), Some("disconnect.genericReason"));
+            assert_eq!(
+                error.text,
+                "Internal Exception: io.netty.handler.codec.DecoderException: Failed to decode packet 'clientbound/minecraft:set_entity_data'"
+            );
+            assert!(
+                events.try_recv_owned().is_err(),
+                "neither bundled prefix nor bad metadata may escape"
+            );
+            assert_eq!(send.stats().reserved_bytes, 0);
+            writer.lock().unwrap().take().unwrap().shutdown();
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+}

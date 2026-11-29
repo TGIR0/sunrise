@@ -382,23 +382,39 @@ impl LevelRef {
     ) -> Option<&'h str> {
         crate::backend::backend_of(host)?.level_block_property(self, pos, key)
     }
-    /// Borrow the named server level's live random stream (`Level.getRandom`) for `draw`
-    /// only: `level.with_random(host, |rng| rng.next_int_bound(bound))`. The closure cannot
-    /// keep or reseed the stream. Draws advance that level's live stream directly in
-    /// vanilla's order, even when the level is parked; this never switches or loads levels.
+    /// Side: both.
+    /// Borrow this level's live random stream (`Level.getRandom`) for `draw` only:
+    /// `level.with_random(host, |rng| rng.next_int_bound(bound))`. Pass the active
+    /// [`ServerHost`], [`ClientHost`], or [`HostSide`]. The closure cannot keep or reseed the
+    /// stream. Draws advance that level's live stream directly in vanilla's order—on the server
+    /// including parked levels without switching or loading them, and on the client advancing
+    /// `ClientLevel.random` in order with client particles, animate ticks and local sounds.
     ///
-    /// Returns `None` without calling `draw` if the host lacks server authority, the
-    /// handle is stale, the level is not resident, or world access is unavailable.
+    /// Returns `None` without calling `draw` if the host has no game backend, the handle is
+    /// stale, the level is not resident (or is not the client's loaded level), or world access
+    /// is unavailable.
     ///
     /// Matching vanilla `Level.getRandom()`, draws are not rolled back if `draw` panics
     /// and unwinds, or if an enclosing transaction aborts.
     pub fn with_random<T>(
         self,
-        host: &mut dyn ServerHost,
+        host: &mut (impl LevelRandomAccess + ?Sized),
         draw: impl FnOnce(&mut dyn RandomSource) -> T,
     ) -> Option<T> {
-        let backend = crate::backend::backend_mut_of(host)?;
-        crate::world::random::with_random_draw(draw, |draw| backend.with_level_random(self, draw))
+        match host.level_random_host() {
+            HostSide::Server(host) => {
+                let backend = crate::backend::backend_mut_of(host)?;
+                crate::world::random::with_random_draw(draw, |draw| {
+                    backend.with_level_random(self, draw)
+                })
+            }
+            HostSide::Client(host) => {
+                let backend = crate::backend::client_backend_mut_of(host)?;
+                crate::world::random::with_random_draw(draw, |draw| {
+                    backend.with_level_random(self, draw)
+                })
+            }
+        }
     }
     /// The loaded entity of this server level with `uuid`, as vanilla's
     /// `ServerLevel.getEntity(UUID)` reads the level's entity lookup; NeoForge mods call the

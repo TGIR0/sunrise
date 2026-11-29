@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "월드의 사운드가 247개의 사운드 채널 중 16개를 비워두어, 폭발 등 사운드가 폭풍처럼 몰아쳐도 메뉴 클릭 소리가 묻히지 않도록 합니다.",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "설정 목록의 버튼 위에서 스크롤 휠을 돌리면 값이 변경됩니다. 끔(바닐라와 동일)에서는 휠이 목록을 스크롤합니다.",
   "sunrise.extras.wheel_cycles_settings": "스크롤 휠로 설정 변경",
-  "sunrise.extras.zoom": "확대",
   "sunrise.friends.code_ready": "초대 코드가 준비되었습니다: 게임 메뉴 - 친구와 함께 플레이. 코드를 복사하여 친구에게 보내세요.",
   "sunrise.friends.copied": "복사됨",
   "sunrise.friends.copy_code": "코드 복사",

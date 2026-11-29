@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "A világ hangjai a 247 hangcsatorna közül 16-ot szabadon hagynak, így ezek özöne (nagy robbanás) nem tudja elhallgattatni a menükattintásokat.",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "A beállításlistában egy gomb fölötti görgetőkerék megváltoztatja annak értékét. Kikapcsolva, akárcsak a vanilla játékban, a görgő a listát görgeti.",
   "sunrise.extras.wheel_cycles_settings": "A görgetőkerék módosítja a beállításokat",
-  "sunrise.extras.zoom": "Nagyítás",
   "sunrise.friends.code_ready": "A meghívókód készen áll: Játékmenü, Játssz a barátokkal. Másold ki és küldd el ismerőseidnek.",
   "sunrise.friends.copied": "Másolva",
   "sunrise.friends.copy_code": "Kód másolása",

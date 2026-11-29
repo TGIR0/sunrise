@@ -40,6 +40,7 @@ properties calls nothing; metadata that cannot enumerate returns `Unavailable`. 
 | `poi_type(state) -> Option<Identifier>` | `PoiTypes.forState`: the point of interest type (`minecraft:librarian` for a lectern, `minecraft:meeting` for a bell), mods' `extend_poi_types` states included |
 | `propagates_skylight_down(state) -> Option<bool>` | `BlockState.propagatesSkylightDown()`: sky light passes down unchanged, the block's own answer included (glass and air yes, stone no) |
 | `is_air(state) -> Option<bool>` | `BlockState.isAir()`: air, cave air and void air, by the block's flag rather than the `#minecraft:air` tag |
+| `is_fire(state) -> Option<bool>` | `BlockState.is(BlockTags.FIRE)` |
 | `is_redstone_conductor(state) -> Option<bool>` | `BlockState.isRedstoneConductor` when it depends only on the block state; `None` when a position is needed |
 | `light_dampening(state) -> Option<u8>` | `BlockStateBase.getLightDampening()`: how much light the state stops, 0 to 15 (stone 15, water and leaves 1, glass and air 0) |
 | `is_suffocating(state) -> Option<bool>` | `BlockState.isSuffocating` when the block's predicate decides from the state alone (stone, mud and an unextended piston yes; glass, leaves and a moving piston no), by the level's suffocation rules (see below for which); `None` when a position is needed (shulker boxes, published or offset shapes) |

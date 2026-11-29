@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
 #[cfg(test)]
 pub(crate) mod equippable_slot_tests {
     use sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1;
@@ -131,7 +131,7 @@ pub(crate) mod enchantment_conflict_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod item_resource_property_tests {
     #[cfg(feature = "client")]
     use sunrise_gameplay_common::game::api_values::test_snapshot;
@@ -161,8 +161,7 @@ pub(crate) mod item_resource_property_tests {
         run_effective_resource_properties_match_vanilla();
     }
 
-    #[allow(unused_imports)]
-pub(crate) use crate::game::server_side::native_components_server::item_resource_property_tests::run_effective_resource_properties_match_vanilla;
+    pub(crate) use crate::game::server_side::native_components_server::item_resource_property_tests::run_effective_resource_properties_match_vanilla;
     /// Changed defaults and a patched mod consumable exercise the real game consumers.
     #[cfg(feature = "client")]
     #[test]
@@ -683,7 +682,8 @@ pub(crate) mod combat_query_tests {
             (0, 0),
             std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
         );
-        game.mobs
+        game.entities
+            .mobs
             .push(sunrise_sim::mobs::Mob::new(id, kind, Vec3::ZERO, 0.0));
         game.entity(id).unwrap()
     }
@@ -692,7 +692,7 @@ pub(crate) mod combat_query_tests {
         game: &'a mut sunrise_gameplay::game::ServerGame<'_>,
         id: u32,
     ) -> &'a mut sunrise_sim::mobs::Mob {
-        game.mobs.iter_mut().find(|m| m.id == id).unwrap()
+        game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap()
     }
 
     /// Pack enchantments whose `minecraft:knockback` effects have requirements on the damage
@@ -1065,7 +1065,8 @@ pub(crate) mod combat_query_tests {
                 (0, 0),
                 std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
             );
-            game.mobs
+            game.entities
+                .mobs
                 .push(sunrise_sim::mobs::Mob::new(21, kind, Vec3::ZERO, 0.0));
             let zombie = mod_api::LivingRef::new(game.entity(21).unwrap());
             assert_eq!(
@@ -1224,6 +1225,8 @@ pub(crate) mod combat_query_tests {
     }
 }
 
+#[cfg(test)]
 use sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1 as _;
 
+#[cfg(test)]
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;

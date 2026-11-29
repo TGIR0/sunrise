@@ -1,8 +1,5 @@
-#![cfg(test)]
-use sunrise_core::geometry::Aabb;
-use sunrise_core::geometry::Vec3;
-use sunrise_sim::mobs::Who;
-#[cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod arrow_hit_sound_tests {
     use std::fmt::Write as _;
     use std::path::PathBuf;
@@ -253,15 +250,17 @@ pub(crate) mod arrow_hit_sound_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use sunrise_command::args::GameMode;
+    use sunrise_core::geometry::{Aabb, Vec3};
     use sunrise_game_data::gamerules::Value;
     use sunrise_gameplay::game::native_entity_refs::tests::{
         bind_local_player, fixture_resident_column, run_fresh_cases, run_with_game_stack,
     };
     use sunrise_gameplay::game::native_guest_turn_tests::with_guests;
     use sunrise_gameplay::game::server_side::lan_pvp::{Strike, Sweep, Victim};
+    use sunrise_gameplay_common::game::native_server::NativeServerGameExt1 as _;
     use sunrise_items::items::ItemStack;
+    use sunrise_sim::mobs::Who;
     use sunrise_sim::{
         mobs::Mob,
         motion::PlayerMotion,
@@ -347,15 +346,16 @@ mod tests {
                 strike.amount = 5.0;
                 strike.damage_type = "minecraft:mace_smash".into();
                 let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
-                game.mobs
+                game.entities
+                    .mobs
                     .push(Mob::new(41, cow, Vec3::new(3.0, 64.0, 5.0), 0.0));
-                let bystander_health = game.mobs[0].health;
+                let bystander_health = game.entities.mobs[0].health;
                 assert!(game.pvp_land(Victim::Guest(13), &strike).is_some());
                 let victim = game.server.lan.as_ref().unwrap().hub.guest(13).unwrap();
                 // CombatRules.getDamageAfterAbsorb: full diamond blocks 0.75 of a 5-point
                 // hit; Breach IV subtracts 0.60 from that fraction, leaving 4.25 damage.
                 assert_eq!(victim.health, 15.75);
-                assert_eq!(game.mobs[0].health, bystander_health);
+                assert_eq!(game.entities.mobs[0].health, bystander_health);
             });
         });
     }
@@ -541,4 +541,3 @@ mod tests {
         });
     }
 }
-use sunrise_gameplay_common::game::native_server::NativeServerGameExt1 as _;

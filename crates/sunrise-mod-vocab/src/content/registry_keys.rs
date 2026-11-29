@@ -249,20 +249,19 @@ fn share_blocks(
 pub(crate) fn share_names(
     names: sunrise_mod_runtime::registry_keys::Names,
 ) -> sunrise_mod_runtime::registry_keys::Names {
-    use sunrise_mod_runtime::registry_keys::Table;
     #[cfg(any(test, feature = "testing"))]
-    static SHARED: std::sync::Mutex<Vec<Arc<Table>>> = std::sync::Mutex::new(Vec::new());
+    static SHARED: std::sync::Mutex<Vec<Names>> = std::sync::Mutex::new(Vec::new());
     let shared = SHARED
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    if let Some(equal) = shared.iter().find(|shared| ***shared == *names.0) {
-        return Names(equal.clone());
+    if let Some(equal) = shared.iter().find(|shared| **shared == names) {
+        return equal.clone();
     }
     SHARED
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .push(names.0.clone());
+        .push(names.clone());
     names
 }
 #[cfg(not(any(test, feature = "testing")))]
@@ -296,7 +295,6 @@ pub(crate) fn share_requests(
 #[cfg(test)]
 mod share_tests {
     use super::{share_names, share_requests};
-    use std::sync::Arc;
     use sunrise_mod_runtime::registry_keys::{Names, Requests};
 
     fn build(mod_id: &'static str, ids: &[&str]) -> Names {
@@ -311,11 +309,11 @@ mod share_tests {
     fn equal_tables_are_held_once_and_a_changed_one_leaves_the_others() {
         let first = share_names(build("mod", &["share_a:a", "share_a:b"]));
         let mut second = share_names(build("mod", &["share_a:a", "share_a:b"]));
-        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert!(std::ptr::eq(&*first, &*second));
         // A table that differs in the requesting mod is not equal, however alike its ids.
         let mut other = build("mod", &["share_a:a", "share_a:b"]);
         other.request("another", "share_a:a").unwrap();
-        assert!(!Arc::ptr_eq(&first.0, &share_names(other).0));
+        assert!(!std::ptr::eq(&*first, &*share_names(other)));
         // Writing through one handle copies; the shared table is unchanged.
         second.request("mod", "share_a:c").unwrap();
         assert_eq!(first.entries.len(), 2);
@@ -345,21 +343,21 @@ mod share_tests {
             requests
         };
         let (first, second) = (share_requests(requests()), share_requests(requests()));
-        let tables = |requests: &Requests| {
+        fn tables(requests: &Requests) -> [&Names; 9] {
             [
-                requests.game_rules.0.clone(),
-                requests.blocks.0.clone(),
-                requests.fluids.0.clone(),
-                requests.items.0.clone(),
-                requests.effects.0.clone(),
-                requests.particles.0.clone(),
-                requests.block_entity_types.0.clone(),
-                requests.entity_types.0.clone(),
-                requests.game_events.0.clone(),
+                &requests.game_rules,
+                &requests.blocks,
+                &requests.fluids,
+                &requests.items,
+                &requests.effects,
+                &requests.particles,
+                &requests.block_entity_types,
+                &requests.entity_types,
+                &requests.game_events,
             ]
-        };
-        for (first, second) in tables(&first).iter().zip(tables(&second).iter()) {
-            assert!(Arc::ptr_eq(first, second));
+        }
+        for (first, second) in tables(&first).into_iter().zip(tables(&second)) {
+            assert!(std::ptr::eq(&**first, &**second));
         }
     }
 }

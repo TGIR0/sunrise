@@ -7,7 +7,7 @@ use sunrise_client::{
     models::catalog::BakedFace,
     terrain_model::{
         NativeModelMaterial, NativeModelRenderOptions, NativeModelShade, NativeModelUvShift,
-        draw_model,
+        draw_model_tinted,
     },
 };
 
@@ -35,7 +35,8 @@ impl crate::game::ClientGame<'_> {
         let color = options.color;
         draw_terrain_model(
             draw,
-            faces,
+            faces.iter(),
+            |index| faces.default_tint(index),
             |name| {
                 layers
                     .get(name)
@@ -84,9 +85,10 @@ fn engine_options(options: TerrainModelOptions<'_>) -> NativeModelRenderOptions<
 
 /// Appends each valid quad of `faces` under `draw`'s pose, then `special`'s vertices under the
 /// same pose and light, within `draw`'s device-derived batch capacity.
-pub(super) fn draw_terrain_model(
+pub(super) fn draw_terrain_model<'a>(
     draw: &mut BlockEntityDraw,
-    faces: &[BakedFace],
+    faces: impl IntoIterator<Item = &'a BakedFace>,
+    default_tint: impl Fn(i32) -> Option<u32>,
     sprite_layer: impl Fn(&str) -> Option<u32>,
     options: TerrainModelOptions<'_>,
     special: impl FnOnce(glam::Mat4, u32, &mut sunrise_client::gfx::EntityQuadScope<'_>),
@@ -99,11 +101,12 @@ pub(super) fn draw_terrain_model(
         if !scope.has_room() {
             return;
         }
-        draw_model(
+        draw_model_tinted(
             faces,
             pose,
             light,
             engine_options(options),
+            default_tint,
             sprite_layer,
             |quad| scope.submit_quad(quad),
         );
@@ -179,7 +182,7 @@ mod tests {
             Vec::new(),
         )
         .with_quad_budget(capacity, reserved_quads);
-        draw_terrain_model(&mut draw, faces, sprite, options, |_, _, _| {});
+        draw_terrain_model(&mut draw, faces, |_| None, sprite, options, |_, _, _| {});
         draw.into_vertices()
     }
 
@@ -276,7 +279,7 @@ mod tests {
             );
             draw.unlit(unlit);
             let options = TerrainModelOptions::default().with_shade(TerrainShade::Model);
-            draw_terrain_model(&mut draw, &faces, sprite, options, |_, _, _| {});
+            draw_terrain_model(&mut draw, &faces, |_| None, sprite, options, |_, _, _| {});
             draw.into_vertices()
         };
         let unlit = drawn(true);

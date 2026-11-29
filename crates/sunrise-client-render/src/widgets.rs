@@ -22,10 +22,11 @@ pub use widgets_override::{
     has_input_overrides, in_override_pass, is_blocking_engine_widget_click, is_collecting_widgets,
     mark_render_vetoed, with_blocking_engine_widget_click, with_input_overrides,
     with_input_overrides_and_hits, with_native_action, with_selected_engine_widget,
-    with_widget_collector, with_widget_overrides, without_engine_overrides,
+    with_widget_collector, with_widget_overrides,
 };
 pub use widgets_override::{
-    label_abgr_color, label_argb_color, scale_abgr_alpha, scale_argb_alpha, white_abgr_alpha,
+    is_programmatic_widget_press, label_abgr_color, label_argb_color, scale_abgr_alpha,
+    scale_argb_alpha, white_abgr_alpha, with_programmatic_widget_press, without_engine_overrides,
 };
 
 /// The mouse cursor a frame's widgets asked for (`CursorTypes`; the others
@@ -178,11 +179,7 @@ thread_local! {
     static TARGETS: RefCell<(Vec<(Target, u32)>, Vec<(Target, u32)>, u64)> = const { RefCell::new((Vec::new(), Vec::new(), 0)) };
     /// Parallel identity and tab-order metadata for `TARGETS`.
     static TARGET_META: RefCell<(Vec<TargetMeta>, Vec<TargetMeta>)> = const { RefCell::new((Vec::new(), Vec::new())) };
-    /// The buttons drawn since the last `end_frame` that declared their job, and the last frame's.
-    static ACTIONS: RefCell<(Vec<DeclaredAction>, Vec<DeclaredAction>)> = const { RefCell::new((Vec::new(), Vec::new())) };
-    /// The pad drives, so declared buttons show their glyph (labels leave it room).
-    static ACTION_GLYPHS: Cell<bool> = const { Cell::new(false) };
-    /// The screen the buttons in `ACTIONS` were declared on, the same two frames.
+    /// The screen key of the current and last drawn frames.
     static ACTION_SCREENS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     /// The lists drawn with a scrollbar since `end_frame`, and the last frame's.
     static SCROLL_AREAS: RefCell<(Vec<ScrollArea>, Vec<ScrollArea>)> = const { RefCell::new((Vec::new(), Vec::new())) };
@@ -204,8 +201,6 @@ fn next_draw_order() -> u32 {
 pub struct Saved(
     (Vec<(Widget, u32)>, Vec<(Widget, u32)>, u64),
     (Vec<(Target, u32)>, Vec<(Target, u32)>, u64),
-    (Vec<DeclaredAction>, Vec<DeclaredAction>),
-    bool,
     (u64, u64),
     (Vec<ScrollArea>, Vec<ScrollArea>),
     (Vec<FocusLink>, Vec<FocusLink>),
@@ -220,8 +215,6 @@ pub fn take() -> Saved {
     Saved(
         WIDGETS.take(),
         TARGETS.take(),
-        ACTIONS.take(),
-        ACTION_GLYPHS.take(),
         ACTION_SCREENS.take(),
         SCROLL_AREAS.take(),
         FOCUS_LINKS.take(),
@@ -236,65 +229,13 @@ pub fn take() -> Saved {
 pub fn put(saved: Saved) {
     WIDGETS.set(saved.0);
     TARGETS.set(saved.1);
-    ACTIONS.set(saved.2);
-    ACTION_GLYPHS.set(saved.3);
-    ACTION_SCREENS.set(saved.4);
-    SCROLL_AREAS.set(saved.5);
-    FOCUS_LINKS.set(saved.6);
-    STEPPERS.set(saved.7);
-    DRAW_ORDER.set(saved.8);
-    TARGET_META.set(saved.9);
-    WIDGET_META.set(saved.10);
-}
-
-/// A button's job on its screen. A screen declares it ([`crate::ui::action_button`]) and the
-/// controller's button, its glyph and its place on every pad follow (docs/controllers.md,
-/// "Adding a screen").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    /// Leaves the screen, keeping what was set.
-    Done,
-    /// Goes back one screen.
-    Back,
-    /// Leaves the screen, dropping what was set.
-    Cancel,
-    /// Applies what was set and stays or leaves as the screen does.
-    Apply,
-    /// Opens the options.
-    Options,
-    /// Leaves the game or the world: the pad moves the focus here, and A confirms.
-    Exit,
-}
-
-/// A button that declared its job, as last drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DeclaredAction {
-    pub action: Action,
-    pub rect: [f32; 4],
-    pub enabled: bool,
-}
-
-/// `rect` is the button doing `action` on this screen; see [`crate::ui::action_button`], for a
-/// screen that draws its buttons itself.
-pub fn declare_action(action: Action, rect: [f32; 4], enabled: bool) {
-    ACTIONS.with_borrow_mut(|(current, _)| {
-        if current.len() < 16 {
-            current.push(DeclaredAction {
-                action,
-                rect,
-                enabled,
-            });
-        }
-    });
-}
-
-/// The buttons of the last drawn frame that declared their job, if it drew `screen`: until the
-/// screen just opened is drawn, the one it replaced can't be pressed.
-pub fn last_actions(screen: u64) -> Vec<DeclaredAction> {
-    if !last_input_screen_is(screen) {
-        return Vec::new();
-    }
-    ACTIONS.with_borrow(|(_, last)| last.clone())
+    ACTION_SCREENS.set(saved.2);
+    SCROLL_AREAS.set(saved.3);
+    FOCUS_LINKS.set(saved.4);
+    STEPPERS.set(saved.5);
+    DRAW_ORDER.set(saved.6);
+    TARGET_META.set(saved.7);
+    WIDGET_META.set(saved.8);
 }
 
 /// Whether the last drawn input targets belong to this screen.
@@ -302,20 +243,9 @@ pub fn last_input_screen_is(screen: u64) -> bool {
     ACTION_SCREENS.get().1 == screen
 }
 
-/// The frame being drawn shows `screen` (the controller's own key for it).
+/// The frame being drawn shows `screen` (the screen's key).
 pub fn set_action_screen(screen: u64) {
     ACTION_SCREENS.set((screen, ACTION_SCREENS.get().1));
-}
-
-/// Whether declared buttons are showing their glyph: only while the pad drives.
-pub fn set_action_glyphs(on: bool) {
-    ACTION_GLYPHS.set(on);
-}
-
-/// How much of a declared button's left an action glyph takes from its label.
-/// Mods now inject glyph padding via `ScreenWidgets::set_message`, so the engine reserves 0.
-pub fn action_glyph_room() -> f32 {
-    0.0
 }
 
 /// An interactive rectangle (GUI pixels) a controller can focus and click.
@@ -434,7 +364,6 @@ pub fn cover_frame() {
     WIDGET_META.with_borrow_mut(|(current, _)| current.clear());
     TARGETS.with_borrow_mut(|(current, _, _)| current.clear());
     TARGET_META.with_borrow_mut(|(current, _)| current.clear());
-    ACTIONS.with_borrow_mut(|(current, _)| current.clear());
     SCROLL_AREAS.with_borrow_mut(|(current, _)| current.clear());
     FOCUS_LINKS.with_borrow_mut(|(current, _)| current.clear());
     STEPPERS.with_borrow_mut(|(current, _)| current.clear());
@@ -711,9 +640,6 @@ pub fn end_frame(frames: u64) {
                 *generation += 1;
             });
             TARGET_META.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
-            });
-            ACTIONS.with_borrow_mut(|(current, last)| {
                 *last = std::mem::take(current);
             });
             ACTION_SCREENS.set((ACTION_SCREENS.get().0, ACTION_SCREENS.get().0));
@@ -1204,7 +1130,6 @@ pub fn narrating() -> bool {
 /// drawn (an overlay over the screen under it) is the one narrated. So are the
 /// jobs declared before it: a popup's buried buttons can't be pressed.
 pub fn begin_screen(info: impl FnOnce() -> ScreenInfo) {
-    ACTIONS.with_borrow_mut(|(current, _)| current.clear());
     if NARRATING.get() {
         NARRATION.with_borrow_mut(|(current, _)| {
             current.screen = Some(info());
@@ -1657,26 +1582,11 @@ mod tests {
     }
 
     #[test]
-    fn declared_buttons_are_only_those_of_the_screen_drawn() {
-        let done = |x| declare_action(Action::Done, [x, 0.0, 5.0, 5.0], true);
-        done(0.0);
+    fn screen_key_tracks_last_drawn_screen() {
         set_action_screen(7);
         end_frame(200);
-        assert_eq!(last_actions(7).len(), 1);
-        // Another screen opened and hasn't been drawn yet.
-        assert!(last_actions(8).is_empty());
-    }
-
-    #[test]
-    fn a_popup_drops_the_buttons_declared_under_it() {
-        declare_action(Action::Done, [0.0, 0.0, 5.0, 5.0], true);
-        begin_screen(|| ScreenInfo::new("popup", ""));
-        declare_action(Action::Cancel, [9.0, 0.0, 5.0, 5.0], true);
-        set_action_screen(7);
-        end_frame(300);
-        let actions = last_actions(7);
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].action, Action::Cancel);
+        assert!(last_input_screen_is(7));
+        assert!(!last_input_screen_is(8));
     }
 
     #[test]
@@ -1749,7 +1659,6 @@ mod tests {
         let _ = take();
         record("under", [0.0, 0.0, 5.0, 5.0], true);
         target([0.0, 10.0, 5.0, 5.0]);
-        declare_action(Action::Done, [0.0, 0.0, 5.0, 5.0], true);
         scroll_area([0.0, 0.0, 5.0, 5.0], 0.0, 5.0);
         cover_frame();
         record("over", [0.0, 20.0, 5.0, 5.0], true);
@@ -1758,7 +1667,6 @@ mod tests {
         let names: Vec<String> = last_labelled().into_iter().map(|w| w.label).collect();
         assert_eq!(names, ["over"]);
         assert!(last_targets().is_empty());
-        assert!(last_actions(7).is_empty());
         assert!(last_scroll_areas().is_empty());
     }
 }

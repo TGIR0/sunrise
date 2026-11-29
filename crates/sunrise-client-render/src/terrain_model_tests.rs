@@ -329,3 +329,55 @@ fn translucent_quads_bake_their_shade_into_the_colour() {
     assert_eq!(output[0].glint_uv, [0.0; 2]);
     assert_eq!(output[0].normal, [0; 4]);
 }
+
+#[test]
+fn draw_model_tinted_applies_default_tint_before_options_tint_and_color() {
+    let mut tinted = face();
+    tinted.quad.tint_index = 0;
+    let untinted = face();
+    let mut output = Vec::new();
+    draw_model_tinted(
+        &[tinted, untinted],
+        Mat4::IDENTITY,
+        0xf0f0,
+        NativeModelRenderOptions {
+            tint: 0x80_FF_FF,
+            ..Default::default()
+        },
+        |index| (index == 0).then_some(0x7C_BD_6B),
+        sprite,
+        |quad| {
+            output.extend_from_slice(&quad);
+            true
+        },
+    );
+    assert_eq!(output.len(), 8);
+    // Tinted quad: default tint 0x7CBD6B times options.tint 0x80FFFF -> R = 0x7C*0x80/255 = 0x3E,
+    // G = 0xBD, B = 0x6B (stored as ABGR).
+    assert_eq!(output[0].color, 0xFF6B_BD3E);
+    // Untinted quad ignores both default_tint and options.tint.
+    assert_eq!(output[4].color, u32::MAX);
+}
+
+#[test]
+fn draw_model_tinted_skips_faces_with_no_sprite_or_fallback() {
+    let mut missing = face();
+    missing.quad.material.sprite = "test:missing".into();
+    missing.quad.tint_index = 0;
+    let present = face();
+    let mut output = Vec::new();
+    draw_model_tinted(
+        &[missing, present],
+        Mat4::IDENTITY,
+        0xf0f0,
+        Default::default(),
+        |index| (index == 0).then_some(0x7C_BD_6B),
+        |name| (name == "test:source").then_some(7),
+        |quad| {
+            output.extend_from_slice(&quad);
+            true
+        },
+    );
+    assert_eq!(output.len(), 4);
+    assert_eq!(output[0].layer >> 16, 7);
+}

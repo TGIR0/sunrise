@@ -243,6 +243,12 @@ impl OptionsUi {
             self.cancel_active_drag();
             return Some((false, Vec::new()));
         };
+        if target.size != size
+            && let Some(active) = self.active_pointer.as_mut()
+        {
+            active.size = size;
+            active.original_rect = original_rect;
+        }
         let mapped = if resolved_rect != original_rect {
             map_rect_point((x, y), resolved_rect, original_rect)
         } else {

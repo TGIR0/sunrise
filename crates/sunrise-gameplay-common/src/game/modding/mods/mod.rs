@@ -164,6 +164,8 @@ pub struct ModsState {
     pub disabled_served: Arc<[(String, String)]>,
     /// Native hosts with active or withheld served packages at startup.
     pub restart_bound_hosts: BTreeSet<String>,
+    /// Built-in mod IDs forced on for this state (in addition to startup's process-wide set).
+    pub required_builtins: BTreeSet<String>,
     /// The entries of the mods' datapack registries this world session has published, at the
     /// generation of the load or reload that built them; `None` when no mod declared one.
     pub datapack_registries: Option<Arc<mod_api::DatapackRegistrySet>>,
@@ -174,8 +176,9 @@ pub struct ModsState {
 
 impl ModsState {
     pub fn capture_code_switches(&mut self, disabled: &std::collections::BTreeSet<String>) {
+        let (effective, _) = self.reconcile_code_switches(disabled);
         self.code_switches = Some(Arc::new(CodeSwitches {
-            disabled: disabled.clone(),
+            disabled: effective,
             applied: Default::default(),
         }));
     }
@@ -186,13 +189,48 @@ impl ModsState {
             .is_some_and(|switches| switches.disabled.contains(id))
     }
 
+    fn is_required_builtin(&self, id: &str) -> bool {
+        self.required_builtins.contains(id) || mod_api::__private::is_required_builtin(id)
+    }
+
+    /// Resolve built-ins that must stay enabled under `wanted_disabled` using the shared
+    /// `resolve_effective_mods` resolver over the loaded native and selected content manifests.
+    fn resolver_required_builtins(
+        &self,
+        wanted_disabled: &std::collections::BTreeSet<String>,
+    ) -> std::collections::BTreeSet<String> {
+        let mut manifests: Vec<&sunrise_mod_package::Manifest> =
+            self.native.packages().iter().map(|p| &p.manifest).collect();
+        manifests.extend(self.selected.iter().map(|p| &p.package.manifest));
+        if manifests.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        let overrides = sunrise_mod_package::dependencies::Overrides::read(&self.overrides_dir)
+            .unwrap_or_default();
+        let explicit_on = std::collections::BTreeSet::new();
+        match sunrise_mod_package::dependencies::resolve_effective_mods(
+            &manifests,
+            &explicit_on,
+            wanted_disabled,
+            self.installation_side,
+            &overrides,
+        ) {
+            Ok(effective) => effective.required_builtins.into_keys().collect(),
+            Err(_) => std::collections::BTreeSet::new(),
+        }
+    }
+
     /// Compute the effective disabled native set for the live session and any restart-bound
-    /// serving hosts whose saved toggle differs from their applied startup state.
+    /// serving hosts whose saved toggle differs from their applied startup state. Built-ins that
+    /// startup auto-selected or that an enabled dependent requires stay enabled even when their
+    /// saved toggle is off.
     pub fn reconcile_code_switches(
         &self,
         wanted_disabled: &std::collections::BTreeSet<String>,
     ) -> (std::collections::BTreeSet<String>, Vec<String>) {
+        let resolver_required = self.resolver_required_builtins(wanted_disabled);
         let mut effective = wanted_disabled.clone();
+        effective.retain(|id| !self.is_required_builtin(id) && !resolver_required.contains(id));
         let mut waiting = Vec::new();
         for host in &self.restart_bound_hosts {
             let applied_off = self.startup_code_disabled(host);
@@ -210,12 +248,19 @@ impl ModsState {
     }
 
     /// Whether native mod `id` is effectively disabled in this running session (respecting
-    /// restart-bound serving hosts).
+    /// restart-bound serving hosts and required built-ins).
     pub fn code_disabled(
         &self,
         wanted_disabled: &std::collections::BTreeSet<String>,
         id: &str,
     ) -> bool {
+        if self.is_required_builtin(id)
+            || self
+                .resolver_required_builtins(wanted_disabled)
+                .contains(id)
+        {
+            return false;
+        }
         if self.restart_bound_hosts.contains(id) {
             self.startup_code_disabled(id)
         } else {
@@ -1681,18 +1726,19 @@ pub(in crate::game) fn register_menu_types(
             from: l.from.into(),
             count: l.count.into(),
         });
-        (
-            m.id.clone(),
-            owner.to_owned(),
-            m.slots.into(),
-            m.data_slots,
+        containers::ModMenuType {
+            id: Box::leak(m.id.clone().into_boxed_str()),
+            owner: Box::leak(owner.to_owned().into_boxed_str()),
+            slots: m.slots.into(),
+            player_inventory: m.player_inventory,
+            player_equipment: m.player_equipment,
+            data_slots: m.data_slots,
+            owned_slots: m.owned_slots.clone(),
             results,
             inputs,
             crafting,
             links,
-            m.player_inventory,
-            m.owned_slots.clone(),
-        )
+        }
     }));
     if !set
         && containers::mod_menu_types()
@@ -2453,6 +2499,89 @@ pub(in crate::game) mod server_side_tests {
             assert!(state.code_owner_enabled("sunrise_live"));
             // A built-in omitted at startup is absent from installed code and cannot turn on live.
             assert!(!state.code_owner_enabled("sunrise_started_off"));
+        });
+    }
+
+    #[test]
+    fn reconcile_code_switches_keeps_startup_required_builtin_enabled() {
+        use std::collections::BTreeSet;
+        let mods_list: Mods = vec![ModEntry::new("sunrise_req", Box::new(Quiet))].into();
+        mod_platform::testing::with_mods(mods_list, || {
+            let mut state = super::ModsState {
+                required_builtins: BTreeSet::from(["sunrise_req".to_owned()]),
+                ..Default::default()
+            };
+            let wanted_disabled = BTreeSet::from(["sunrise_req".to_owned()]);
+            // Startup capture must not record a required built-in as disabled.
+            state.capture_code_switches(&wanted_disabled);
+            assert!(!state.startup_code_disabled("sunrise_req"));
+            let (effective, changed) = state.reconcile_code_switches(&wanted_disabled);
+            assert!(
+                !effective.contains("sunrise_req"),
+                "required built-in must not be re-disabled"
+            );
+            assert!(changed.is_empty());
+            assert!(!state.code_disabled(&wanted_disabled, "sunrise_req"));
+            assert!(state.code_owner_enabled("sunrise_req"));
+        });
+    }
+
+    #[test]
+    fn live_and_startup_switches_keep_builtin_on_while_enabled_dependent_needs_it() {
+        use std::collections::BTreeSet;
+        use sunrise_mod_package::{Package, selection::SelectedPackage};
+
+        let dir = tempfile::tempdir().unwrap();
+        let builtin_dir = dir.path().join("sunrise_dep");
+        let consumer_dir = dir.path().join("consumer");
+        std::fs::create_dir_all(&builtin_dir).unwrap();
+        std::fs::create_dir_all(&consumer_dir).unwrap();
+        std::fs::write(
+            builtin_dir.join("sunrise-mod.toml"),
+            "id='sunrise_dep'\nname='Dep'\nversion='1.0.0'\nside='client'\nbuiltin=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            consumer_dir.join("sunrise-mod.toml"),
+            "id='consumer'\nname='Consumer'\nversion='1.0.0'\nside='both'\n[dependencies]\nsunrise_dep='^1'\n",
+        )
+        .unwrap();
+
+        let builtin_pkg = SelectedPackage {
+            path: builtin_dir.clone(),
+            package: Package::read(&builtin_dir).unwrap(),
+        };
+        let consumer_pkg = SelectedPackage {
+            path: consumer_dir.clone(),
+            package: Package::read(&consumer_dir).unwrap(),
+        };
+
+        let mods_list: Mods = vec![ModEntry::new("sunrise_dep", Box::new(Quiet))].into();
+        mod_platform::testing::with_mods(mods_list, || {
+            let mut state = super::ModsState {
+                selected: std::sync::Arc::from([builtin_pkg, consumer_pkg]),
+                installation_side: sunrise_mod_package::manifest::Side::Client,
+                ..Default::default()
+            };
+            // Built-in started ON by default; player tries to toggle it OFF live while consumer is enabled.
+            let wanted_off = BTreeSet::from(["sunrise_dep".to_owned()]);
+            state.capture_code_switches(&wanted_off);
+            assert!(
+                !state.startup_code_disabled("sunrise_dep"),
+                "startup capture must keep required built-in enabled"
+            );
+            assert!(!state.code_disabled(&wanted_off, "sunrise_dep"));
+            state.apply_code_switches(&wanted_off);
+            assert!(
+                state.code_owner_enabled("sunrise_dep"),
+                "live switch must keep built-in enabled while consumer requires it"
+            );
+
+            // Once consumer is also disabled, the built-in may turn off.
+            let both_off = BTreeSet::from(["sunrise_dep".to_owned(), "consumer".to_owned()]);
+            assert!(state.code_disabled(&both_off, "sunrise_dep"));
+            state.apply_code_switches(&both_off);
+            assert!(!state.code_owner_enabled("sunrise_dep"));
         });
     }
 

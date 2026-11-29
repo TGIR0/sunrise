@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "世界中的声音会为界面音效留出 247 个声道中的 16 个，这样大量声音（比如一次大爆炸）不会把菜单点击音挤掉。",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "在设置列表中，滚轮移到按钮上会更改其数值。关闭后与原版一致，滚轮滚动列表。",
   "sunrise.extras.wheel_cycles_settings": "滚轮更改设置",
-  "sunrise.extras.zoom": "缩放",
   "sunrise.friends.code_ready": "你的邀请码已就绪：游戏菜单 → 与好友一起玩。复制后发给好友。",
   "sunrise.friends.copied": "已复制",
   "sunrise.friends.copy_code": "复制代码",

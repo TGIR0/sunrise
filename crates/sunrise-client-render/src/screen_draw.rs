@@ -383,6 +383,21 @@ pub fn clip(m: &Measure, t: &Text, width: i32) -> Text {
         .append(Text::literal("..."))
 }
 
+/// `IFontExtension.ellipsize`: `t` when it fits `width`, else its longest start with `"..."`.
+/// When even the ellipsis does not fit, the text is trimmed without one, so the result fits the
+/// width wherever a character does.
+pub fn ellipsize(m: &Measure, t: &Text, width: i32) -> Text {
+    if m.width(t) <= width {
+        return t.clone();
+    }
+    let ellipsis = m.width_str("...");
+    if ellipsis >= width {
+        m.head(t, width)
+    } else {
+        m.head(t, width - ellipsis).append(Text::literal("..."))
+    }
+}
+
 /// `StringWidget` (CLAMPED) at its position: its single line, clipped when wider than `max_width`.
 pub(crate) fn string_widget(
     out: &mut Vec<Draw>,
@@ -1822,5 +1837,64 @@ mod max_length_tests {
                 .any(|draw| matches!(draw, Draw::Sprite { x: 10, y: 20, .. }))
         );
         crate::widgets::put(saved);
+    }
+}
+
+#[cfg(test)]
+mod ellipsize_tests {
+    use super::*;
+
+    fn atlas() -> HudAtlas {
+        HudAtlas::build(&sunrise_assets::resource_source::ResourceSource::directory(
+            (std::path::Path::new("/nonexistent/sunrise-test-assets")).to_owned(),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_exact_fit_is_returned_unchanged() {
+        let atlas = atlas();
+        let m = Measure(&atlas.font);
+        let text = Text::literal("Hello");
+        let width = m.width(&text);
+        assert_eq!(ellipsize(&m, &text, width), text);
+        assert_eq!(ellipsize(&m, &text, width + 1), text);
+    }
+
+    #[test]
+    fn a_styled_label_is_truncated_and_keeps_its_spans() {
+        let atlas = atlas();
+        let m = Measure(&atlas.font);
+        let red = Style {
+            color: Some(0xFFFF_0000),
+            ..Style::default()
+        };
+        let text = Text::styled("Hello world", red.clone());
+        let cut = ellipsize(&m, &text, m.width(&Text::literal("Hello")));
+        assert!(cut.plain().ends_with("..."));
+        assert!(m.width(&cut) <= m.width(&Text::literal("Hello")));
+        assert_eq!(cut.plain(), "He...");
+        assert_eq!(
+            cut.spans[0].style.color, red.color,
+            "kept spans keep their style"
+        );
+        assert_eq!(
+            cut.spans.last().unwrap().style.color,
+            None,
+            "the ellipsis is unstyled"
+        );
+    }
+
+    #[test]
+    fn a_narrow_box_trims_without_an_ellipsis() {
+        let atlas = atlas();
+        let m = Measure(&atlas.font);
+        let text = Text::literal("Hello world");
+        // Narrower than "...": trim to what fits, appending nothing.
+        let width = m.width_str("..");
+        let cut = ellipsize(&m, &text, width);
+        assert!(!cut.plain().contains("..."));
+        assert!(m.width(&cut) <= width);
+        assert_eq!(ellipsize(&m, &text, 0), Text::empty());
     }
 }

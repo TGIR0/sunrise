@@ -6,20 +6,15 @@
 //! `ContainerEventHandler.getCurrentFocusPath`, `AbstractContainerMenu.slots`,
 //! `AbstractScrollArea`).
 
-use crate::game::{
-    ClientGame,
-    client_side::{Screen, saving::ClientQuit},
-    event_loop::EventLoopCtl,
-};
+use crate::game::{ClientGame, client_side::saving::ClientQuit, event_loop::EventLoopCtl};
 use mod_api::{
-    ClientModifiers, InputType, KeyAction, ScreenAction, ScreenActionRole, ScreenFocus,
-    ScreenScrollArea, ScreenTargetKind, ScreenTargetRect, ScreenTargets,
+    ClientModifiers, InputType, KeyAction, ScreenFocus, ScreenScrollArea, ScreenTargets,
 };
 use std::cell::Cell;
 use sunrise_client::{
     keybinds,
     screen_narrator::InputType as NarratorInputType,
-    widgets::{self, Action as WidgetAction, Kind},
+    widgets::{self, Kind},
 };
 use winit::{event::MouseButton, event_loop::ControlFlow, keyboard::ModifiersState};
 
@@ -70,28 +65,6 @@ fn input_type_from_narrator(input: NarratorInputType) -> InputType {
     }
 }
 
-fn target_kind_from_widget(kind: Kind) -> ScreenTargetKind {
-    match kind {
-        Kind::Button | Kind::Mounted { field: false, .. } => ScreenTargetKind::Button,
-        Kind::Slider { .. } => ScreenTargetKind::Slider,
-        Kind::Field | Kind::Mounted { field: true, .. } => ScreenTargetKind::Field,
-        Kind::Row => ScreenTargetKind::Row,
-        Kind::Slot => ScreenTargetKind::Slot,
-        Kind::Tab(selected) => ScreenTargetKind::Tab { selected },
-    }
-}
-
-fn action_role_from_widget(action: WidgetAction) -> ScreenActionRole {
-    match action {
-        WidgetAction::Done => ScreenActionRole::Done,
-        WidgetAction::Back => ScreenActionRole::Back,
-        WidgetAction::Cancel => ScreenActionRole::Cancel,
-        WidgetAction::Apply => ScreenActionRole::Apply,
-        WidgetAction::Options => ScreenActionRole::Options,
-        WidgetAction::Exit => ScreenActionRole::Exit,
-    }
-}
-
 impl ClientGame<'_> {
     fn with_deferred_loop<T>(&mut self, f: impl FnOnce(&mut Self, &dyn EventLoopCtl) -> T) -> T {
         let loop_ctl = DeferredEventLoop(Cell::new(false));
@@ -99,6 +72,13 @@ impl ClientGame<'_> {
         if loop_ctl.0.get() && self.client.client_quit.get() == ClientQuit::Running {
             self.client.client_quit.set(ClientQuit::Requested);
         }
+        out
+    }
+
+    fn with_synthetic_input<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.client.synthetic_input.replace(true);
+        let out = f(self);
+        self.client.synthetic_input.set(prev);
         out
     }
 
@@ -116,8 +96,10 @@ impl ClientGame<'_> {
             KeyAction::Release => (false, false),
         };
         let mods = client_modifiers_to_winit(modifiers);
-        self.with_deferred_loop(|game, lp| {
-            game.inject_key_with_loop(lp, code, pressed, repeat, mods)
+        self.with_synthetic_input(|game| {
+            game.with_deferred_loop(|game, lp| {
+                game.inject_key_with_loop(lp, code, pressed, repeat, mods)
+            })
         })
         .is_ok()
     }
@@ -132,7 +114,7 @@ impl ClientGame<'_> {
         }
         let mut buf = [0u8; 4];
         let text = ch.encode_utf8(&mut buf);
-        self.inject_text_with_loop(text);
+        self.with_synthetic_input(|game| game.inject_text_with_loop(text));
         true
     }
 
@@ -141,7 +123,9 @@ impl ClientGame<'_> {
         if !self.common.options.execution_role.is_client() || !(x.is_finite() && y.is_finite()) {
             return false;
         }
-        self.with_deferred_loop(|game, lp| game.inject_pointer_move_with_loop(lp, (x, y)));
+        self.with_synthetic_input(|game| {
+            game.with_deferred_loop(|game, lp| game.inject_pointer_move_with_loop(lp, (x, y)))
+        });
         true
     }
 
@@ -159,8 +143,10 @@ impl ClientGame<'_> {
             return false;
         };
         let mods = client_modifiers_to_winit(modifiers);
-        self.with_deferred_loop(|game, lp| {
-            game.inject_pointer_button_with_loop(lp, mouse_button, pressed, mods)
+        self.with_synthetic_input(|game| {
+            game.with_deferred_loop(|game, lp| {
+                game.inject_pointer_button_with_loop(lp, mouse_button, pressed, mods)
+            })
         });
         true
     }
@@ -172,7 +158,9 @@ impl ClientGame<'_> {
         {
             return false;
         }
-        self.with_deferred_loop(|game, lp| game.inject_scroll_with_loop(lp, (x, y), dx, dy));
+        self.with_synthetic_input(|game| {
+            game.with_deferred_loop(|game, lp| game.inject_scroll_with_loop(lp, (x, y), dx, dy))
+        });
         true
     }
 
@@ -197,29 +185,31 @@ impl ClientGame<'_> {
 
     /// `ScreensClientHost::screen_focus`
     /// (`ContainerEventHandler.getCurrentFocusPath` + `AbstractSliderButton.canChangeValue`).
+    /// Reads the live focused child from its owner: keyboard/arrow menu focus when active,
+    /// otherwise a click-focused mounted widget on the open screen.
     pub fn screen_focus(&self) -> Option<ScreenFocus> {
-        let target = self.menu_focus_target()?;
-        Some(ScreenFocus::new(
-            target.rect,
-            target_kind_from_widget(target.kind),
-            self.menu_focus_slider_editing(),
-        ))
+        if let Some(target) = self.menu_focus_target() {
+            return Some(ScreenFocus::new(
+                target.rect,
+                self.menu_focus_slider_editing(),
+            ));
+        }
+        if let Some(rect) = self.client.screen_state.0.widgets.focused_rect() {
+            return Some(ScreenFocus::new(rect, false));
+        }
+        None
     }
 
     /// `ScreensClientHost::screen_targets`
-    /// (`AbstractContainerMenu.slots`, focus targets, `AbstractScrollArea`, declared actions).
+    /// (`AbstractContainerMenu.slots` and `AbstractScrollArea`).
     pub fn screen_targets(&self) -> ScreenTargets {
         if !self.key_focus_screen() && !self.prompt_open() {
             return ScreenTargets::default();
         }
-        let visible = self.visible_focus_targets();
-        let slots = visible
-            .iter()
-            .filter_map(|t| (t.kind == Kind::Slot).then_some(t.rect))
-            .collect();
-        let targets = visible
+        let slots = self
+            .visible_focus_targets()
             .into_iter()
-            .map(|t| ScreenTargetRect::new(t.rect, target_kind_from_widget(t.kind)))
+            .filter_map(|t| (t.kind == Kind::Slot).then_some(t.rect))
             .collect();
         let scroll_areas = if widgets::last_input_screen_is(self.key_screen()) {
             widgets::last_scroll_areas()
@@ -229,18 +219,7 @@ impl ClientGame<'_> {
         } else {
             Vec::new()
         };
-        let waiting_key = !self.prompt_open()
-            && self.client.screen == Screen::Options
-            && self.options_waiting_for_key();
-        let actions = if waiting_key {
-            Vec::new()
-        } else {
-            widgets::last_actions(self.key_screen())
-                .into_iter()
-                .map(|a| ScreenAction::new(action_role_from_widget(a.action), a.rect, a.enabled))
-                .collect()
-        };
-        ScreenTargets::new(slots, targets, scroll_areas, actions)
+        ScreenTargets::new(slots, scroll_areas)
     }
 
     /// `ClientViewClientHost::turn_player` (`Entity.turn`).
@@ -306,5 +285,83 @@ mod tests {
             input_type_from_narrator(NarratorInputType::KeyboardTab),
             InputType::KeyboardTab
         );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn synthetic_key_and_wheel_do_not_fire_device_hooks() {
+        use crate::game::native_entity_refs::tests::with_client_game;
+        use mod_api::{
+            ClientHost, Flow, Hooks, InputKeyEvent, ModEntry, MouseScrollingEvent,
+            ScreenKeyPressedPreEvent,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct Spy {
+            input_keys: Arc<AtomicUsize>,
+            screen_keys: Arc<AtomicUsize>,
+            scrolls: Arc<AtomicUsize>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for Spy {
+            fn input_key(&self, _: &mut dyn ClientHost, _: &mut InputKeyEvent<'_>) {
+                self.input_keys.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn screen_key_pressed_pre(
+                &self,
+                _: &mut dyn ClientHost,
+                _: &mut ScreenKeyPressedPreEvent<'_>,
+            ) -> Flow {
+                self.screen_keys.fetch_add(1, Ordering::Relaxed);
+                Flow::Continue
+            }
+
+            fn mouse_scrolling(&self, _: &mut dyn ClientHost, _: &mut MouseScrollingEvent) -> Flow {
+                self.scrolls.fetch_add(1, Ordering::Relaxed);
+                Flow::Continue
+            }
+        }
+
+        let input_keys = Arc::new(AtomicUsize::new(0));
+        let screen_keys = Arc::new(AtomicUsize::new(0));
+        let scrolls = Arc::new(AtomicUsize::new(0));
+        let mods = vec![ModEntry::new(
+            "synthetic_input_spy",
+            Box::new(Spy {
+                input_keys: input_keys.clone(),
+                screen_keys: screen_keys.clone(),
+                scrolls: scrolls.clone(),
+            }),
+        )];
+        mod_platform::testing::with_mods(mods.into(), || {
+            with_client_game(|game| {
+                // Synthetic key & wheel injection must bypass all device-input hooks.
+                assert!(game.inject_key(
+                    "key.keyboard.e",
+                    KeyAction::Press,
+                    ClientModifiers::new(0)
+                ));
+                assert!(game.inject_scroll(0.0, 0.0, 0.0, 1.0));
+                assert_eq!(input_keys.load(Ordering::Relaxed), 0);
+                assert_eq!(screen_keys.load(Ordering::Relaxed), 0);
+                assert_eq!(scrolls.load(Ordering::Relaxed), 0);
+
+                // Direct non-synthetic device dispatch still fires the hooks.
+                game.key_input(
+                    Some("key.keyboard.e"),
+                    Some("key.keyboard.e"),
+                    0,
+                    KeyAction::Press,
+                    0,
+                );
+                let _ = game.hotbar_scroll_canceled([0.0, 1.0], [0, 1]);
+                assert_eq!(input_keys.load(Ordering::Relaxed), 1);
+                assert_eq!(scrolls.load(Ordering::Relaxed), 1);
+            });
+        });
     }
 }

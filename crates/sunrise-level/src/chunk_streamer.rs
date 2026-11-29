@@ -3556,6 +3556,21 @@ pub fn full_column_ready(world: &World, chunk: (i32, i32)) -> bool {
     world.chunks.get(&chunk).is_some_and(|c| c.lit)
 }
 
+/// Whether the 3x3 around `chunk` is at FULL, what `ChunkMap.prepareTickingChunk` waits for
+/// (`getChunkRangeFuture(holder, 1, distance -> ChunkStatus.FULL)`): each column FULL
+/// ([`full_column_ready`]), or one `border` says stands where vanilla keeps its neighbour below
+/// FULL (for a column that isn't ticking, a decorated proto chunk past FULL's ticket level). A
+/// decorated proto chunk that will still finish doesn't count: vanilla's neighbour there is not
+/// FULL yet either.
+pub fn full_around(world: &World, border: impl Fn(i32, i32) -> bool, (x, z): (i32, i32)) -> bool {
+    (-1..=1).all(|dz| {
+        (-1..=1).all(|dx| {
+            let n = (x + dx, z + dz);
+            full_column_ready(world, n) || border(n.0, n.1)
+        })
+    })
+}
+
 /// The square a synchronous FULL load finishes while it waits: the column and its 3x3. Vanilla
 /// lights the column against neighbours at INITIALIZE_LIGHT (FULL's level 33 gives them 34), but
 /// streaming finalizes a column before it decorates the neighbours its own decoration read, so a
@@ -6127,6 +6142,41 @@ mod tests {
         assert!(ranges.in_range(15, 0, 0));
         assert!(ranges.in_range(16, 1, 1));
         assert!(!ranges.unloaded(15, 0, true));
+    }
+}
+
+#[cfg(test)]
+mod full_around_tests {
+    use super::*;
+
+    /// `ChunkMap.prepareTickingChunk` waits for its 3x3 at FULL: a neighbour resident but not lit,
+    /// or a decorated proto chunk that will still finish, holds the column back; a lit column, or a
+    /// proto chunk the level never finishes, counts.
+    #[test]
+    fn a_column_waits_for_its_3x3_at_full() {
+        let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
+        let lit = |world: &mut World, (x, z): (i32, i32)| {
+            let mut chunk = Chunk::empty(x, z);
+            chunk.lit = true;
+            world.chunks.insert((x, z), Arc::new(chunk));
+        };
+        for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+            if (dx, dz) != (1, 0) {
+                lit(&mut world, (dx, dz));
+            }
+        }
+        let finishes = |_, _| false;
+        // (1, 0) is a decorated proto chunk that will still finish.
+        assert!(!full_around(&world, finishes, (0, 0)));
+        // ... a level chunk, not lit yet.
+        world.chunks.insert((1, 0), Arc::new(Chunk::empty(1, 0)));
+        assert!(!full_around(&world, finishes, (0, 0)));
+        // ... lit: FULL.
+        lit(&mut world, (1, 0));
+        assert!(full_around(&world, finishes, (0, 0)));
+        // A proto chunk past every area, never finished, counts in its place.
+        world.chunks.remove(&(1, 0));
+        assert!(full_around(&world, |x, z| (x, z) == (1, 0), (0, 0)));
     }
 }
 

@@ -289,7 +289,7 @@ impl PalettedContainer {
     pub fn is_global(&self) -> bool {
         matches!(self.palette, Palette::Global)
     }
-    #[inline]
+    #[inline(always)]
     fn raw(&self, i: usize) -> usize {
         let (word, shift) = locate(self.bits, i);
         ((self.words[word] >> shift) & mask(self.bits)) as usize
@@ -306,11 +306,10 @@ impl PalettedContainer {
     #[inline]
     pub fn get_run(&self, start: usize, out: &mut [u32]) {
         if out.len() == 2 && !matches!(self.palette, Palette::Single(_)) {
-            let bits = usize::from(self.bits);
-            let per = 64 / bits;
-            let slot = start % per;
-            if slot + 1 < per {
-                let word = self.words[start / per] >> (slot * bits);
+            let bits = u32::from(self.bits);
+            let (word_idx, shift) = locate(self.bits, start);
+            if shift + bits * 2 <= 64 {
+                let word = self.words[word_idx] >> shift;
                 let mask = mask(self.bits);
                 let a = (word & mask) as usize;
                 let b = ((word >> bits) & mask) as usize;
@@ -557,33 +556,106 @@ impl PalettedContainer {
     pub fn candidate_bits(&self, out: &mut [u64], mut candidate: impl FnMut(u32) -> bool) {
         let entries = self.strategy.entries();
         assert_eq!(out.len() * 64, entries);
-        out.fill(0);
         match &self.palette {
             Palette::Single(value) => {
-                if candidate(*value) {
-                    out.fill(u64::MAX);
-                }
+                out.fill(if candidate(*value) { u64::MAX } else { 0 });
             }
             Palette::List(list) => {
-                let mut candidates = [false; 256];
+                let mut candidates = [0u8; 256];
+                let mut mask64 = 0u64;
+                let mut matches = 0usize;
                 for (i, &value) in list.iter().enumerate() {
-                    candidates[i] = candidate(value);
+                    if candidate(value) {
+                        candidates[i] = 1;
+                        if i < 64 {
+                            mask64 |= 1u64 << i;
+                        }
+                        matches += 1;
+                    }
                 }
+                if matches == 0 {
+                    out.fill(0);
+                    return;
+                }
+                if matches == list.len() {
+                    out.fill(u64::MAX);
+                    return;
+                }
+                if self.bits == 4 {
+                    for (dst, group) in out.iter_mut().zip(self.words.as_chunks::<4>().0) {
+                        let mut acc = 0u64;
+                        for (wi, &w) in group.iter().enumerate() {
+                            let mut bits16 = 0u64;
+                            let mut x = w;
+                            for s in 0..16 {
+                                bits16 |= ((mask64 >> (x & 0xF)) & 1) << s;
+                                x >>= 4;
+                            }
+                            acc |= bits16 << (wi * 16);
+                        }
+                        *dst = acc;
+                    }
+                    return;
+                }
+                out.fill(0);
                 let bits = usize::from(self.bits);
                 let per = 64 / bits;
                 let m = mask(self.bits);
-                let mut entry = 0;
-                for &word in &self.words {
-                    for slot in 0..per.min(entries - entry) {
-                        let id = ((word >> (slot * bits)) & m) as usize;
-                        if candidates[id] {
-                            out[entry >> 6] |= 1 << (entry & 63);
+                let full_words = entries / per;
+                let mut entry = 0usize;
+                if bits <= 6 {
+                    for &word in &self.words[..full_words] {
+                        let mut x = word;
+                        let mut word_bits = 0u64;
+                        for s in 0..per {
+                            word_bits |= ((mask64 >> (x & m)) & 1) << s;
+                            x >>= bits;
                         }
-                        entry += 1;
+                        let dst_idx = entry >> 6;
+                        let bit_off = entry & 63;
+                        out[dst_idx] |= word_bits << bit_off;
+                        if bit_off + per > 64 {
+                            out[dst_idx + 1] |= word_bits >> (64 - bit_off);
+                        }
+                        entry += per;
+                    }
+                    if entry < entries {
+                        let mut x = self.words[full_words];
+                        for _ in 0..(entries - entry) {
+                            out[entry >> 6] |= ((mask64 >> (x & m)) & 1) << (entry & 63);
+                            x >>= bits;
+                            entry += 1;
+                        }
+                    }
+                } else {
+                    for &word in &self.words[..full_words] {
+                        let mut x = word;
+                        let mut word_bits = 0u64;
+                        for s in 0..per {
+                            word_bits |= u64::from(candidates[(x & m) as usize & 255]) << s;
+                            x >>= bits;
+                        }
+                        let dst_idx = entry >> 6;
+                        let bit_off = entry & 63;
+                        out[dst_idx] |= word_bits << bit_off;
+                        if bit_off + per > 64 {
+                            out[dst_idx + 1] |= word_bits >> (64 - bit_off);
+                        }
+                        entry += per;
+                    }
+                    if entry < entries {
+                        let mut x = self.words[full_words];
+                        for _ in 0..(entries - entry) {
+                            out[entry >> 6] |=
+                                u64::from(candidates[(x & m) as usize & 255]) << (entry & 63);
+                            x >>= bits;
+                            entry += 1;
+                        }
                     }
                 }
             }
             Palette::Global => {
+                out.fill(0);
                 let bits = usize::from(self.bits);
                 let per = 64 / bits;
                 let m = mask(self.bits);
@@ -1727,6 +1799,44 @@ mod tests {
                 "pack {name}: baseline {base:.2} us, new {new:.2} us, {:.2}x",
                 base / new
             );
+        }
+    }
+
+    #[test]
+    fn candidate_bits_matches_entrywise_across_all_widths_and_predicates() {
+        for (strategy, distinct_counts) in [
+            (Strategy::biomes(16), &[1usize, 2, 4, 8, 20][..]),
+            (BLOCKS, &[1usize, 2, 16, 20, 40, 100, 200, 300][..]),
+        ] {
+            let entries = strategy.entries();
+            for &distinct in distinct_counts {
+                let values: Vec<u32> = (0..entries)
+                    .map(|i| ((i * 37 + 11) % distinct) as u32)
+                    .collect();
+                let container = PalettedContainer::from_values(strategy, &values);
+                for mode in 0..3 {
+                    let pred = |v: u32| match mode {
+                        0 => false,
+                        1 => true,
+                        _ => v.is_multiple_of(3),
+                    };
+                    let mut expected = vec![0u64; entries / 64];
+                    for (i, &v) in values.iter().enumerate() {
+                        if pred(v) {
+                            expected[i >> 6] |= 1u64 << (i & 63);
+                        }
+                    }
+                    // Start with dirty bits in `actual` to verify every branch overwrites `out`.
+                    let mut actual = vec![0xAAAA_5555_AAAA_5555u64; entries / 64];
+                    container.candidate_bits(&mut actual, pred);
+                    assert_eq!(
+                        actual,
+                        expected,
+                        "strategy={strategy:?} distinct={distinct} bits={} mode={mode}",
+                        container.bits()
+                    );
+                }
+            }
         }
     }
 }

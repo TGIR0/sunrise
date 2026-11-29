@@ -775,6 +775,7 @@ pub(super) fn own_folder(builds: &Path, out: &Path) -> Result<(), String> {
 pub struct Built {
     pub binary: PathBuf,
     pub libraries: Vec<PathBuf>,
+    pub packages: Vec<(PathBuf, PathBuf)>,
     pub catalog: internals::Catalog,
 }
 
@@ -852,9 +853,10 @@ pub fn compile(
         if out.exists() {
             crate::host::mark_used(out)?;
         }
-        return Ok(built?.map(|(binary, libraries)| Built {
+        return Ok(built?.map(|(binary, libraries, packages)| Built {
             binary,
             libraries,
+            packages,
             catalog,
         }));
     }
@@ -893,9 +895,10 @@ pub fn compile(
         )?;
         // The Storage page's Build files row ages this unit by its last use.
         crate::host::mark_used(&kept)?;
-        return Ok(built.map(|(binary, libraries)| Built {
+        return Ok(built.map(|(binary, libraries, packages)| Built {
             binary,
             libraries,
+            packages,
             catalog,
         }));
     }
@@ -1013,7 +1016,10 @@ pub fn compile(
     if check_only {
         return Ok(None);
     }
-    let mut installed = runtime_libraries(rust, &sdk, game)?;
+    let RuntimeFiles {
+        libraries: mut installed,
+        packages,
+    } = runtime_files(rust, &sdk, game)?;
     for &index in &resolution.order {
         installed.push(rlibs[projects[index].bundle.manifest.id.as_str()].clone());
     }
@@ -1072,6 +1078,7 @@ pub fn compile(
     Ok(Some(Built {
         binary: package.runtime.join("bin").join(crate::CLIENT),
         libraries: installed,
+        packages,
         catalog,
     }))
 }

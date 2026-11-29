@@ -50,6 +50,11 @@ pub trait Names {
         let _ = (registry, name);
         false
     }
+
+    /// Number of entries in the active `Block.BLOCK_STATE_REGISTRY`, when known.
+    fn block_state_count(&self) -> Option<usize> {
+        None
+    }
 }
 /// No registries: only the components that hold no registry id hash.
 pub struct NoNames;

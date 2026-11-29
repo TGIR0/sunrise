@@ -436,23 +436,27 @@ vocab! {
     /// A warning's code, spelled as the proto names it.
     WarningCodeName {
         Unspecified = "WARNING_CODE_UNSPECIFIED",
+        SampleTableUnavailable = "WARNING_CODE_SAMPLE_TABLE_UNAVAILABLE",
         ServerNotSunrise = "WARNING_CODE_SERVER_NOT_SUNRISE",
         ServerDenied = "WARNING_CODE_SERVER_DENIED",
         ServerAlreadyRunning = "WARNING_CODE_SERVER_ALREADY_RUNNING",
         ServerPartIncomplete = "WARNING_CODE_SERVER_PART_INCOMPLETE",
         TimelineCapped = "WARNING_CODE_TIMELINE_CAPPED",
         GpuUnavailable = "WARNING_CODE_GPU_UNAVAILABLE",
+        RttimeWallOnly = "WARNING_CODE_RTTIME_WALL_ONLY",
     }
 }
 mirror!(
     WarningCodeName <- WarningCode {
         Unspecified,
+        SampleTableUnavailable,
         ServerNotSunrise,
         ServerDenied,
         ServerAlreadyRunning,
         ServerPartIncomplete,
         TimelineCapped,
-        GpuUnavailable
+        GpuUnavailable,
+        RttimeWallOnly
     }
 );
 

@@ -29,6 +29,8 @@ pub struct BlockTables<'a> {
     /// The side's tables for the reads a world's data packs change, taken by a block callback's
     /// level and by a host call ([`Self::with_side_tables`]); None reads the game's own.
     side: Option<SideTables<'a>>,
+    /// The side's loaded tag tables (`GameItems::native_tag_items`), when available.
+    tag_items: Option<&'a sunrise_items::items::Items>,
 }
 
 /// One side's suffocation rules (`GameItems::level_suffocation`) and item table
@@ -46,7 +48,15 @@ impl<'a> BlockTables<'a> {
             res,
             pack,
             side: None,
+            tag_items: None,
         }
+    }
+
+    /// Attach the side's loaded tag tables (`GameItems::native_tag_items`) for tag-backed reads
+    /// such as [`Self::block_state_is_fire`].
+    #[inline(always)]
+    pub fn with_tag_items(self, tag_items: Option<&'a sunrise_items::items::Items>) -> Self {
+        Self { tag_items, ..self }
     }
 
     /// This view with one side's tables for the reads a world's data packs change: its level's
@@ -489,6 +499,16 @@ impl<'a> BlockTables<'a> {
         self.pack.assets.registry.state(state)?;
         Some(self.res.behaviours().is_air(state))
     }
+
+    /// `#minecraft:fire` (`BlockTags.FIRE`). None for an unknown state, or when
+    /// the tag tables are unavailable (`tag_items`, from `GameItems::native_tag_items`).
+    pub fn block_state_is_fire(&self, state: BlockStateId) -> Option<bool> {
+        let name = &self.pack.assets.registry.state(state)?.name;
+        let items = self
+            .tag_items
+            .filter(|items| items.tags_loaded(sunrise_items::items::TagRegistry::Block))?;
+        Some(items.block_in_tag("minecraft:fire", name))
+    }
     /// `PoiTypes.forState`, mods' additions included. None for an unknown state or one in no
     /// POI type.
     pub fn block_state_poi_type(&self, state: BlockStateId) -> Option<mod_api::Identifier> {
@@ -735,6 +755,14 @@ pub trait SideBlockTables<'__sg>: crate::game::SideGame<'__sg> {
             .with_side_tables(self.level_suffocation(), self.items())
             .block_state_is_suffocating(state)
     }
+    /// [`BlockTables::block_state_is_fire`] using this side's tag tables
+    /// (`GameItems::native_tag_items`).
+    #[inline(always)]
+    fn block_state_is_fire(&self, state: BlockStateId) -> Option<bool> {
+        BlockTables::of(self.common())
+            .with_tag_items(self.native_tag_items())
+            .block_state_is_fire(state)
+    }
     /// [`BlockTables::block_state_correct_tool_for_drops`] by the side's item table
     /// (`GameItems::items`, whose block tags the world's data packs bind), the table the game's
     /// own harvest check reads.
@@ -751,7 +779,7 @@ pub trait SideBlockTables<'__sg>: crate::game::SideGame<'__sg> {
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> SideBlockTables<'__sg> for G {}
 
-use crate::game::tables::GameItems as _;
+use crate::game::tables::{GameItems as _, WorldTablesExt as _};
 
 /// Convert a `VoxelShape`'s AABBs into `[min_x, min_y, min_z, max_x, max_y, max_z]` tuples.
 pub fn voxel_shape_boxes(shape: &VoxelShape) -> Vec<[f64; 6]> {

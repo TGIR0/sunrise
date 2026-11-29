@@ -291,7 +291,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "Los sonidos del mundo dejan libres 16 de los 247 canales de sonido, para que una avalancha de ellos (una gran explosión) no silencie los clics de los menús.",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "La rueda sobre un botón de una lista de ajustes cambia su valor. Desactivado, como en vanilla, la rueda desplaza la lista.",
   "sunrise.extras.wheel_cycles_settings": "La rueda cambia los ajustes",
-  "sunrise.extras.zoom": "Zoom",
   "sunrise.friends.code_ready": "Tu código de invitación está listo: Menú del juego, Jugar con amigos. Cópialo y envíaselo a tus amigos.",
   "sunrise.friends.copied": "Copiado",
   "sunrise.friends.copy_code": "Copiar código",

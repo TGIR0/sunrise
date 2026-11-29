@@ -294,7 +294,6 @@
   "sunrise.extras.ui_sound_reserve.tooltip": "Звуки мира оставляют свободными 16 из 247 звуковых каналов, чтобы их поток (большой взрыв) не заглушил щелчки меню.",
   "sunrise.extras.wheel_cycles_list_settings.tooltip": "Колесо мыши над кнопкой в списке настроек меняет её значение. Выключено — как в ванили: колесо прокручивает список.",
   "sunrise.extras.wheel_cycles_settings": "Колесо мыши меняет настройки",
-  "sunrise.extras.zoom": "Приближение",
   "sunrise.friends.code_ready": "Ваш код приглашения готов: меню игры, «Играть с друзьями». Скопируйте его и отправьте друзьям.",
   "sunrise.friends.copied": "Скопировано",
   "sunrise.friends.copy_code": "Копировать код",

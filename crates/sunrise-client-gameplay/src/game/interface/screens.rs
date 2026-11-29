@@ -405,17 +405,7 @@ impl crate::game::ClientGame<'_> {
                     (14, Some((label, _))) => label.clone(),
                     _ => Text::translate(key, &[]),
                 };
-                let action = match id {
-                    0 => Some(sunrise_client::widgets::Action::Back),
-                    1 => Some(sunrise_client::widgets::Action::Options),
-                    2 => Some(sunrise_client::widgets::Action::Exit),
-                    _ => None,
-                };
-                if let Some(action) = action {
-                    ui::action_button(batch, atlas, action, x, y, bw, 20.0, &label, active, hover);
-                } else {
-                    ui::button(batch, atlas, x, y, bw, 20.0, &label, active, hover);
-                }
+                ui::button(batch, atlas, x, y, bw, 20.0, &label, active, hover);
                 // PauseScreen's customAdditions button: CUSTOM_OPTIONS_TOOLTIP.
                 let btn_key = widgets::EngineWidgetKey {
                     key: widgets::stable_key_from_text(&label),

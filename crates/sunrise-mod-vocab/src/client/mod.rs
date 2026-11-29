@@ -68,6 +68,7 @@ pub(crate) mod player_skin;
 pub(crate) mod posed_parts;
 pub(crate) mod recipe_page;
 pub(crate) mod render_pipeline;
+pub(crate) mod render_state_data;
 pub(crate) mod scene;
 pub(crate) mod screen_slot_refusal;
 pub(crate) mod screenshot;

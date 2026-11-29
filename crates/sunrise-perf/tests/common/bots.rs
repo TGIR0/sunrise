@@ -141,6 +141,7 @@ pub fn capture() -> Vec<Field> {
     for (name, parent, ms, cpu) in &spans {
         let depth = if parent.is_empty() { 0 } else { 1 };
         totals.push(SpanTotal {
+            cpu_unmeasured: false,
             name: n.id(name),
             parent: name_id(&mut n, parent),
             depth,
@@ -157,11 +158,13 @@ pub fn capture() -> Vec<Field> {
                 counter: 47_000 + u64::from(i) * 13,
                 wall_ms: wall as f32,
                 cpu_ms: (wall * 0.93) as f32,
+                cpu_unmeasured: false,
                 spans: spans
                     .iter()
                     .take(10)
                     .enumerate()
                     .map(|(k, (name, parent, ..))| SpanCost {
+                        cpu_unmeasured: false,
                         name: n.id(name),
                         wall_ms: (wall / (k as f64 + 1.8)) as f32,
                         cpu_ms: (wall / (k as f64 + 2.2)) as f32,
@@ -172,6 +175,7 @@ pub fn capture() -> Vec<Field> {
         })
         .collect();
     body.push(Field::Spans(SpanSummary {
+        cpu_total_unmeasured: false,
         timing: None,
         side: SERVER,
         thread: tick,
@@ -190,6 +194,7 @@ pub fn capture() -> Vec<Field> {
     for block in 0..24u32 {
         let units = 48;
         body.push(Field::SpanBlock(SpanBlock {
+            cpu_unmeasured_rows: Vec::new(),
             side: SERVER,
             thread: tick,
             block,
@@ -212,6 +217,7 @@ pub fn capture() -> Vec<Field> {
 
     for i in 0..100u64 {
         body.push(Field::Slow(SlowEvent {
+            cpu_unmeasured: false,
             side: SERVER,
             t: i as f64 * 1.1,
             unit: Unit::Tick as i32,
@@ -222,6 +228,7 @@ pub fn capture() -> Vec<Field> {
                 .iter()
                 .take(8)
                 .map(|s| SpanCost {
+                    cpu_unmeasured: false,
                     name: n.id(&s.0),
                     wall_ms: 30.0,
                     cpu_ms: 25.0,
