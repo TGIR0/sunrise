@@ -60,7 +60,6 @@ base_hooks = [
     "entity_enter_love_mode",
     "entity_interact",
     "entity_join_level",
-    "entity_leave_level",
     "entity_mount",
     "entity_portal",
     "entity_pose_change",
