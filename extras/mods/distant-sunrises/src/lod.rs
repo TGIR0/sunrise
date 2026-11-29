@@ -1085,10 +1085,10 @@ mod tests {
             fill_priority_band(SectionPos::new(0, 3, 0), 0.0, 0.0, 12),
             FillBand::Seam
         );
-        // Diagonal corner at x=[192,256), z=[192,256): Chebyshev dist 192 (Euclidean 271.5) must
-        // land in Seam so square vanilla-edge corners close alongside axis edges.
+        // Diagonal corner at x=[320,384), z=[320,384): Chebyshev dist 320 <= 320 lands in Seam,
+        // whereas Euclidean dist 452.5 > 320 would misclassify it as Rest.
         assert_eq!(
-            fill_priority_band(SectionPos::new(0, 3, 3), 0.0, 0.0, 12),
+            fill_priority_band(SectionPos::new(0, 5, 5), 0.0, 0.0, 12),
             FillBand::Seam
         );
         assert_eq!(

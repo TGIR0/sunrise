@@ -1,6 +1,7 @@
 ids = [
     "type:TerrainColumn",
-    "type:DetachedChunkGenerator",
+    "handle:DetachedChunkGenerator::sample_surface_columns",
+    "handle:DetachedChunkGenerator::sample_column_grid",
     "type:ColumnGrid",
     "type:ColumnGridQuality",
     "type:ColumnSpan",

@@ -456,12 +456,18 @@ fn send_status(host: &mut dyn ClientHost) {
         "distantsunrises.command.state_off"
     };
     let (arena_sections, arena_bytes) = arena_usage();
+    let (ingest_q, ingest_busy) = crate::pipeline::ingest_actor_stats();
+    let ingest_label = if crate::pipeline::ingest_actor_failed() {
+        "ingest=FAILED".to_owned()
+    } else {
+        format!("ingest_q={ingest_q} ingest_busy={ingest_busy}%")
+    };
     let detail_stats = match crate::pipeline::detail_section_counts(&dim) {
         Some((d, kept)) => format!(
-            "details={}/{}/{}/{}/{} kept={kept}",
+            "details={}/{}/{}/{}/{} kept={kept} {ingest_label}",
             d[0], d[1], d[2], d[3], d[4]
         ),
-        None => "details=? kept=?".to_owned(),
+        None => format!("details=? kept=? {ingest_label}"),
     };
     let pack_active = u32::from(host.shader_pack_active());
     let assets = host.render_assets();

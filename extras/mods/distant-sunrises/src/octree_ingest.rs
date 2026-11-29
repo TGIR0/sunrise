@@ -147,6 +147,78 @@ pub(crate) fn coarse_cell_covered(coverage: &[[u64; 16]; 4], x: usize, z: usize)
     coverage[stack][bit / 64] & (1 << (bit % 64)) != 0
 }
 
+/// Compact snapshot of [`OctreeIngestStore`] coverage metadata, published by the background ingest
+/// actor so `pick_distant_target` on the server tick never blocks on octree writes or propagation.
+#[derive(Clone, Default)]
+pub(crate) struct CoverageSnapshot {
+    y_bounds: Option<(i32, i32)>,
+    complete_sections: HashSet<OctreeSectionPos>,
+    partial_column_stacks: HashMap<(u8, i32, i32), [u64; 16]>,
+    terminal_coarse_targets: HashSet<SectionPos>,
+}
+
+impl CoverageSnapshot {
+    pub(crate) fn coarse_coverage(&self, pos: SectionPos) -> [[u64; 16]; 4] {
+        let detail = pos.detail;
+        let span = (SECTION_EDGE as i32) << detail;
+        let ox = pos.x * 2;
+        let oz = pos.z * 2;
+        std::array::from_fn(|quadrant| {
+            let x = ox + (quadrant & 1) as i32;
+            let z = oz + (quadrant >> 1) as i32;
+            if self.y_bounds.is_some_and(|(lo, hi)| {
+                let eff_lo = if detail == 0 {
+                    lo.max(DISTANT_SOLID_FLOOR)
+                } else {
+                    lo
+                };
+                (eff_lo.div_euclid(span)..=(hi - 1).div_euclid(span)).all(|y| {
+                    self.complete_sections
+                        .contains(&OctreeSectionPos::new(detail, x, y, z))
+                })
+            }) {
+                [u64::MAX; 16]
+            } else {
+                self.partial_column_stacks
+                    .get(&(detail, x, z))
+                    .copied()
+                    .unwrap_or([0; 16])
+            }
+        })
+    }
+
+    pub(crate) fn coarse_cells_needed(&self, pos: SectionPos) -> Vec<(usize, usize)> {
+        if self.terminal_coarse_targets.contains(&pos) {
+            return Vec::new();
+        }
+        let coverage = self.coarse_coverage(pos);
+        if coverage == [[u64::MAX; 16]; 4] {
+            return Vec::new();
+        }
+        (0..SECTION_SIZE)
+            .flat_map(|z| (0..SECTION_SIZE).map(move |x| (x, z)))
+            .filter(|&(x, z)| !coarse_cell_covered(&coverage, x, z))
+            .collect()
+    }
+}
+
+/// Read-only view of octree coarse-cell coverage for target selection.
+pub(crate) trait CoverageSource {
+    fn coarse_cells_needed(&self, pos: SectionPos) -> Vec<(usize, usize)>;
+}
+
+impl CoverageSource for OctreeIngestStore {
+    fn coarse_cells_needed(&self, pos: SectionPos) -> Vec<(usize, usize)> {
+        OctreeIngestStore::coarse_cells_needed(self, pos)
+    }
+}
+
+impl CoverageSource for CoverageSnapshot {
+    fn coarse_cells_needed(&self, pos: SectionPos) -> Vec<(usize, usize)> {
+        CoverageSnapshot::coarse_cells_needed(self, pos)
+    }
+}
+
 impl OctreeIngestStore {
     pub fn new() -> Self {
         Self::default()
@@ -403,6 +475,20 @@ impl OctreeIngestStore {
             .collect()
     }
 
+    /// Compact, cloneable snapshot of coverage metadata for non-blocking target selection on the
+    /// server tick while the ingest actor owns the 32³ section store.
+    pub(crate) fn coverage_snapshot(&self) -> CoverageSnapshot {
+        CoverageSnapshot {
+            y_bounds: self.y_bounds,
+            complete_sections: self.complete_sections.keys().copied().collect(),
+            partial_column_stacks: self
+                .partial_column_stacks
+                .iter()
+                .map(|(&k, v)| (k, **v))
+                .collect(),
+            terminal_coarse_targets: self.terminal_coarse_targets.clone(),
+        }
+    }
     /// G4: ingest a palette-indexed [`mod_api::ColumnGrid`] directly into `pos.detail` octree
     /// sections. Block and biome palettes are translated once by the caller (`O(palette)`), and
     /// full vertical spans are written from the grid's flat span buffer. Returns the number of

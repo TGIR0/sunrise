@@ -74,7 +74,7 @@ pub struct GenResult {
     pub cells: Vec<(usize, usize)>,
     /// Palette-indexed column grid sampled over the tight bounding square of `cells`,
     /// starting at cell offset `grid_cell_origin`.
-    pub grid: Option<ColumnGrid>,
+    pub grid: Option<Arc<ColumnGrid>>,
     pub grid_cell_origin: (usize, usize),
     /// Chunks read from saved Anvil storage (G3). Their columns are absent from `cells`.
     pub saved_chunks: Vec<([i32; 2], ChunkSnapshot)>,
@@ -613,7 +613,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         let half = step >> 1;
 
         let run_result = catch_unwind(AssertUnwindSafe(|| {
-            let mut grid: Option<ColumnGrid> = None;
+            let mut grid: Option<Arc<ColumnGrid>> = None;
             let mut grid_cell_origin = (0usize, 0usize);
             let mut saved_chunks: Vec<([i32; 2], ChunkSnapshot)> = Vec::new();
             let mut generated_chunks: Vec<([i32; 2], ChunkSnapshot)> = Vec::new();
@@ -700,7 +700,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         .generator
                         .sample_column_grid(origin, step, side, quality)
                     {
-                        Ok(sampled) => grid = Some(sampled),
+                        Ok(sampled) => grid = Some(Arc::new(sampled)),
                         Err(err) => {
                             outcome = classify_grid_error(&err, is_job_valid(&shared, &job));
                         }

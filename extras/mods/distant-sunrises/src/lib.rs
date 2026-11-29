@@ -56,7 +56,6 @@ use crate::lod::{
     SOURCE_LOADED_CHUNK, SectionPos, ZoomCone,
 };
 use crate::octree::MAX_OCTREE_DETAIL;
-use crate::octree_ingest::OctreeIngestStore;
 use crate::pipeline::DistantCoverage;
 use crate::render_bridge::{DesiredCache, DhState, runtime, stats};
 use mod_api::client::fog::FogType;
@@ -186,6 +185,7 @@ impl Hooks for DistantHorizonsMod {
         let is_remote = is_remote_client(host);
         if is_remote {
             pipeline::clear_all();
+            pipeline::shutdown_and_join();
         }
         let mut st = runtime().inner.lock().unwrap();
         if is_remote {
@@ -257,6 +257,7 @@ impl Hooks for DistantHorizonsMod {
         network::octree_sync::client_reset();
         if is_remote {
             pipeline::clear_all();
+            pipeline::shutdown_and_join();
         } else {
             pipeline::forget_gpu_residency(event.dimension);
         }
@@ -1112,12 +1113,12 @@ enum DistantTarget {
 /// octree (`.dhoct`) coverage first so a reopened world never regenerates sections loaded from
 /// `.dhoct` even when the legacy column store is empty.
 #[cfg(test)]
-fn pick_distant_target(
+fn pick_distant_target<C: octree_ingest::CoverageSource>(
     cache: &mut DesiredCache,
     legacy: &DimensionLodStore,
     custom: Option<(&Arc<dyn LodWorldGenerator>, RangeInclusive<u8>)>,
     in_flight: &HashSet<SectionPos>,
-    octree: Option<&OctreeIngestStore>,
+    octree: Option<&C>,
 ) -> Option<(SectionPos, DistantTarget)> {
     pick_distant_target_within(cache, legacy, custom, in_flight, octree, usize::MAX)
 }
@@ -1135,12 +1136,12 @@ fn has_self_or_ancestor(pos: SectionPos, set: &HashSet<SectionPos>) -> bool {
     false
 }
 
-fn pick_distant_target_within(
+fn pick_distant_target_within<C: octree_ingest::CoverageSource>(
     cache: &mut DesiredCache,
     legacy: &DimensionLodStore,
     custom: Option<(&Arc<dyn LodWorldGenerator>, RangeInclusive<u8>)>,
     in_flight: &HashSet<SectionPos>,
-    octree: Option<&OctreeIngestStore>,
+    octree: Option<&C>,
     disk_probed_limit: usize,
 ) -> Option<(SectionPos, DistantTarget)> {
     let limit = cache.list.len().min(disk_probed_limit);
@@ -1304,6 +1305,9 @@ fn sample_distant_sections(
             break;
         }
 
+        if pipeline::ingest_actor_failed() {
+            break;
+        }
         let mut in_flight = rt.gen_pool.in_flight_sections(dim);
         in_flight.extend(pending_disk_leaves.iter().copied());
         let (target_section, builtin_disabled) = {
@@ -1466,7 +1470,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
                 dim,
                 res.pos,
                 &res.cells,
-                res.grid.as_ref(),
+                res.grid.as_ref().map(Arc::clone),
                 res.grid_cell_origin,
                 res.outcome,
             )
@@ -1583,6 +1587,7 @@ fn clear_closed_world_state() {
         st.clear_server_world_state();
     }
     pipeline::clear_all();
+    pipeline::shutdown_and_join();
     network::octree_sync::server_reset();
 }
 

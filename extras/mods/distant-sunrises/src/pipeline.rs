@@ -15,9 +15,13 @@ use crate::mesh::{SectionQuads, mesh_octree_section};
 use crate::network::octree_sync::{ClientEvent, MappingEntry, OctreeSectionDto, ServerSource};
 use crate::octree::Voxel;
 use crate::octree::{Face, NeighborBorders, OctreeSection, OctreeSectionPos};
-use crate::octree_ingest::{OctreeIngestStore, ingest_chunk_snapshot, ingest_saved_chunk};
+use crate::octree_ingest::{
+    CoverageSnapshot, OctreeIngestStore, ingest_chunk_snapshot, ingest_saved_chunk,
+};
 use crate::render_bridge::{SectionKey, submit_built_section};
-use crate::storage::{DEFAULT_OCTREE_COMPRESSION, LodIoWorker, OctreeLoaded, OctreeMapping};
+#[cfg(test)]
+use crate::storage::OctreeLoaded;
+use crate::storage::{DEFAULT_OCTREE_COMPRESSION, LodIoWorker, OctreeMapping};
 use mod_api::{
     BlockKey, BlockState, ChunkSnapshot, ClientHost, ColumnGrid, Direction, Host, HostBlockStates,
     PlayerRef, ServerHost,
@@ -25,8 +29,9 @@ use mod_api::{
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// Block models baked per client tick (each bake reads sprite pixels on the CPU).
 const BAKES_PER_TICK: usize = 64;
@@ -40,17 +45,21 @@ const MAX_PENDING_MESH_JOBS: usize = 64;
 pub struct Mapper {
     states: Vec<BlockState>,
     names: Vec<String>,
+    opacities: Vec<u8>,
     by_state: HashMap<BlockState, u32>,
     biomes: Vec<String>,
     by_biome: HashMap<String, u16>,
 }
 
 impl Mapper {
-    fn block(&mut self, host: &dyn Host, state: BlockState) -> u32 {
+    fn existing_block(&self, state: BlockState) -> Option<u32> {
+        self.by_state.get(&state).copied()
+    }
+
+    fn insert_block(&mut self, state: BlockState, name: &str) -> u32 {
         if let Some(&id) = self.by_state.get(&state) {
             return id;
         }
-        let name = state.block().id(host).unwrap_or("minecraft:stone");
         let id = if matches!(
             name,
             "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
@@ -59,6 +68,8 @@ impl Mapper {
         } else {
             self.states.push(state);
             self.names.push(name.to_owned());
+            self.opacities
+                .push(if default_translucent(name) { 1 } else { 15 });
             self.states.len() as u32
         };
         self.by_state.insert(state, id);
@@ -73,29 +84,6 @@ impl Mapper {
         self.biomes.push(key.to_owned());
         self.by_biome.insert(key.to_owned(), id);
         id
-    }
-
-    /// The octree id of `key`'s vanilla default state (`Block.defaultBlockState`, e.g.
-    /// `grass_block[snowy=false]` rather than ordinal 0 `snowy=true`); air and unknown blocks
-    /// are `0`.
-    fn block_key(&mut self, host: &dyn Host, key: BlockKey) -> u32 {
-        match host.block_state_default(key).or_else(|| {
-            host.block_states()
-                .states_of(key)
-                .and_then(|r| r.iter().next())
-        }) {
-            Some(state) => self.block(host, state),
-            None => 0,
-        }
-    }
-
-    /// The octree id of the block called `name`. A file or a server names blocks, not states, so
-    /// a block's default state stands for all of its states.
-    fn block_named(&mut self, host: &dyn Host, name: &str) -> u32 {
-        match host.block_key(name) {
-            Some(key) => self.block_key(host, key),
-            None => 0,
-        }
     }
 
     /// Names of the ids `section` uses, for a save or a network message.
@@ -128,50 +116,114 @@ impl Mapper {
         (entries, mapping)
     }
 
-    /// Translate a section whose ids come from another mapping (a file, a server) into this
-    /// session's ids by name.
-    fn remap(
-        &mut self,
-        host: &dyn Host,
-        section: &OctreeSection,
-        blocks: &BTreeMap<u32, String>,
-        biomes: &BTreeMap<u16, String>,
-    ) -> OctreeSection {
-        let mut block_ids: HashMap<u32, u32> = HashMap::new();
-        let mut biome_ids: HashMap<u16, u16> = HashMap::new();
-        let dense: Vec<Voxel> = section
-            .to_dense()
-            .into_iter()
-            .map(|v| {
-                let block = match v.block_id() {
-                    0 => 0,
-                    id => *block_ids.entry(id).or_insert_with(|| {
-                        blocks.get(&id).map_or(0, |n| self.block_named(host, n))
-                    }),
-                };
-                let biome = *biome_ids
-                    .entry(v.biome_id())
-                    .or_insert_with(|| biomes.get(&v.biome_id()).map_or(0, |n| self.biome(n)));
-                if block == 0 {
-                    Voxel::air_with_light(v.sky_light(), v.block_light())
-                } else {
-                    Voxel::new(block, biome, v.sky_light(), v.block_light())
-                }
-            })
-            .collect();
-        let mut out = OctreeSection::from_dense(section.pos, &dense);
-        out.revision = section.revision;
-        out
+    fn opacities_snapshot(&self) -> Vec<u8> {
+        self.opacities.clone()
     }
+}
 
-    /// `Mapper.getBlockStateOpacity`: translucent blocks let light through, the rest block it.
-    fn opacity(&self, id: u32) -> u8 {
-        match id.checked_sub(1).and_then(|i| self.names.get(i as usize)) {
-            Some(name) if default_translucent(name) => 1,
-            Some(_) => 15,
-            None => 0,
+/// Resolve `key`'s vanilla default state outside any `MAPPER` lock.
+fn resolve_default_state(host: &dyn Host, key: BlockKey) -> Option<BlockState> {
+    host.block_state_default(key).or_else(|| {
+        host.block_states()
+            .states_of(key)
+            .and_then(|r| r.iter().next())
+    })
+}
+
+/// Resolve `states` through `MAPPER`, calling `host` only for unknown states and never while
+/// holding `MAPPER`'s lock.
+fn resolve_states_via_mapper(
+    host: &dyn Host,
+    states: impl IntoIterator<Item = BlockState>,
+) -> HashMap<BlockState, u32> {
+    let mut resolved = HashMap::new();
+    let mut missing = Vec::new();
+    {
+        let mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+        for state in states {
+            if let Some(id) = mapper.existing_block(state) {
+                resolved.insert(state, id);
+            } else {
+                missing.push(state);
+            }
         }
     }
+    if !missing.is_empty() {
+        let named: Vec<(BlockState, String)> = missing
+            .into_iter()
+            .map(|state| {
+                let name = state
+                    .block()
+                    .id(host)
+                    .unwrap_or("minecraft:stone")
+                    .to_owned();
+                (state, name)
+            })
+            .collect();
+        let mut mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+        for (state, name) in named {
+            let id = mapper.insert_block(state, &name);
+            resolved.insert(state, id);
+        }
+    }
+    resolved
+}
+
+/// Translate a section whose ids come from another mapping (a file, a server) into this session's
+/// ids by name, without holding `MAPPER`'s lock across host calls or voxel remapping.
+fn remap_section_via_mapper(
+    host: &dyn Host,
+    section: &OctreeSection,
+    blocks: &BTreeMap<u32, String>,
+    biomes: &BTreeMap<u16, String>,
+) -> OctreeSection {
+    let resolved_states: Vec<(u32, Option<BlockState>, &str)> = blocks
+        .iter()
+        .map(|(&old_id, name)| {
+            let state = host
+                .block_key(name)
+                .and_then(|key| resolve_default_state(host, key));
+            (old_id, state, name.as_str())
+        })
+        .collect();
+    let (block_ids, biome_ids) = {
+        let mut mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut block_ids = HashMap::with_capacity(resolved_states.len());
+        for (old_id, state, name) in resolved_states {
+            let id = state.map_or(0, |s| mapper.insert_block(s, name));
+            block_ids.insert(old_id, id);
+        }
+        let mut biome_ids = HashMap::with_capacity(biomes.len());
+        for (&old_id, name) in biomes {
+            biome_ids.insert(old_id, mapper.biome(name));
+        }
+        (block_ids, biome_ids)
+    };
+    let dense: Vec<Voxel> = section
+        .to_dense()
+        .into_iter()
+        .map(|v| {
+            let block = match v.block_id() {
+                0 => 0,
+                id => block_ids.get(&id).copied().unwrap_or(0),
+            };
+            let biome = biome_ids.get(&v.biome_id()).copied().unwrap_or(0);
+            if block == 0 {
+                Voxel::air_with_light(v.sky_light(), v.block_light())
+            } else {
+                Voxel::new(block, biome, v.sky_light(), v.block_light())
+            }
+        })
+        .collect();
+    let mut out = OctreeSection::from_dense(section.pos, &dense);
+    out.revision = section.revision;
+    out
+}
+
+fn opacity_from_table(opacities: &[u8], id: u32) -> u8 {
+    id.checked_sub(1)
+        .and_then(|i| opacities.get(i as usize).copied())
+        .unwrap_or(0)
 }
 
 /// Compact immutable snapshot of `ModelMeta` by block id, shared with the background mesher
@@ -424,12 +476,14 @@ static MESH_WORKER: LazyLock<MeshWorker> = LazyLock::new(MeshWorker::new);
 #[derive(Default)]
 struct Pipeline {
     stores: HashMap<String, OctreeIngestStore>,
+    #[cfg(test)]
     mapper: Mapper,
-    models: BakedModelTable,
     meta_snapshot: Arc<MetaTable>,
+    #[cfg(test)]
     baked: usize,
-    /// `(dimension, mapper.biomes.len())` last uploaded to `BiomeTintBuffer`.
+    #[cfg(test)]
     uploaded_biomes: Option<(String, usize)>,
+    #[cfg(test)]
     models_dirty: bool,
     dirty: HashMap<String, VecDeque<OctreeSectionPos>>,
     queued: HashMap<String, HashSet<OctreeSectionPos>>,
@@ -441,19 +495,1155 @@ struct Pipeline {
     meshed: HashMap<String, HashSet<OctreeSectionPos>>,
     /// Sections changed since their last save.
     unsaved: HashMap<String, HashSet<OctreeSectionPos>>,
-    /// Sections already asked of disk or of the server, per dimension.
+    #[cfg(test)]
     requested: HashMap<String, HashSet<OctreeSectionPos>>,
     /// Bounded RLE cache of sections evicted beyond render distance, restored coarsest-first.
     kept: HashMap<String, crate::kept::KeptSections>,
 }
 
-static PIPELINE: LazyLock<Mutex<Pipeline>> = LazyLock::new(Default::default);
+/// Short-locked palette table shared between server tick (new-entry inserts only) and client tick
+/// (reading new entries to bake). Never held across octree ingest, propagation, or meshing.
+static MAPPER: LazyLock<Mutex<Mapper>> = LazyLock::new(Default::default);
+
+/// Client-only model baking state. Touched exclusively on the client main thread (zero contention
+/// with the server thread or ingest actor).
+#[derive(Default)]
+struct ClientModelState {
+    models: BakedModelTable,
+    meta_snapshot: Arc<MetaTable>,
+    baked: usize,
+    uploaded_biomes: Option<(String, usize)>,
+    models_dirty: bool,
+}
+
+static CLIENT_MODELS: LazyLock<Mutex<ClientModelState>> = LazyLock::new(Default::default);
+
+/// Compact per-dimension status snapshot published by the ingest actor after each batch so
+/// `/ds status`, `client_tick`, and `pick_distant_target` never block on octree work.
+#[derive(Clone, Default)]
+struct DimStatus {
+    by_detail: [usize; 5],
+    kept: usize,
+    y_bounds: Option<(i32, i32)>,
+    coverage: Arc<CoverageSnapshot>,
+    present_sections: Arc<HashSet<OctreeSectionPos>>,
+}
+
+static STATUS: LazyLock<Mutex<HashMap<String, DimStatus>>> = LazyLock::new(Default::default);
+
+/// Disk-request deduplication set owned by the server tick (cleared on dimension/world unload and
+/// on actor eviction) so `request_stored_sections_for_leaves` never blocks on the ingest actor.
+static REQUESTED_DISK: LazyLock<Mutex<HashMap<String, HashSet<OctreeSectionPos>>>> =
+    LazyLock::new(Default::default);
+
+/// Ready-to-write octree sections produced by the ingest actor for `flush_saves` to hand to
+/// `LodIoWorker` without blocking the server tick.
+struct ReadySave {
+    dim: String,
+    section: OctreeSection,
+    mapping: OctreeMapping,
+    complete: bool,
+}
+
+static READY_SAVES: LazyLock<Mutex<VecDeque<ReadySave>>> = LazyLock::new(Default::default);
+/// Distant targets already enqueued on `INGEST_ACTOR` whose coverage has not yet been published
+/// into `STATUS`. `pick_distant_target` treats them as in-flight so it never schedules duplicates.
+static PENDING_DISTANT: LazyLock<Mutex<HashMap<String, HashSet<SectionPos>>>> =
+    LazyLock::new(Default::default);
+
+static INGEST_QUEUE_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static INGEST_BUSY_PCT: AtomicU8 = AtomicU8::new(0);
+
+/// Returns `(queued_commands, busy_percent_0_to_100)` for the background ingest actor.
+pub fn ingest_actor_stats() -> (usize, u8) {
+    (
+        INGEST_QUEUE_DEPTH.load(Ordering::Relaxed),
+        INGEST_BUSY_PCT.load(Ordering::Relaxed),
+    )
+}
+
+/// Returns `true` if the background ingest actor panicked and stopped accepting work.
+pub fn ingest_actor_failed() -> bool {
+    INGEST_ACTOR.is_dead()
+}
+
+/// World and per-dimension epochs bumped on `clear_all` / `clear_dimension`. Every queued item
+/// carries the `(world, dim)` epoch captured at enqueue time so stale work across a world or
+/// dimension reload is dropped by epoch mismatch rather than relying on arrival order.
+#[derive(Default)]
+struct EpochState {
+    world: u64,
+    dims: HashMap<String, u64>,
+}
+
+static EPOCHS: LazyLock<Mutex<EpochState>> = LazyLock::new(Default::default);
+
+fn current_epoch(dim: &str) -> (u64, u64) {
+    let g = EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
+    (g.world, g.dims.get(dim).copied().unwrap_or(0))
+}
+
+fn is_epoch_current(dim: &str, epoch: (u64, u64)) -> bool {
+    let g = EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
+    g.world == epoch.0 && g.dims.get(dim).copied().unwrap_or(0) == epoch.1
+}
+
+fn bump_dim_epoch(dim: &str) -> (u64, u64) {
+    let mut g = EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
+    let next = {
+        let entry = g.dims.entry(dim.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
+    };
+    (g.world, next)
+}
+
+fn bump_world_epoch() -> u64 {
+    let mut g = EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
+    g.world = g.world.wrapping_add(1);
+    g.dims.clear();
+    g.world
+}
+
+#[derive(Clone)]
+struct QueuedChunk {
+    epoch: (u64, u64),
+    dim: String,
+    chunk: [i32; 2],
+    snapshot: ChunkSnapshot,
+    source: SnapshotSource,
+    blocks: HashMap<BlockState, u32>,
+    biomes: HashMap<String, u16>,
+}
+
+struct QueuedDistant {
+    epoch: (u64, u64),
+    dim: String,
+    pos: SectionPos,
+    cells: Vec<(usize, usize)>,
+    grid: Option<Arc<ColumnGrid>>,
+    grid_cell_origin: (usize, usize),
+    block_ids: Vec<u32>,
+    biome_ids: Vec<u16>,
+    water_block: u32,
+    outcome: GenOutcome,
+}
+
+struct EvictReq {
+    epoch: (u64, u64),
+    cam: [f64; 3],
+    max_dist_blocks: f64,
+    rd_chunks: u32,
+}
+
+struct MeshDispatchReq {
+    epoch: (u64, u64),
+    camera: [f64; 3],
+    meta_snapshot: Arc<MetaTable>,
+}
+
+struct SyncSectionReq {
+    epoch: (u64, u64),
+    dim: String,
+    section: OctreeSection,
+}
+
+enum ControlCmd {
+    ClearDim(String),
+    ClearAll,
+    SetYBounds(String, (i32, i32)),
+    InvalidateCoarse(String, SectionPos),
+    RequeueDim(String),
+    ForgetGpuResidency(String),
+    ResetArenaState,
+    QueueAll,
+    AdoptLoaded(Vec<((u64, u64), String, OctreeSection, bool)>),
+    SyncSection(SyncSectionReq),
+    SyncLost(String, OctreeSectionPos),
+    /// Non-blocking incremental save drain during ticks.
+    DrainSavesBudget(usize),
+    QueryTimestamp(
+        String,
+        OctreeSectionPos,
+        Arc<(Mutex<Option<Option<i64>>>, Condvar)>,
+    ),
+    QueryDto(
+        String,
+        OctreeSectionPos,
+        Arc<(Mutex<Option<Option<OctreeSectionDto>>>, Condvar)>,
+    ),
+    #[cfg(test)]
+    TestPanic,
+}
+
+/// Commands that must run only after all queued chunk, distant, and evict work ahead of them
+/// has been processed (so `flush_saves(usize::MAX)` and `barrier()` truly drain everything).
+enum DrainCmd {
+    DrainSavesAll,
+    Barrier(Arc<(Mutex<bool>, Condvar)>),
+    Shutdown,
+}
+
+fn source_rank(source: SnapshotSource) -> u8 {
+    match source {
+        SnapshotSource::Distant => 0,
+        SnapshotSource::Saved => 1,
+        SnapshotSource::Loaded => 2,
+    }
+}
+
+/// Coalescing queue shared between server/client ticks (microsecond push) and the single-owner
+/// background ingest actor. Newer writes for the same chunk or section replace earlier queued
+/// ones in O(1); `Evict` cancels queued out-of-range work; `ClearDim` drops queued work for that
+/// dimension. `drain_control` (`DrainSavesAll`, `Barrier`, `Shutdown`) runs only after all queued
+/// work ahead of it finishes.
+#[derive(Default)]
+struct IngestQueue {
+    control: VecDeque<ControlCmd>,
+    drain_control: VecDeque<DrainCmd>,
+    chunk_order: VecDeque<(String, [i32; 2])>,
+    chunk_map: HashMap<(String, [i32; 2]), QueuedChunk>,
+    distant_order: VecDeque<(String, SectionPos)>,
+    distant_map: HashMap<(String, SectionPos), QueuedDistant>,
+    evicts: HashMap<String, EvictReq>,
+    /// Active `(cam_x, cam_z, max_sq)` eviction bounds per dim for O(1) lazy filtering of queued
+    /// chunks on pop (avoids scanning `chunk_map` under the queue lock).
+    chunk_evict_bounds: HashMap<String, (f64, f64, f64)>,
+    mesh_dispatches: HashMap<String, MeshDispatchReq>,
+}
+
+impl IngestQueue {
+    fn len(&self) -> usize {
+        self.control.len()
+            + self.drain_control.len()
+            + self.chunk_map.len()
+            + self.distant_map.len()
+            + self.evicts.len()
+            + self.mesh_dispatches.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn has_pending_work(&self) -> bool {
+        !self.control.is_empty()
+            || !self.chunk_map.is_empty()
+            || !self.distant_map.is_empty()
+            || !self.evicts.is_empty()
+    }
+
+    fn push_chunk(&mut self, item: QueuedChunk) {
+        let key = (item.dim.clone(), item.chunk);
+        match self.chunk_map.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if item.epoch != e.get().epoch
+                    || source_rank(item.source) >= source_rank(e.get().source)
+                {
+                    e.insert(item);
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(item);
+                self.chunk_order.push_back(key);
+            }
+        }
+    }
+
+    fn push_distant(&mut self, item: QueuedDistant) {
+        let key = (item.dim.clone(), item.pos);
+        if self.distant_map.insert(key.clone(), item).is_none() {
+            self.distant_order.push_back(key);
+        }
+    }
+
+    fn pop_chunk(&mut self) -> Option<QueuedChunk> {
+        while let Some(key) = self.chunk_order.pop_front() {
+            if let Some(item) = self.chunk_map.remove(&key) {
+                if let Some(&(cx, cz, max_sq)) = self.chunk_evict_bounds.get(&item.dim) {
+                    let bx = (item.chunk[0] * 16 + 8) as f64;
+                    let bz = (item.chunk[1] * 16 + 8) as f64;
+                    let dx = bx - cx;
+                    let dz = bz - cz;
+                    if dx * dx + dz * dz > max_sq {
+                        continue;
+                    }
+                }
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    fn pop_distant(&mut self) -> Option<QueuedDistant> {
+        while let Some(key) = self.distant_order.pop_front() {
+            if let Some(item) = self.distant_map.remove(&key) {
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    /// Coalesce an eviction request for `dim`, dropping out-of-range queued distant items in one
+    /// pass and returning their `SectionPos`es so the caller clears `PENDING_DISTANT`. Out-of-range
+    /// queued chunks are lazily dropped on pop via `chunk_evict_bounds` without scanning under the
+    /// queue lock.
+    fn push_evict(&mut self, dim: String, req: EvictReq) -> Vec<SectionPos> {
+        let evict_dist = req.max_dist_blocks
+            * (crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN)
+            + 128.0;
+        let max_sq = evict_dist * evict_dist;
+        let (cx, cz) = (req.cam[0], req.cam[2]);
+        let mut dropped_distant = Vec::new();
+        self.distant_map.retain(|(d, pos), _| {
+            if d != &dim {
+                return true;
+            }
+            let (bx, bz) = pos.block_center();
+            let dx = bx - cx;
+            let dz = bz - cz;
+            if dx * dx + dz * dz <= max_sq {
+                true
+            } else {
+                dropped_distant.push(*pos);
+                false
+            }
+        });
+        self.chunk_evict_bounds
+            .insert(dim.clone(), (cx, cz, max_sq));
+        self.evicts.insert(dim, req);
+        dropped_distant
+    }
+
+    fn push_clear_dim(&mut self, dim: String) {
+        self.chunk_map.retain(|(d, _), _| d != &dim);
+        self.distant_map.retain(|(d, _), _| d != &dim);
+        self.evicts.remove(&dim);
+        self.chunk_evict_bounds.remove(&dim);
+        self.mesh_dispatches.remove(&dim);
+        self.control.push_back(ControlCmd::ClearDim(dim));
+    }
+
+    fn push_clear_all(&mut self) {
+        self.chunk_order.clear();
+        self.chunk_map.clear();
+        self.distant_order.clear();
+        self.distant_map.clear();
+        self.evicts.clear();
+        self.chunk_evict_bounds.clear();
+        self.mesh_dispatches.clear();
+        self.control.push_back(ControlCmd::ClearAll);
+    }
+
+    /// Wake every waiter (`Barrier`, `QueryTimestamp`, `QueryDto`) when the actor exits
+    /// unexpectedly so callers never hang on a dead thread.
+    fn wake_all_waiters(&mut self) {
+        for cmd in self.control.drain(..) {
+            match cmd {
+                ControlCmd::QueryTimestamp(_, _, reply) => {
+                    let (lock, cv) = &*reply;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+                    cv.notify_all();
+                }
+                ControlCmd::QueryDto(_, _, reply) => {
+                    let (lock, cv) = &*reply;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+                    cv.notify_all();
+                }
+                _ => {}
+            }
+        }
+        for cmd in self.drain_control.drain(..) {
+            if let DrainCmd::Barrier(done) = cmd {
+                let (lock, cv) = &*done;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cv.notify_all();
+            }
+        }
+    }
+}
+
+struct IngestActor {
+    queue: Arc<(Mutex<IngestQueue>, Condvar)>,
+    dead: Arc<AtomicBool>,
+    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl IngestActor {
+    fn new() -> Self {
+        Self {
+            queue: Arc::new((Mutex::new(IngestQueue::default()), Condvar::new())),
+            dead: Arc::new(AtomicBool::new(false)),
+            handle: Mutex::new(None),
+        }
+    }
+
+    fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Acquire)
+    }
+
+    /// Spawn the actor thread if not yet started. Returns `false` if the actor previously
+    /// panicked (vanilla does not respawn failed workers: the failure stays surfaced).
+    fn ensure_started(&self) -> bool {
+        if self.is_dead() {
+            return false;
+        }
+        let mut guard = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = guard.as_ref() {
+            if !h.is_finished() && !self.is_dead() {
+                return true;
+            }
+            let finished = guard.take().unwrap();
+            if finished.join().is_err() {
+                self.dead.store(true, Ordering::Release);
+            }
+            return !self.is_dead();
+        }
+        let q = Arc::clone(&self.queue);
+        let dead = Arc::clone(&self.dead);
+        let handle = std::thread::Builder::new()
+            .name("ds-ingest".into())
+            .spawn(move || ingest_actor_loop(q, dead))
+            .expect("spawn ds-ingest actor");
+        *guard = Some(handle);
+        true
+    }
+
+    fn with_queue<R: Default>(&self, f: impl FnOnce(&mut IngestQueue) -> R) -> R {
+        if !self.ensure_started() {
+            return R::default();
+        }
+        let (lock, cv) = &*self.queue;
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let res = f(&mut q);
+        INGEST_QUEUE_DEPTH.store(q.len(), Ordering::Relaxed);
+        cv.notify_one();
+        res
+    }
+
+    /// Wait until all queued chunk, distant, and evict work ahead of this barrier has completed.
+    /// Returns immediately if the actor thread is not running or has panicked (never hangs).
+    fn barrier(&self) {
+        {
+            let guard = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(h) = guard.as_ref() else {
+                return;
+            };
+            if h.is_finished() || self.is_dead() {
+                return;
+            }
+        }
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        {
+            let (lock, cv) = &*self.queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_dead() {
+                return;
+            }
+            q.drain_control
+                .push_back(DrainCmd::Barrier(Arc::clone(&done)));
+            INGEST_QUEUE_DEPTH.store(q.len(), Ordering::Relaxed);
+            cv.notify_one();
+        }
+        let (lock, cv) = &*done;
+        let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*finished && !self.is_dead() {
+            let (next, _) = cv
+                .wait_timeout(finished, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner());
+            finished = next;
+        }
+    }
+
+    /// Drain all queued work and join the actor thread with no timeout (matching vanilla worker
+    /// shutdown). Logs once if the actor thread exited via panic.
+    fn shutdown_and_join(&self) {
+        let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(handle) = handle else {
+            return;
+        };
+        if !handle.is_finished() && !self.is_dead() {
+            let (lock, cv) = &*self.queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            q.drain_control.push_back(DrainCmd::Shutdown);
+            INGEST_QUEUE_DEPTH.store(q.len(), Ordering::Relaxed);
+            cv.notify_one();
+        }
+        if handle.join().is_err() {
+            self.dead.store(true, Ordering::Release);
+        }
+        INGEST_QUEUE_DEPTH.store(0, Ordering::Relaxed);
+        INGEST_BUSY_PCT.store(0, Ordering::Relaxed);
+    }
+}
+
+static INGEST_ACTOR: LazyLock<IngestActor> = LazyLock::new(IngestActor::new);
+
+/// Drain all pending ingest work synchronously (used by world close / shutdown and tests).
+pub fn barrier() {
+    INGEST_ACTOR.barrier();
+}
+
+/// Drain all pending ingest work and join the background ingest actor with no timeout.
+pub fn shutdown_and_join() {
+    INGEST_ACTOR.shutdown_and_join();
+}
+
+/// Incrementally update `STATUS[dim]` for `added` and `removed` positions instead of rebuilding
+/// the entire `HashSet` on every batch.
+fn publish_dim_status_delta(
+    p: &Pipeline,
+    dim: &str,
+    added: &[OctreeSectionPos],
+    removed: &[OctreeSectionPos],
+) {
+    let Some(store) = p.stores.get(dim) else {
+        STATUS.lock().unwrap_or_else(|e| e.into_inner()).remove(dim);
+        return;
+    };
+    let kept = p.kept.get(dim).map_or(0, crate::kept::KeptSections::len);
+    let y_bounds = store.y_bounds();
+    let coverage = Arc::new(store.coverage_snapshot());
+
+    let mut map = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map.entry(dim.to_owned()).or_default();
+    entry.kept = kept;
+    entry.y_bounds = y_bounds;
+    entry.coverage = coverage;
+
+    if !added.is_empty() || !removed.is_empty() {
+        let mut need_mut = false;
+        for &pos in added {
+            if !entry.present_sections.contains(&pos) {
+                need_mut = true;
+                break;
+            }
+        }
+        if !need_mut {
+            for &pos in removed {
+                if entry.present_sections.contains(&pos) {
+                    need_mut = true;
+                    break;
+                }
+            }
+        }
+        if need_mut {
+            let present = Arc::make_mut(&mut entry.present_sections);
+            for &pos in added {
+                if present.insert(pos) {
+                    entry.by_detail[(pos.detail as usize).min(4)] += 1;
+                }
+            }
+            for &pos in removed {
+                if present.remove(&pos) {
+                    let slot = &mut entry.by_detail[(pos.detail as usize).min(4)];
+                    *slot = slot.saturating_sub(1);
+                }
+            }
+        }
+    }
+}
+
+fn drain_actor_saves(p: &mut Pipeline, limit: usize) {
+    let mut out = Vec::new();
+    let mut queued = 0usize;
+    for (dim, set) in p.unsaved.iter_mut() {
+        let Some(store) = p.stores.get(dim) else {
+            set.clear();
+            continue;
+        };
+        while queued < limit {
+            let Some(&pos) = set.iter().next() else { break };
+            set.remove(&pos);
+            let complete = store.is_section_complete(pos);
+            let (section, mapping) = match store.section(pos) {
+                Some(section) => {
+                    let mapping = MAPPER
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mapping_of(section)
+                        .1;
+                    (section.clone(), mapping)
+                }
+                None if complete => (OctreeSection::new(pos), OctreeMapping::default()),
+                None => continue,
+            };
+            out.push(ReadySave {
+                dim: dim.clone(),
+                section,
+                mapping,
+                complete,
+            });
+            queued += 1;
+        }
+        if queued >= limit {
+            break;
+        }
+    }
+    if !out.is_empty() {
+        READY_SAVES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(out);
+    }
+}
+
+fn propagate_with_opacities(
+    p: &mut Pipeline,
+    dim: &str,
+    opacities: &[u8],
+) -> Vec<OctreeSectionPos> {
+    let Some(store) = p.stores.get_mut(dim) else {
+        return Vec::new();
+    };
+    let touched = store.propagate_dirty(&|id| opacity_from_table(opacities, id));
+    p.unsaved
+        .entry(dim.to_owned())
+        .or_default()
+        .extend(touched.iter().copied());
+    p.queue(dim, touched.iter().copied());
+    touched
+}
+
+/// Ensures that if the actor thread unwinds via a panic, `dead` is marked and every waiter in the
+/// queue is woken so `barrier()` / `PipelineSource` never hang.
+struct ActorExitGuard {
+    queue: Arc<(Mutex<IngestQueue>, Condvar)>,
+    dead: Arc<AtomicBool>,
+    clean_shutdown: bool,
+}
+
+impl Drop for ActorExitGuard {
+    fn drop(&mut self) {
+        if !self.clean_shutdown {
+            eprintln!("[distantsunrises] ds-ingest actor panicked; stopping ingest");
+            self.dead.store(true, Ordering::Release);
+            let (lock, _) = &*self.queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            q.wake_all_waiters();
+            INGEST_QUEUE_DEPTH.store(0, Ordering::Relaxed);
+            INGEST_BUSY_PCT.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<AtomicBool>) {
+    const CHUNK_BURST: usize = 32;
+    const DISTANT_BURST: usize = 16;
+    const EVICT_PER_TICK: usize = 64;
+    const BRING_BACK_PER_TICK: usize = 16;
+    const BRING_BACK_BACKLOG_CAP: usize = 32;
+
+    let mut exit_guard = ActorExitGuard {
+        queue: Arc::clone(&queue),
+        dead,
+        clean_shutdown: false,
+    };
+
+    let mut p = Pipeline::default();
+    let mut window_start = Instant::now();
+    let mut busy_ns: u128 = 0;
+
+    loop {
+        // Pop one fair round-robin slice: immediate control first; then up to 1 evict, a burst of
+        // chunks, a burst of distant grids, and 1 mesh dispatch (so evict/mesh never starve
+        // ingest); and `drain_control` (`DrainSavesAll`, `Barrier`, `Shutdown`) only once all
+        // queued work ahead of it is empty.
+        let (ctrl, evict, chunk_batch, distant_batch, mesh_req, drain_cmd) = {
+            let (lock, cv) = &*queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while q.is_empty() {
+                INGEST_QUEUE_DEPTH.store(0, Ordering::Relaxed);
+                let elapsed = window_start.elapsed();
+                if elapsed >= Duration::from_secs(1) {
+                    let pct = ((busy_ns * 100) / elapsed.as_nanos().max(1)).min(100) as u8;
+                    INGEST_BUSY_PCT.store(pct, Ordering::Relaxed);
+                    window_start = Instant::now();
+                    busy_ns = 0;
+                }
+                q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+            let ctrl = q.control.pop_front();
+            let evict = if ctrl.is_none() {
+                q.evicts
+                    .keys()
+                    .next()
+                    .cloned()
+                    .and_then(|k| q.evicts.remove(&k).map(|v| (k, v)))
+            } else {
+                None
+            };
+            let mut chunks = Vec::new();
+            if ctrl.is_none() {
+                while chunks.len() < CHUNK_BURST {
+                    let Some(c) = q.pop_chunk() else { break };
+                    chunks.push(c);
+                }
+            }
+            let mut distant = Vec::new();
+            if ctrl.is_none() {
+                while distant.len() < DISTANT_BURST {
+                    let Some(d) = q.pop_distant() else { break };
+                    distant.push(d);
+                }
+            }
+            let mesh_req = if ctrl.is_none() {
+                q.mesh_dispatches
+                    .keys()
+                    .next()
+                    .cloned()
+                    .and_then(|k| q.mesh_dispatches.remove(&k).map(|v| (k, v)))
+            } else {
+                None
+            };
+            let drain_cmd = if ctrl.is_none()
+                && evict.is_none()
+                && chunks.is_empty()
+                && distant.is_empty()
+                && !q.has_pending_work()
+            {
+                q.drain_control.pop_front()
+            } else {
+                None
+            };
+            INGEST_QUEUE_DEPTH.store(q.len(), Ordering::Relaxed);
+            (ctrl, evict, chunks, distant, mesh_req, drain_cmd)
+        };
+
+        let work_start = Instant::now();
+
+        if let Some(cmd) = ctrl {
+            match cmd {
+                ControlCmd::ClearDim(dim) => {
+                    p.clear_dimension(&dim);
+                    MESH_WORKER.clear_dim(&dim);
+                    STATUS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&dim);
+                    REQUESTED_DISK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&dim);
+                    READY_SAVES
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|s| s.dim != dim);
+                    PENDING_DISTANT
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&dim);
+                }
+                ControlCmd::ClearAll => {
+                    p.clear_all();
+                    MESH_WORKER.clear_all();
+                    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    REQUESTED_DISK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                    READY_SAVES
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                    PENDING_DISTANT
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                }
+                ControlCmd::SetYBounds(dim, bounds) => {
+                    let store = p.stores.entry(dim.clone()).or_default();
+                    if store.y_bounds().is_none() {
+                        store.set_y_bounds(bounds);
+                        let opacities = MAPPER
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .opacities_snapshot();
+                        let touched = propagate_with_opacities(&mut p, &dim, &opacities);
+                        publish_dim_status_delta(&p, &dim, &touched, &[]);
+                    }
+                }
+                ControlCmd::InvalidateCoarse(dim, pos) => {
+                    if let Some(store) = p.stores.get_mut(&dim) {
+                        store.invalidate_coarse_target(pos);
+                        publish_dim_status_delta(&p, &dim, &[], &[]);
+                    }
+                }
+                ControlCmd::RequeueDim(dim) => {
+                    p.requeue_dimension(&dim);
+                }
+                ControlCmd::ForgetGpuResidency(dim) => {
+                    p.forget_gpu_residency(&dim);
+                    MESH_WORKER.clear_dim(&dim);
+                }
+                ControlCmd::ResetArenaState => {
+                    p.reset_arena_state();
+                }
+                ControlCmd::QueueAll => {
+                    p.queue_all();
+                }
+                ControlCmd::AdoptLoaded(entries) => {
+                    let mut added_by_dim: HashMap<String, Vec<OctreeSectionPos>> = HashMap::new();
+                    for (epoch, dim, section, complete) in entries {
+                        if !is_epoch_current(&dim, epoch) {
+                            continue;
+                        }
+                        let pos = section.pos;
+                        let store = p.stores.entry(dim.clone()).or_default();
+                        if store.adopt_section(section, complete) {
+                            p.queue(&dim, [pos]);
+                            added_by_dim.entry(dim).or_default().push(pos);
+                        }
+                    }
+                    for (dim, added) in added_by_dim {
+                        publish_dim_status_delta(&p, &dim, &added, &[]);
+                    }
+                }
+                ControlCmd::SyncSection(SyncSectionReq {
+                    epoch,
+                    dim,
+                    section,
+                }) => {
+                    if is_epoch_current(&dim, epoch) {
+                        let pos = section.pos;
+                        p.stores
+                            .entry(dim.clone())
+                            .or_default()
+                            .replace_section(section);
+                        p.queue(&dim, [pos]);
+                        publish_dim_status_delta(&p, &dim, &[pos], &[]);
+                    }
+                }
+                ControlCmd::SyncLost(dim, pos) => {
+                    if let Some(r) = REQUESTED_DISK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_mut(&dim)
+                    {
+                        r.remove(&pos);
+                    }
+                }
+                ControlCmd::DrainSavesBudget(limit) => {
+                    drain_actor_saves(&mut p, limit);
+                }
+                ControlCmd::QueryTimestamp(dim, pos, reply) => {
+                    let ans = p
+                        .stores
+                        .get(&dim)
+                        .and_then(|s| s.section(pos))
+                        .map(|s| s.revision as i64);
+                    let (lock, cv) = &*reply;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(ans);
+                    cv.notify_one();
+                }
+                ControlCmd::QueryDto(dim, pos, reply) => {
+                    let ans = p
+                        .stores
+                        .get(&dim)
+                        .and_then(|s| s.section(pos))
+                        .and_then(|sec| {
+                            let (entries, _) = MAPPER
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .mapping_of(sec);
+                            OctreeSectionDto::from_section(
+                                sec,
+                                &entries,
+                                DEFAULT_OCTREE_COMPRESSION,
+                                0,
+                            )
+                            .ok()
+                        });
+                    let (lock, cv) = &*reply;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(ans);
+                    cv.notify_one();
+                }
+                #[cfg(test)]
+                ControlCmd::TestPanic => {
+                    panic!("intentional test panic in ds-ingest");
+                }
+            }
+        }
+
+        if let Some((dim, req)) = evict
+            && is_epoch_current(&dim, req.epoch)
+        {
+            let evict_dist = req.max_dist_blocks
+                * (crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN)
+                + 128.0;
+            let mut retire_gpu = Vec::new();
+            let mut added_back = Vec::new();
+            let evicted = if let Some(store) = p.stores.get_mut(&dim) {
+                let unsaved = p.unsaved.get(&dim);
+                store.take_evictable_out_of_range(
+                    req.cam[0],
+                    req.cam[2],
+                    evict_dist,
+                    EVICT_PER_TICK,
+                    |pos| unsaved.is_some_and(|u| u.contains(&pos)),
+                )
+            } else {
+                Vec::new()
+            };
+            if !evicted.is_empty() {
+                let kept = p.kept.entry(dim.clone()).or_default();
+                kept.fit_to_render_distance(req.rd_chunks);
+                // Encode into `KeptSections` (RLE) with NO `REQUESTED_DISK` lock held.
+                for (section, complete) in evicted {
+                    let pos = section.pos;
+                    kept.keep(&section, complete);
+                    if let Some(m) = p.meshed.get_mut(&dim) {
+                        m.remove(&pos);
+                    }
+                    p.next_epoch = p.next_epoch.wrapping_add(1);
+                    p.section_epoch.insert((dim.clone(), pos), p.next_epoch);
+                    retire_gpu.push(pos);
+                }
+                kept.trim();
+                let mut req_guard = REQUESTED_DISK.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(req_set) = req_guard.get_mut(&dim) {
+                    for &pos in &retire_gpu {
+                        req_set.remove(&pos);
+                    }
+                }
+            } else if let Some(kept) = p.kept.get_mut(&dim) {
+                kept.fit_to_render_distance(req.rd_chunks);
+                if kept.trim_due() {
+                    kept.trim();
+                }
+            }
+
+            if MESH_WORKER.pending_len() <= BRING_BACK_BACKLOG_CAP
+                && let Some(kept) = p.kept.get_mut(&dim)
+            {
+                let returning = kept.take_coarsest_in_range(
+                    req.cam[0],
+                    req.cam[2],
+                    req.max_dist_blocks,
+                    BRING_BACK_PER_TICK,
+                );
+                if !returning.is_empty() {
+                    let store = p.stores.entry(dim.clone()).or_default();
+                    for (section, complete) in returning {
+                        let pos = section.pos;
+                        if store.adopt_section(section, complete) {
+                            added_back.push(pos);
+                        }
+                    }
+                    if !added_back.is_empty() {
+                        p.queue(&dim, added_back.iter().copied());
+                    }
+                }
+            }
+            for &pos in &retire_gpu {
+                submit_built_section(
+                    (dim.clone(), pos.detail, [pos.x, pos.y, pos.z]),
+                    empty_section(pos, false),
+                );
+            }
+            publish_dim_status_delta(&p, &dim, &added_back, &retire_gpu);
+        }
+
+        if !chunk_batch.is_empty() {
+            let opacities = MAPPER
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .opacities_snapshot();
+            let mut touched_dims = HashSet::new();
+            for item in chunk_batch {
+                if !is_epoch_current(&item.dim, item.epoch) {
+                    continue;
+                }
+                let store = p.stores.entry(item.dim.clone()).or_default();
+                let mut block_fn =
+                    |state: BlockState| item.blocks.get(&state).copied().unwrap_or(0);
+                let mut biome_fn = |name: &str| item.biomes.get(name).copied().unwrap_or(0);
+                let accepted = match item.source {
+                    SnapshotSource::Loaded => ingest_chunk_snapshot(
+                        store,
+                        item.chunk,
+                        &item.snapshot,
+                        &mut block_fn,
+                        &mut biome_fn,
+                    ),
+                    SnapshotSource::Saved => ingest_saved_chunk(
+                        store,
+                        item.chunk,
+                        &item.snapshot,
+                        &mut block_fn,
+                        &mut biome_fn,
+                    ),
+                    SnapshotSource::Distant => crate::octree_ingest::ingest_chunk_culled(
+                        store,
+                        item.chunk,
+                        &item.snapshot,
+                        crate::octree_ingest::IngestSource::Distant,
+                        item.dim != "minecraft:the_nether",
+                        &mut block_fn,
+                        &mut biome_fn,
+                    ),
+                };
+                if accepted {
+                    touched_dims.insert(item.dim);
+                }
+            }
+            for dim in touched_dims {
+                let touched = propagate_with_opacities(&mut p, &dim, &opacities);
+                publish_dim_status_delta(&p, &dim, &touched, &[]);
+            }
+        }
+
+        if !distant_batch.is_empty() {
+            let opacities = MAPPER
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .opacities_snapshot();
+            let mut touched_dims = HashSet::new();
+            let mut completed_positions: Vec<(String, SectionPos)> =
+                Vec::with_capacity(distant_batch.len());
+            for item in distant_batch {
+                let dim = item.dim;
+                let pos = item.pos;
+                if is_epoch_current(&dim, item.epoch) {
+                    let store = p.stores.entry(dim.clone()).or_default();
+                    if let Some(grid) = item.grid.as_deref() {
+                        store.ingest_column_grid(
+                            pos,
+                            &item.cells,
+                            grid,
+                            item.grid_cell_origin,
+                            &item.block_ids,
+                            &item.biome_ids,
+                            item.water_block,
+                            &|id| opacity_from_table(&opacities, id),
+                        );
+                        touched_dims.insert(dim.clone());
+                    } else if pos.detail > 0 && item.outcome == GenOutcome::Complete {
+                        store.mark_coarse_target_unavailable(pos);
+                        touched_dims.insert(dim.clone());
+                    }
+                }
+                completed_positions.push((dim, pos));
+            }
+            for dim in touched_dims {
+                let touched = propagate_with_opacities(&mut p, &dim, &opacities);
+                publish_dim_status_delta(&p, &dim, &touched, &[]);
+            }
+            if !completed_positions.is_empty() {
+                let mut pending = PENDING_DISTANT.lock().unwrap_or_else(|e| e.into_inner());
+                for (dim, pos) in completed_positions {
+                    if let Some(set) = pending.get_mut(&dim) {
+                        set.remove(&pos);
+                    }
+                }
+            }
+        }
+
+        if let Some((dim, req)) = mesh_req
+            && is_epoch_current(&dim, req.epoch)
+        {
+            p.meta_snapshot = req.meta_snapshot;
+            p.apply_mesh_completions(Some(&dim), MESH_WORKER.drain_done(), submit_built_section);
+            let dispatched =
+                p.dispatch_meshes_for_camera(&dim, MESH_WORKER.pending_len(), req.camera);
+            for (key, built) in dispatched.empty_submissions {
+                submit_built_section(key, built);
+            }
+            for job in dispatched.jobs {
+                MESH_WORKER.push(job);
+            }
+        }
+
+        if let Some(cmd) = drain_cmd {
+            match cmd {
+                DrainCmd::DrainSavesAll => {
+                    drain_actor_saves(&mut p, usize::MAX);
+                }
+                DrainCmd::Barrier(done) => {
+                    let (lock, cv) = &*done;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    cv.notify_all();
+                }
+                DrainCmd::Shutdown => {
+                    exit_guard.clean_shutdown = true;
+                    return;
+                }
+            }
+        }
+
+        busy_ns += work_start.elapsed().as_nanos();
+        let elapsed = window_start.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            let pct = ((busy_ns * 100) / elapsed.as_nanos().max(1)).min(100) as u8;
+            INGEST_BUSY_PCT.store(pct, Ordering::Relaxed);
+            window_start = Instant::now();
+            busy_ns = 0;
+        }
+    }
+}
+
+/// Resolve all unique `BlockState`s and `BiomeKey`s in `snapshot` into `MAPPER` without holding
+/// any lock during the snapshot scan or across `ServerHost` calls.
+fn premap_chunk(
+    host: &dyn ServerHost,
+    snapshot: &ChunkSnapshot,
+) -> (HashMap<BlockState, u32>, HashMap<String, u16>) {
+    let mut unique_states = HashSet::<BlockState>::new();
+    let mut unique_biomes = HashSet::<String>::new();
+    for s_idx in 0..snapshot.section_count() {
+        let Some(sec) = snapshot.section(s_idx) else {
+            continue;
+        };
+        if let Some(key) = sec.uniform_biome() {
+            unique_biomes.insert(key.identifier().as_str().to_owned());
+        } else {
+            for qy in 0..4u8 {
+                for qz in 0..4u8 {
+                    for qx in 0..4u8 {
+                        if let Some(key) = sec.biome_quart(qx, qy, qz) {
+                            unique_biomes.insert(key.identifier().as_str().to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        if sec.is_empty() {
+            continue;
+        }
+        if let Some(state) = sec.uniform_block() {
+            unique_states.insert(state);
+        } else {
+            for ly in 0..16u8 {
+                for lz in 0..16u8 {
+                    for lx in 0..16u8 {
+                        if let Some(state) = sec.block_state(lx, ly, lz) {
+                            unique_states.insert(state);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let blocks = resolve_states_via_mapper(host, unique_states);
+    let biomes = {
+        let mut mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+        unique_biomes
+            .into_iter()
+            .map(|b| {
+                let id = mapper.biome(&b);
+                (b, id)
+            })
+            .collect()
+    };
+    (blocks, biomes)
+}
 
 impl Pipeline {
     fn clear_dimension(&mut self, dim: &str) {
         self.stores.remove(dim);
         self.forget_gpu_residency(dim);
         self.unsaved.remove(dim);
+        #[cfg(test)]
         self.requested.remove(dim);
         self.kept.remove(dim);
     }
@@ -473,12 +1663,17 @@ impl Pipeline {
         self.section_epoch.clear();
         self.meshed.clear();
         self.unsaved.clear();
+        #[cfg(test)]
         self.requested.clear();
         self.kept.clear();
-        self.uploaded_biomes = None;
+        #[cfg(test)]
+        {
+            self.uploaded_biomes = None;
+        }
         // Keep next_epoch so a mesh still in flight cannot match a reopened world's section.
     }
 
+    #[cfg(test)]
     fn flush_saves(&mut self, io: &LodIoWorker, world_dir: &Path, limit: usize) -> usize {
         let mut queued = 0;
         for (dim, set) in self.unsaved.iter_mut() {
@@ -523,6 +1718,7 @@ impl Pipeline {
         self.collect_stored_requests_for_leaves_filtered(dim, leaves, cursor, budget, |_| true)
     }
 
+    #[cfg(test)]
     fn collect_stored_requests_for_leaves_filtered(
         &mut self,
         dim: &str,
@@ -574,6 +1770,7 @@ impl Pipeline {
         out
     }
 
+    #[cfg(test)]
     fn adopt_loaded_entries(
         &mut self,
         loaded: Vec<OctreeLoaded>,
@@ -621,8 +1818,11 @@ impl Pipeline {
         self.section_epoch.clear();
         self.dirty.clear();
         self.queued.clear();
-        self.models_dirty = true;
-        self.uploaded_biomes = None;
+        #[cfg(test)]
+        {
+            self.models_dirty = true;
+            self.uploaded_biomes = None;
+        }
         self.queue_all()
     }
 
@@ -763,64 +1963,9 @@ pub enum SnapshotSource {
     Distant,
 }
 
-/// Writes one chunk snapshot into `dim`'s store without propagating mips or queueing meshes.
-/// Returns whether the chunk was accepted; the caller runs [`propagate_and_queue`] afterwards.
-fn ingest_unpropagated(
-    p: &mut Pipeline,
-    host: &dyn ServerHost,
-    dim: &str,
-    chunk: [i32; 2],
-    snapshot: &ChunkSnapshot,
-    source: SnapshotSource,
-) -> bool {
-    let store = p.stores.entry(dim.to_owned()).or_default();
-    let mapper = std::cell::RefCell::new(&mut p.mapper);
-    match source {
-        SnapshotSource::Loaded => ingest_chunk_snapshot(
-            store,
-            chunk,
-            snapshot,
-            &mut |state| mapper.borrow_mut().block(host, state),
-            &mut |biome| mapper.borrow_mut().biome(biome),
-        ),
-        SnapshotSource::Saved => ingest_saved_chunk(
-            store,
-            chunk,
-            snapshot,
-            &mut |state| mapper.borrow_mut().block(host, state),
-            &mut |biome| mapper.borrow_mut().biome(biome),
-        ),
-        SnapshotSource::Distant => crate::octree_ingest::ingest_chunk_culled(
-            store,
-            chunk,
-            snapshot,
-            crate::octree_ingest::IngestSource::Distant,
-            dim != "minecraft:the_nether", // Cull underground only for non-Nether distant chunks.
-            &mut |state| mapper.borrow_mut().block(host, state),
-            &mut |biome| mapper.borrow_mut().biome(biome),
-        ),
-    }
-}
-
-/// Propagates every dirty section of `dim`'s store up the octree once, then marks the touched
-/// sections unsaved and queues them for meshing.
-fn propagate_and_queue(p: &mut Pipeline, dim: &str) {
-    let mapper = &p.mapper;
-    let touched = p
-        .stores
-        .get_mut(dim)
-        .expect("store inserted by ingest")
-        .propagate_dirty(&|id| mapper.opacity(id));
-    p.unsaved
-        .entry(dim.to_owned())
-        .or_default()
-        .extend(touched.iter().copied());
-    p.queue(dim, touched);
-}
-
-/// Ingest one chunk snapshot into `dim`'s octree store (server thread) and queue the touched
-/// sections for meshing. Returns whether the chunk was accepted (a higher-priority source owns it
-/// otherwise).
+/// Enqueue one chunk snapshot for `dim`'s octree store on the background ingest actor. Block states
+/// and biomes are resolved against the short-locked `MAPPER` here so the actor never touches
+/// `ServerHost`, and the server tick never blocks on octree writes or mip propagation.
 pub fn ingest_chunk(
     host: &dyn ServerHost,
     dim: &str,
@@ -828,86 +1973,155 @@ pub fn ingest_chunk(
     snapshot: &ChunkSnapshot,
     source: SnapshotSource,
 ) -> bool {
-    let mut guard = PIPELINE.lock().unwrap();
-    let p = &mut *guard;
-    let accepted = ingest_unpropagated(p, host, dim, chunk, snapshot, source);
-    if accepted {
-        propagate_and_queue(p, dim);
-    }
-    accepted
+    let epoch = current_epoch(dim);
+    let (blocks, biomes) = premap_chunk(host, snapshot);
+    let item = QueuedChunk {
+        epoch,
+        dim: dim.to_owned(),
+        chunk,
+        snapshot: snapshot.clone(),
+        source,
+        blocks,
+        biomes,
+    };
+    INGEST_ACTOR.with_queue(|q| q.push_chunk(item));
+    true
 }
 
-/// Ingest several chunk snapshots (one finished distant job) under a single `PIPELINE` lock and
-/// run `propagate_dirty` once for all accepted chunks instead of once per chunk. Returns how many
-/// chunks were accepted.
+/// Enqueue several chunk snapshots (one finished distant job) onto the background ingest actor
+/// under a single queue lock. Coalesces newer snapshots for the same chunk.
 pub fn ingest_chunks_batch(
     host: &dyn ServerHost,
     dim: &str,
     chunks: &[([i32; 2], &ChunkSnapshot)],
     source: SnapshotSource,
 ) -> usize {
-    let mut guard = PIPELINE.lock().unwrap();
-    let p = &mut *guard;
-    let mut accepted = 0;
-    for &(chunk, snapshot) in chunks {
-        if ingest_unpropagated(p, host, dim, chunk, snapshot, source) {
-            accepted += 1;
+    if chunks.is_empty() {
+        return 0;
+    }
+    let epoch = current_epoch(dim);
+    let items: Vec<QueuedChunk> = chunks
+        .iter()
+        .map(|&(chunk, snapshot)| {
+            let (blocks, biomes) = premap_chunk(host, snapshot);
+            QueuedChunk {
+                epoch,
+                dim: dim.to_owned(),
+                chunk,
+                snapshot: snapshot.clone(),
+                source,
+                blocks,
+                biomes,
+            }
+        })
+        .collect();
+    let count = items.len();
+    INGEST_ACTOR.with_queue(|q| {
+        for item in items {
+            q.push_chunk(item);
         }
-    }
-    if accepted > 0 {
-        propagate_and_queue(p, dim);
-    }
-    accepted
+    });
+    count
 }
 
-/// Drops every section of `dim` (level unload).
+/// Drops every section, queued ingest work, and unsaved batch of `dim` (level unload) and bumps
+/// its dimension epoch so any stale work still in flight is discarded.
 pub fn clear_dimension(dim: &str) {
-    let mut p = PIPELINE.lock().unwrap();
-    p.clear_dimension(dim);
+    bump_dim_epoch(dim);
+    INGEST_ACTOR.with_queue(|q| q.push_clear_dim(dim.to_owned()));
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).remove(dim);
+    REQUESTED_DISK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dim);
+    READY_SAVES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|s| s.dim != dim);
+    PENDING_DISTANT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dim);
     MESH_WORKER.clear_dim(dim);
 }
 
 /// Retires a departing client's meshes while keeping the integrated server's octree and disk state.
 pub fn forget_gpu_residency(dim: &str) {
-    let mut p = PIPELINE.lock().unwrap();
-    p.forget_gpu_residency(dim);
+    INGEST_ACTOR.with_queue(|q| {
+        q.mesh_dispatches.remove(dim);
+        q.control
+            .push_back(ControlCmd::ForgetGpuResidency(dim.to_owned()));
+    });
     MESH_WORKER.clear_dim(dim);
 }
 
-/// Queues the entering dimension's retained sections for upload; returns how many.
+/// Queues the entering dimension's retained sections for upload; returns the known section count
+/// from the last published status snapshot.
 pub fn requeue_dimension(dim: &str) -> usize {
-    PIPELINE.lock().unwrap().requeue_dimension(dim)
+    INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::RequeueDim(dim.to_owned())));
+    STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .map_or(0, |s| s.present_sections.len())
 }
 
-/// Drops the closed world's sections, player positions and queued mesh work.
+/// Drops the closed world's sections, player positions and queued mesh work, bumping the world
+/// epoch and waiting for the ingest actor to process the clear barrier before returning.
 pub fn clear_all() {
-    {
-        let mut p = PIPELINE.lock().unwrap();
-        p.clear_all();
-        MESH_WORKER.clear_all();
-    }
-    PLAYER_XZ.lock().unwrap().clear();
+    bump_world_epoch();
+    INGEST_ACTOR.with_queue(IngestQueue::push_clear_all);
+    INGEST_ACTOR.barrier();
+    MESH_WORKER.clear_all();
+    CLIENT_MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .uploaded_biomes = None;
+    PLAYER_XZ.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// A resource reload, shader-pack change or `/ds remesh` invalidates every baked model: bake them
-/// all again and mesh everything once the models exist. Returns how many sections were queued.
+/// all again and mesh everything once the models exist. Returns the known section count across all
+/// dimensions.
 pub fn invalidate_models() -> usize {
-    let mut p = PIPELINE.lock().unwrap();
-    p.models.clear();
-    p.baked = 0;
-    p.models_dirty = true;
-    p.queue_all()
+    {
+        let mut cm = CLIENT_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+        cm.models.clear();
+        cm.baked = 0;
+        cm.models_dirty = true;
+    }
+    INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::QueueAll));
+    STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|s| s.present_sections.len())
+        .sum()
 }
 
 /// The GPU arena was lost and its sections are gone: forget what was uploaded and mesh every
-/// stored section again. Returns how many sections were queued.
+/// stored section again. Returns the known section count across all dimensions.
 pub(crate) fn reset_arena_state() -> usize {
-    PIPELINE.lock().unwrap().reset_arena_state()
+    {
+        let mut cm = CLIENT_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+        cm.models_dirty = true;
+        cm.uploaded_biomes = None;
+    }
+    INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::ResetArenaState));
+    STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|s| s.present_sections.len())
+        .sum()
 }
 
 /// A new arena has empty model, tint and atlas tables: send them again without re-baking.
 pub(crate) fn mark_models_dirty() {
-    PIPELINE.lock().unwrap().models_dirty = true;
+    CLIENT_MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .models_dirty = true;
 }
 
 const fn face_of(direction: Direction) -> Face {
@@ -1081,40 +2295,57 @@ fn built_section(quads: &SectionQuads, complete: bool) -> BuiltSection {
 }
 
 /// Client tick: bake pending block models, upload the model and biome tables when they grew, then
-/// mesh dirty sections of the active level into the GPU arena queue.
+/// ask the background ingest actor to mesh dirty sections of the active level into the GPU arena
+/// queue. Never blocks on octree ingest or mip propagation.
 pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
-    // Non-blocking lock: if the server thread is ingesting a distant batch, skip this tick rather
-    // than stalling the main render thread.
-    let Ok(mut guard) = PIPELINE.try_lock() else {
-        return;
-    };
-    let p = &mut *guard;
     let Some(dim) = active_dim else {
-        p.apply_mesh_completions(None, MESH_WORKER.drain_done(), |_, _| {});
-        drop(guard);
         crate::render_bridge::upload_pending(host, None, None);
         return;
     };
 
-    let store = p.stores.entry(dim.to_owned()).or_default();
-    if store.y_bounds().is_none()
+    let mut y_bounds = STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .and_then(|s| s.y_bounds);
+    if y_bounds.is_none()
         && let Some((min_y, height)) = host.level(dim).and_then(|level| level.height(host))
     {
-        store.set_y_bounds((min_y, min_y + height));
-        propagate_and_queue(p, dim);
+        let bounds = (min_y, min_y + height);
+        y_bounds = Some(bounds);
+        INGEST_ACTOR.with_queue(|q| {
+            q.control
+                .push_back(ControlCmd::SetYBounds(dim.to_owned(), bounds));
+        });
     }
-    let y_bounds = p.stores[dim].y_bounds();
 
-    let sprites = AtlasSprites { host };
-    let mut baked_now = 0;
-    while p.baked < p.mapper.states.len() && baked_now < BAKES_PER_TICK {
-        let (state, id) = (p.mapper.states[p.baked], p.baked as u32 + 1);
-        let request = bake_request(host, id, &p.mapper.names[p.baked], state);
-        p.models.bake(&request, &sprites);
-        p.baked += 1;
-        baked_now += 1;
-        p.models_dirty = true;
+    let mut cm = CLIENT_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    let (to_bake, total_states, biome_count) = {
+        let mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+        let total = mapper.states.len();
+        let end = (cm.baked + BAKES_PER_TICK).min(total);
+        let slice: Vec<(u32, BlockState, String)> = (cm.baked..end)
+            .map(|idx| {
+                (
+                    idx as u32 + 1,
+                    mapper.states[idx],
+                    mapper.names[idx].clone(),
+                )
+            })
+            .collect();
+        (slice, total, mapper.biomes.len())
+    };
+
+    if !to_bake.is_empty() {
+        let sprites = AtlasSprites { host };
+        for (id, state, name) in to_bake {
+            let request = bake_request(host, id, &name, state);
+            cm.models.bake(&request, &sprites);
+            cm.baked += 1;
+            cm.models_dirty = true;
+        }
     }
+
     let tint_words_for = |host: &dyn ClientHost, biomes: &[String]| -> Vec<u32> {
         let level = host.level(dim);
         let names: Vec<&str> = biomes.iter().map(String::as_str).collect();
@@ -1126,155 +2357,101 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
         .flat_map(|t| [t.grass, t.foliage, t.water])
         .collect()
     };
-    let biome_key = (dim.to_owned(), p.mapper.biomes.len());
-    if p.models_dirty && p.baked == p.mapper.states.len() {
-        p.models_dirty = false;
-        p.uploaded_biomes = Some(biome_key);
+
+    let biome_key = (dim.to_owned(), biome_count);
+    if cm.models_dirty && cm.baked == total_states {
+        cm.models_dirty = false;
+        cm.uploaded_biomes = Some(biome_key);
+        let (biomes, water_idx) = {
+            let mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+            let water_idx = mapper.names.iter().position(|n| n == "minecraft:water");
+            (mapper.biomes.clone(), water_idx)
+        };
         let mut atlas = vec![0u8; ATLAS_SIDE * ATLAS_SIDE * 4];
-        let words: Vec<u32> = (0..p.models.len())
-            .filter_map(|i| p.models.model(i as u32).map(|m| (i, m)))
+        let words: Vec<u32> = (0..cm.models.len())
+            .filter_map(|i| cm.models.model(i as u32).map(|m| (i, m)))
             .flat_map(|(i, m)| model_words(i, m, &mut atlas))
             .collect();
-        let tint_words = tint_words_for(host, &p.mapper.biomes);
-        let mut metas = Vec::with_capacity(p.mapper.states.len() + 1);
-        for id in 0..=p.mapper.states.len() {
-            metas.push(p.models.meta_for(id as u32));
+        let tint_words = tint_words_for(host, &biomes);
+        let mut metas = Vec::with_capacity(total_states + 1);
+        for id in 0..=total_states {
+            metas.push(cm.models.meta_for(id as u32));
         }
-        let water_model_id = p
-            .mapper
-            .names
-            .iter()
-            .position(|n| n == "minecraft:water")
-            .map(|i| p.models.meta_for((i + 1) as u32).model_id)
+        let water_model_id = water_idx
+            .map(|i| cm.models.meta_for((i + 1) as u32).model_id)
             .filter(|&id| id != 0);
-        p.meta_snapshot = Arc::new(MetaTable {
+        cm.meta_snapshot = Arc::new(MetaTable {
             metas,
             water_model_id,
         });
         crate::render_bridge::queue_model_tables(words, tint_words, atlas);
-    } else if p.uploaded_biomes.as_ref() != Some(&biome_key) && p.baked == p.mapper.states.len() {
-        p.uploaded_biomes = Some(biome_key);
-        let tint_words = tint_words_for(host, &p.mapper.biomes);
+    } else if cm.uploaded_biomes.as_ref() != Some(&biome_key) && cm.baked == total_states {
+        cm.uploaded_biomes = Some(biome_key);
+        let biomes = MAPPER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .biomes
+            .clone();
+        let tint_words = tint_words_for(host, &biomes);
         crate::render_bridge::queue_biome_tints(tint_words);
     }
-    if p.baked == p.mapper.states.len() {
+
+    if cm.baked == total_states {
         let camera = host.camera().map_or([0.0, 64.0, 0.0], |c| c.position);
-        p.apply_mesh_completions(Some(dim), MESH_WORKER.drain_done(), submit_built_section);
-        let dispatched = p.dispatch_meshes_for_camera(dim, MESH_WORKER.pending_len(), camera);
-        for (key, built) in dispatched.empty_submissions {
-            submit_built_section(key, built);
-        }
-        for job in dispatched.jobs {
-            MESH_WORKER.push(job);
-        }
+        let meta_snapshot = Arc::clone(&cm.meta_snapshot);
+        let epoch = current_epoch(dim);
+        INGEST_ACTOR.with_queue(|q| {
+            q.mesh_dispatches.insert(
+                dim.to_owned(),
+                MeshDispatchReq {
+                    epoch,
+                    camera,
+                    meta_snapshot,
+                },
+            );
+        });
     }
-    drop(guard);
+    drop(cm);
     crate::render_bridge::upload_pending(host, active_dim, y_bounds);
 }
 
 /// Per-detail live section counts (`[d0, d1, d2, d3, d4]`) and kept-cache section count for `dim`,
-/// reported in `/ds status` for fill-time and kept-cache telemetry. Returns `None` when the
-/// pipeline lock is busy so callers report unknown instead of misleading zeros.
+/// read from the last published actor snapshot without blocking on ingest work.
 pub fn detail_section_counts(dim: &str) -> Option<([usize; 5], usize)> {
-    let guard = PIPELINE.try_lock().ok()?;
-    let mut by_detail = [0usize; 5];
-    if let Some(store) = guard.stores.get(dim) {
-        for pos in store.section_positions() {
-            let idx = (pos.detail as usize).min(4);
-            by_detail[idx] += 1;
-        }
-    }
-    let kept = guard
-        .kept
-        .get(dim)
-        .map_or(0, crate::kept::KeptSections::len);
+    let map = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    let (by_detail, kept) = map.get(dim).map_or(([0; 5], 0), |s| (s.by_detail, s.kept));
     Some((by_detail, kept))
 }
 
-/// Evict clean out-of-range sections beyond `max_dist_blocks * 20/19 + 128` into the bounded
-/// `KeptSections` cache (retiring their GPU arena slots), and restore any kept sections that are
-/// back in range **coarsest detail level first** when the mesh worker backlog is low.
+/// Ask the background ingest actor to evict clean out-of-range sections beyond
+/// `max_dist_blocks * 20/19 + 128` into `KeptSections` and restore in-range kept sections
+/// coarsest-first. Also cancels queued out-of-range chunks and distant grids and clears their
+/// `PENDING_DISTANT` entries so leaves can be rescheduled if the camera returns.
 pub fn maintain_kept_and_bring_back(
     dim: &str,
     cam: [f64; 3],
     max_dist_blocks: f64,
     rd_chunks: u32,
 ) {
-    const EVICT_PER_TICK: usize = 64;
-    const BRING_BACK_PER_TICK: usize = 16;
-    const BRING_BACK_BACKLOG_CAP: usize = 32;
-
-    let evict_dist = max_dist_blocks
-        * (crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN)
-        + 128.0;
-
-    let mut retire_gpu = Vec::new();
-    {
-        let mut guard = PIPELINE.lock().unwrap();
-        let p = &mut *guard;
-
-        // 1. Evict clean out-of-range sections from `OctreeIngestStore` into `KeptSections`.
-        let evicted = if let Some(store) = p.stores.get_mut(dim) {
-            let unsaved = p.unsaved.get(dim);
-            store.take_evictable_out_of_range(cam[0], cam[2], evict_dist, EVICT_PER_TICK, |pos| {
-                unsaved.is_some_and(|u| u.contains(&pos))
-            })
-        } else {
-            Vec::new()
-        };
-        if !evicted.is_empty() {
-            let kept = p.kept.entry(dim.to_owned()).or_default();
-            kept.fit_to_render_distance(rd_chunks);
-            for (section, complete) in evicted {
-                let pos = section.pos;
-                kept.keep(&section, complete);
-                if let Some(m) = p.meshed.get_mut(dim) {
-                    m.remove(&pos);
-                }
-                if let Some(r) = p.requested.get_mut(dim) {
-                    r.remove(&pos);
-                }
-                p.next_epoch = p.next_epoch.wrapping_add(1);
-                p.section_epoch.insert((dim.to_owned(), pos), p.next_epoch);
-                retire_gpu.push(pos);
-            }
-            kept.trim();
-        } else if let Some(kept) = p.kept.get_mut(dim) {
-            kept.fit_to_render_distance(rd_chunks);
-            if kept.trim_due() {
-                kept.trim();
+    let epoch = current_epoch(dim);
+    let dropped_distant = INGEST_ACTOR.with_queue(|q| {
+        q.push_evict(
+            dim.to_owned(),
+            EvictReq {
+                epoch,
+                cam,
+                max_dist_blocks,
+                rd_chunks,
+            },
+        )
+    });
+    if !dropped_distant.is_empty() {
+        let mut pending = PENDING_DISTANT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(set) = pending.get_mut(dim) {
+            for pos in dropped_distant {
+                set.remove(&pos);
             }
         }
-
-        // 2. Bring back in-range kept sections coarsest-first when mesh backlog is low.
-        if MESH_WORKER.pending_len() <= BRING_BACK_BACKLOG_CAP
-            && let Some(kept) = p.kept.get_mut(dim)
-        {
-            let returning =
-                kept.take_coarsest_in_range(cam[0], cam[2], max_dist_blocks, BRING_BACK_PER_TICK);
-            if !returning.is_empty() {
-                let mut adopted = Vec::with_capacity(returning.len());
-                {
-                    let store = p.stores.entry(dim.to_owned()).or_default();
-                    for (section, complete) in returning {
-                        let pos = section.pos;
-                        if store.adopt_section(section, complete) {
-                            adopted.push(pos);
-                        }
-                    }
-                }
-                if !adopted.is_empty() {
-                    p.queue(dim, adopted);
-                }
-            }
-        }
-    }
-
-    for pos in retire_gpu {
-        submit_built_section(
-            (dim.to_owned(), pos.detail, [pos.x, pos.y, pos.z]),
-            empty_section(pos, false),
-        );
     }
 }
 
@@ -1309,49 +2486,77 @@ pub(crate) fn pick_distant_target(
     in_flight: &HashSet<SectionPos>,
     disk_probed_limit: usize,
 ) -> Option<(SectionPos, crate::DistantTarget)> {
-    let p = PIPELINE.lock().unwrap();
+    let coverage = STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .map(|s| Arc::clone(&s.coverage));
+    let pending: Option<HashSet<SectionPos>> = PENDING_DISTANT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .filter(|s| !s.is_empty())
+        .map(|s| in_flight.union(s).copied().collect());
+    let effective_in_flight = pending.as_ref().unwrap_or(in_flight);
     crate::pick_distant_target_within(
         cache,
         legacy,
         custom,
-        in_flight,
-        p.stores.get(dim),
+        effective_in_flight,
+        coverage.as_deref(),
         disk_probed_limit,
     )
 }
 
 pub(crate) fn invalidate_coarse_target(dim: &str, pos: SectionPos) {
-    if let Some(store) = PIPELINE.lock().unwrap().stores.get_mut(dim) {
-        store.invalidate_coarse_target(pos);
-    }
+    INGEST_ACTOR.with_queue(|q| {
+        q.control
+            .push_back(ControlCmd::InvalidateCoarse(dim.to_owned(), pos));
+    });
 }
 
 pub(crate) fn set_y_bounds(dim: &str, bounds: (i32, i32)) {
-    let mut p = PIPELINE.lock().unwrap();
-    let store = p.stores.entry(dim.to_owned()).or_default();
-    if store.y_bounds().is_none() {
-        store.set_y_bounds(bounds);
-        propagate_and_queue(&mut p, dim);
-    }
+    INGEST_ACTOR.with_queue(|q| {
+        q.control
+            .push_back(ControlCmd::SetYBounds(dim.to_owned(), bounds));
+    });
 }
 
-/// G4: ingest the palette-indexed [`ColumnGrid`] of one finished distant-generation job. Each cell
-/// covers `2^detail` blocks and maps to one octree voxel at that detail. Returns
-/// `(coverage, non_void_columns_written)`.
+/// G4: enqueue the palette-indexed [`ColumnGrid`] of one finished distant-generation job onto the
+/// background ingest actor. Translates the grid's deduplicated palettes once under `MAPPER` so the
+/// actor never touches `ServerHost`. Returns `(coverage, non_void_columns_written)`.
 pub(crate) fn ingest_distant(
     host: &dyn ServerHost,
     dim: &str,
     pos: SectionPos,
     cells: &[(usize, usize)],
-    grid: Option<&ColumnGrid>,
+    grid: Option<Arc<ColumnGrid>>,
     grid_cell_origin: (usize, usize),
     outcome: GenOutcome,
 ) -> (DistantCoverage, usize) {
+    let epoch = current_epoch(dim);
     let Some(grid) = grid else {
         if pos.detail > 0 && outcome == GenOutcome::Complete {
-            let mut guard = PIPELINE.lock().unwrap();
-            let store = guard.stores.entry(dim.to_owned()).or_default();
-            store.mark_coarse_target_unavailable(pos);
+            PENDING_DISTANT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(dim.to_owned())
+                .or_default()
+                .insert(pos);
+            INGEST_ACTOR.with_queue(|q| {
+                q.push_distant(QueuedDistant {
+                    epoch,
+                    dim: dim.to_owned(),
+                    pos,
+                    cells: Vec::new(),
+                    grid: None,
+                    grid_cell_origin,
+                    block_ids: Vec::new(),
+                    biome_ids: Vec::new(),
+                    water_block: 0,
+                    outcome,
+                });
+            });
             return (DistantCoverage::Unavailable, 0);
         }
         let cov = if pos.detail == 0 {
@@ -1362,46 +2567,69 @@ pub(crate) fn ingest_distant(
         return (cov, 0);
     };
 
-    let mut guard = PIPELINE.lock().unwrap();
-    let p = &mut *guard;
-    let water = p.mapper.block_named(host, "minecraft:water");
-    // Translate the grid's deduplicated palettes once (`O(palette)` instead of `O(columns)`).
-    let block_ids: Vec<u32> = grid
+    // Resolve default states against `ServerHost` outside `MAPPER`'s lock, then insert under it.
+    let water_state = host
+        .block_key("minecraft:water")
+        .and_then(|key| resolve_default_state(host, key));
+    let palette_states: Vec<Option<BlockState>> = grid
         .blocks()
         .iter()
-        .map(|state| p.mapper.block_key(host, state.block()))
+        .map(|state| resolve_default_state(host, state.block()))
         .collect();
-    let biome_ids: Vec<u16> = grid
-        .biomes()
-        .iter()
-        .map(|key| p.mapper.biome(key.identifier().as_str()))
+    let unique_states: HashSet<BlockState> = water_state
+        .into_iter()
+        .chain(palette_states.iter().copied().flatten())
         .collect();
+    let state_ids = resolve_states_via_mapper(host, unique_states);
+    let water_block = water_state
+        .and_then(|s| state_ids.get(&s).copied())
+        .unwrap_or(0);
+    let block_ids: Vec<u32> = palette_states
+        .into_iter()
+        .map(|s| s.and_then(|st| state_ids.get(&st).copied()).unwrap_or(0))
+        .collect();
+    let biome_ids: Vec<u16> = {
+        let mut mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+        grid.biomes()
+            .iter()
+            .map(|key| mapper.biome(key.identifier().as_str()))
+            .collect()
+    };
 
-    let mapper = &p.mapper;
-    let store = p.stores.entry(dim.to_owned()).or_default();
-    if store.y_bounds().is_none()
+    let need_bounds = STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .is_none_or(|s| s.y_bounds.is_none());
+    if need_bounds
         && let Some((min_y, height)) = host.level(dim).and_then(|level| level.height(host))
     {
-        store.set_y_bounds((min_y, min_y + height));
+        set_y_bounds(dim, (min_y, min_y + height));
     }
 
-    let written = store.ingest_column_grid(
-        pos,
-        cells,
-        grid,
-        grid_cell_origin,
-        &block_ids,
-        &biome_ids,
-        water,
-        &|id| mapper.opacity(id),
-    );
-    let complete = if pos.detail == 0 || pos.detail > crate::octree::MAX_OCTREE_DETAIL {
-        true
-    } else {
-        store.coarse_coverage(pos) == [[u64::MAX; 16]; 4]
-    };
-    propagate_and_queue(p, dim);
-    let cov = if complete {
+    let written = cells.len();
+    PENDING_DISTANT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(dim.to_owned())
+        .or_default()
+        .insert(pos);
+    INGEST_ACTOR.with_queue(|q| {
+        q.push_distant(QueuedDistant {
+            epoch,
+            dim: dim.to_owned(),
+            pos,
+            cells: cells.to_vec(),
+            grid: Some(grid),
+            grid_cell_origin,
+            block_ids,
+            biome_ids,
+            water_block,
+            outcome,
+        });
+    });
+
+    let cov = if outcome == GenOutcome::Complete {
         DistantCoverage::Complete
     } else {
         DistantCoverage::Incomplete
@@ -1410,9 +2638,36 @@ pub(crate) fn ingest_distant(
 }
 
 /// Hand up to `limit` changed sections of every dimension to the I/O worker (it coalesces newer
-/// saves of one section). Returns how many were queued.
+/// saves of one section). During ticks (`limit < usize::MAX`) this never blocks on the ingest
+/// actor; at shutdown (`limit == usize::MAX`) it queues `DrainSavesAll` behind all pending chunk
+/// and distant work and waits on a barrier so every dirty section is written. Returns how many
+/// were queued.
 pub fn flush_saves(io: &LodIoWorker, world_dir: &Path, limit: usize) -> usize {
-    PIPELINE.lock().unwrap().flush_saves(io, world_dir, limit)
+    if limit == 0 {
+        return 0;
+    }
+    if limit == usize::MAX {
+        INGEST_ACTOR.with_queue(|q| q.drain_control.push_back(DrainCmd::DrainSavesAll));
+        INGEST_ACTOR.barrier();
+    } else {
+        INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::DrainSavesBudget(limit)));
+    }
+    let batch: Vec<ReadySave> = {
+        let mut ready = READY_SAVES.lock().unwrap_or_else(|e| e.into_inner());
+        let n = ready.len().min(limit);
+        ready.drain(..n).collect()
+    };
+    let queued = batch.len();
+    for item in batch {
+        io.save_octree_section(
+            world_dir.to_owned(),
+            item.dim,
+            item.section,
+            item.mapping,
+            item.complete,
+        );
+    }
+    queued
 }
 
 /// Ask disk for stored octree sections covering the desired leaves across the full configured
@@ -1425,19 +2680,66 @@ pub fn request_stored_sections_for_leaves(
     cursor: &mut usize,
     budget: usize,
 ) -> usize {
-    if budget == 0 {
+    if budget == 0 || *cursor >= leaves.len() {
         return 0;
     }
-    let mut region_exists_cache: HashMap<std::path::PathBuf, bool> = HashMap::new();
-    let positions = PIPELINE
+    const Y_SECTIONS: std::ops::RangeInclusive<i32> = -2..=9;
+    let present = STATUS
         .lock()
-        .unwrap()
-        .collect_stored_requests_for_leaves_filtered(dim, leaves, cursor, budget, |pos| {
-            let path = crate::storage::octree_region_path(world_dir, dim, pos);
-            *region_exists_cache
-                .entry(path)
-                .or_insert_with_key(|p| p.exists())
-        });
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .map(|s| Arc::clone(&s.present_sections));
+    let mut region_exists_cache: HashMap<std::path::PathBuf, bool> = HashMap::new();
+    let mut positions = Vec::new();
+    {
+        let mut req_map = REQUESTED_DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let requested = req_map.entry(dim.to_owned()).or_default();
+        while let Some(leaf) = leaves.get(*cursor) {
+            let level = leaf.detail.min(crate::octree::MAX_OCTREE_DETAIL);
+            let span = 2i32 << (leaf.detail - level);
+            let (sx0, sz0) = (leaf.x * span, leaf.z * span);
+            for sx in sx0..sx0 + span {
+                for sz in sz0..sz0 + span {
+                    for sy in (Y_SECTIONS.start() >> level)..=(Y_SECTIONS.end() >> level) {
+                        let mut cur = Some(OctreeSectionPos::new(level, sx, sy, sz));
+                        while let Some(candidate) = cur {
+                            if present.as_deref().is_some_and(|p| p.contains(&candidate)) {
+                                break;
+                            }
+                            if !requested.contains(&candidate) {
+                                let path =
+                                    crate::storage::octree_region_path(world_dir, dim, candidate);
+                                let exists = *region_exists_cache
+                                    .entry(path)
+                                    .or_insert_with_key(|p| p.exists());
+                                if !exists {
+                                    requested.insert(candidate);
+                                    cur = candidate.parent();
+                                    continue;
+                                }
+                                if positions.len() >= budget {
+                                    drop(req_map);
+                                    let count = positions.len();
+                                    for pos in positions {
+                                        io.load_octree_section(
+                                            world_dir.to_owned(),
+                                            dim.to_owned(),
+                                            pos,
+                                        );
+                                    }
+                                    return count;
+                                }
+                                requested.insert(candidate);
+                                positions.push(candidate);
+                            }
+                            cur = candidate.parent();
+                        }
+                    }
+                }
+            }
+            *cursor += 1;
+        }
+    }
     let count = positions.len();
     for pos in positions {
         io.load_octree_section(world_dir.to_owned(), dim.to_owned(), pos);
@@ -1445,17 +2747,26 @@ pub fn request_stored_sections_for_leaves(
     count
 }
 
-/// Adopt sections the I/O worker finished loading, translating their ids to this session's.
+/// Adopt sections the I/O worker finished loading, translating their ids to this session's
+/// without holding `MAPPER`'s lock across host calls, then handing them to the ingest actor.
 pub fn adopt_loaded(host: &dyn ServerHost, io: &LodIoWorker) {
     let loaded = io.drain_octree_responses();
     if loaded.is_empty() {
         return;
     }
-    PIPELINE.lock().unwrap().adopt_loaded_entries(
-        loaded,
-        |dim| host.level(dim).is_some(),
-        |mapper, section, mapping| mapper.remap(host, section, &mapping.blocks, &mapping.biomes),
-    );
+    let mut entries = Vec::with_capacity(loaded.len());
+    for l in loaded {
+        if host.level(&l.dimension).is_none() {
+            continue;
+        }
+        let epoch = current_epoch(&l.dimension);
+        let section =
+            remap_section_via_mapper(host, &l.section, &l.mapping.blocks, &l.mapping.biomes);
+        entries.push((epoch, l.dimension, section, l.complete));
+    }
+    if !entries.is_empty() {
+        INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::AdoptLoaded(entries)));
+    }
 }
 
 /// Client side of `octree_sync`: adopt what the server sent and ask for sections around `center`
@@ -1468,54 +2779,56 @@ pub fn client_sync(
     budget: usize,
 ) {
     let events = crate::network::octree_sync::drain_client_events();
-    {
-        let mut guard = PIPELINE.lock().unwrap();
-        let p = &mut *guard;
-        for event in events {
-            let (level, section, mapping) = match event {
-                ClientEvent::Section {
-                    level,
-                    section,
-                    mapping,
-                }
-                | ClientEvent::PartialUpdate {
-                    level,
-                    section,
-                    mapping,
-                } => (level, section, mapping),
-                ClientEvent::Lost { level, pos } | ClientEvent::Failed { level, pos, .. } => {
-                    // Ask again later.
-                    if let Some(r) = p.requested.get_mut(&level) {
-                        r.remove(&pos);
-                    }
-                    continue;
-                }
-                ClientEvent::Config(_) | ClientEvent::UpToDate { .. } => continue,
-            };
-            let blocks = mapping
-                .iter()
-                .filter(|e| e.kind == 0)
-                .map(|e| (e.id, e.name.clone()))
-                .collect();
-            let biomes = mapping
-                .iter()
-                .filter(|e| e.kind == 1)
-                .map(|e| (e.id as u16, e.name.clone()))
-                .collect();
-            let section = p.mapper.remap(host, &section, &blocks, &biomes);
-            let pos = section.pos;
-            let store = p.stores.entry(level.clone()).or_default();
-            // A newer server copy replaces ours.
-            store.replace_section(section);
-            p.queue(&level, [pos]);
-        }
+    let mut cmds = Vec::new();
+    for event in events {
+        let (level, section, mapping) = match event {
+            ClientEvent::Section {
+                level,
+                section,
+                mapping,
+            }
+            | ClientEvent::PartialUpdate {
+                level,
+                section,
+                mapping,
+            } => (level, section, mapping),
+            ClientEvent::Lost { level, pos } | ClientEvent::Failed { level, pos, .. } => {
+                cmds.push(ControlCmd::SyncLost(level, pos));
+                continue;
+            }
+            ClientEvent::Config(_) | ClientEvent::UpToDate { .. } => continue,
+        };
+        let blocks = mapping
+            .iter()
+            .filter(|e| e.kind == 0)
+            .map(|e| (e.id, e.name.clone()))
+            .collect();
+        let biomes = mapping
+            .iter()
+            .filter(|e| e.kind == 1)
+            .map(|e| (e.id as u16, e.name.clone()))
+            .collect();
+        let epoch = current_epoch(&level);
+        let section = remap_section_via_mapper(host, &section, &blocks, &biomes);
+        cmds.push(ControlCmd::SyncSection(SyncSectionReq {
+            epoch,
+            dim: level,
+            section,
+        }));
     }
+    if !cmds.is_empty() {
+        INGEST_ACTOR.with_queue(|q| q.control.extend(cmds));
+    }
+
+    let present = STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .map(|s| Arc::clone(&s.present_sections));
     let mut want = Vec::new();
     {
-        let mut guard = PIPELINE.lock().unwrap();
-        let p = &mut *guard;
-        let requested = p.requested.entry(dim.to_owned()).or_default();
-        let store = p.stores.get(dim);
+        let mut req_map = REQUESTED_DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let requested = req_map.entry(dim.to_owned()).or_default();
         let edge = crate::octree::SECTION_EDGE as f64;
         let (cx, cz) = (
             (center[0] / edge).floor() as i32,
@@ -1525,7 +2838,9 @@ pub fn client_sync(
             for sz in cz - radius..=cz + radius {
                 for sy in -2..=9 {
                     let pos = OctreeSectionPos::new(0, sx, sy, sz);
-                    if store.is_some_and(|s| s.section(pos).is_some()) || !requested.insert(pos) {
+                    if present.as_deref().is_some_and(|p| p.contains(&pos))
+                        || !requested.insert(pos)
+                    {
                         continue;
                     }
                     want.push(pos);
@@ -1545,7 +2860,7 @@ static PLAYER_XZ: Mutex<Vec<(PlayerRef, (i32, i32))>> = Mutex::new(Vec::new());
 
 /// The server tick records where each player is, for the sync distance checks.
 pub fn set_player_positions(positions: Vec<(PlayerRef, (i32, i32))>) {
-    *PLAYER_XZ.lock().unwrap() = positions;
+    *PLAYER_XZ.lock().unwrap_or_else(|e| e.into_inner()) = positions;
 }
 
 /// What `octree_sync` serves from: the pipeline's own sections, named by block and biome.
@@ -1553,21 +2868,49 @@ struct PipelineSource;
 
 impl ServerSource<PlayerRef> for PipelineSource {
     fn section_timestamp(&self, level: &str, pos: OctreeSectionPos) -> Option<i64> {
-        let p = PIPELINE.lock().unwrap();
-        p.stores.get(level)?.section(pos).map(|s| s.revision as i64)
+        let reply = Arc::new((Mutex::new(None), Condvar::new()));
+        INGEST_ACTOR.with_queue(|q| {
+            q.control.push_back(ControlCmd::QueryTimestamp(
+                level.to_owned(),
+                pos,
+                Arc::clone(&reply),
+            ));
+        });
+        let (lock, cv) = &*reply;
+        let mut ans = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while ans.is_none() && !INGEST_ACTOR.is_dead() {
+            let (next, _) = cv
+                .wait_timeout(ans, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner());
+            ans = next;
+        }
+        ans.take().flatten()
     }
 
     fn section_dto(&self, level: &str, pos: OctreeSectionPos) -> Option<OctreeSectionDto> {
-        let p = PIPELINE.lock().unwrap();
-        let section = p.stores.get(level)?.section(pos)?;
-        let (entries, _) = p.mapper.mapping_of(section);
-        OctreeSectionDto::from_section(section, &entries, DEFAULT_OCTREE_COMPRESSION, 0).ok()
+        let reply = Arc::new((Mutex::new(None), Condvar::new()));
+        INGEST_ACTOR.with_queue(|q| {
+            q.control.push_back(ControlCmd::QueryDto(
+                level.to_owned(),
+                pos,
+                Arc::clone(&reply),
+            ));
+        });
+        let (lock, cv) = &*reply;
+        let mut ans = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while ans.is_none() && !INGEST_ACTOR.is_dead() {
+            let (next, _) = cv
+                .wait_timeout(ans, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner());
+            ans = next;
+        }
+        ans.take().flatten()
     }
 
     fn player_block_xz(&self, player: PlayerRef) -> Option<(i32, i32)> {
         PLAYER_XZ
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .find(|(p, _)| *p == player)
             .map(|(_, xz)| *xz)
@@ -1683,7 +3026,10 @@ mod tests {
         let store = p.stores.entry(dim.to_owned()).or_default();
         store.ingest_column_grid(pos, cells, grid, (0, 0), &[0, 1, 2, 3], &[0], 0, &|_| 15);
         let complete = store.coarse_coverage(pos) == [[u64::MAX; 16]; 4];
-        propagate_and_queue(p, dim);
+        {
+            let op = p.mapper.opacities_snapshot();
+            propagate_with_opacities(p, dim, &op);
+        }
         if complete {
             DistantCoverage::Complete
         } else {
@@ -1892,7 +3238,10 @@ mod tests {
         assert!(store.section(pos).unwrap().is_empty());
         assert_eq!(store.section(pos).unwrap().get(3, 3, 3), air);
         assert!(!store.is_section_complete(pos));
-        propagate_and_queue(&mut p, dim);
+        {
+            let op = p.mapper.opacities_snapshot();
+            propagate_with_opacities(&mut p, dim, &op);
+        }
         let io = LodIoWorker::spawn();
         assert!(p.flush_saves(&io, &dir, usize::MAX) > 0);
         io.flush();
@@ -1932,7 +3281,10 @@ mod tests {
             ingest(&mut p, chunk, 1, None);
         }
         assert!(p.stores[dim].is_section_complete(pos));
-        propagate_and_queue(&mut p, dim);
+        {
+            let op = p.mapper.opacities_snapshot();
+            propagate_with_opacities(&mut p, dim, &op);
+        }
         let before = p.stores[dim].section(pos).unwrap().revision;
         p.unsaved.get_mut(dim).unwrap().clear();
         drain_fixture_meshes(&mut p, dim);
@@ -1940,7 +3292,10 @@ mod tests {
         ingest(&mut p, [0, 0], 1, None);
         assert!(p.stores[dim].is_section_complete(pos));
         assert_eq!(p.stores[dim].section(pos).unwrap().revision, before);
-        propagate_and_queue(&mut p, dim);
+        {
+            let op = p.mapper.opacities_snapshot();
+            propagate_with_opacities(&mut p, dim, &op);
+        }
         assert!(p.unsaved[dim].is_empty());
 
         for (bottom_block, edit, expected) in [(1, Some(2), 2), (0, None, 0)] {
@@ -1952,7 +3307,10 @@ mod tests {
             for (x, z) in [(16, 0), (0, 16), (16, 16)] {
                 assert_eq!(store.voxel_at(x, 0, z).block_id(), 1);
             }
-            propagate_and_queue(&mut p, dim);
+            {
+                let op = p.mapper.opacities_snapshot();
+                propagate_with_opacities(&mut p, dim, &op);
+            }
             let meshes = drain_fixture_meshes(&mut p, dim);
             let leaf = meshes
                 .iter()
@@ -2113,7 +3471,10 @@ mod tests {
             &mut |b| b,
             &mut |_| 0,
         ));
-        propagate_and_queue(&mut p, dim);
+        {
+            let op = p.mapper.opacities_snapshot();
+            propagate_with_opacities(&mut p, dim, &op);
+        }
         assert!(p.unsaved[dim].contains(&parent));
         assert!(p.queued[dim].contains(&parent));
         let earlier = p.stores[dim].section(parent).unwrap().clone();
@@ -2141,7 +3502,10 @@ mod tests {
         assert!(store.is_section_complete(upper_air));
         assert!(!store.is_section_complete(parent));
         assert_eq!(store.section(parent).unwrap().revision, earlier.revision);
-        propagate_and_queue(&mut p, dim);
+        {
+            let op = p.mapper.opacities_snapshot();
+            propagate_with_opacities(&mut p, dim, &op);
+        }
 
         let dir = fresh_tmp_dir("stale-parent");
         let io = LodIoWorker::spawn();
@@ -2247,7 +3611,7 @@ mod tests {
                 legacy,
                 None,
                 &HashSet::new(),
-                None,
+                None::<&OctreeIngestStore>,
             )
         };
         let Some((pos, DistantTarget::Builtin(cells))) = pick(&legacy) else {
@@ -2328,8 +3692,14 @@ mod tests {
             }
         }
         assert!(
-            crate::pick_distant_target(&mut cache, &legacy, custom(), &HashSet::new(), None,)
-                .is_none()
+            crate::pick_distant_target(
+                &mut cache,
+                &legacy,
+                custom(),
+                &HashSet::new(),
+                None::<&OctreeIngestStore>,
+            )
+            .is_none()
         );
     }
 
@@ -2416,7 +3786,10 @@ mod tests {
                 &mut |_| 0,
             ));
             assert_eq!(store.y_bounds(), Some(bounds));
-            propagate_and_queue(&mut p, dim);
+            {
+                let op = p.mapper.opacities_snapshot();
+                propagate_with_opacities(&mut p, dim, &op);
+            }
             let overlap = coarse.children().unwrap()[0];
             let at_live = |store: &OctreeIngestStore| store.section(overlap).unwrap().get(0, 0, 0);
             let live_voxel = at_live(&p.stores[dim]);
@@ -2997,5 +4370,318 @@ mod tests {
         assert!(near_d2 > near_d0);
         // Closer band (band 0) outranks far band even when far is coarser (d4).
         assert!(near_d0 > far_d4);
+    }
+
+    fn dummy_distant(dim: &str, pos: SectionPos, outcome: GenOutcome) -> QueuedDistant {
+        QueuedDistant {
+            epoch: current_epoch(dim),
+            dim: dim.to_owned(),
+            pos,
+            cells: Vec::new(),
+            grid: None,
+            grid_cell_origin: (0, 0),
+            block_ids: Vec::new(),
+            biome_ids: Vec::new(),
+            water_block: 0,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn ingest_queue_coalesces_distant_and_cancels_out_of_range_on_evict() {
+        let mut q = IngestQueue::default();
+        let near = SectionPos::new(0, 1, 0);
+        let far = SectionPos::new(0, 100, 0);
+        q.push_distant(dummy_distant(
+            "minecraft:overworld",
+            near,
+            GenOutcome::Error,
+        ));
+        q.push_distant(dummy_distant(
+            "minecraft:overworld",
+            near,
+            GenOutcome::Complete,
+        ));
+        q.push_distant(dummy_distant(
+            "minecraft:overworld",
+            far,
+            GenOutcome::Complete,
+        ));
+        q.push_distant(dummy_distant(
+            "minecraft:the_nether",
+            far,
+            GenOutcome::Complete,
+        ));
+        // Coalesced the two `near` entries into one with the newer outcome.
+        assert_eq!(q.distant_map.len(), 3);
+        assert_eq!(
+            q.distant_map[&("minecraft:overworld".to_owned(), near)].outcome,
+            GenOutcome::Complete
+        );
+
+        // Evict overworld beyond 512 blocks: drops `far` in overworld, returns it so the caller
+        // clears `PENDING_DISTANT`, and keeps `near` and nether.
+        let dropped = q.push_evict(
+            "minecraft:overworld".into(),
+            EvictReq {
+                epoch: current_epoch("minecraft:overworld"),
+                cam: [0.0, 64.0, 0.0],
+                max_dist_blocks: 512.0,
+                rd_chunks: 32,
+            },
+        );
+        assert_eq!(dropped, vec![far]);
+        assert_eq!(q.distant_map.len(), 2);
+        assert!(
+            q.distant_map
+                .contains_key(&("minecraft:overworld".into(), near))
+        );
+        assert!(
+            q.distant_map
+                .contains_key(&("minecraft:the_nether".into(), far))
+        );
+        assert!(
+            !q.distant_map
+                .contains_key(&("minecraft:overworld".into(), far))
+        );
+    }
+
+    #[test]
+    fn ingest_queue_clear_dim_drops_only_target_dimension() {
+        let mut q = IngestQueue::default();
+        q.push_distant(dummy_distant(
+            "minecraft:overworld",
+            SectionPos::new(1, 0, 0),
+            GenOutcome::Complete,
+        ));
+        q.push_distant(dummy_distant(
+            "minecraft:the_nether",
+            SectionPos::new(1, 0, 0),
+            GenOutcome::Complete,
+        ));
+        q.push_evict(
+            "minecraft:overworld".into(),
+            EvictReq {
+                epoch: current_epoch("minecraft:overworld"),
+                cam: [0.0, 64.0, 0.0],
+                max_dist_blocks: 512.0,
+                rd_chunks: 32,
+            },
+        );
+        q.push_clear_dim("minecraft:overworld".into());
+        assert_eq!(q.distant_map.len(), 1);
+        assert!(
+            q.distant_map
+                .contains_key(&("minecraft:the_nether".into(), SectionPos::new(1, 0, 0)))
+        );
+        assert!(!q.evicts.contains_key("minecraft:overworld"));
+        assert!(matches!(
+            q.control.back(),
+            Some(ControlCmd::ClearDim(d)) if d == "minecraft:overworld"
+        ));
+    }
+
+    #[test]
+    fn ingest_actor_drains_on_barrier_and_updates_status_snapshot() {
+        let dim = "test:actor-status";
+        clear_dimension(dim);
+        set_y_bounds(dim, (-64, 320));
+        let epoch = current_epoch(dim);
+        let mut section = OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0));
+        section.set(0, 0, 0, Voxel::new(1, 0, 15, 0));
+        INGEST_ACTOR.with_queue(|q| {
+            q.control.push_back(ControlCmd::AdoptLoaded(vec![(
+                epoch,
+                dim.to_owned(),
+                section,
+                true,
+            )]));
+        });
+        barrier();
+        let (by_detail, kept) = detail_section_counts(dim).expect("status available");
+        assert_eq!(by_detail[0], 1);
+        assert_eq!(kept, 0);
+        clear_dimension(dim);
+        barrier();
+        let (by_detail_after, _) = detail_section_counts(dim).expect("status available");
+        assert_eq!(by_detail_after[0], 0);
+    }
+
+    #[test]
+    fn ingest_actor_panic_unblocks_barrier_and_stays_failed() {
+        let actor = IngestActor::new();
+        actor.with_queue(|q| q.control.push_back(ControlCmd::TestPanic));
+        // Barrier must return promptly even if the actor panics before reaching it.
+        actor.barrier();
+        for _ in 0..40 {
+            if actor.is_dead() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(actor.is_dead(), "panic must mark the actor failed");
+        actor.barrier();
+        // A failed actor must not silently respawn; subsequent sends are no-ops.
+        assert!(!actor.ensure_started(), "failed actor must not respawn");
+        actor.shutdown_and_join();
+        assert!(
+            actor.is_dead(),
+            "failed state must remain visible after join"
+        );
+    }
+
+    #[test]
+    fn ingest_evict_clears_pending_distant_so_leaf_can_reschedule() {
+        let dim = "test:evict-pending-distant";
+        clear_dimension(dim);
+        barrier();
+        let far = SectionPos::new(1, 80, 0);
+        let mut q = IngestQueue::default();
+        q.push_distant(dummy_distant(dim, far, GenOutcome::Complete));
+        PENDING_DISTANT
+            .lock()
+            .unwrap()
+            .entry(dim.to_owned())
+            .or_default()
+            .insert(far);
+
+        let dropped = q.push_evict(
+            dim.to_owned(),
+            EvictReq {
+                epoch: current_epoch(dim),
+                cam: [0.0, 64.0, 0.0],
+                max_dist_blocks: 512.0,
+                rd_chunks: 32,
+            },
+        );
+        {
+            let mut pending = PENDING_DISTANT.lock().unwrap();
+            if let Some(set) = pending.get_mut(dim) {
+                for pos in dropped {
+                    set.remove(&pos);
+                }
+            }
+        }
+        assert!(
+            !PENDING_DISTANT
+                .lock()
+                .unwrap()
+                .get(dim)
+                .is_some_and(|s| s.contains(&far)),
+            "evicting a queued distant leaf must clear PENDING_DISTANT so it can reschedule"
+        );
+        // Verify `pick_distant_target` can pick `far` again.
+        let mut cache = single_distant_target(far);
+        let legacy = DimensionLodStore::default();
+        let picked = pick_distant_target(dim, &mut cache, &legacy, None, &HashSet::new(), 1);
+        assert_eq!(picked.map(|(p, _)| p), Some(far));
+        clear_dimension(dim);
+    }
+
+    #[test]
+    fn ingest_barrier_drains_queued_work_before_drain_saves() {
+        let dim = "test:barrier-drain-order";
+        clear_dimension(dim);
+        barrier();
+        let epoch = current_epoch(dim);
+        let target = SectionPos::new(1, 0, 0);
+        let grid = Arc::new(coarse_job_grid(target));
+        // Enqueue a distant grid, then immediately queue `DrainSavesAll` + `barrier()`.
+        // `DrainSavesAll` must run AFTER the distant grid is ingested and propagated.
+        INGEST_ACTOR.with_queue(|q| {
+            q.push_distant(QueuedDistant {
+                epoch,
+                dim: dim.to_owned(),
+                pos: target,
+                cells: vec![(0, 0)],
+                grid: Some(grid),
+                grid_cell_origin: (0, 0),
+                block_ids: vec![1],
+                biome_ids: vec![0],
+                water_block: 0,
+                outcome: GenOutcome::Complete,
+            });
+            q.drain_control.push_back(DrainCmd::DrainSavesAll);
+        });
+        barrier();
+        let saved_for_dim: usize = {
+            let mut ready = READY_SAVES.lock().unwrap();
+            let mut count = 0;
+            ready.retain(|s| {
+                if s.dim == dim {
+                    count += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            count
+        };
+        assert!(
+            saved_for_dim > 0,
+            "DrainSavesAll + barrier must process queued distant work before draining saves"
+        );
+        clear_dimension(dim);
+        barrier();
+    }
+
+    #[test]
+    fn clear_dim_drops_ready_saves_and_bumps_epoch_to_drop_stale_work() {
+        let dim_a = "test:clear-dim-a";
+        let dim_b = "test:clear-dim-b";
+        clear_dimension(dim_a);
+        clear_dimension(dim_b);
+        barrier();
+
+        let stale_epoch = current_epoch(dim_a);
+        {
+            let mut ready = READY_SAVES.lock().unwrap();
+            ready.push_back(ReadySave {
+                dim: dim_a.to_owned(),
+                section: OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0)),
+                mapping: OctreeMapping::default(),
+                complete: true,
+            });
+            ready.push_back(ReadySave {
+                dim: dim_b.to_owned(),
+                section: OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0)),
+                mapping: OctreeMapping::default(),
+                complete: true,
+            });
+        }
+
+        clear_dimension(dim_a);
+        barrier();
+        {
+            let ready = READY_SAVES.lock().unwrap();
+            assert!(
+                !ready.iter().any(|s| s.dim == dim_a),
+                "ClearDim must drop dim_a entries from READY_SAVES"
+            );
+            assert!(
+                ready.iter().any(|s| s.dim == dim_b),
+                "ClearDim must preserve other dimensions in READY_SAVES"
+            );
+        }
+
+        // Enqueue a stale AdoptLoaded carrying `stale_epoch`: actor must drop it.
+        let mut section = OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0));
+        section.set(0, 0, 0, Voxel::new(1, 0, 15, 0));
+        INGEST_ACTOR.with_queue(|q| {
+            q.control.push_back(ControlCmd::AdoptLoaded(vec![(
+                stale_epoch,
+                dim_a.to_owned(),
+                section,
+                true,
+            )]));
+        });
+        barrier();
+        let (by_detail, _) = detail_section_counts(dim_a).expect("status available");
+        assert_eq!(
+            by_detail[0], 0,
+            "stale epoch work must be dropped after ClearDim"
+        );
+        clear_dimension(dim_b);
+        barrier();
     }
 }
