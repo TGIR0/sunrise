@@ -2,6 +2,7 @@ use crate::game::native_living_body::with_lent_view;
 
 /// Owner-side data-load hook bindings for `sunrise-world`, combined with the non-hook
 /// ability callbacks supplied by startup.
+#[inline(always)]
 pub fn native_load_hooks(
     item_ability_default: fn(&str, &str, &dyn sunrise_world::loot::LootTags) -> bool,
     loot_ability: fn(
@@ -38,6 +39,7 @@ pub fn native_load_hooks(
 
 /// Owner-side worldgen hook bindings for `sunrise-world`, combined with shell-owned
 /// `on_tree_grow` and non-hook `feature` runner supplied by startup.
+#[inline(always)]
 #[allow(clippy::option_option)]
 pub fn native_worldgen_hooks(
     on_tree_grow: fn(
@@ -56,6 +58,7 @@ pub fn native_worldgen_hooks(
 }
 
 /// Owner-side `get_enchantment_level` hook binding for `sunrise-items`.
+#[inline(always)]
 pub fn enchantment_level_hook() -> sunrise_items::native_enchantment_hooks::GetEnchantmentLevel {
     sunrise_sim::enchantment_levels::get_enchantment_level
 }
