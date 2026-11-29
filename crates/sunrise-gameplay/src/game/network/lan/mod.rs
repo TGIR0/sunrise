@@ -1005,6 +1005,8 @@ impl crate::game::ServerGame<'_> {
         let idle_at = |p: sunrise_core::geometry::Vec3| {
             !levels.in_entity_ticking_range((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4)
         };
+        let any_sync = !self.common.persist.needs_sync_entities.is_empty()
+            || !self.common.persist.sync_velocity_entities.is_empty();
         for m in self
             .common
             .entities
@@ -1046,8 +1048,9 @@ impl crate::game::ServerGame<'_> {
             let bare = idle
                 && (kept.as_deref_mut()).is_some_and(|k| k.bare(hub, m.id as i32, kind, &place))
                 && !m.needs_sync
-                && !self.common.persist.needs_sync_entities.contains(&m.id)
-                && !self.common.persist.sync_velocity_entities.contains(&m.id);
+                && !(any_sync
+                    && (self.common.persist.needs_sync_entities.contains(&m.id)
+                        || self.common.persist.sync_velocity_entities.contains(&m.id)));
             let e = out.add(m.id as i32, entity_uuid(m.id), kind);
             e.position = place.position;
             (e.yaw, e.pitch, e.head_yaw) = place.rotation;
@@ -1083,8 +1086,9 @@ impl crate::game::ServerGame<'_> {
                 && (kept.as_deref_mut())
                     .is_some_and(|k| k.bare(&host.hub, d.id as i32, "minecraft:item", &place))
                 && !d.needs_sync
-                && !self.common.persist.needs_sync_entities.contains(&d.id)
-                && !self.common.persist.sync_velocity_entities.contains(&d.id);
+                && !(any_sync
+                    && (self.common.persist.needs_sync_entities.contains(&d.id)
+                        || self.common.persist.sync_velocity_entities.contains(&d.id)));
             let e = out.add(d.id as i32, entity_uuid(d.id), "minecraft:item");
             e.position = place.position;
             e.on_ground = place.on_ground;

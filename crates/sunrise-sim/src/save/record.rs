@@ -156,16 +156,35 @@ impl Record {
             }
             Record::Disk(record) => Ok(record.read()),
             Record::Tag(t) => Ok(Some(t.clone())),
-            Record::Chunk(c, e, blending) => Ok(Some(Self::chunk_tag(
-                c,
-                e,
-                blending.as_deref(),
-                ChunkEncodingEdits {
-                    block_entities: edits,
-                    attachments,
-                    block_entity_attachments,
-                },
-            ))),
+            Record::Chunk(c, e, blending) => {
+                if std::thread::current().name() == Some("sunrise-region-writer")
+                    && ((attachments.is_none()
+                        && c.saved
+                            .as_deref()
+                            .is_some_and(|extras| extras.attachments.has_live_persistence()))
+                        || (block_entity_attachments.is_none()
+                            && c.saved.as_deref().is_some_and(|extras| {
+                                extras
+                                    .block_entity_attachments
+                                    .iter()
+                                    .any(|(_, a)| a.has_live_persistence())
+                            })))
+                {
+                    return Err(std::io::Error::other(
+                        "chunk or block-entity persistence codecs must run on the server thread before region writer handoff",
+                    ));
+                }
+                Ok(Some(Self::chunk_tag(
+                    c,
+                    e,
+                    blending.as_deref(),
+                    ChunkEncodingEdits {
+                        block_entities: edits,
+                        attachments,
+                        block_entity_attachments,
+                    },
+                )))
+            }
             Record::Proto(p, e) => Ok(Some(Arc::new(encode_proto_with_attachments(
                 p,
                 e.registry,
