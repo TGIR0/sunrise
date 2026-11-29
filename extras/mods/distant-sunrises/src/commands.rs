@@ -439,7 +439,8 @@ fn send_status(host: &mut dyn ClientHost) {
         let disk_cursor = st
             .desired_cache
             .iter()
-            .find(|((d, _), _)| d == &active_dim)
+            .filter(|((d, _), _)| d == &active_dim)
+            .min_by_key(|((_, k), _)| *k)
             .map(|(_, c)| (c.octree_disk_cursor, c.list.len()));
         (
             active_dim,
@@ -476,11 +477,11 @@ fn send_status(host: &mut dyn ClientHost) {
         u32::from(is_bound(PIPELINE_PACK_SHADOW)),
     );
     let rt = runtime();
-    let pending_disk = rt.io.pending_octree_loads_len();
+    let pending_octree_disk = rt.io.pending_octree_loads_len();
     let (gen_in_flight, gen_cap) = rt.gen_pool.pool_status();
     let disk_cursor_str = match disk_cursor {
         Some((cur, total)) => format!("{cur}/{total}"),
-        None => "0/0".to_owned(),
+        None => "-".to_owned(),
     };
     let status = Text::translate(
         "distantsunrises.command.status_line",
@@ -495,7 +496,7 @@ fn send_status(host: &mut dyn ClientHost) {
         ],
     )
     .append(Text::literal(format!(
-        " {detail_stats} disk_cursor={disk_cursor_str} pending_disk={pending_disk} gen_pool={gen_in_flight}/{gen_cap} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
+        " {detail_stats} disk_cursor={disk_cursor_str} pending_octree_disk={pending_octree_disk} gen_pool={gen_in_flight}/{gen_cap} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
         s.compute_dispatches
     )));
     let _ = host.chat_line(status);

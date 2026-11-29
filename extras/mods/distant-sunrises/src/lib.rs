@@ -1154,19 +1154,12 @@ fn pick_distant_target_within(
             .filter(|(_, range)| range.contains(&pos.detail));
         let cells = (0..SECTION_SIZE).flat_map(|z| (0..SECTION_SIZE).map(move |x| (x, z)));
         if custom.is_none() && (0..=MAX_OCTREE_DETAIL).contains(&pos.detail) {
-            let already_legacy_complete = pos.detail == 0
-                && legacy
-                    .sections
-                    .get(&pos)
-                    .is_some_and(|s| s.populated as usize == SECTION_CELLS);
-            if !already_legacy_complete {
-                let missing = match octree {
-                    Some(store) => store.coarse_cells_needed(pos),
-                    None => cells.collect(),
-                };
-                if !missing.is_empty() {
-                    return Some((pos, DistantTarget::Builtin(missing)));
-                }
+            let missing = match octree {
+                Some(store) => store.coarse_cells_needed(pos),
+                None => cells.collect(),
+            };
+            if !missing.is_empty() {
+                return Some((pos, DistantTarget::Builtin(missing)));
             }
         } else if !legacy.legacy_terminal_targets.contains(&pos) {
             let section = legacy.sections.get(&pos);
@@ -1797,7 +1790,24 @@ mod tests {
             octree_disk_cursor: disk_cursor,
             sample_cursor: 0,
         };
-        let legacy = DimensionLodStore::default();
+        let mut legacy = DimensionLodStore::default();
+        // Pre-populate leaf 2 in `legacy.sections` (e.g. from a `.dhreg` row) while the octree
+        // store has nothing for leaf 2: detail-0 scheduling must still pick leaf 2 so missing
+        // octree voxels are generated.
+        let mut legacy_leaf2 = lod::LodSection::new(leaf2);
+        let dummy_col = lod::LodColumn {
+            solid_top_y: 64,
+            solid_rgba: [128, 128, 128, 255],
+            source: lod::SOURCE_LOADED_CHUNK,
+            ..Default::default()
+        };
+        for z in 0..lod::SECTION_SIZE {
+            for x in 0..lod::SECTION_SIZE {
+                legacy_leaf2.set_cell(x, z, dummy_col);
+            }
+        }
+        assert_eq!(legacy_leaf2.populated as usize, lod::SECTION_CELLS);
+        legacy.sections.insert(leaf2, legacy_leaf2);
         let empty = HashSet::new();
 
         // Leaf 0 is already covered by `.dhoct` (even without y < 0 underground sections), so
