@@ -2239,6 +2239,9 @@ mod tests {
                 DesiredCache {
                     center: [2, 3],
                     config,
+                    vanilla_rd_chunks: 0,
+                    zoom: None,
+                    split: HashSet::new(),
                     list: Arc::from([pos]),
                     disk_cursor: 1,
                     octree_disk_cursor: 1,

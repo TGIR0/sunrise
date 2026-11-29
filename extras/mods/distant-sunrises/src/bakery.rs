@@ -41,6 +41,9 @@ pub const MODEL_CONTAINS_FLUID: u8 = 8;
 pub const MODEL_FLUID: u8 = 16;
 pub const MODEL_CULLS_SAME: u8 = 32;
 pub const MODEL_FULLY_OPAQUE: u8 = 64;
+/// Non-colliding plant/decoration (`EDhApiBlocksToAvoid.NON_COLLIDING`): kept in the octree for
+/// the no-pack Voxy renderer, skipped at draw time in DH-format shader-pack `dh_terrain`.
+pub const MODEL_PACK_SKIP_PLANT: u8 = 128;
 
 /// Per-face GPU flag bits (`face_flags`): bits `0..16` are the tint texel mask.
 pub const FACE_EXISTS: u32 = 1 << 16;
@@ -266,6 +269,12 @@ impl ModelMeta {
 /// Block id -> [`ModelMeta`]. Implemented by [`BakedModelTable`] and by any closure.
 pub trait ModelLookup {
     fn meta(&self, block_id: u32) -> ModelMeta;
+    /// Model id of `minecraft:water`, used by the mesher to emit exposed water surfaces on
+    /// `MODEL_CONTAINS_FLUID` voxels (kelp, seagrass) so kelp reaching the sea surface leaves no
+    /// hole in the water.
+    fn water_model_id(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl<F: Fn(u32) -> ModelMeta> ModelLookup for F {
@@ -490,6 +499,12 @@ fn fluid_quads(kind: FluidKind) -> Vec<BakeQuad> {
         });
     }
     out
+}
+
+/// Underwater plants that are permanently waterlogged in vanilla (`seagrass`, `kelp`).
+fn is_waterlogged_plant(name: &str) -> bool {
+    let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    matches!(n, "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant")
 }
 
 /// Rasterise one face of the request into the 4×4 grid.
@@ -776,6 +791,12 @@ fn bake_model(req: &BakeRequest, sprites: &dyn SpriteSource) -> Option<BakedMode
     }
     if req.fluid.is_some() {
         flags |= MODEL_FLUID;
+    }
+    if is_waterlogged_plant(name) {
+        flags |= MODEL_CONTAINS_FLUID;
+    }
+    if crate::colors::is_skippable_for_lod(name) {
+        flags |= MODEL_PACK_SKIP_PLANT;
     }
     if fully_opaque {
         flags |= MODEL_FULLY_OPAQUE;

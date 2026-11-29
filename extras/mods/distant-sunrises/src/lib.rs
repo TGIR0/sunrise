@@ -579,10 +579,9 @@ fn enqueue_chunk(dimension: &str, chunk: [i32; 2]) {
 
 /// Radius in level-0 sections for remote octree sync.
 const STORED_RADIUS_SECTIONS: i32 = 8;
-/// Queue cap matching `MAX_PENDING_MESH_JOBS`. Voxy paces `RenderDistanceTracker` at
-/// 40 updates/frame and `HierarchicalOcclusionTraverser` at up to 50 requests/frame
-/// toward 4000 pending mesh tasks.
-const STORED_REQUESTS_PER_TICK: usize = 64;
+/// Per-tick `.dhoct` disk probe/load queue budget so a reopened world reloads stored sections
+/// quickly before distant generation runs.
+const STORED_REQUESTS_PER_TICK: usize = 512;
 const SYNC_REQUESTS_PER_TICK: usize = 16;
 const SAVES_PER_TICK: usize = 32;
 
@@ -651,9 +650,10 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     // 1b. Drain completed off-thread distant terrain generation results (fast O(1) ingest).
     drain_gen_results(host, dim, &mut dirty_sections);
 
-    // 2. If time remains and distant generation is on, sample distant terrain around connected
-    //    players in `dim` (round-robin, supporting dedicated & LAN servers) or the local camera.
-    let (distant_on, cam, cfg, active_dim, rr_cursor, near_loading) = {
+    // 2. Octree persistence: adopt finished `.dhoct` loads and probe stored sections across the
+    //    configured render distance BEFORE distant generation runs, so a reopened world reloads
+    //    saved `.dhoct` regions instead of regenerating them.
+    let (distant_on, cam, cfg, active_dim, rr_cursor, near_loading, save_root) = {
         let st = rt.inner.lock().unwrap();
         let pending_len = st.pending_chunks.get(dim).map_or(0, VecDeque::len);
         let near_loading = pending_len >= 4
@@ -673,57 +673,11 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             st.active_dimension.clone(),
             st.server_player_round_robin.get(dim).copied().unwrap_or(0),
             near_loading,
+            st.world_dir.clone(),
         )
     };
     rt.gen_pool.set_near_loading(near_loading);
 
-    if distant_on && host.server_has_time() {
-        let dim_id = mod_api::Identifier::parse(dim).ok();
-        let player_centers: Vec<(u128, [f64; 3])> = host
-            .players()
-            .server_players()
-            .into_iter()
-            .filter(|&p| dim_id.is_some() && p.dimension(host) == dim_id)
-            .filter_map(|p| EntityRef::from(p).position(host).map(|pos| (p.uuid(), pos)))
-            .collect();
-        if !player_centers.is_empty() {
-            let n = player_centers.len();
-            for offset in 0..n {
-                let idx = (rr_cursor + offset) % n;
-                let (player_key, center) = player_centers[idx];
-                match sample_distant_sections(host, dim, player_key, center, cfg, near_loading) {
-                    SampleOutcome::Cooldown => break,
-                    SampleOutcome::Sampled => {
-                        let mut st = rt.inner.lock().unwrap();
-                        st.server_player_round_robin
-                            .insert(dim.to_owned(), (idx + 1) % n);
-                        break;
-                    }
-                    SampleOutcome::Exhausted => {
-                        let mut st = rt.inner.lock().unwrap();
-                        st.server_player_round_robin
-                            .insert(dim.to_owned(), (idx + 1) % n);
-                    }
-                }
-            }
-        } else if dim == active_dim
-            && let Some(center) = cam
-        {
-            let _ = sample_distant_sections(host, dim, 0, center, cfg, near_loading);
-        }
-    }
-
-    // 3. Propagate dirty sections up the quadtree of the column store.
-    if !dirty_sections.is_empty() {
-        let mut st = rt.inner.lock().unwrap();
-        let store = st.dimensions.entry(dim.to_owned()).or_default();
-        for &pos in &dirty_sections {
-            store.propagate_up(pos);
-        }
-    }
-
-    // 4. Octree persistence and sync: adopt stored sections across the configured render
-    //    distance, save changed ones, and serve connected clients.
     let players: Vec<_> = host
         .players()
         .server_players()
@@ -736,7 +690,6 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             .map(|&(p, pos)| (p, (pos[0] as i32, pos[2] as i32)))
             .collect(),
     );
-    let save_root = rt.inner.lock().unwrap().world_dir.clone();
     let mut reload_targets = Vec::new();
     let mut reload = None;
     let budget = STORED_REQUESTS_PER_TICK.saturating_sub(rt.io.pending_octree_loads_len());
@@ -780,17 +733,17 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             );
             if let Some((target_dim, target_key, center)) = chosen {
                 let key = (target_dim, target_key);
-                let (cache, _) = ensure_desired_cache(st, key.clone(), center, cfg);
+                let cache = ensure_desired_cache(st, key.clone(), center, cfg);
                 reload = Some((key, Arc::clone(&cache.list), cache.octree_disk_cursor));
             }
         }
     }
-    if let Some(dir) = save_root {
+    if let Some(ref dir) = save_root {
         pipeline::adopt_loaded(host, &rt.io);
         if let Some((key, list, mut cursor)) = reload {
             pipeline::request_stored_sections_for_leaves(
                 &rt.io,
-                &dir,
+                dir,
                 &key.0,
                 &list,
                 &mut cursor,
@@ -803,7 +756,55 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
                 cache.octree_disk_cursor = cache.octree_disk_cursor.max(cursor);
             }
         }
-        pipeline::flush_saves(&rt.io, &dir, SAVES_PER_TICK);
+    }
+
+    // 3. If time remains and distant generation is on, sample distant terrain around connected
+    //    players in `dim` (round-robin, supporting dedicated & LAN servers) or the local camera.
+    if distant_on && host.server_has_time() {
+        let dim_id = mod_api::Identifier::parse(dim).ok();
+        let player_centers: Vec<(u128, [f64; 3])> = players
+            .iter()
+            .filter(|&&(p, _)| dim_id.is_some() && p.dimension(host) == dim_id)
+            .map(|&(p, pos)| (p.uuid(), pos))
+            .collect();
+        if !player_centers.is_empty() {
+            let n = player_centers.len();
+            for offset in 0..n {
+                let idx = (rr_cursor + offset) % n;
+                let (player_key, center) = player_centers[idx];
+                match sample_distant_sections(host, dim, player_key, center, cfg, near_loading) {
+                    SampleOutcome::Cooldown => break,
+                    SampleOutcome::Sampled => {
+                        let mut st = rt.inner.lock().unwrap();
+                        st.server_player_round_robin
+                            .insert(dim.to_owned(), (idx + 1) % n);
+                        break;
+                    }
+                    SampleOutcome::Exhausted => {
+                        let mut st = rt.inner.lock().unwrap();
+                        st.server_player_round_robin
+                            .insert(dim.to_owned(), (idx + 1) % n);
+                    }
+                }
+            }
+        } else if dim == active_dim
+            && let Some(center) = cam
+        {
+            let _ = sample_distant_sections(host, dim, 0, center, cfg, near_loading);
+        }
+    }
+
+    // 4. Propagate dirty sections up the quadtree of the column store, flush octree saves,
+    //    and serve connected clients.
+    if !dirty_sections.is_empty() {
+        let mut st = rt.inner.lock().unwrap();
+        let store = st.dimensions.entry(dim.to_owned()).or_default();
+        for &pos in &dirty_sections {
+            store.propagate_up(pos);
+        }
+    }
+    if let Some(ref dir) = save_root {
+        pipeline::flush_saves(&rt.io, dir, SAVES_PER_TICK);
     }
     if dim == "minecraft:overworld" && host.server_is_published() {
         network::octree_sync::server_tick(host);
@@ -1023,6 +1024,8 @@ fn active_camera_zoom(st: &DhState) -> Option<ZoomCone> {
         .and_then(|c| ZoomCone::from_camera(c.yaw, c.fov_degrees))
 }
 
+/// Matches DH `QuadTree.setCenterBlockPos` (`FullDataSourceV2.WIDTH = 64` blocks Manhattan
+/// distance), plus config, vanilla render-distance, or zoom-cone changes.
 fn desired_cache_matches(
     cache: &DesiredCache,
     cam: [f64; 3],
@@ -1035,15 +1038,27 @@ fn desired_cache_matches(
     cache.config == cfg
         && cache.vanilla_rd_chunks == vanilla_rd_chunks
         && cache.zoom == zoom
-        && cx.div_euclid(16) == cache.center[0].div_euclid(16)
-        && cz.div_euclid(16) == cache.center[1].div_euclid(16)
+        && cache.center[0]
+            .abs_diff(cx)
+            .saturating_add(cache.center[1].abs_diff(cz))
+            < SECTION_SIZE as u32
 }
 
-/// Rebuilds the desired leaves when config, vanilla render distance, zoom cone, or the camera's
-/// chunk changes, carrying forward the previous `split` set for 5% (`20/19`) hysteresis so tiles
-/// near ring boundaries do not flicker. Returns `(cache, recentered)` where `recentered` is true
-/// when an existing cache was replaced.
+/// Rebuilds the desired leaves when config, vanilla render distance, zoom cone, or movement of at
+/// least `SECTION_SIZE` (64) blocks Manhattan distance occurs (matching DH
+/// `QuadTree.setCenterBlockPos` threshold `FullDataSourceV2.WIDTH`), carrying forward the previous
+/// `split` set for 5% (`20/19`) hysteresis so tiles near ring boundaries do not flicker.
 fn ensure_desired_cache(
+    st: &mut DhState,
+    cache_key: (String, u128),
+    cam: [f64; 3],
+    cfg: DhConfig,
+) -> &mut DesiredCache {
+    ensure_desired_cache_tracked(st, cache_key, cam, cfg).0
+}
+
+/// Same as [`ensure_desired_cache`], also returning whether an existing cache was replaced.
+fn ensure_desired_cache_tracked(
     st: &mut DhState,
     cache_key: (String, u128),
     cam: [f64; 3],
@@ -1093,8 +1108,9 @@ enum DistantTarget {
     Builtin(Vec<(usize, usize)>),
 }
 
-/// Choose the generator before checking the store it serves. Built-in coarse jobs need only
-/// octree coverage, even when a legacy column row happens to share the same key.
+/// Choose the generator before checking the store it serves. Built-in detail 0..=4 jobs check
+/// octree (`.dhoct`) coverage first so a reopened world never regenerates sections loaded from
+/// `.dhoct` even when the legacy column store is empty.
 fn pick_distant_target(
     cache: &mut DesiredCache,
     legacy: &DimensionLodStore,
@@ -1102,7 +1118,19 @@ fn pick_distant_target(
     in_flight: &HashSet<SectionPos>,
     octree: Option<&OctreeIngestStore>,
 ) -> Option<(SectionPos, DistantTarget)> {
-    for scan in cache.sample_cursor..cache.list.len() {
+    pick_distant_target_within(cache, legacy, custom, in_flight, octree, usize::MAX)
+}
+
+fn pick_distant_target_within(
+    cache: &mut DesiredCache,
+    legacy: &DimensionLodStore,
+    custom: Option<(&Arc<dyn LodWorldGenerator>, RangeInclusive<u8>)>,
+    in_flight: &HashSet<SectionPos>,
+    octree: Option<&OctreeIngestStore>,
+    disk_probed_limit: usize,
+) -> Option<(SectionPos, DistantTarget)> {
+    let limit = cache.list.len().min(disk_probed_limit);
+    for scan in cache.sample_cursor..limit {
         let pos = cache.list[scan];
         if in_flight.contains(&pos) {
             continue;
@@ -1111,7 +1139,7 @@ fn pick_distant_target(
             .as_ref()
             .filter(|(_, range)| range.contains(&pos.detail));
         let cells = (0..SECTION_SIZE).flat_map(|z| (0..SECTION_SIZE).map(move |x| (x, z)));
-        if custom.is_none() && (1..=MAX_OCTREE_DETAIL).contains(&pos.detail) {
+        if custom.is_none() && (0..=MAX_OCTREE_DETAIL).contains(&pos.detail) {
             let missing = match octree {
                 Some(store) => store.coarse_cells_needed(pos),
                 None => cells.collect(),
@@ -1186,15 +1214,16 @@ fn sample_distant_sections(
     };
     // The detail range is a mod callback; don't invoke it under the runtime lock.
     let custom = custom_gen.as_ref().map(|g| (g, g.detail_range()));
-    {
+    let has_save_root = {
         let Some(mut st) = lock_current_world_generator(&rt.inner, epoch) else {
             return SampleOutcome::Cooldown;
         };
-        let (_, recentered) = ensure_desired_cache(&mut st, cache_key.clone(), cam, cfg);
+        let (_, recentered) = ensure_desired_cache_tracked(&mut st, cache_key.clone(), cam, cfg);
         if recentered {
-            // Evict stale waiting jobs from the previous center so the newly centered detail-0
-            // ring starts immediately (matching DH `LodQuadTree.updateAllRenderSections`).
-            rt.gen_pool.drop_queued_for_dim(dim);
+            // Evict stale waiting jobs for this player from the previous center so the newly
+            // centered detail-0 ring starts immediately (matching DH
+            // `LodQuadTree.updateAllRenderSections`).
+            rt.gen_pool.drop_queued_for_player(dim, player_key);
         }
         let save_root = st.world_dir.clone();
         let now = std::time::Instant::now();
@@ -1207,6 +1236,9 @@ fn sample_distant_sections(
                 .last_held_sample_at
                 .get(dim)
                 .is_some_and(|t| t.elapsed() < HELD_SAMPLE_STEP);
+        // Wait while `.dhoct` disk loads are in flight so a reopened world adopts saved sections
+        // before generating new ones.
+        let waiting_for_disk = save_root.is_some() && rt.io.pending_octree_loads_len() > 0;
 
         let st_ref = &mut *st;
         let cache = st_ref.desired_cache.get_mut(&cache_key).unwrap();
@@ -1222,13 +1254,14 @@ fn sample_distant_sections(
             }
         }
 
-        if !sample_due || held_by_near {
+        if !sample_due || held_by_near || waiting_for_disk {
             return SampleOutcome::Cooldown;
         }
         if near_loading {
             st_ref.last_held_sample_at.insert(dim.to_owned(), now);
         }
-    }
+        save_root.is_some()
+    };
 
     let budget_start = std::time::Instant::now();
     let mut ran_any = false;
@@ -1251,8 +1284,19 @@ fn sample_distant_sections(
             };
             let store = st_ref.dimensions.entry(dim.to_owned()).or_default();
 
-            let picked =
-                pipeline::pick_distant_target(dim, cache, store, custom.clone(), &in_flight);
+            let disk_probed_limit = if has_save_root {
+                cache.octree_disk_cursor
+            } else {
+                usize::MAX
+            };
+            let picked = pipeline::pick_distant_target(
+                dim,
+                cache,
+                store,
+                custom.clone(),
+                &in_flight,
+                disk_probed_limit,
+            );
             (picked, builtin_disabled)
         };
 
@@ -1320,6 +1364,7 @@ fn sample_distant_sections(
         let feature_stage = cfg.distant_generation_stage.feature_stage();
         if rt.gen_pool.enqueue(
             dim.to_owned(),
+            player_key,
             pos,
             gen_handle,
             saved_reader,

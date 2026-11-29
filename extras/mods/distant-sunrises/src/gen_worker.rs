@@ -56,6 +56,9 @@ struct GenJob {
     global_epoch: u64,
     dim_epoch: u64,
     dimension: String,
+    /// Player UUID (`0` for single-player camera) that requested this job, so recentering drops
+    /// only this player's queued jobs under LAN/dedicated multiplayer.
+    owner: u128,
     pos: SectionPos,
     generator: DetachedChunkGenerator,
     saved_reader: Option<SavedChunkReader>,
@@ -243,9 +246,11 @@ impl GenWorkerPool {
 
     /// Enqueue a distant section for off-thread sampling. Returns `true` if queued,
     /// `false` if no workers are running, the pool is at capacity, or this section is in flight.
+    #[allow(clippy::too_many_arguments)]
     pub fn enqueue(
         &self,
         dimension: String,
+        owner: u128,
         pos: SectionPos,
         generator: DetachedChunkGenerator,
         saved_reader: Option<SavedChunkReader>,
@@ -293,6 +298,7 @@ impl GenWorkerPool {
             global_epoch,
             dim_epoch,
             dimension,
+            owner,
             pos,
             generator,
             saved_reader,
@@ -363,40 +369,21 @@ impl GenWorkerPool {
         accepted
     }
 
-    /// Drop all still-queued (not yet running) jobs for `dim` and clear their `in_flight` entries
-    /// so recentering on player movement immediately reprioritizes the new near ring ahead of
-    /// stale waiting jobs (matching DH `LodQuadTree.setCenterBlockPos` /
+    /// Drop all still-queued (not yet running) jobs for `(dim, owner)` and clear their `in_flight`
+    /// entries so recentering on a player's movement immediately reprioritizes that player's new
+    /// near ring ahead of stale waiting jobs without disturbing other players on LAN/dedicated
+    /// servers (matching DH `LodQuadTree.setCenterBlockPos` /
     /// `WorldGenerationQueue.tryStartNextWorldGenTask`). Running jobs finish normally.
-    pub fn drop_queued_for_dim(&self, dim: &str) -> usize {
+    pub fn drop_queued_for_player(&self, dim: &str, owner: u128) -> usize {
         let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let mut dropped = Vec::new();
-        let mut kept = VecDeque::with_capacity(q.len());
-        while let Some(job) = q.pop_front() {
-            if job.dimension == dim {
-                dropped.push((job.dimension, job.pos, job.job_id));
-            } else {
-                kept.push_back(job);
-            }
-        }
-        *q = kept;
-        drop(q);
-
-        if dropped.is_empty() {
-            return 0;
-        }
-        let count = dropped.len();
         let mut in_flight = self
             .shared
             .in_flight
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        for (d, pos, id) in dropped {
-            let key = (d, pos);
-            if in_flight.get(&key) == Some(&id) {
-                in_flight.remove(&key);
-            }
-        }
-        count
+        drop_queued_matching(&mut q, &mut in_flight, dim, owner, |j| {
+            (j.dimension.as_str(), j.owner, j.pos, j.job_id)
+        })
     }
 
     /// Cancel queued, running, and completed work for a single invalidated section.
@@ -484,6 +471,34 @@ impl Default for GenWorkerPool {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn drop_queued_matching<T>(
+    queue: &mut VecDeque<T>,
+    in_flight: &mut HashMap<(String, SectionPos), u64>,
+    dim: &str,
+    owner: u128,
+    meta: impl Fn(&T) -> (&str, u128, SectionPos, u64),
+) -> usize {
+    let mut dropped = Vec::new();
+    let mut kept = VecDeque::with_capacity(queue.len());
+    while let Some(job) = queue.pop_front() {
+        let (job_dim, job_owner, pos, job_id) = meta(&job);
+        if job_dim == dim && job_owner == owner {
+            dropped.push((job_dim.to_owned(), pos, job_id));
+        } else {
+            kept.push_back(job);
+        }
+    }
+    *queue = kept;
+    let count = dropped.len();
+    for (d, pos, id) in dropped {
+        let key = (d, pos);
+        if in_flight.get(&key) == Some(&id) {
+            in_flight.remove(&key);
+        }
+    }
+    count
 }
 
 fn is_job_valid(shared: &Shared, job: &GenJob) -> bool {
@@ -594,7 +609,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                             }
                             if !found && let Some(stage) = job.feature_stage {
                                 if shared.near_loading.load(Ordering::Relaxed) {
-                                    thread::sleep(std::time::Duration::from_millis(4));
+                                    thread::yield_now();
                                 }
                                 if let Ok(snap) = job.generator.generate_chunk(chunk, stage) {
                                     generated_chunks.push((chunk, snap));
@@ -620,7 +635,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                     break;
                 }
                 if shared.near_loading.load(Ordering::Relaxed) {
-                    thread::sleep(std::time::Duration::from_millis(2));
+                    thread::yield_now();
                 }
                 query.clear();
                 for &(cx, cz) in chunk {
@@ -658,8 +673,14 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         };
 
         // DH `threadRunTimeRatio`: idle for `busy * (1/ratio - 1)` so the thread runs `ratio` of
-        // the time (`MinimalImpact` = 0.5, every other preset 1.0).
-        let ratio = ThreadPreset::from_u8(shared.preset.load(Ordering::Acquire)).run_time_ratio();
+        // the time (`MinimalImpact` = 0.5, every other preset 1.0). While vanilla near terrain is
+        // actively loading, step back to DH's `MinimalImpact` ratio (0.5) so near terrain finishes
+        // first.
+        let mut ratio =
+            ThreadPreset::from_u8(shared.preset.load(Ordering::Acquire)).run_time_ratio();
+        if shared.near_loading.load(Ordering::Relaxed) {
+            ratio = ratio.min(ThreadPreset::MinimalImpact.run_time_ratio());
+        }
         if ratio < 1.0 {
             thread::sleep(busy_start.elapsed().mul_f64(1.0 / ratio - 1.0));
         }
@@ -714,36 +735,52 @@ mod tests {
     }
 
     #[test]
-    fn drop_queued_for_dim_clears_only_target_dimension_waiting_jobs() {
-        let pool = GenWorkerPool::new();
+    fn drop_queued_for_player_clears_only_target_player_waiting_jobs() {
         let ow = "minecraft:overworld";
         let nether = "minecraft:the_nether";
-        let pos_a = SectionPos::new(0, 1, 2);
-        let pos_b = SectionPos::new(1, 3, 4);
-        // Simulate a running job (present in `in_flight` but already popped from `queue`).
-        let running = SectionPos::new(0, 9, 9);
+        let p1 = 1u128;
+        let p2 = 2u128;
 
-        {
-            let mut in_flight = pool.shared.in_flight.lock().unwrap();
-            in_flight.insert((ow.to_owned(), running), 1);
-            in_flight.insert((ow.to_owned(), pos_a), 2);
-            in_flight.insert((nether.to_owned(), pos_b), 3);
-        }
-        // `drop_queued_for_dim` on an empty queue leaves running `in_flight` untouched.
-        assert_eq!(pool.drop_queued_for_dim(ow), 0);
+        let running_p1 = SectionPos::new(0, 9, 9);
+        let queued_p1_a = SectionPos::new(0, 1, 2);
+        let queued_p1_b = SectionPos::new(1, 2, 3);
+        let queued_p2 = SectionPos::new(0, 4, 5);
+        let queued_nether_p1 = SectionPos::new(0, 6, 7);
+
+        let mut queue = VecDeque::from([
+            (ow.to_owned(), p1, queued_p1_a, 2u64),
+            (ow.to_owned(), p2, queued_p2, 3u64),
+            (ow.to_owned(), p1, queued_p1_b, 4u64),
+            (nether.to_owned(), p1, queued_nether_p1, 5u64),
+        ]);
+        let mut in_flight = HashMap::from([
+            ((ow.to_owned(), running_p1), 1u64),
+            ((ow.to_owned(), queued_p1_a), 2u64),
+            ((ow.to_owned(), queued_p2), 3u64),
+            ((ow.to_owned(), queued_p1_b), 4u64),
+            ((nether.to_owned(), queued_nether_p1), 5u64),
+        ]);
+
+        let dropped = drop_queued_matching(&mut queue, &mut in_flight, ow, p1, |j| {
+            (j.0.as_str(), j.1, j.2, j.3)
+        });
+        assert_eq!(dropped, 2);
+        assert_eq!(queue.len(), 2);
         assert!(
-            pool.shared
-                .in_flight
-                .lock()
-                .unwrap()
-                .contains_key(&(ow.to_owned(), running))
+            queue
+                .iter()
+                .any(|j| j.0 == ow && j.1 == p2 && j.2 == queued_p2)
         );
         assert!(
-            pool.shared
-                .in_flight
-                .lock()
-                .unwrap()
-                .contains_key(&(nether.to_owned(), pos_b))
+            queue
+                .iter()
+                .any(|j| j.0 == nether && j.1 == p1 && j.2 == queued_nether_p1)
         );
+        // Dropped jobs are removed from `in_flight`; running job and other players/dims stay.
+        assert!(!in_flight.contains_key(&(ow.to_owned(), queued_p1_a)));
+        assert!(!in_flight.contains_key(&(ow.to_owned(), queued_p1_b)));
+        assert!(in_flight.contains_key(&(ow.to_owned(), running_p1)));
+        assert!(in_flight.contains_key(&(ow.to_owned(), queued_p2)));
+        assert!(in_flight.contains_key(&(nether.to_owned(), queued_nether_p1)));
     }
 }

@@ -224,6 +224,7 @@ pub fn mesh_octree_section(
             .or_insert_with(|| models.meta(v.block_id()))
     };
 
+    let water_model_id = models.water_model_id();
     let mut bmin = [N as u8; 3];
     let mut bmax = [0u8; 3];
     let mut mask = vec![0u64; N * N];
@@ -240,7 +241,7 @@ pub fn mesh_octree_section(
                     let [x, y, z] = slice_voxel(face, s, a, b);
                     let v = dense[voxel_index(x, y, z)];
                     let meta = meta_of(v);
-                    if meta.is_empty() || !meta.has_face(face) {
+                    if meta.is_empty() {
                         continue;
                     }
                     let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
@@ -252,6 +253,56 @@ pub fn mesh_octree_section(
                     } else {
                         borders.get(face, x, y, z)
                     };
+                    // Waterlogged plants (`kelp`, `seagrass`) carry `MODEL_CONTAINS_FLUID`: emit
+                    // the enclosing water face in the translucent bucket (culled against adjacent
+                    // water or waterlogged blocks) so kelp reaching the sea surface never leaves a
+                    // hole in `dh_water` or in the no-pack water surface, even when the plant's own
+                    // cross-model has no `PosY` face.
+                    if meta.contains_fluid()
+                        && let Some(water_id) = water_model_id
+                    {
+                        let unwritten_air = neighbor.is_some_and(|n| n.is_air() && n.light() == 0);
+                        let skip_fluid_border = ((neighbor.is_none() || unwritten_air)
+                            && face != Face::PosY)
+                            || (section.pos.detail >= 1 && face != Face::PosY);
+                        let occluded_by_neighbor = neighbor.is_some_and(|nv| {
+                            !nv.is_air() && {
+                                let nm = meta_of(nv);
+                                nm.face_occludes(face.opposite())
+                                    || nm.fluid()
+                                    || nm.contains_fluid()
+                            }
+                        });
+                        if !skip_fluid_border && !occluded_by_neighbor {
+                            let light = match neighbor {
+                                Some(n) if n.light() != 0 => n.light(),
+                                _ if v.light() != 0 => v.light(),
+                                _ => 0x0F,
+                            };
+                            out.translucent.push(PackedQuad::new(
+                                x as u8,
+                                y as u8,
+                                z as u8,
+                                face.id(),
+                                1,
+                                1,
+                                water_id,
+                                v.biome_id(),
+                                light & 0xF,
+                                (light >> 4) & 0xF,
+                            ));
+                            let ext = tangent_extent(face, 1, 1);
+                            let lo = [x, y, z];
+                            for i in 0..3 {
+                                let hi = lo[i] + ext[i].max(usize::from(i == face.world_axis()));
+                                bmin[i] = bmin[i].min(lo[i] as u8);
+                                bmax[i] = bmax[i].max(hi as u8);
+                            }
+                        }
+                    }
+                    if !meta.has_face(face) {
+                        continue;
+                    }
                     if meta.fluid() {
                         // Never emit vertical water walls or undersides into an unloaded border
                         // or unwritten air (e.g. the unpopulated half of a 32³ section beside a
@@ -279,6 +330,7 @@ pub fn mesh_octree_section(
                         let nm = meta_of(nv);
                         if nm.face_occludes(face.opposite())
                             || (meta.culls_same() && nv.block_id() == v.block_id())
+                            || (meta.fluid() && nm.contains_fluid())
                         {
                             continue;
                         }
@@ -759,5 +811,75 @@ mod octree_mesh_tests {
             "unloaded y=0 bottom face is not emitted"
         );
         assert_eq!(m.opaque_count(), 20);
+    }
+
+    #[test]
+    fn kelp_at_surface_emits_water_top_face_and_culls_internal_water_walls() {
+        use crate::bakery::{MODEL_CONTAINS_FLUID, MODEL_PACK_SKIP_PLANT, ModelLookup, ModelMeta};
+        const KELP: u32 = 9;
+        struct WaterKelpModels;
+        impl ModelLookup for WaterKelpModels {
+            fn meta(&self, block_id: u32) -> ModelMeta {
+                if block_id == KELP {
+                    // Cross-model kelp: only side faces exist, no +Y face, waterlogged.
+                    ModelMeta {
+                        model_id: KELP,
+                        flags: MODEL_CONTAINS_FLUID | MODEL_PACK_SKIP_PLANT,
+                        face_exists: 0b111100,
+                        face_occludes: 0,
+                        light_emission: 0,
+                    }
+                } else {
+                    models(block_id)
+                }
+            }
+            fn water_model_id(&self) -> Option<u32> {
+                Some(WATER)
+            }
+        }
+
+        let mut s = OctreeSection::new(OctreeSectionPos::new(0, 0, 2, 0));
+        // Sea surface at y=10: water at (4,10,5) and (6,10,5), kelp reaching surface at (5,10,5),
+        // submerged kelp at (5,9,5) directly under the surface kelp.
+        s.set(4, 10, 5, Voxel::new(WATER, 2, 15, 0));
+        s.set(5, 10, 5, Voxel::new(KELP, 2, 15, 0));
+        s.set(6, 10, 5, Voxel::new(WATER, 2, 15, 0));
+        s.set(5, 9, 5, Voxel::new(KELP, 2, 15, 0));
+        s.set(5, 11, 5, Voxel::air_with_light(15, 0));
+
+        let m = mesh_octree_section(&s, &NeighborBorders::none(), &WaterKelpModels);
+        // Surface kelp emits a translucent water +Y face at (5,10,5) so there is no sea hole.
+        assert!(
+            m.translucent.iter().any(|q| {
+                q.model_id() == WATER
+                    && q.face() == Face::PosY.id()
+                    && q.x() == 5
+                    && q.y() == 10
+                    && q.z() == 5
+            }),
+            "kelp reaching sea surface must emit a translucent water top face"
+        );
+        // Submerged kelp at (5,9,5) has kelp above it -> no internal water +Y face at y=9.
+        assert!(
+            !m.translucent.iter().any(|q| {
+                q.model_id() == WATER
+                    && q.face() == Face::PosY.id()
+                    && q.x() == 5
+                    && q.y() == 9
+                    && q.z() == 5
+            }),
+            "submerged kelp must not emit an internal water top face"
+        );
+        // Adjacent water at (4,10,5) must not emit an internal +X wall against kelp at (5,10,5).
+        assert!(
+            !m.translucent.iter().any(|q| {
+                q.model_id() == WATER
+                    && q.face() == Face::PosX.id()
+                    && q.x() == 4
+                    && q.y() == 10
+                    && q.z() == 5
+            }),
+            "water beside kelp must cull its internal side wall"
+        );
     }
 }

@@ -154,6 +154,9 @@ impl KeptSections {
     /// Take up to `limit` kept sections that are back within `max_dist_blocks` of `(cam_x, cam_z)`,
     /// ordered **coarsest detail level first** (`MAX_OCTREE_DETAIL` down to `0`) and nearest first
     /// within each level.
+    ///
+    /// Intentionally returns one detail level per call so the coarsest horizon level meshes and
+    /// uploads before finer levels return (matching the old engine LOD's `Lod::bring_back`).
     pub fn take_coarsest_in_range(
         &mut self,
         cam_x: f64,

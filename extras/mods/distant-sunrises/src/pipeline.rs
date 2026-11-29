@@ -54,18 +54,10 @@ impl Mapper {
             return id;
         }
         let name = state.block().id(host).unwrap_or("minecraft:stone");
-        // Match DH `EDhApiBlocksToAvoid.NON_COLLIDING`: skip non-colliding plants/decorations
-        // (short_grass, tall_grass, flowers, torches, etc.) so they do not bake into opaque 1m
-        // cubes in `dh_terrain`. Underwater plants map to water so ocean floors stay submerged.
         let id = if matches!(
             name,
-            "minecraft:seagrass"
-                | "minecraft:tall_seagrass"
-                | "minecraft:kelp"
-                | "minecraft:kelp_plant"
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
         ) {
-            self.block_named(host, "minecraft:water")
-        } else if crate::colors::is_skippable_for_lod(name) {
             0
         } else {
             self.states.push(state);
@@ -188,14 +180,21 @@ impl Mapper {
 /// Compact immutable snapshot of `ModelMeta` by block id, shared with the background mesher
 /// thread so meshing never blocks the main render thread or holds `PIPELINE`.
 #[derive(Default)]
-struct MetaTable(Vec<crate::bakery::ModelMeta>);
+struct MetaTable {
+    metas: Vec<crate::bakery::ModelMeta>,
+    water_model_id: Option<u32>,
+}
 
 impl crate::bakery::ModelLookup for MetaTable {
     fn meta(&self, block_id: u32) -> crate::bakery::ModelMeta {
-        self.0
+        self.metas
             .get(block_id as usize)
             .copied()
             .unwrap_or(crate::bakery::ModelMeta::EMPTY)
+    }
+
+    fn water_model_id(&self) -> Option<u32> {
+        self.water_model_id
     }
 }
 
@@ -860,7 +859,8 @@ fn model_words(index: usize, m: &BakedModel, atlas: &mut [u8]) -> [u32; MODEL_WO
         | (u32::from(cutout) << 2)
         | (tint_kind << 4)
         | (u32::from(m.dh_material_id & 0xF) << 8)
-        | face_tints;
+        | face_tints
+        | (u32::from(m.flags & crate::bakery::MODEL_PACK_SKIP_PLANT != 0) << 28);
     w[15] = m.mc_entity as u32;
     w
 }
@@ -959,7 +959,17 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
         for id in 0..=p.mapper.states.len() {
             metas.push(p.models.meta_for(id as u32));
         }
-        p.meta_snapshot = Arc::new(MetaTable(metas));
+        let water_model_id = p
+            .mapper
+            .names
+            .iter()
+            .position(|n| n == "minecraft:water")
+            .map(|i| p.models.meta_for((i + 1) as u32).model_id)
+            .filter(|&id| id != 0);
+        p.meta_snapshot = Arc::new(MetaTable {
+            metas,
+            water_model_id,
+        });
         crate::render_bridge::queue_model_tables(words, tint_words, atlas);
     } else if p.uploaded_biomes.as_ref() != Some(&biome_key) && p.baked == p.mapper.states.len() {
         p.uploaded_biomes = Some(biome_key);
@@ -1144,9 +1154,17 @@ pub(crate) fn pick_distant_target(
         std::ops::RangeInclusive<u8>,
     )>,
     in_flight: &HashSet<SectionPos>,
+    disk_probed_limit: usize,
 ) -> Option<(SectionPos, crate::DistantTarget)> {
     let p = PIPELINE.lock().unwrap();
-    crate::pick_distant_target(cache, legacy, custom, in_flight, p.stores.get(dim))
+    crate::pick_distant_target_within(
+        cache,
+        legacy,
+        custom,
+        in_flight,
+        p.stores.get(dim),
+        disk_probed_limit,
+    )
 }
 
 pub(crate) fn invalidate_coarse_target(dim: &str, pos: SectionPos) {
@@ -1951,6 +1969,9 @@ mod tests {
         crate::DesiredCache {
             center: [0; 2],
             config: DhConfig::default(),
+            vanilla_rd_chunks: 0,
+            zoom: None,
+            split: HashSet::new(),
             list: Arc::from([target]),
             disk_cursor: 0,
             octree_disk_cursor: 0,
@@ -2623,20 +2644,114 @@ mod tests {
     }
 
     #[test]
-    fn mapper_skips_non_colliding_plants_and_maps_underwater_plants_to_water() {
-        let mut host = mod_api::testing::FakeHost::new();
-        let grass_block = host.registries.block_state("minecraft:grass_block");
-        let short_grass = host.registries.block_state("minecraft:short_grass");
-        let tall_grass = host.registries.block_state("minecraft:tall_grass");
-        let water = host.registries.block_state("minecraft:water");
-        let seagrass = host.registries.block_state("minecraft:seagrass");
+    fn reopened_world_loads_stored_dhoct_without_scheduling_generation() {
+        let dim = "minecraft:overworld";
+        let dir = std::env::temp_dir().join(format!(
+            "ds-reopen-dhoct-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
 
-        let mut mapper = Mapper::default();
-        assert_ne!(mapper.block(&host, grass_block), 0);
-        assert_eq!(mapper.block(&host, short_grass), 0);
-        assert_eq!(mapper.block(&host, tall_grass), 0);
-        let water_id = mapper.block(&host, water);
-        assert_ne!(water_id, 0);
-        assert_eq!(mapper.block(&host, seagrass), water_id);
+        let d0_leaf = SectionPos::new(0, 0, 0);
+        let d1_leaf = SectionPos::from_block(1, 384, 0);
+        let y_bounds = (-64, 320);
+
+        // Session 1: write complete detail-0 and detail-1 `.dhoct` stacks to disk and flush.
+        {
+            let io = LodIoWorker::new();
+            let mapping = OctreeMapping {
+                blocks: std::collections::BTreeMap::from([(1u32, "minecraft:stone".to_owned())]),
+                biomes: std::collections::BTreeMap::from([(0u16, "minecraft:plains".to_owned())]),
+            };
+            let stone = Voxel::new(1, 0, 15, 0);
+            for leaf in [d0_leaf, d1_leaf] {
+                let level = leaf.detail;
+                let span = (crate::octree::SECTION_EDGE as i32) << level;
+                let y_lo = y_bounds.0.div_euclid(span);
+                let y_hi = (y_bounds.1 - 1).div_euclid(span);
+                for qz in 0..2 {
+                    for qx in 0..2 {
+                        for sy in y_lo..=y_hi {
+                            let pos =
+                                OctreeSectionPos::new(level, leaf.x * 2 + qx, sy, leaf.z * 2 + qz);
+                            let sec = OctreeSection::filled(pos, stone);
+                            io.save_octree_section(
+                                dir.clone(),
+                                dim.to_owned(),
+                                sec,
+                                mapping.clone(),
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+            io.flush();
+        }
+
+        // Session 2 (reopened world): empty `Pipeline` + fresh `LodIoWorker`, reload from disk.
+        let mut p = Pipeline::default();
+        p.stores
+            .entry(dim.to_owned())
+            .or_default()
+            .set_y_bounds(y_bounds);
+        let io = LodIoWorker::new();
+        let mut cache = crate::DesiredCache {
+            center: [0, 0],
+            config: DhConfig::default(),
+            vanilla_rd_chunks: 8,
+            zoom: None,
+            split: HashSet::new(),
+            list: Arc::from([d0_leaf, d1_leaf]),
+            disk_cursor: 0,
+            octree_disk_cursor: 0,
+            sample_cursor: 0,
+        };
+        let legacy = DimensionLodStore::default();
+
+        // Before disk probing advances `octree_disk_cursor`, nothing is scheduled for generation.
+        assert!(
+            crate::pick_distant_target_within(
+                &mut cache,
+                &legacy,
+                None,
+                &HashSet::new(),
+                p.stores.get(dim),
+                cache.octree_disk_cursor,
+            )
+            .is_none()
+        );
+
+        let mut cursor = 0;
+        let requested = p.collect_stored_requests_for_leaves(dim, &cache.list, &mut cursor, 512);
+        assert!(!requested.is_empty());
+        cache.octree_disk_cursor = cursor;
+        for pos in requested {
+            io.load_octree_section(dir.clone(), dim.to_owned(), pos);
+        }
+        io.flush();
+        let loaded = io.drain_octree_responses();
+        assert!(!loaded.is_empty());
+        p.adopt_loaded_entries(loaded, |d| d == dim, |_, sec, _| sec.clone());
+
+        // After `.dhoct` adoption, both detail-0 and detail-1 leaves are complete: ZERO generation
+        // jobs are scheduled.
+        assert!(
+            crate::pick_distant_target_within(
+                &mut cache,
+                &legacy,
+                None,
+                &HashSet::new(),
+                p.stores.get(dim),
+                cache.octree_disk_cursor,
+            )
+            .is_none(),
+            "reopened world must not schedule generation for sections already stored in .dhoct"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -309,6 +309,11 @@ void sunrise_pack_vertex_init() {
 
     uint ds_mbase = ds_model_id * 16u;
     uint ds_mflags = ds_models[ds_mbase + 12u];
+    // Non-colliding plants (`EDhApiBlocksToAvoid.NON_COLLIDING`) are kept in the octree for the
+    // no-pack Voxy path, and collapsed to a zero-area vertex under DH-format shader packs.
+    if ((ds_mflags & (1u << 28)) != 0u) {
+        ds_world = vec3(0.0);
+    }
     uint ds_tint_kind = (ds_mflags >> 4) & 15u;
     bool ds_is_water = (ds_mflags & 1u) != 0u && ds_tint_kind == 3u;
     if (ds_face == 1u && ds_is_water) {
