@@ -103,9 +103,14 @@ pub fn stage_with_features(
         matches!(mode, Mode::Discovery),
         enabled_features,
     )?;
-    internals
-        .entries
-        .extend(crate::crossing::foreign_internals(root)?);
+    let mut foreign = crate::crossing::foreign_internals(root)?;
+    if let Some(reachable) = &internals.reachable_crates {
+        foreign.retain(|entry| {
+            let krate = entry.path.split("::").next().unwrap_or_default();
+            krate == layout.runtime.key || reachable.contains(krate)
+        });
+    }
+    internals.entries.extend(foreign);
     #[derive(serde::Serialize)]
     struct Internals<'a> {
         internals: &'a [internals::Internal],
