@@ -657,9 +657,9 @@ impl DimensionLodStore {
     /// themselves the target leaf.
     ///
     /// Order follows DH `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-304):
-    /// ascending `chebyshevDist(center, cam) / (detail + 1)`, so the sections nearest the camera
-    /// come first and coarse leaves are favoured at equal distance. (DH divides by `detail`;
-    /// `detail + 1` keeps detail 0 defined.)
+    /// ascending `chebyshevDist(center, cam) / (detail + 6)`, matching Distant Horizons'
+    /// `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-303), where `DhSectionPos`
+    /// detail starts at `SECTION_MINIMUM_DETAIL_LEVEL = 6` for our detail 0 (64 blocks).
     pub fn desired_sections_coarse_to_fine(
         cam_x: f64,
         cam_z: f64,
@@ -684,22 +684,27 @@ impl DimensionLodStore {
                 );
             }
         }
-        let score = |p: SectionPos| {
-            let (ox, oz) = p.block_origin();
-            let half = (p.block_span() as f64) * 0.5;
-            let chebyshev = ((ox as f64 + half) - cam_x)
-                .abs()
-                .max(((oz as f64 + half) - cam_z).abs());
-            chebyshev / (p.detail as f64 + 1.0)
-        };
         leaves.sort_by(|a, b| {
-            score(*a)
-                .total_cmp(&score(*b))
+            generation_priority_score(*a, cam_x, cam_z)
+                .total_cmp(&generation_priority_score(*b, cam_x, cam_z))
                 .then_with(|| b.detail.cmp(&a.detail))
                 .then_with(|| (a.x, a.z).cmp(&(b.x, b.z)))
         });
         leaves
     }
+}
+
+/// Priority score matching Distant Horizons' `WorldGenerationQueue.tryStartNextWorldGenTask`
+/// (lines 302-303): `chebyshevDist(center, cam) / (detail + SECTION_MINIMUM_DETAIL_LEVEL)`,
+/// where `DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL = 6` for our detail 0 (64 blocks).
+fn generation_priority_score(p: SectionPos, cam_x: f64, cam_z: f64) -> f64 {
+    const DH_SECTION_MIN_DETAIL_LEVEL: f64 = 6.0;
+    let (ox, oz) = p.block_origin();
+    let half = (p.block_span() as f64) * 0.5;
+    let chebyshev = ((ox as f64 + half) - cam_x)
+        .abs()
+        .max(((oz as f64 + half) - cam_z).abs());
+    chebyshev / (p.detail as f64 + DH_SECTION_MIN_DETAIL_LEVEL)
 }
 
 /// Leaf-only traversal: a node inside its split distance is replaced by its children; any other
@@ -841,5 +846,40 @@ mod tests {
         let desired = DimensionLodStore::desired_sections_coarse_to_fine(0.5, 0.5, cfg);
         assert_eq!(desired[0].detail, 0);
         assert_eq!(desired[0].min_horizontal_distance(0.5, 0.5), 0.0);
+    }
+
+    #[test]
+    fn desired_sections_orders_near_detail0_before_far_detail4() {
+        // Direct pair from DH `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-303):
+        // detail 0 at ~700 blocks (center 736 -> 736 / 6 = 122.7) must beat detail 4 at ~3,000
+        // blocks (center 3584 -> 3584 / 10 = 358.4, or center 2560 -> 2560 / 10 = 256.0).
+        // Under the old `detail + 1` divisor, 736 / 1 = 736 > 2560 / 5 = 512 inverted them.
+        let near_d0 = SectionPos::new(0, 11, 0); // center x = 11*64 + 32 = 736
+        let far_d4 = SectionPos::new(4, 2, 0); // center x = 2*1024 + 512 = 2560
+        let s_near = generation_priority_score(near_d0, 0.0, 0.0);
+        let s_far = generation_priority_score(far_d4, 0.0, 0.0);
+        assert!((s_near - 736.0 / 6.0).abs() < 1e-6);
+        assert!((s_far - 2560.0 / 10.0).abs() < 1e-6);
+        assert!(s_near < s_far);
+
+        // End-to-end ordering check on `desired_sections_coarse_to_fine` at 512-chunk radius:
+        // every detail-0 leaf sorts ahead of every detail-4 leaf.
+        let cfg = DhConfig {
+            render_distance_chunks: 512,
+            ..DhConfig::default()
+        };
+        let desired = DimensionLodStore::desired_sections_coarse_to_fine(0.0, 0.0, cfg);
+        let last_d0 = desired
+            .iter()
+            .rposition(|p| p.detail == 0)
+            .expect("expected detail-0 leaves");
+        let first_d4 = desired
+            .iter()
+            .position(|p| p.detail == 4)
+            .expect("expected detail-4 leaves");
+        assert!(
+            last_d0 < first_d4,
+            "all detail-0 leaves (last idx {last_d0}) must sort before detail-4 (first idx {first_d4})"
+        );
     }
 }
