@@ -1060,7 +1060,10 @@ pub fn maintain_kept_and_bring_back(
     }
 
     for pos in retire_gpu {
-        submit_built_section((dim.to_owned(), pos), empty_section(pos, false));
+        submit_built_section(
+            (dim.to_owned(), pos.detail, [pos.x, pos.y, pos.z]),
+            empty_section(pos, false),
+        );
     }
 }
 
