@@ -82,7 +82,7 @@ impl ServerGame<'_> {
                 && can_be_reached_by_noxious_gas(
                     &level,
                     source,
-                    [mob.position.x, mob.eye_y(), mob.position.z],
+                    [mob.core.position.x, mob.eye_y(), mob.core.position.z],
                 )
         });
         if near.is_empty() {
@@ -90,7 +90,7 @@ impl ServerGame<'_> {
         }
         let reached: Vec<_> = near
             .into_iter()
-            .map(|j| self.common.entities.mobs[j as usize].id)
+            .map(|j| self.common.entities.mobs[j as usize].core.id)
             .collect();
         for id in reached {
             let mut nausea = EffectInstance::new("nausea", EFFECT_DURATION_IN_TICKS, 0);
@@ -243,7 +243,7 @@ impl ServerGame<'_> {
         for &j in &near {
             let mob = &mut self.common.entities.mobs[j as usize];
             // Entity.checkFallDistanceAccumulation.
-            if mob.velocity.y > -0.5 && mob.fall_distance > 1.0 {
+            if mob.core.velocity.y > -0.5 && mob.fall_distance > 1.0 {
                 mob.fall_distance = 1.0;
             }
             if !mob.extra.passenger
@@ -251,9 +251,9 @@ impl ServerGame<'_> {
                     mob.kind.flags.entity_tag_slot,
                     sunrise_items::items::EntityTypeTags::NOT_AFFECTED_BY_GEYSERS,
                 )
-                && mob.velocity.y < limit
+                && mob.core.velocity.y < limit
             {
-                mob.velocity.y += push;
+                mob.core.velocity.y += push;
             }
         }
         // A push changes velocities, not boxes: the grid still holds.

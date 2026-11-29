@@ -184,7 +184,7 @@ impl crate::game::ServerGame<'_> {
         cells: &SeenGrid,
         near: &mut Vec<u32>,
     ) -> bool {
-        if !cells.candidates(reach.around(m.position), near) {
+        if !cells.candidates(reach.around(m.core.position), near) {
             near.clear();
             near.extend(0..self.common.entities.carts.len() as u32);
         }
@@ -255,7 +255,13 @@ impl crate::game::ServerGame<'_> {
                 break;
             };
             root = Some(v);
-            match self.common.entities.mobs.iter().position(|m| m.id == v) {
+            match self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == v)
+            {
                 Some(k) => j = k,
                 None => break,
             }
@@ -336,13 +342,13 @@ impl crate::game::ServerGame<'_> {
                     return None;
                 }
                 let mb = m.bounds();
-                let team = teams.of(Who::Mob(m.id));
+                let team = teams.of(Who::Mob(m.core.id));
                 let touched = mb.intersects(area) && pushable_by(None, team, true);
                 // Bats push nothing (Bat.pushEntities).
                 let pushes = m.species() != Species::Bat
                     && mb.intersects(bb)
                     && pushable_by(team, None, true);
-                (touched || pushes).then_some((m.id, touched, pushes))
+                (touched || pushes).then_some((m.core.id, touched, pushes))
             })
             .collect();
         let player_team = teams.of(Who::Player);
@@ -363,7 +369,13 @@ impl crate::game::ServerGame<'_> {
         for (mob, touched, pushes) in mobs {
             // By id: a mod's mount hook may have removed mobs since the list
             // was made, which moves the others' indices.
-            let Some(j) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+            let Some(j) = self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == mob)
+            else {
                 continue;
             };
             if touched {
@@ -400,12 +412,10 @@ impl crate::game::ServerGame<'_> {
                         i = now;
                         count = self.seated_passenger_count(id);
                         if count < self.common.entities.boats[i].max_passengers()
-                            && let Some(m) = self
-                                .common
-                                .entities
-                                .mobs
-                                .iter_mut()
-                                .find(|m| m.id == mob && !m.removed && m.extra.mount.is_none())
+                            && let Some(m) =
+                                self.common.entities.mobs.iter_mut().find(|m| {
+                                    m.core.id == mob && !m.removed && m.extra.mount.is_none()
+                                })
                         {
                             sunrise_sim::mobs::shulker::on_start_riding(m);
                             m.extra.mount = Some(id);
@@ -503,7 +513,7 @@ impl crate::game::ServerGame<'_> {
         if !boat_pushes(b.bounds(), m.bounds(), false) {
             return;
         }
-        let Some(v) = push_impulse(b.core.position, m.position) else {
+        let Some(v) = push_impulse(b.core.position, m.core.position) else {
             return;
         };
         if count == 0 {
@@ -514,7 +524,7 @@ impl crate::game::ServerGame<'_> {
         }
         let m = &mut self.common.entities.mobs[j];
         if moved_by_push(m) {
-            m.velocity = m.velocity.add_vector(v);
+            m.core.velocity = m.core.velocity.add_vector(v);
             m.needs_sync = true;
         }
     }
@@ -677,7 +687,7 @@ impl crate::game::ServerGame<'_> {
                 self.boat_dismount_target(boat, f64::from(m.width()), m.yaw)
             } else {
                 self.common.removed_vehicle_dismount_point(
-                    m.position,
+                    m.core.position,
                     f64::from(m.width()),
                     f64::from(m.height()),
                     y,

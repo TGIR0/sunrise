@@ -1281,7 +1281,7 @@ pub(crate) fn spawn_mob(
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == id as u32)
+        .find(|m| m.core.id == id as u32)
         .expect("spawned mob");
     mob.health = health;
     mob.extra.set_saddled(saddled);

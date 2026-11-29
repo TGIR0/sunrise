@@ -198,7 +198,12 @@ impl crate::game::ServerGame<'_> {
             .carts
             .iter()
             .any(|c| c.core.id == vehicle);
-        let mount = self.common.entities.mobs.iter().any(|m| m.id == vehicle);
+        let mount = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .any(|m| m.core.id == vehicle);
         let cushion = self
             .common
             .entities
@@ -316,8 +321,8 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == vehicle && equine::moved_by_client(m))
-                    .map(|m| m.position)
+                    .find(|m| m.core.id == vehicle && equine::moved_by_client(m))
+                    .map(|m| m.core.position)
             });
         if let Some(p) = at {
             host.hub
@@ -462,7 +467,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == v && equine::moved_by_client(m))
+                .position(|m| m.core.id == v && equine::moved_by_client(m))
         });
         // The vehicle's id, kind, position, rotation, motion, box, step height
         // and ground.
@@ -481,10 +486,10 @@ impl crate::game::ServerGame<'_> {
             let m = &self.common.entities.mobs[i];
             let step = m.kind.step_height as f32;
             (
-                m.id,
-                m.position,
+                m.core.id,
+                m.core.position,
                 m.yaw,
-                m.velocity,
+                m.core.velocity,
                 m.bounds(),
                 step,
                 m.ground.on_ground,
@@ -632,13 +637,14 @@ impl crate::game::ServerGame<'_> {
             use sunrise_sim::mobs::living::MovementAction;
 
             let (id, join) = (
-                self.common.entities.mobs[i].id,
-                self.common.entities.mobs[i].join,
+                self.common.entities.mobs[i].core.id,
+                self.common.entities.mobs[i].core.join,
             );
             let mut events = Vec::new();
             let mut resume = None;
             while let Some(i) = self.common.mob_index.find(&self.common.entities.mobs, id) {
-                if self.common.entities.mobs[i].join != join || self.common.entities.mobs[i].removed
+                if self.common.entities.mobs[i].core.join != join
+                    || self.common.entities.mobs[i].removed
                 {
                     break;
                 }
@@ -663,8 +669,8 @@ impl crate::game::ServerGame<'_> {
                     } else {
                         // absSnapTo, then setOnGroundWithMovement and doCheckFallDamage
                         // with the client's ground and move; the rider's tick seats it.
-                        let delta = target.subtract(m.position);
-                        m.position = target;
+                        let delta = target.subtract(m.core.position);
+                        m.core.position = target;
                         m.yaw = p.yaw;
                         m.head_pitch = p.pitch;
                         m.client_moved_fall(&w, &mut level, delta, p.on_ground, &mut events)

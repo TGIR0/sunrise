@@ -246,7 +246,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == id && !m.removed) =>
+                    .any(|m| m.core.id == id && !m.removed) =>
             {
                 None
             }
@@ -525,7 +525,13 @@ impl crate::game::ServerGame<'_> {
         self.common.world.day_time = 6000;
         self.common.world.random.set_seed(s.level_seed);
         self.start_audio_capture();
-        let mut known: HashSet<u32> = self.common.entities.mobs.iter().map(|m| m.id).collect();
+        let mut known: HashSet<u32> = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .map(|m| m.core.id)
+            .collect();
         let mut seeded: HashSet<u32> = HashSet::new();
         let mut known_items = self.common.entities.dropped.len();
         let mut known_orbs = self.common.entities.orbs.len();
@@ -581,20 +587,20 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .filter(|m| !known.contains(&m.id))
+                .filter(|m| !known.contains(&m.core.id))
                 .collect();
-            fresh.sort_by_key(|m| m.id);
+            fresh.sort_by_key(|m| m.core.id);
             let fresh: Vec<(u32, String)> = fresh
                 .iter()
                 .map(|m| {
                     (
-                        m.id,
+                        m.core.id,
                         format!(
                             "new {} {},{},{}",
                             m.kind.id,
-                            d(m.position.x),
-                            d(m.position.y),
-                            d(m.position.z)
+                            d(m.core.position.x),
+                            d(m.core.position.y),
+                            d(m.core.position.z)
                         ),
                     )
                 })
@@ -604,7 +610,12 @@ impl crate::game::ServerGame<'_> {
                 names.insert(id, format!("n{}", names.len()));
                 let seed = 0x5eed + names.len() as i64;
                 if seeded.insert(id)
-                    && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+                    && let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
                 {
                     seed_fresh(m, seed);
                 }
@@ -812,7 +823,13 @@ impl crate::game::ServerGame<'_> {
                         .copied()
                         .ok_or("no such mob")?;
                     let mut events = Vec::new();
-                    if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
+                    {
                         if words[0] == "ignite" {
                             m.extra.flag = true;
                         } else {
@@ -842,13 +859,18 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .filter(|id| !known.contains(id))
             .collect();
         born.sort_unstable();
         for (i, id) in born.into_iter().enumerate() {
             if seeded.insert(id)
-                && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+                && let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
             {
                 seed_fresh(m, 0x5eed + (named + i + 1) as i64);
             }

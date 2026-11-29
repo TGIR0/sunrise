@@ -392,17 +392,17 @@ pub(crate) mod tests {
                     assert_eq!(game.mob_object(held).unwrap().extra.mount, Some(root));
                     assert_eq!(game.mob_object(leaf).unwrap().extra.mount, Some(held));
                     assert_eq!(game.mob_object(sibling).unwrap().extra.mount, Some(root));
-                    assert_eq!(game.mob_object(root).unwrap().position, destination);
+                    assert_eq!(game.mob_object(root).unwrap().core.position, destination);
                     assert_eq!(
-                        game.mob_object(held).unwrap().position,
+                        game.mob_object(held).unwrap().core.position,
                         Vec3::new(32.0, 91.0, 48.0)
                     );
                     assert_eq!(
-                        game.mob_object(leaf).unwrap().position,
+                        game.mob_object(leaf).unwrap().core.position,
                         Vec3::new(32.0, 92.0, 48.0)
                     );
                     assert_eq!(
-                        game.mob_object(sibling).unwrap().position,
+                        game.mob_object(sibling).unwrap().core.position,
                         Vec3::new(32.0, 91.0, 48.0)
                     );
                     assert_eq!(game.persist.forced_meta.get(&leaf), Some(&[5, 6, 7, 8]));
@@ -421,7 +421,9 @@ pub(crate) mod tests {
                     // Another player from the same stack arrives without duplicating it.
                     game.arrive_vehicle(source, leaf, destination, 90.0);
                     assert_eq!(
-                        game.mob_objects().filter(|m| ids.contains(&m.id)).count(),
+                        game.mob_objects()
+                            .filter(|m| ids.contains(&m.core.id))
+                            .count(),
                         4
                     );
                     game.enter_level(source).unwrap();
@@ -643,24 +645,29 @@ pub(crate) mod transfer_lifetime_tests {
                     assert_eq!(source_ref, destination_ref);
                     game.arrive_vehicle(source, id, Vec3::ZERO, 0.0);
                     macro_rules! transferred {
-                        ($list:ident $(, $core:ident)?) => {{
+                        ($list:ident) => {{
                             let parked = game.server.levels.0.parked_mut(source).unwrap();
                             assert!(
                                 !parked
                                     .entities
                                     .$list
                                     .iter()
-                                    .any(|e| e.$($core .)?id == id || e.join_seq() == old_join)
+                                    .any(|e| e.core.id == id || e.join_seq() == old_join)
                             );
-                            let arrived = game.entities.$list.iter().find(|e| e.$($core .)?id == id).unwrap();
+                            let arrived = game
+                                .entities
+                                .$list
+                                .iter()
+                                .find(|e| e.core.id == id)
+                                .unwrap();
                             assert!(arrived.join_seq().is_joined());
                             assert_ne!(arrived.join_seq(), old_join);
                             assert!(!game.entities.$list.iter().any(|e| e.join_seq() == old_join));
                         }};
                     }
                     match kind {
-                        "minecraft:minecart" => transferred!(carts, core),
-                        "minecraft:oak_boat" => transferred!(boats, core),
+                        "minecraft:minecart" => transferred!(carts),
+                        "minecraft:oak_boat" => transferred!(boats),
                         _ => transferred!(mobs),
                     }
                     assert!(source_index.lock().unwrap().snapshot(&key).is_empty());

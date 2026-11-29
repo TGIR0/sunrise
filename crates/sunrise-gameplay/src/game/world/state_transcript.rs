@@ -117,7 +117,7 @@ pub(in crate::game) fn record_vehicle_tree_departures(
     }
     let dim = game.common.dim;
     for &id in ids {
-        if let Some(m) = game.common.entities.mobs.iter().find(|m| m.id == id) {
+        if let Some(m) = game.common.entities.mobs.iter().find(|m| m.core.id == id) {
             record_departure(dim, id, mob_kind(m), reason);
         } else if let Some(b) = game.common.entities.boats.iter().find(|b| b.core.id == id) {
             record_departure(dim, id, b.native_type().as_ref(), reason);
@@ -564,7 +564,7 @@ fn passive_passengers(game: &ServerGame<'_>, vehicle: u32) -> Vec<u32> {
             .filter_map(OffLevel::as_mob),
     ) {
         if !m.removed && m.extra.mount == Some(vehicle) {
-            seats.push((m.extra.vehicle_order, m.id));
+            seats.push((m.extra.vehicle_order, m.core.id));
         }
     }
     for r in game.common.entities.general.rows.iter() {
@@ -761,15 +761,15 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
     }
 
     for e in game.common.entities.mobs.iter() {
-        if e.removed || removals.contains(&Target::Mob(e.id)) || !in_ticking(e.position) {
+        if e.removed || removals.contains(&Target::Mob(e.core.id)) || !in_ticking(e.core.position) {
             continue;
         }
         members.push(Member {
-            order: joined_order(e.join_seq(), e.id),
-            id: e.id,
+            order: joined_order(e.join_seq(), e.core.id),
+            id: e.core.id,
             ty: mob_kind(e),
-            pos: e.position,
-            motion: Some(e.velocity),
+            pos: e.core.position,
+            motion: Some(e.core.velocity),
             rot: Some([e.yaw, e.head_pitch]),
             ground: Some(e.ground.on_ground),
             tick_count: Some(e.age as i32),
@@ -779,10 +779,10 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
             invulnerable_time: Some(e.invulnerable_time),
             no_gravity: Some(e.no_gravity),
             vehicle: e.extra.mount,
-            passengers: passive_passengers(game, e.id),
+            passengers: passive_passengers(game, e.core.id),
             random: Some(random_pair(&e.random)),
             health: Health::Living(e.health),
-            uuid: passive_uuid(game, e.id, None),
+            uuid: passive_uuid(game, e.core.id, None),
         });
     }
 

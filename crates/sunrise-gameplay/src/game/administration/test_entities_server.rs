@@ -11,7 +11,11 @@ impl ServerGame<'_> {
         for m in &mut self.common.entities.mobs {
             if !m.removed
                 && intersects(
-                    standing(at(m.position), f64::from(m.width()), f64::from(m.height())),
+                    standing(
+                        at(m.core.position),
+                        f64::from(m.width()),
+                        f64::from(m.height()),
+                    ),
                     bounds,
                 )
             {

@@ -40,12 +40,12 @@ fn a_mob_leashed_to_a_knots_uuid_is_tied_to_its_post() {
     assert!(
         game.run_command("summon minecraft:wolf 2.5 64 6.5 {NoAI:1b,leash:{UUID:[I;7193,0,0,1]}}")
     );
-    let id = game.entities.mobs.last().unwrap().id;
+    let id = game.entities.mobs.last().unwrap().core.id;
     let dropped = game.entities.dropped.len();
     for _ in 0..150 {
         game.tick_server(false).unwrap();
     }
-    let wolf = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+    let wolf = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
     assert_eq!(wolf.extra.leash, Some(Holder::Knot([4, 64, 6])));
     assert!(wolf.extra.leash_pending.is_none());
     // Past the 100 ticks an unfound holder gets, no lead was dropped.

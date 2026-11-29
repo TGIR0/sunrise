@@ -453,7 +453,7 @@ pub(crate) mod cart_push_tests {
             "the cow boards the empty moving cart"
         );
         game.entities.mobs[0].extra.mount = None;
-        game.entities.mobs[0].velocity = Vec3::ZERO;
+        game.entities.mobs[0].core.velocity = Vec3::ZERO;
         // The cart's own `never` rule: no boarding and no push.
         let name = game.holder_name(Target::Cart(2)).expect("a cart's UUID");
         game.score.board.add_team("cart-2").collision_rule = CollisionRule::Never;
@@ -468,7 +468,7 @@ pub(crate) mod cart_push_tests {
             "the cart's collisionRule never keeps the cow off"
         );
         assert_eq!(
-            game.entities.mobs[0].velocity,
+            game.entities.mobs[0].core.velocity,
             Vec3::ZERO,
             "and the cow is not pushed either"
         );
@@ -647,11 +647,11 @@ pub(crate) mod rejected_passenger_tests {
             game.activate_cart(&mut active, true);
             let rider = game.mob_object(ghost).unwrap();
             assert_eq!(rider.extra.mount, None);
-            assert_eq!(rider.position, Vec3::new(40.0, 70.0 + HEIGHT, 40.0));
-            assert_eq!(rider.previous, rider.position);
+            assert_eq!(rider.core.position, Vec3::new(40.0, 70.0 + HEIGHT, 40.0));
+            assert_eq!(rider.previous, rider.core.position);
             let leaf = game.mob_passenger_ids(ghost)[0];
-            assert_eq!(game.mob_object(leaf).unwrap().position.x, 40.0);
-            assert!(game.mob_object(leaf).unwrap().position.y >= 70.0);
+            assert_eq!(game.mob_object(leaf).unwrap().core.position.x, 40.0);
+            assert!(game.mob_object(leaf).unwrap().core.position.y >= 70.0);
             assert_eq!(
                 game.entities.carts[0].core.position,
                 Vec3::new(8.0, 64.0, 8.0)
@@ -682,10 +682,10 @@ pub(crate) mod rejected_passenger_tests {
             let rider = game.mob_object(ghost).unwrap();
             assert_eq!(rider.extra.mount, None);
             assert!(!rider.extra.passenger);
-            assert_eq!(rider.position.y, 70.0);
-            assert_eq!(rider.position, rider.previous);
+            assert_eq!(rider.core.position.y, 70.0);
+            assert_eq!(rider.core.position, rider.previous);
             assert_eq!(game.mob_object(leaf).unwrap().extra.mount, Some(ghost));
-            assert!(game.mob_object(leaf).unwrap().position.y >= 70.0);
+            assert!(game.mob_object(leaf).unwrap().core.position.y >= 70.0);
         });
     }
 }
@@ -796,8 +796,8 @@ pub(crate) mod hook_mutation_regressions {
                 active.core.position = Vec3::new(40.0, 70.0, 40.0);
                 game.activate_cart(&mut active, true);
                 assert!(game.mob_object(72).unwrap().removed);
-                assert_eq!(game.mob_object(72).unwrap().position, original);
-                assert_eq!(game.mob_object(73).unwrap().position, original);
+                assert_eq!(game.mob_object(72).unwrap().core.position, original);
+                assert_eq!(game.mob_object(73).unwrap().core.position, original);
             });
         });
     }

@@ -851,7 +851,7 @@ impl crate::game::ServerGame<'_> {
             .iter()
             .filter(|_| !vehicles)
             .filter(|m| sunrise_sim::mobs::sulfur_cube::removes_before_portal_tick(m))
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .collect();
         for (id, allowed, delay) in ids {
             if removed_before_portal.contains(&id) {
@@ -894,8 +894,8 @@ impl crate::game::ServerGame<'_> {
                 } else if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id)
                 {
                     self.server.portals.carried_at.insert(id, b.core.position);
-                } else if let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) {
-                    self.server.portals.carried_at.insert(id, m.position);
+                } else if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
+                    self.server.portals.carried_at.insert(id, m.core.position);
                 }
                 self.server
                     .portals
@@ -1135,8 +1135,8 @@ impl crate::game::ServerGame<'_> {
                 .copied()
                 .unwrap_or(own)
         };
-        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) {
-            return Some(self.entity_plan(entry, at(m.position), m.width(), m.height(), true));
+        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
+            return Some(self.entity_plan(entry, at(m.core.position), m.width(), m.height(), true));
         }
         if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
             let (width, height) = (
@@ -1831,9 +1831,15 @@ impl crate::game::ServerGame<'_> {
                 transferred: Some(TransferredArrivalState::Entity(state)),
             });
             self.server.portals.dirty = true;
-        } else if let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) {
+        } else if let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             let m = &self.common.entities.mobs[i];
-            let plan = self.entity_plan(entry, m.position, m.width(), m.height(), true);
+            let plan = self.entity_plan(entry, m.core.position, m.width(), m.height(), true);
             if !self.may_travel_through(id, &plan) {
                 return;
             }

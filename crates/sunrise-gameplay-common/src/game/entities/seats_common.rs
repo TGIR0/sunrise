@@ -48,7 +48,7 @@ impl Seat {
         // A seated mob is a passenger before its position is written, so Shulker.setPos keeps it exact.
         mob.extra.passenger = true;
         sunrise_sim::mobs::living::teleports::snap_to(mob, at);
-        mob.velocity = Vec3::ZERO;
+        mob.core.velocity = Vec3::ZERO;
         mob.fall_distance = 0.0;
         mob.ground.on_ground = false;
         mob.ai.nav.stop();

@@ -253,7 +253,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(kind) = self.entity_kind_for_who(Who::Mob(id)) {
             return (id, kind);
         }
-        if let Some(mob) = self.common.entities.mobs.iter().find(|m| m.id == id) {
+        if let Some(mob) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
             return (id, mob_kind(mob));
         }
         (id, String::new())

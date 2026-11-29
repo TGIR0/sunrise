@@ -110,12 +110,12 @@ pub(crate) mod tests {
                 } else {
                     Vec3::new(10.0, 200.5625, 20.0)
                 };
-                assert_eq!(rider.position, expected);
+                assert_eq!(rider.core.position, expected);
                 let child = game.mob_object(73).unwrap();
-                assert_eq!(child.position.x, expected.x);
-                assert_eq!(child.position.z, expected.z);
-                assert!((child.position.y - expected.y - 0.86875).abs() < 1e-6);
-                assert_eq!(child.previous, child.position);
+                assert_eq!(child.core.position.x, expected.x);
+                assert_eq!(child.core.position.z, expected.z);
+                assert!((child.core.position.y - expected.y - 0.86875).abs() < 1e-6);
+                assert_eq!(child.previous, child.core.position);
                 assert_eq!(child.age, 19);
                 assert_eq!(child.extra.mount, Some(72));
             });

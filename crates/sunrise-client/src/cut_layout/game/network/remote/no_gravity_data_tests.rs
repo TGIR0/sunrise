@@ -90,7 +90,7 @@ fn a_client_follows_an_items_and_a_mobs_no_gravity() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == 31)
+                .find(|m| m.core.id == 31)
                 .expect("the pig")
                 .no_gravity
         };

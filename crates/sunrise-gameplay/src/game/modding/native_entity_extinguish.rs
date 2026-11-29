@@ -34,7 +34,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|mob| mob.id == id)
+                    .find(|mob| mob.core.id == id)
                 else {
                     return false;
                 };

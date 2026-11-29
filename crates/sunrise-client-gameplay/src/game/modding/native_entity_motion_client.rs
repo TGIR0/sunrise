@@ -21,7 +21,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|e| e.id == id && !e.removed)
+            .position(|e| e.core.id == id && !e.removed)
         {
             return Some(EntityHandle::Mob(i));
         }

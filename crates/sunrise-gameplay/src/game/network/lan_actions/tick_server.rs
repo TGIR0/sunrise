@@ -126,7 +126,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .map(|m| (m.id, m.removed, m.bounds())),
+                .map(|m| (m.core.id, m.removed, m.bounds())),
         ) else {
             return;
         };

@@ -802,8 +802,16 @@ impl ClientGame<'_> {
                 let w = f64::from(m.width()) / 2.0;
                 let h = f64::from(m.height());
                 touches(
-                    Vec3::new(m.position.x - w, m.position.y, m.position.z - w),
-                    Vec3::new(m.position.x + w, m.position.y + h, m.position.z + w),
+                    Vec3::new(
+                        m.core.position.x - w,
+                        m.core.position.y,
+                        m.core.position.z - w,
+                    ),
+                    Vec3::new(
+                        m.core.position.x + w,
+                        m.core.position.y + h,
+                        m.core.position.z + w,
+                    ),
                 )
             })
     }

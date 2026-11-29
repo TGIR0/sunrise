@@ -696,7 +696,7 @@ impl crate::game::ServerGame<'_> {
             .iter()
             .enumerate()
             .filter(|(_, m)| !m.removed && overlaps(m.bounds(), block))
-            .map(|(i, m)| (key(m.position, m.id), Target::Mob(i)))
+            .map(|(i, m)| (key(m.core.position, m.core.id), Target::Mob(i)))
             .collect();
         found.extend(
             self.common
@@ -876,7 +876,7 @@ impl crate::game::ServerGame<'_> {
             .common
             .entities
             .mobs
-            .extract(self.common.entities.mobs[index].join)
+            .extract(self.common.entities.mobs[index].core.join)
             .unwrap();
         let result = work(self, &mut mob);
         self.common.entities.mobs.put_back(index, mob);
@@ -887,7 +887,13 @@ impl crate::game::ServerGame<'_> {
         if self.dragon_spawn_ambient(id) {
             return Ok(());
         }
-        let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+        let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        else {
             return Ok(());
         };
         let (_save_lease, events) = self.with_extracted_mob_global_lease(i, |game, m| {
@@ -908,7 +914,13 @@ impl crate::game::ServerGame<'_> {
     /// always true.
     pub fn mob_placed(&mut self, id: u32, stack: &ItemStack) -> Result<()> {
         let variants = world_variants!(self);
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.persistent = false;
             sunrise_sim::entity_nbt::apply_item_components(m, stack);
             sunrise_sim::entity_nbt::apply_item_variant_components(m, stack, variants);
@@ -956,7 +968,13 @@ impl crate::game::ServerGame<'_> {
         };
         // EntityType.create: `finalizeSpawn` first, the egg's components after.
         let variants = world_variants!(self);
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             // SpawnEggItemBehavior's `EntityType.spawn` never calls
             // `setPersistenceRequired`, as a spawn egg used by hand doesn't;
             // only the elder guardian's and copper golem's constructors do.
@@ -1729,7 +1747,7 @@ impl crate::game::ServerGame<'_> {
         tool: &ItemStack,
     ) {
         let old = self.common.entities.mobs[index].clone();
-        let at = old.position;
+        let at = old.core.position;
         let height = f64::from(old.height());
         let table = if old.extra.variant == 1 {
             "minecraft:shearing/mooshroom/brown"
@@ -1750,7 +1768,7 @@ impl crate::game::ServerGame<'_> {
             1.0,
         )
         .in_source(source);
-        self.play_bound_sound(shear, old.id, None);
+        self.play_bound_sound(shear, old.core.id, None);
         self.convert_to(
             &old,
             "minecraft:cow",
@@ -1767,7 +1785,7 @@ impl crate::game::ServerGame<'_> {
                     table,
                     [at.x, at.y, at.z],
                     None,
-                    Some((old.id, "minecraft:mooshroom")),
+                    Some((old.core.id, "minecraft:mooshroom")),
                     player,
                     Some(tool),
                     &mut drops,
@@ -1853,7 +1871,7 @@ pub mod tests {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == 10 + row)
+            .find(|m| m.core.id == 10 + row)
             .unwrap();
         let worn = [Slot::Head, Slot::Chest, Slot::Legs, Slot::Feet]
             .into_iter()
@@ -1962,8 +1980,8 @@ impl crate::game::ServerGame<'_> {
             if self.common.entities.mobs[i].is_baby() {
                 continue;
             }
-            let at = self.common.entities.mobs[i].position;
-            let mob_id = self.common.entities.mobs[i].id;
+            let at = self.common.entities.mobs[i].core.position;
+            let mob_id = self.common.entities.mobs[i].core.id;
             let target = self.target_loot_entity(crate::game::commands::Target::Mob(mob_id));
             let drops = self.entity_interact_loot_at(
                 "minecraft:brush/armadillo",
@@ -1980,7 +1998,7 @@ impl crate::game::ServerGame<'_> {
                 1.0,
                 1.0,
             );
-            let who = sunrise_sim::mobs::Who::Mob(self.common.entities.mobs[i].id);
+            let who = sunrise_sim::mobs::Who::Mob(self.common.entities.mobs[i].core.id);
             let ctx = self.who_context(Some(who), None);
             self.post_game_event("minecraft:entity_interact", [at.x, at.y, at.z], ctx);
             return (self.hurt_and_break(stack, 16), optional_event("brush"));
@@ -2059,7 +2077,7 @@ impl crate::game::ServerGame<'_> {
                 let m = &self.common.entities.mobs[i];
                 m.alive()
                     && mob_can_use_slot(m, slot)
-                    && allows(m.id, &m.kind.id)
+                    && allows(m.core.id, &m.kind.id)
                     && mob_slot_item(m, slot).is_none()
                     && mob_can_dispenser_equip(m, slot)
             }
@@ -2117,7 +2135,7 @@ impl crate::game::ServerGame<'_> {
                 } else {
                     equip_sound(m, slot, sound)
                 };
-                (Some(m.position), sound)
+                (Some(m.core.position), sound)
             }
         };
         if let Some(at) = at {
@@ -2125,9 +2143,9 @@ impl crate::game::ServerGame<'_> {
                 self.server_play_sound(&sound, [at.x, at.y, at.z], 1.0, 1.0);
             }
             let who = match target {
-                Target::Mob(i) => {
-                    Some(sunrise_sim::mobs::Who::Mob(self.common.entities.mobs[i].id))
-                }
+                Target::Mob(i) => Some(sunrise_sim::mobs::Who::Mob(
+                    self.common.entities.mobs[i].core.id,
+                )),
                 Target::Player | Target::Guest(_) | Target::Stand(_) => None,
             };
             let ctx = self.who_context(who, None);
@@ -2359,7 +2377,7 @@ impl crate::game::ServerGame<'_> {
             if !m.alive() || part.is_some_and(|(_, shearable)| !shearable) {
                 continue;
             }
-            let (at, entity_id, kind) = (m.position, m.id, m.kind.id.clone());
+            let (at, entity_id, kind) = (m.core.position, m.core.id, m.kind.id.clone());
             // shear(level, BLOCKS, tool): level.playSound(null, this, sound, BLOCKS, 1, 1).
             let shear_sound = |name: &'static str| {
                 LevelSound::new(name, [at.x, at.y, at.z], 1.0, 1.0).in_source(SoundSource::Blocks)
@@ -2374,7 +2392,7 @@ impl crate::game::ServerGame<'_> {
                     // SulfurCube.shear: the swallowed block comes out at the
                     // passenger attachment, and nothing is swallowed for 5 s.
                     let height = f64::from(m.height());
-                    let id = m.id;
+                    let id = m.core.id;
                     if let Some(body) = self.common.entities.mobs[i].take_body_equipment() {
                         self.spawn_at_location(at, height, body);
                     }
@@ -2468,7 +2486,7 @@ impl crate::game::ServerGame<'_> {
                         None,
                     );
                     let antenna = self.common.entities.mobs[i].saddle_item();
-                    let id = self.common.entities.mobs[i].id;
+                    let id = self.common.entities.mobs[i].core.id;
                     // setItemSlot(EQUIPMENT_SLOT_ANTENNA, EMPTY): an unequip.
                     self.common.entities.mobs[i].set_saddle(None);
                     let ctx = self.who_context(Some(sunrise_sim::mobs::Who::Mob(id)), None);
@@ -2507,7 +2525,7 @@ impl crate::game::ServerGame<'_> {
             Target::Mob(i) => {
                 let m = &self.common.entities.mobs[i];
                 let b = m.bounds();
-                (Holder::Mob(m.id), b.center(), Some(i))
+                (Holder::Mob(m.core.id), b.center(), Some(i))
             }
             Target::Player => {
                 let Some(v) = self.player_view() else {
@@ -2527,7 +2545,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|(_, m)| {
                 !m.removed && m.extra.leash == Some(holder) && overlaps(m.bounds(), area)
             })
-            .map(|(j, m)| (m.id, j))
+            .map(|(j, m)| (m.core.id, j))
             .collect();
         leashed.sort_unstable();
         let own_leashed = own.is_some_and(|i| self.common.entities.mobs[i].extra.leash.is_some());
@@ -2537,7 +2555,7 @@ impl crate::game::ServerGame<'_> {
         // Leashable.dropLeash: a lead item at the leashed entity's feet.
         let drop = |game: &mut Self, j: usize| {
             if sunrise_sim::mobs::leash::remove(&mut game.entities.mobs[j]).is_some() {
-                let at = game.entities.mobs[j].position;
+                let at = game.entities.mobs[j].core.position;
                 game.spawn_at_location(at, 0.0, ItemStack::new("minecraft:lead", 1));
             }
         };
@@ -2550,7 +2568,7 @@ impl crate::game::ServerGame<'_> {
         let (at, who) = match t {
             Target::Mob(i) => {
                 let m = &self.common.entities.mobs[i];
-                (m.position, Who::Mob(m.id))
+                (m.core.position, Who::Mob(m.core.id))
             }
             _ => (
                 self.common
@@ -2584,7 +2602,7 @@ impl crate::game::ServerGame<'_> {
             if m.is_baby() || m.extra.body_id() == Some(&*stack.item) {
                 continue;
             }
-            let (at, height) = (m.position, f64::from(m.height()));
+            let (at, height) = (m.core.position, f64::from(m.height()));
             // The swallowed block comes out on top (the passenger attachment).
             if let Some(old) = self.common.entities.mobs[i].take_body_equipment() {
                 self.spawn_at_location(at, height, old);
@@ -2595,7 +2613,7 @@ impl crate::game::ServerGame<'_> {
                 ..stack.clone()
             }));
             m.persistent = true;
-            let (at, id) = (m.position, m.id);
+            let (at, id) = (m.core.position, m.core.id);
             // setItemSlot: a body item without `equippable` posts UNEQUIP.
             let ctx = self.who_context(Some(sunrise_sim::mobs::Who::Mob(id)), None);
             self.post_game_event("minecraft:unequip", [at.x, at.y, at.z], ctx);

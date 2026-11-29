@@ -77,11 +77,13 @@ impl crate::game::ClientGame<'_> {
     }
 
     pub(in crate::game) fn client_known_player_movement(&self) -> Vec3 {
-        if let Some(i) = self
-            .common
-            .riding
-            .and_then(|v| self.common.entities.mobs.iter().position(|m| m.id == v))
-        {
+        if let Some(i) = self.common.riding.and_then(|v| {
+            self.common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == v)
+        }) {
             return self.common.mob_speed(i).scale(1.0 / 20.0);
         }
         self.common.player.as_ref().map_or(Vec3::ZERO, |p| {
@@ -307,8 +309,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == entity.id())?;
-            let feet = self.common.entities.mobs[index].position;
+                .position(|m| m.core.id == entity.id())?;
+            let feet = self.common.entities.mobs[index].core.position;
             return Some((
                 index,
                 distance,
@@ -325,7 +327,7 @@ impl crate::game::ClientGame<'_> {
             .common
             .mob_index
             .find_ref(&self.common.entities.mobs, hit.id)?;
-        let feet = self.common.entities.mobs[i].position;
+        let feet = self.common.entities.mobs[i].core.position;
         Some((
             i,
             hit.distance_sq.sqrt(),

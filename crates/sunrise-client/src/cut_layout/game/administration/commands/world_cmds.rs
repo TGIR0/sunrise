@@ -76,7 +76,7 @@ pub(crate) mod datapack_damage_tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
                     .ai
                     .last_hurt_by

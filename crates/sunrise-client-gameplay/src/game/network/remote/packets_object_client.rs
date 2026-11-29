@@ -534,7 +534,7 @@ impl crate::game::ClientGame<'_> {
                 [m.previous.x, m.previous.y, m.previous.z],
                 m.previous_yaw,
                 m.previous_head_pitch,
-                [m.velocity.x, m.velocity.y, m.velocity.z],
+                [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z],
             )
         } else if let Some(i) = self.client.interactions.get(&p.id) {
             (

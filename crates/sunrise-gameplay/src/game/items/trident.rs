@@ -702,18 +702,20 @@ impl crate::game::ServerGame<'_> {
                     // No damage, sound or deflection: it flies on from the contact.
                 } else if let Some((who, _)) = hit_entity {
                     // `Breeze.deflection`: turns a trident back without dealing damage.
-                    let breeze =
-                        match who {
-                            Who::Mob(id) => self.common.entities.mobs.iter().find(|m| {
-                                m.id == id && m.alive() && m.species() == Species::Breeze
-                            }),
-                            Who::Player => None,
-                        };
+                    let breeze = match who {
+                        Who::Mob(id) => self.common.entities.mobs.iter().find(|m| {
+                            m.core.id == id && m.alive() && m.species() == Species::Breeze
+                        }),
+                        Who::Player => None,
+                    };
                     if let Some(breeze) = breeze {
-                        let breeze_id = breeze.id;
+                        let breeze_id = breeze.core.id;
                         if t.deflected_by != Some(breeze_id) {
-                            let sound_at =
-                                [breeze.position.x, breeze.position.y, breeze.position.z];
+                            let sound_at = [
+                                breeze.core.position.x,
+                                breeze.core.position.y,
+                                breeze.core.position.z,
+                            ];
                             self.server_play_sound(
                                 "minecraft:entity.breeze.deflect",
                                 sound_at,
@@ -856,7 +858,7 @@ impl crate::game::ServerGame<'_> {
                                         t.core.position.y,
                                         t.core.position.z,
                                     ]);
-                                    let join = self.common.entities.mobs[mob_idx].join;
+                                    let join = self.common.entities.mobs[mob_idx].core.join;
                                     let (victim, lend) = crate::game::server_side::entity_server::victim_and_causer!(
                                         self, mob_idx, causing, decision
                                     );
@@ -892,7 +894,9 @@ impl crate::game::ServerGame<'_> {
                                             .entities
                                             .mobs
                                             .iter()
-                                            .find(|m| m.id == id && m.join == join && !m.removed)
+                                            .find(|m| {
+                                                m.core.id == id && m.core.join == join && !m.removed
+                                            })
                                             .is_some_and(|m| m.species() == Species::Enderman)
                                         {
                                             // Enderman.projectileReceivesSideEffectsOnHit(wasHurt) == wasHurt.
@@ -974,7 +978,7 @@ impl crate::game::ServerGame<'_> {
                                 .entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == id && m.join == join && !m.removed)
+                                .find(|m| m.core.id == id && m.core.join == join && !m.removed)
                         {
                             // LivingEntity.hurtServer: PLAYER_HURT_ENTITY.
                             let victim = self.mob_entity(m);

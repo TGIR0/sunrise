@@ -66,7 +66,7 @@ fn a_withers_nether_star_lives_12000_ticks() {
             .mobs
             .iter()
             .find(|m| m.species() == Species::Wither)
-            .map(|m| m.position)
+            .map(|m| m.core.position)
             .expect("the wither mob");
         // `Entity.kill` through `/kill`: the hit runs LivingEntity.die now.
         game.kill_target(wither);

@@ -109,6 +109,7 @@ fn a_killed_mob_posts_its_death_before_the_command_returns() {
             .iter()
             .find(|m| m.species() == sunrise_sim::mobs::Species::Pig)
             .unwrap()
+            .core
             .id;
         let time = game.world.game_time;
         let (_, said) = run(game, "data get block 8 100 8 listener");
@@ -137,7 +138,7 @@ fn a_killed_mob_posts_its_death_before_the_command_returns() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pig)
+                .find(|m| m.core.id == pig)
                 .unwrap()
                 .health,
             0.0
@@ -154,7 +155,10 @@ fn a_killed_mob_posts_its_death_before_the_command_returns() {
         let later = deaths(game, |g| g.tick_creature_entities().unwrap());
         assert_eq!(later, [], "no next-tick duplicate");
         assert!(
-            game.entities.mobs.iter().any(|m| m.id == pig && !m.removed),
+            game.entities
+                .mobs
+                .iter()
+                .any(|m| m.core.id == pig && !m.removed),
             "the body stays"
         );
         // The rest of the death still runs once: the pig's loot is on the ground.

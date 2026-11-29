@@ -101,8 +101,13 @@ impl ServerGame<'_> {
         let id = self.create_triggered(kind, at, 0.0);
         // CarvedPumpkinBlock.trySpawnGolem: setPlayerCreated(true) on the iron golem.
         if kind == "minecraft:iron_golem"
-            && let Some(m) =
-                id.and_then(|id| self.common.entities.mobs.iter_mut().find(|m| m.id == id))
+            && let Some(m) = id.and_then(|id| {
+                self.common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+            })
         {
             m.extra.player_created = true;
         }
@@ -165,10 +170,15 @@ impl ServerGame<'_> {
                     .insert((below[0], below[1], below[2]), entity);
             }
         }
-        if let Some(m) = id.and_then(|id| self.common.entities.mobs.iter_mut().find(|m| m.id == id))
-        {
+        if let Some(m) = id.and_then(|id| {
+            self.common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+        }) {
             m.extra.variant = weather;
-            let p = [m.position.x, m.position.y, m.position.z];
+            let p = [m.core.position.x, m.core.position.y, m.core.position.z];
             self.server_play_sound("minecraft:entity.copper_golem.spawn", p, 1.0, 1.0);
         }
         self.server_process_level_events()
@@ -179,7 +189,7 @@ impl ServerGame<'_> {
     /// (`WitherSkullBlock.checkSpawn`).
     pub(in crate::game) fn trigger_summoned(&mut self, id: Option<u32>, reach: f64) {
         let Some(built) = id
-            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id))
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
             .cloned()
         else {
             return;
@@ -188,7 +198,7 @@ impl ServerGame<'_> {
         let half = f64::from(built.width()) / 2.0;
         let height = f64::from(built.height());
         let [x, y, z] = me.position;
-        let p = built.position;
+        let p = built.core.position;
         // The player's box is 0.6 wide and 1.8 tall.
         let near = x + 0.3 >= p.x - half - reach
             && x - 0.3 <= p.x + half + reach
@@ -244,7 +254,7 @@ impl ServerGame<'_> {
         mob.previous_yaw = yaw;
         mob.previous_body_yaw = yaw;
         mob.previous_head_yaw = yaw;
-        let id = mob.id;
+        let id = mob.core.id;
         self.common.entities.mobs.push(mob);
         self.admit_new_mobs(self.common.entities.mobs.len() - 1);
         Some(id)

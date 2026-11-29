@@ -75,7 +75,7 @@ mod projection_tests {
             90.0,
         );
         mob.head_pitch = -12.0;
-        assert_eq!(mob.projected_position(), mob.position);
+        assert_eq!(mob.projected_position(), mob.core.position);
         assert_eq!(mob.projected_rotation(), Some([mob.yaw, mob.head_pitch]));
         assert_eq!(mob.projected_bounds(), Some(mob.bounds()));
 

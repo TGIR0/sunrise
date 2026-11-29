@@ -585,7 +585,13 @@ impl crate::game::ServerGame<'_> {
             match t {
                 Target::Player => self.swing_arm(),
                 Target::Mob(id) => {
-                    if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
+                    {
                         m.ai.swinging = true;
                         m.ai.swing_time = -1;
                     }
@@ -777,7 +783,12 @@ impl crate::game::ServerGame<'_> {
         t: Target,
     ) -> Option<&mut sunrise_world::attributes::entity::EntityAttributes> {
         if let Target::Mob(id) = t {
-            let mob = self.common.entities.mobs.iter_mut().find(|m| m.id == id)?;
+            let mob = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)?;
             return sunrise_sim::mobs::finalize::attribute_map(
                 mob,
                 self.common.motion.attributes(),
@@ -853,7 +864,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == i)
+                        .find(|m| m.core.id == i)
                         .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species())),
                     _ => None,
                 };
@@ -934,7 +945,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .extra
                     .mount?
             }

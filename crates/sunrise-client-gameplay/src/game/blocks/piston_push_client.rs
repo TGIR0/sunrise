@@ -504,7 +504,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(|m| m.extra.mount)
                 && mount != id
             {

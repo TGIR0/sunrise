@@ -662,22 +662,22 @@ mod tests {
                     let world = game.mob_world_base(&snapshot);
                     let mut mob = Mob::new(10, horse.clone(), at, 0.0);
                     mob.ground.on_ground = true;
-                    mob.velocity = Vec3::new(0.2, 0.0, 0.0);
+                    mob.core.velocity = Vec3::new(0.2, 0.0, 0.0);
                     calls.store(0, Ordering::SeqCst);
                     mob.travel(&world, &mut damage.level(), Vec3::ZERO, &mut Vec::new());
                     assert!(
-                        (mob.velocity.x - drag).abs() < 1.0e-7,
+                        (mob.core.velocity.x - drag).abs() < 1.0e-7,
                         "mob {block}: {}",
-                        mob.velocity.x
+                        mob.core.velocity.x
                     );
                     assert_eq!(
                         calls.load(Ordering::SeqCst),
                         listens,
                         "one answer per mob travel tick"
                     );
-                    mob.position = at;
+                    mob.core.position = at;
                     mob.ground.on_ground = true;
-                    mob.velocity = Vec3::ZERO;
+                    mob.core.velocity = Vec3::ZERO;
                     mob.extra.leash = Some(leash::Holder::Mob(99));
                     mob.extra.leash_spin = 2.0;
                     calls.store(0, Ordering::SeqCst);
@@ -710,13 +710,13 @@ mod tests {
             game.world.set(6, 64, 5, path).unwrap();
             let world = game.mob_world_base(&[]);
             let mut edge = Mob::new(12, horse, Vec3::new(6.25, 65.0, 5.5), 0.0);
-            edge.velocity = Vec3::new(0.0, -0.08, 0.0);
+            edge.core.velocity = Vec3::new(0.0, -0.08, 0.0);
             edge.travel(&world, &mut damage.level(), Vec3::ZERO, &mut Vec::new());
             assert_eq!(edge.ground.supporting_block, Some(BlockPos::new(5, 64, 5)));
-            edge.velocity = Vec3::new(0.2, -0.08, 0.0);
+            edge.core.velocity = Vec3::new(0.2, -0.08, 0.0);
             calls.store(0, Ordering::SeqCst);
             edge.travel(&world, &mut damage.level(), Vec3::ZERO, &mut Vec::new());
-            assert_eq!(edge.velocity.x, 0.2 * f64::from(0.98_f32 * 0.91));
+            assert_eq!(edge.core.velocity.x, 0.2 * f64::from(0.98_f32 * 0.91));
             assert_eq!(calls.load(Ordering::SeqCst), 1, "wool's friction Part");
         });
     }

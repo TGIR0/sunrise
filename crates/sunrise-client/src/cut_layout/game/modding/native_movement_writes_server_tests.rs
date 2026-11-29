@@ -527,7 +527,7 @@ fn server_non_finite_movement_writes_refuse_without_drawing_random() {
         game.server.next_entity += 1;
         let pig_id = game.server.next_entity;
         let mut mob = Mob::new(pig_id, kind, Vec3::new(3.0, 64.0, 5.0), 0.0);
-        mob.velocity = Vec3::new(-0.5, 0.25, 0.5);
+        mob.core.velocity = Vec3::new(-0.5, 0.25, 0.5);
         game.entities.mobs.push(mob);
 
         let a = NativeServerGameExt1::player(game, 12).unwrap().entity();

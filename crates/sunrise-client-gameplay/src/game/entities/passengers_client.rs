@@ -112,8 +112,8 @@ impl ClientGame<'_> {
                 continue;
             };
             for &j in js {
-                let position =
-                    self.remote_rider_position_override(vehicle, self.common.entities.mobs[j].id);
+                let position = self
+                    .remote_rider_position_override(vehicle, self.common.entities.mobs[j].core.id);
                 let mob = &mut self.common.entities.mobs[j];
                 match position {
                     Some(position) => Seat::place_mob(mob, position),
@@ -170,13 +170,13 @@ impl ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == vehicle && !m.removed)
+            .find(|m| m.core.id == vehicle && !m.removed)
         {
             let (index, count) = self.client_passenger_place(vehicle, rider);
             let attachment = sunrise_gameplay_common::game::CommonGame::mob_passenger_attachment(
                 v, false, index, count,
             );
-            return Some(riders::seat(attachment, 0.0, v.position, v.yaw));
+            return Some(riders::seat(attachment, 0.0, v.core.position, v.yaw));
         }
         let at = self.client_passenger_riding_position(vehicle, None, None, &HashMap::new())?;
         Some(Vec3::new(at.x, at.y, at.z))
@@ -212,7 +212,13 @@ impl ClientGame<'_> {
         if let Some(v) = index
             .get(&vehicle)
             .map(|&j| &self.common.entities.mobs[j])
-            .or_else(|| self.common.entities.mobs.iter().find(|m| m.id == vehicle))
+            .or_else(|| {
+                self.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == vehicle)
+            })
         {
             // Another player: the top of its box for the pose its server synced.
             let attachment = if &*v.kind.id == "minecraft:player" {
@@ -224,7 +230,7 @@ impl ClientGame<'_> {
             } else {
                 riders::passenger_attachment(v)
             };
-            let at = riders::seat(attachment, 0.0, v.position, v.yaw);
+            let at = riders::seat(attachment, 0.0, v.core.position, v.yaw);
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
         if let Some(d) = self.client.text_displays.0.get(&(vehicle as i32)) {
@@ -333,7 +339,7 @@ impl ClientGame<'_> {
             .mobs
             .iter()
             .enumerate()
-            .map(|(i, m)| (m.id, i))
+            .map(|(i, m)| (m.core.id, i))
             .collect();
         // Seat non-mob-backed rows before mobs use them as vehicles.
         self.position_remote_general_passengers(&index, false);
@@ -387,7 +393,7 @@ impl ClientGame<'_> {
                         Vec3::new(at.x, at.y - offset, at.z),
                     );
                     m.previous = Vec3::new(before.x, before.y - offset, before.z);
-                    m.velocity = Vec3::ZERO;
+                    m.core.velocity = Vec3::ZERO;
                     m.fall_distance = 0.0;
                     m.ground.on_ground = false;
                     m.ai.nav.stop();
@@ -398,7 +404,7 @@ impl ClientGame<'_> {
                     || vehicle.species() == sunrise_sim::mobs::Species::HappyGhast
                     || vehicle.kind.passenger_attachments.len() > 1
                 {
-                    self.client_passenger_place(v, self.common.entities.mobs[i].id)
+                    self.client_passenger_place(v, self.common.entities.mobs[i].core.id)
                 } else {
                     (0, 1)
                 };
@@ -408,7 +414,7 @@ impl ClientGame<'_> {
                     place.0,
                     place.1,
                 );
-                let (pos, prev) = (vehicle.position, vehicle.previous);
+                let (pos, prev) = (vehicle.core.position, vehicle.previous);
                 let (yaw, prev_yaw) = (vehicle.yaw, vehicle.previous_yaw);
                 let (body, prev_body) = (vehicle.body_yaw, vehicle.previous_body_yaw);
                 let rider = &self.common.entities.mobs[i];
@@ -433,7 +439,7 @@ impl ClientGame<'_> {
                     riders::seat(attach, offset, pos, yaw),
                 );
                 m.previous = riders::seat(attach, offset, prev, prev_yaw);
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
                 if takes_body {

@@ -407,11 +407,11 @@ impl crate::game::ClientGame<'_> {
             let eye = self.common.eye_position()?;
             return Some(Vec3::new(eye[0], eye[1], eye[2]));
         }
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(Vec3::new(
-            m.position.x,
-            m.position.y + m.eye_height(),
-            m.position.z,
+            m.core.position.x,
+            m.core.position.y + m.eye_height(),
+            m.core.position.z,
         ))
     }
 
@@ -613,14 +613,20 @@ impl crate::game::ClientGame<'_> {
                         game.pick_section_move(r.core.id, r.core.position.components());
                         continue;
                     }
-                    if let Some(m) = game.common.entities.mobs.iter().find(|m| m.id == target) {
+                    if let Some(m) = game
+                        .common
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == target)
+                    {
                         // Another player's motion is not known here: its step.
                         r.core.velocity = Vec3::new(
-                            m.position.x - r.previous.x,
-                            m.position.y - r.previous.y,
-                            m.position.z - r.previous.z,
+                            m.core.position.x - r.previous.x,
+                            m.core.position.y - r.previous.y,
+                            m.core.position.z - r.previous.z,
                         );
-                        r.core.position = m.position;
+                        r.core.position = m.core.position;
                     }
                 }
                 game.pick_section_move(r.core.id, r.core.position.components());

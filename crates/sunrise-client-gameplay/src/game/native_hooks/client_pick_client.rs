@@ -185,7 +185,7 @@ impl crate::game::ClientGame<'_> {
             }
             Target::Mob(id) => sunrise_gameplay_common::game::native_living_body::body_kind_name(
                 sunrise_sim::health::LivingBody::Mob(
-                    self.common.entities.mobs.iter().find(|m| m.id == id)?,
+                    self.common.entities.mobs.iter().find(|m| m.core.id == id)?,
                 ),
             ),
             Target::Item(_) => "minecraft:item",
@@ -269,7 +269,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .kind
                     .type_key
             }
@@ -294,8 +294,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map(|m| [m.position.x, m.position.y, m.position.z]),
+                .find(|m| m.core.id == id)
+                .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z]),
             Target::Item(id) => self
                 .common
                 .entities
@@ -515,7 +515,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.head_pitch]),
             Target::Item(id) => self
                 .common
@@ -755,7 +755,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == uid)
+                    .find(|m| m.core.id == uid)
                     .map(|m| sunrise_command::args::normalize(&m.kind.id)),
                 Target::Boat(uid) => self
                     .common

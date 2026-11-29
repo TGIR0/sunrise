@@ -294,7 +294,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id as i32 == id && m.alive())
+            .position(|m| m.core.id as i32 == id && m.alive())
             .filter(|_| {
                 self.common
                     .entities
@@ -306,7 +306,7 @@ impl crate::game::ServerGame<'_> {
             let Some(host) = self.server.lan.as_ref() else {
                 return Err(ActionRefused::Stale);
             };
-            if host.hub.guests[gi].vehicle == Some(self.common.entities.mobs[index].id) {
+            if host.hub.guests[gi].vehicle == Some(self.common.entities.mobs[index].core.id) {
                 return Ok(Struck::Stopped);
             }
             // A mace's smash sets the attacker's velocity and sends it at once, before the
@@ -535,7 +535,13 @@ impl crate::game::ServerGame<'_> {
         {
             return Some(g.bounds());
         }
-        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.id as i32 == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id as i32 == id)
+        {
             return Some(m.bounds());
         }
         if let Some((lo, hi, _)) = self.server_object_target(id) {
@@ -944,7 +950,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id as i32 == id)
+            .find(|m| m.core.id as i32 == id)
             .map(|m| {
                 let b = m.bounds();
                 let (mn, mx) = (b.min_position(), b.max_position());

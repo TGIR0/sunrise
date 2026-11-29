@@ -209,7 +209,7 @@ fn borrowed_spawn_first_read_and_dimension_transfer_keep_one_initialization() {
                 .unwrap();
             // Portals move a live entity using its saved representation, retaining its map.
             let state = game.take_transferred_entity_state(id);
-            game.entities.mobs.retain(|mob| mob.id != id);
+            game.entities.mobs.retain(|mob| mob.core.id != id);
             game.detach_entity(id);
             game.enter_level(Dim::Nether).unwrap();
             fixture_resident_column(&mut game.world, (0, 0));
@@ -221,7 +221,7 @@ fn borrowed_spawn_first_read_and_dimension_transfer_keep_one_initialization() {
             );
             assert_eq!(calls.lock().unwrap().len(), 1);
             game.forget_entity(moved);
-            game.entities.mobs.retain(|mob| mob.id != moved);
+            game.entities.mobs.retain(|mob| mob.core.id != moved);
             let replacement = game.load_mob(tag("minecraft:cow", uuid[0]), None).unwrap();
             assert_eq!(
                 value_key.get(game, Holder::Entity(replacement), Clone::clone),
@@ -961,7 +961,7 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             let child_state = game.take_transferred_entity_state(ghost);
             let parent_state = game.take_transferred_entity_state(id);
             game.persist.off_level.remove(&ghost);
-            game.entities.mobs.retain(|mob| mob.id != id);
+            game.entities.mobs.retain(|mob| mob.core.id != id);
             game.detach_entity(ghost);
             game.detach_entity(id);
             game.enter_level(Dim::Nether).unwrap();
@@ -1007,7 +1007,7 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             assert!(rows.try_next().unwrap().is_some());
             assert!(rows.try_next().unwrap().is_none());
             game.forget_entity(arrived);
-            game.entities.mobs.retain(|mob| mob.id != arrived);
+            game.entities.mobs.retain(|mob| mob.core.id != arrived);
             let rebuilt = game.load_mob(tag("minecraft:pig", 200), None).unwrap();
             assert_eq!(
                 saved_key.get(game, Holder::Entity(rebuilt), Clone::clone),
@@ -1048,7 +1048,7 @@ fn mob_constructor_first_store_binds_only_the_resident_lifetime() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == id)
+                    .find(|mob| mob.core.id == id)
                     .unwrap()
                     .attachment_lifetime
                     .is_bound()

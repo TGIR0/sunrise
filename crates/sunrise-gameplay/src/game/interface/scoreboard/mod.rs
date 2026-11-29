@@ -588,7 +588,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(tame_owner)
         })
     }
@@ -604,8 +604,8 @@ impl crate::game::ServerGame<'_> {
         if self.common.score.board.teams.is_empty() {
             return None;
         }
-        let own_uuid = *self.common.persist.uuids.get(&m.id)?;
-        let own = self.scoreboard_name(m.id, own_uuid);
+        let own_uuid = *self.common.persist.uuids.get(&m.core.id)?;
+        let own = self.scoreboard_name(m.core.id, own_uuid);
         if let Some(team) = self.common.score.board.players_team(&own) {
             return Some(team);
         }
@@ -617,7 +617,7 @@ impl crate::game::ServerGame<'_> {
                 .iter()
                 .filter(|(_, found)| **found == uuid)
                 .find_map(|(&id, _)| {
-                    if id == actor.id {
+                    if id == actor.core.id {
                         (!actor.removed).then_some(actor)
                     } else {
                         world
@@ -638,11 +638,11 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == id)
+                .find(|mob| mob.core.id == id)
                 .and_then(tame_owner)
         });
         let owner_name = if let Some(mob) = loaned(root) {
-            self.scoreboard_name(mob.id, root)
+            self.scoreboard_name(mob.core.id, root)
         } else {
             match self.target_by_uuid(ints_uuid(root))? {
                 Target::Player => self.acting_player_name().to_owned(),
@@ -670,7 +670,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter_map(|m| Some((m.id, tame_owner(m)?)))
+            .filter_map(|m| Some((m.core.id, tame_owner(m)?)))
             .collect();
         let host = self
             .player_identity()

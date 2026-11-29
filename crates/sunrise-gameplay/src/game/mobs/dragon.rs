@@ -3141,7 +3141,7 @@ impl crate::game::ServerGame<'_> {
             // part's list in turn, so Thorns' level and dragon draws follow it.
             for part in 0..4 {
                 for (index, &allowed) in allowed.iter().enumerate() {
-                    let id = self.common.entities.mobs[index].id;
+                    let id = self.common.entities.mobs[index].core.id;
                     let plan = self.prepare_knockback_credit(
                         id as i32,
                         Some(Who::Mob(frame.dragon_id)),
@@ -3243,7 +3243,7 @@ impl crate::game::ServerGame<'_> {
                     .mobs
                     .iter()
                     .filter(|m| m.alive())
-                    .map(|m| (m.bounds(), m.position)),
+                    .map(|m| (m.bounds(), m.core.position)),
             )
             .collect();
         let id = self.take_entity_id();
@@ -3323,7 +3323,7 @@ impl crate::game::ServerGame<'_> {
                             "instant_damage",
                         )
                 })
-                .map(|m| (m.id, m.bounds(), m.position))
+                .map(|m| (m.core.id, m.bounds(), m.core.position))
                 .collect()
         };
         let mut harmed: Vec<(FightWho, f32)> = Vec::new();
@@ -3928,8 +3928,16 @@ impl crate::game::ServerGame<'_> {
                 let w = f64::from(m.width()) / 2.0;
                 let h = f64::from(m.height());
                 touches(
-                    Vec3::new(m.position.x - w, m.position.y, m.position.z - w),
-                    Vec3::new(m.position.x + w, m.position.y + h, m.position.z + w),
+                    Vec3::new(
+                        m.core.position.x - w,
+                        m.core.position.y,
+                        m.core.position.z - w,
+                    ),
+                    Vec3::new(
+                        m.core.position.x + w,
+                        m.core.position.y + h,
+                        m.core.position.z + w,
+                    ),
                 )
             })
     }

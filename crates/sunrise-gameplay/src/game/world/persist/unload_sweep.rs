@@ -38,8 +38,8 @@ impl crate::game::ServerGame<'_> {
         };
         let leaving: HashSet<u32> = self
             .mob_objects()
-            .filter(|m| leaves(m.id, m.position, m.extra.mount))
-            .map(|m| m.id)
+            .filter(|m| leaves(m.core.id, m.core.position, m.extra.mount))
+            .map(|m| m.core.id)
             .chain(
                 self.common
                     .entities
@@ -243,15 +243,15 @@ impl crate::game::ServerGame<'_> {
             keep
         });
         self.common.entities.mobs.retain(|m| {
-            let keep = !leaving.contains(&m.id);
+            let keep = !leaving.contains(&m.core.id);
             if !keep {
                 crate::game::record_departure!(
                     dim,
-                    m.id,
+                    m.core.id,
                     crate::game::native_hooks::mob_kind(m),
                     Some("unloaded_to_chunk")
                 );
-                removed.push(m.id);
+                removed.push(m.core.id);
             }
             keep
         });
@@ -499,7 +499,7 @@ mod departure_order_tests {
                     .entities
                     .mobs
                     .iter()
-                    .map(|mob| mob.id)
+                    .map(|mob| mob.core.id)
                     .collect::<Vec<_>>(),
                 [staying_rider]
             );

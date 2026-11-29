@@ -880,8 +880,8 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|m| ticks(m.position) && self.mob_portal_eligible(m))
-            .map(|m| (m.id, m.position, m.width(), m.height()))
+            .filter(|m| ticks(m.core.position) && self.mob_portal_eligible(m))
+            .map(|m| (m.core.id, m.core.position, m.width(), m.height()))
             .chain(
                 self.common
                     .entities
@@ -1013,13 +1013,13 @@ impl crate::game::ServerGame<'_> {
             .dropped
             .iter()
             .map(|e| (e.core.id, true, ticks(e.core.position)))
-            .chain(
-                self.common
-                    .entities
-                    .mobs
-                    .iter()
-                    .map(|m| (m.id, self.mob_portal_eligible(m), ticks(m.position))),
-            )
+            .chain(self.common.entities.mobs.iter().map(|m| {
+                (
+                    m.core.id,
+                    self.mob_portal_eligible(m),
+                    ticks(m.core.position),
+                )
+            }))
             .chain(self.common.entities.boats.iter().map(|b| {
                 (
                     b.core.id,

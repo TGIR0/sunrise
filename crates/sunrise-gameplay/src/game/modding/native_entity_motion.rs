@@ -88,7 +88,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && sunrise_sim::mobs::equine::controlled(m)),
+                .any(|m| m.core.id == id && sunrise_sim::mobs::equine::controlled(m)),
             _ => false,
         }
     }
@@ -408,7 +408,12 @@ impl crate::game::ServerGame<'_> {
         // LivingEntity.getViewYRot(1.0F) is head yaw, not body yaw.
         match target {
             Target::Mob(id) => {
-                yaw = self.entities.mobs.iter().find(|m| m.id == id)?.head_yaw;
+                yaw = self
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id)?
+                    .head_yaw;
             }
             Target::Player | Target::Guest(_) => {
                 if let Some(guest) = self.native_target_guest(target) {
@@ -597,7 +602,7 @@ pub(in crate::game) mod tests {
                 None,
             );
             assert_eq!(game.entity_on_block(entity), Some([0, 64, 0]));
-            game.entities.mobs[0].position = Vec3::new(1.1, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(1.1, 65.0, 0.5);
             let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
@@ -607,7 +612,7 @@ pub(in crate::game) mod tests {
             );
             assert_eq!(game.entity_on_block(entity), Some([1, 64, 0]));
             // Off the ground there is no support: the cell under the feet.
-            game.entities.mobs[0].position = Vec3::new(0.9, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(0.9, 65.0, 0.5);
             let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
@@ -633,7 +638,7 @@ pub(in crate::game) mod tests {
             assert_eq!(game.entity_on_block(entity), Some([1, 64, 0]));
 
             // Facing south (yaw 0) level, the eyes see a block two cells ahead.
-            game.entities.mobs[0].position = Vec3::new(0.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(0.5, 65.0, 0.5);
             let eyes = game.entity_eye_position(entity).unwrap();
             let wall = [0, eyes[1].floor() as i32, 2];
             game.world.set(wall[0], wall[1], wall[2], stone).unwrap();
@@ -644,14 +649,14 @@ pub(in crate::game) mod tests {
             assert_near(hit.location, [0.5, eyes[1], 2.0]);
             // Too short a ray misses, as does one over an empty column.
             assert!(game.entity_pick(entity, 1.0, false).unwrap().miss);
-            game.entities.mobs[0].position = Vec3::new(5.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 0.5);
             assert!(game.entity_pick(entity, 3.0, false).unwrap().miss);
             // A ray into a column that is not loaded has no answer, neither a miss nor a hit.
-            game.entities.mobs[0].position = Vec3::new(5.5, 65.0, 14.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 14.5);
             assert!(game.entity_pick(entity, 3.0, false).is_none());
-            game.entities.mobs[0].position = Vec3::new(5.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 0.5);
             // Looking straight down from the stand hits the top of its support.
-            game.entities.mobs[0].position = Vec3::new(1.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(1.5, 65.0, 0.5);
             game.entities.mobs[0].head_pitch = 90.0;
             let down = game.entity_pick(entity, 3.0, false).unwrap();
             assert_eq!((down.block, down.face), ([1, 64, 0], BlockFace::Up));

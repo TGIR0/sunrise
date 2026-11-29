@@ -29,17 +29,17 @@ impl ServerGame<'_> {
             let m = &self.common.entities.mobs[i];
             if m.species() != Species::Panda
                 || !m.alive()
-                || !self.common.creatures.ticked.contains(&m.id)
+                || !self.common.creatures.ticked.contains(&m.core.id)
             {
                 continue;
             }
-            let id = m.id;
+            let id = m.core.id;
             let wants = |g: &Self, e: &sunrise_sim::entities::ItemEntity| {
                 e.pickup_delay == 0 && g.panda_eats_from_ground(&e.stack.item)
             };
             // Mob.aiStep: the items within the box grown by (1, 0, 1).
             if m.can_pick_up_loot()
-                && self.entity_grief(m.id, griefing)
+                && self.entity_grief(m.core.id, griefing)
                 && m.extra.main_hand_id().is_none()
             {
                 let reach = m.bounds().inflate(Vec3::new(1.0, 0.0, 1.0));
@@ -106,8 +106,8 @@ impl ServerGame<'_> {
         if m.ai.target.is_some() {
             panda::got_bamboo(m);
         }
-        let at = [m.position.x, m.position.y, m.position.z];
-        let id = m.id;
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
+        let id = m.core.id;
         let mut dropped = None;
         let mut loved = false;
         if m.is_baby() {
@@ -143,7 +143,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(sunrise_gameplay_common::game::native_hooks::mob_kind)
                 .unwrap_or_default();
             self.native_entity_enter_love_mode(id, &kind, self.server.lan_acting_uuid);
@@ -163,7 +163,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| m.bounds().inflate(Vec3::new(10.0, 10.0, 10.0)))
         else {
             return;
@@ -186,7 +186,7 @@ impl ServerGame<'_> {
                         m.needs_sync = true;
                         let power = f64::from(m.jump_power(&w));
                         if power > 1.0e-5 {
-                            m.velocity.y = power.max(m.velocity.y);
+                            m.core.velocity.y = power.max(m.core.velocity.y);
                         }
                     }
                 }

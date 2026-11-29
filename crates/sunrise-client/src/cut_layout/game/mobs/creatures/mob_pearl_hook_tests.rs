@@ -121,7 +121,7 @@ pub(crate) fn run_mob_pearls_use_the_hook_and_recheck_listener_writes_without_pl
                 mob.head_pitch = -12.0;
                 mob.previous_yaw = -10.0;
                 mob.previous_head_pitch = 20.0;
-                mob.velocity = Vec3::new(0.5, -0.25, 0.75);
+                mob.core.velocity = Vec3::new(0.5, -0.25, 0.75);
                 mob.fall_distance = 9.0;
                 let health = mob.health;
                 game.entities.mobs.push(mob);
@@ -146,23 +146,27 @@ pub(crate) fn run_mob_pearls_use_the_hook_and_recheck_listener_writes_without_pl
                     expected_random.next_long(),
                     "mob pearl handling makes no player endermite draw"
                 );
-                let mob = game.entities.mobs.iter().find(|m| m.id == id && !m.removed);
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed);
                 match action {
                     0 => {
                         let m = mob.unwrap();
-                        assert_eq!(m.position, from);
+                        assert_eq!(m.core.position, from);
                         assert_eq!(m.fall_distance, 9.0);
                     }
                     1 => {
                         let m = mob.unwrap();
-                        assert_eq!(m.position, Vec3::new(12.0, 80.0, -4.0));
-                        assert_eq!(m.velocity, Vec3::ZERO);
+                        assert_eq!(m.core.position, Vec3::new(12.0, 80.0, -4.0));
+                        assert_eq!(m.core.velocity, Vec3::ZERO);
                         assert_eq!(m.fall_distance, 0.0);
                         assert_eq!((m.yaw, m.head_pitch), (37.0, -12.0));
                         assert_eq!((m.previous_yaw, m.previous_head_pitch), (37.0, -12.0));
                         assert_eq!(m.health, health);
                     }
-                    2 => assert_eq!(mob.unwrap().position, Vec3::new(3.0, 70.0, 3.0)),
+                    2 => assert_eq!(mob.unwrap().core.position, Vec3::new(3.0, 70.0, 3.0)),
                     3 => assert!(mob.is_none()),
                     _ => unreachable!(),
                 }

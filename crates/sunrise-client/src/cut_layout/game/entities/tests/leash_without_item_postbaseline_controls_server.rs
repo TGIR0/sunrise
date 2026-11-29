@@ -55,7 +55,12 @@ fn holder_detach_still_dispatches_the_actual_interaction_criterion() {
         "summon frog 4.5 100 6.5 {UUID:[I;9,9,9,8],NoAI:1b,variant:\"minecraft:temperate\"}"
     ));
     let id = game.mob_by_uuid([9, 9, 9, 8]).unwrap();
-    let index = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+    let index = game
+        .entities
+        .mobs
+        .iter()
+        .position(|m| m.core.id == id)
+        .unwrap();
     assert!(game.run_command("item replace entity @s hotbar.0 with lead 4"));
     game.persist.raw.remove(&id);
     let target = || {

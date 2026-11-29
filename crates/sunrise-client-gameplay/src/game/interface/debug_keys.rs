@@ -1067,7 +1067,7 @@ impl crate::game::ClientGame<'_> {
         {
             let (kind, position, id) = {
                 let m = &self.common.entities.mobs[index];
-                (m.kind.id.clone(), m.position, m.id)
+                (m.kind.id.clone(), m.core.position, m.core.id)
             };
             if query {
                 // DebugQueryHandler.queryEntityTag: the answer copies it.
@@ -1166,8 +1166,8 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
-                    .map_or(position, |m| m.position);
+                    .find(|m| m.core.id == id)
+                    .map_or(position, |m| m.core.position);
                 self.copy_create_entity_command(&kind, position, tag);
                 self.debug_translated("debug.inspect.server.entity");
             }
@@ -1244,13 +1244,13 @@ impl crate::game::ClientGame<'_> {
         let lerp = |a: f64, b: f64| a + f64::from(alpha) * (b - a);
         let lerpf = |a: f32, b: f32| a + alpha * (b - a);
         for m in self.common.entities.mobs.iter() {
-            if m.removed || m.is_invisible() || hide_camera == Some(m.id) {
+            if m.removed || m.is_invisible() || hide_camera == Some(m.core.id) {
                 continue;
             }
             let pos = [
-                lerp(m.previous.x, m.position.x),
-                lerp(m.previous.y, m.position.y),
-                lerp(m.previous.z, m.position.z),
+                lerp(m.previous.x, m.core.position.x),
+                lerp(m.previous.y, m.core.position.y),
+                lerp(m.previous.z, m.core.position.z),
             ];
             let view = (
                 lerpf(m.previous_head_pitch, m.head_pitch),

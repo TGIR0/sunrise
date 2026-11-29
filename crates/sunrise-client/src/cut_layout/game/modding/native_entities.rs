@@ -471,7 +471,7 @@ pub(crate) mod tests {
                     .mobs
                     .push(Mob::new(base + 3, sheep, Vec3::ZERO, 0.0));
                 assert!(!game.native_joins_flush(true, base + 3));
-                assert!(!game.entities.mobs.iter().any(|mob| mob.id == base + 3));
+                assert!(!game.entities.mobs.iter().any(|mob| mob.core.id == base + 3));
                 game.native_entity_left(base + 3);
                 assert!(leaves.lock().unwrap().is_empty());
                 assert_eq!(

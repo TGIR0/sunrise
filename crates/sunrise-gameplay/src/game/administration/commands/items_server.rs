@@ -759,7 +759,12 @@ impl crate::game::ServerGame<'_> {
             Slot::Equipment(i) => self.common.equipment.get(*i).cloned(),
             Slot::Ender(i) => self.server.ender_items.get(*i).cloned().flatten(),
             Slot::Mob(id, key) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == *id)?;
+                let m = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == *id)?;
                 m.equipment_stacks()[mob_slot(key)?].clone()
             }
             Slot::Stand(id, i) => self
@@ -897,7 +902,13 @@ impl crate::game::ServerGame<'_> {
                 None => false,
             },
             Slot::Mob(id, key) => {
-                let Some(index) = self.common.entities.mobs.iter().position(|m| m.id == *id) else {
+                let Some(index) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == *id)
+                else {
                     return false;
                 };
                 let Some(slot) = mob_slot(key) else {
@@ -906,7 +917,7 @@ impl crate::game::ServerGame<'_> {
                 let m = &self.common.entities.mobs[index];
                 let old = m.equipment_stacks()[slot].clone();
                 let first_tick = m.first_tick;
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 let same = match (&old, &stack) {
                     (None, None) => true,
                     (Some(a), Some(b)) => a.same_item_same_components(b),

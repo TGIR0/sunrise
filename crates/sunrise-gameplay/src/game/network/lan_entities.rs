@@ -335,7 +335,7 @@ impl ServerGame<'_> {
         }
         for m in self.common.entities.mobs.iter().filter(|m| !m.removed) {
             if let Some(vehicle) = m.extra.mount {
-                riding.add(vehicle as i32, m.id as i32);
+                riding.add(vehicle as i32, m.core.id as i32);
             }
         }
         for (&vehicle, pass) in &mut riding.passengers {
@@ -349,7 +349,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == vehicle as u32)
+                .find(|m| m.core.id == vehicle as u32)
                 .and_then(|m| m.extra.rider)
                 && let Some(pos) = pass.iter().position(|&p| p == driver as i32)
                 && pos != 0

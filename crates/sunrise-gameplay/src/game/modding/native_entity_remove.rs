@@ -204,7 +204,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == id && !m.removed)
+            .any(|m| m.core.id == id && !m.removed)
         {
             return;
         }
@@ -221,7 +221,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && !m.removed)
+                .any(|m| m.core.id == id && !m.removed)
         {
             self.finish_mob_removal(id);
         }
@@ -234,7 +234,7 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         mob.removed = true;
-        let position = mob.position;
+        let position = mob.core.position;
         self.server.last_hurt_by_player.remove(&id);
         self.dismount_mob(id);
         self.dismount_removed_passengers(id, position.y);
@@ -252,7 +252,13 @@ impl crate::game::ServerGame<'_> {
     /// What a killed mob's effects do on removal (Oozing's slimes, Weaving's cobwebs, Wind
     /// Charged's burst).
     pub(in crate::game::server_side) fn mob_removal_effects(&mut self, id: u32) {
-        let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+        let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        else {
             return;
         };
         if !self.common.entities.mobs[i].extra.effects.is_empty() {
@@ -265,7 +271,13 @@ impl crate::game::ServerGame<'_> {
                 .collect();
             let (bounds, silent, mut random) = (m.bounds(), m.silent, m.random.clone());
             self.effects_on_death(&names, bounds, silent, Some(id), Some(&mut random));
-            if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+            if let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            {
                 m.random = random;
             }
         }
@@ -931,7 +943,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == zombie_id)
+                    .find(|m| m.core.id == zombie_id)
                     .unwrap()
                     .alive()
             );
@@ -984,7 +996,7 @@ mod tests {
                     .parked_mobs(super::super::Dim::Overworld)
                     .unwrap()
                     .iter()
-                    .find(|m| m.id == cow_id)
+                    .find(|m| m.core.id == cow_id)
                     .unwrap()
                     .alive()
             );

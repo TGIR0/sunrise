@@ -138,7 +138,7 @@ mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 15)
+                .find(|m| m.core.id == 15)
                 .unwrap()
                 .custom_name = Some("Plain".into());
             assert_eq!(
@@ -214,7 +214,7 @@ mod tests {
             // The saved data loads back with the styled name and the flag.
             let t = game.native_entity_target(mob).unwrap();
             game.apply_entity_nbt(t, Tag::Compound(saved)).unwrap();
-            let m = game.entities.mobs.iter().find(|m| m.id == 12).unwrap();
+            let m = game.entities.mobs.iter().find(|m| m.core.id == 12).unwrap();
             assert_eq!(m.custom_name_text.as_ref(), Some(&name));
             assert_eq!(mob.name(game).as_deref(), Some("Grumbles"));
             assert_eq!(mob.custom_name_visible(game), Some(true));

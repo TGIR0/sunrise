@@ -1720,7 +1720,7 @@ macro_rules! causer_decision {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id as i32 == causing)
+                    .position(|m| m.core.id as i32 == causing)
             })
             .flatten();
         let in_place = $game
@@ -1794,7 +1794,7 @@ macro_rules! player_victim_causer {
                 .entities
                 .mobs
                 .get_mut(index)
-                .filter(|m| m.id as i32 == causing)
+                .filter(|m| m.core.id as i32 == causing)
                 .and_then(|mob| sunrise_sim::health::HitLend::mob(mob)),
             None => parked.and_then(|conn| {
                 sunrise_sim::health::HitLend::parked_guest(

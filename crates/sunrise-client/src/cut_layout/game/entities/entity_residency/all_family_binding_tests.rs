@@ -67,7 +67,7 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
                 bind(game, id, Kind::$kind);
             }};
         }
-        summon!("pig", Mob, entities.mobs);
+        summon!("pig", Mob, entities.mobs; core);
         game.summon_with_nbt(
             "minecraft:item",
             [0.5, 70.0, 0.5],
@@ -105,7 +105,7 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
         summon!("cushion", Cushion, entities.cushions);
         let fence = [0, 70, 0];
         game.tie_knot(fence);
-        let mob_id = game.entities.mobs[0].id;
+        let mob_id = game.entities.mobs[0].core.id;
         assert!(game.set_leash(
             sunrise_gameplay_common::game::commands_common::Target::Mob(mob_id),
             sunrise_sim::mobs::leash::Holder::Knot(fence),

@@ -84,7 +84,7 @@ fn turn(look: GuiEntityLook, centre: [f32; 2]) -> (f32, f32, f32, f32) {
 
 /// `mob` posed still for the screen with the turn `turn` gives it.
 fn pose(mob: &mut Mob, (body, head, pitch, _): (f32, f32, f32, f32)) {
-    mob.previous = mob.position;
+    mob.previous = mob.core.position;
     mob.body_yaw = body;
     mob.previous_body_yaw = body;
     mob.head_yaw = head;
@@ -298,7 +298,7 @@ impl ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed),
+                .find(|m| m.core.id == id && !m.removed),
             Target::Player => {
                 let model = self.client.player_model.as_ref();
                 return Ok(self.with_player_equipment(model.ok_or(GuiEntityError::NoEntity)?));
@@ -365,7 +365,7 @@ impl ClientGame<'_> {
     /// renderer for its type in place of its model, else the model; then the
     /// mods' layers. Full bright, seen from its own position.
     pub fn gui_entity_geometry(&self, mob: &Mob, out: &mut Vec<Vertex>) {
-        let p = mob.position;
+        let p = mob.core.position;
         let origin = DVec3::new(p.x, p.y, p.z);
         let camera = mod_api::Camera {
             position: origin.to_array(),
@@ -412,7 +412,7 @@ impl ClientGame<'_> {
         let extracted = (super::native_entity_renderers::living_renderer(mob).is_some()
             || added.is_some()
             || super::native_render_state_modifiers::has_living_render_state_modifiers(mob))
-        .then(|| self.extract_living_render_state(mob, mob.id, partial, view_camera, false));
+        .then(|| self.extract_living_render_state(mob, mob.core.id, partial, view_camera, false));
         // A mod's renderer for the type draws in place of the model only: the mods' layers
         // still follow, as in the world.
         let modded = self.mod_living_renderer_geometry_with_state(

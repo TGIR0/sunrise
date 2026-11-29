@@ -144,7 +144,7 @@ pub(crate) fn kept(
     id: i32,
 ) -> Option<Vec<(&'static str, i32)>> {
     let id = id as u32;
-    let list = match game.entities.mobs.iter().find(|m| m.id == id) {
+    let list = match game.entities.mobs.iter().find(|m| m.core.id == id) {
         Some(m) => &m.extra.client_effects.list,
         None => {
             &game
@@ -479,7 +479,7 @@ fn effects_count_down_on_the_ticks_their_entity_ticks() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == PIG as u32)
+            .find(|m| m.core.id == PIG as u32)
             .unwrap();
         assert!(pig.fluids.in_water);
         game.tick_remote_entities(true);
@@ -495,10 +495,14 @@ fn a_driven_mounts_effects_count_down_in_its_own_tick() {
     const HORSE: i32 = 37;
     with_spectator(|game| {
         add(game, HORSE, "minecraft:horse", [3.0, 64.0, 3.0]);
-        let horse = game.entities.mobs.iter_mut().find(|m| m.id == HORSE as u32);
+        let horse = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == HORSE as u32);
         horse.unwrap().extra.set_saddled(true);
         ride(game, HORSE, vec![OWN]);
-        assert_eq!(game.driven_mount().map(|m| m.id), Some(HORSE as u32));
+        assert_eq!(game.driven_mount().map(|m| m.core.id), Some(HORSE as u32));
         update(game, HORSE, "minecraft:speed", 100, 0);
         assert!(game.remote_ride(sunrise_sim::sprint::Keys::default()));
         assert_eq!(kept(game, HORSE), Some(vec![("speed", 99)]));

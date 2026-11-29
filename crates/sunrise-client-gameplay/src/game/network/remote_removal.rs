@@ -31,7 +31,7 @@ impl ClientGame<'_> {
                 include(id);
             }
             if m.extra.rider.is_some() {
-                include(m.id);
+                include(m.core.id);
             }
         }
         for id in self
@@ -110,7 +110,7 @@ impl ClientGame<'_> {
                 ids.first().is_none_or(|&removed| id != removed as u32)
             }
         };
-        self.common.entities.mobs.retain(|m| keep(m.id));
+        self.common.entities.mobs.retain(|m| keep(m.core.id));
         self.common.entities.orbs.retain(|o| keep(o.core.id));
         self.common.entities.dropped.retain(|d| keep(d.core.id));
         self.common.entities.falling.retain(|f| keep(f.core.id));

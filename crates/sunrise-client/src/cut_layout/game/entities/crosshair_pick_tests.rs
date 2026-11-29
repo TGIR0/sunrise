@@ -207,8 +207,8 @@ fn pin_entity_pose(
         (t.yaw, t.previous_yaw, t.pitch, t.previous_pitch) = (yaw, yaw, pitch, pitch);
     }
     game.entities.mobs.for_each_mut(|m| {
-        if m.id == uid {
-            (m.position, m.previous) = (pos, pos);
+        if m.core.id == uid {
+            (m.core.position, m.previous) = (pos, pos);
             (m.yaw, m.previous_yaw, m.head_yaw, m.previous_head_yaw) = (yaw, yaw, yaw, yaw);
             (m.head_pitch, m.previous_head_pitch) = (pitch, pitch);
         }
@@ -425,7 +425,7 @@ fn replay_witness_case(
         } else {
             let uid = camera_id as u32;
             game.entities.mobs.for_each_mut(|m| {
-                if m.id == uid {
+                if m.core.id == uid {
                     m.previous = prev_v;
                 }
             });

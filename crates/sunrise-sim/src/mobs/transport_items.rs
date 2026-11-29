@@ -258,9 +258,9 @@ fn within(w: &MobWorld, m: &Mob, distance: f64, t: &Target, from: [f64; 3]) -> b
 }
 fn center(m: &Mob) -> [f64; 3] {
     [
-        m.position.x,
-        m.position.y + m.bounds().size().y / 2.0,
-        m.position.z,
+        m.core.position.x,
+        m.core.position.y + m.bounds().size().y / 2.0,
+        m.core.position.z,
     ]
 }
 fn finished_path(m: &Mob) -> bool {
@@ -276,8 +276,8 @@ fn stop_in_place(m: &mut Mob) {
     m.ai.xxa = 0.0;
     m.ai.yya = 0.0;
     m.ai.speed = 0.0;
-    m.velocity.x = 0.0;
-    m.velocity.z = 0.0;
+    m.core.velocity.x = 0.0;
+    m.core.velocity.z = 0.0;
 }
 /// `ContainerOpenersCounter.getEntitiesWithContainerOpen`: the golems with
 /// either half of the chest open, within the counter's interaction range
@@ -289,7 +289,7 @@ fn openers(w: &MobWorld, m: &Mob, p: [i32; 3]) -> usize {
         .others
         .iter()
         .filter(|s| {
-            s.id != m.id && s.alive && holds(w, s.opened_chest, p) && s.bounds.intersects(area)
+            s.id != m.core.id && s.alive && holds(w, s.opened_chest, p) && s.bounds.intersects(area)
         })
         .count()
 }
@@ -466,16 +466,16 @@ impl Transport {
         };
         let from = match path.as_ref().and_then(|p| p.end()) {
             Some(n) => [f64::from(n.x) + 0.5, f64::from(n.y), f64::from(n.z) + 0.5],
-            None => [m.position.x, m.position.y, m.position.z],
+            None => [m.core.position.x, m.core.position.y, m.core.position.z],
         };
         let from = [from[0], from[1] + m.bounds().size().y / 2.0, from[2]];
         let reach = within(w, m, range(m), t, from);
         (path.is_none() && !reach) || reach && sees_a_side(w, t.pos, from)
     }
     fn find_target(&self, m: &Mob, w: &MobWorld) -> Option<Target> {
-        let bx = m.position.x.floor() as i32;
-        let by = m.position.y.floor() as i32;
-        let bz = m.position.z.floor() as i32;
+        let bx = m.core.position.x.floor() as i32;
+        let by = m.core.position.y.floor() as i32;
+        let bz = m.core.position.z.floor() as i32;
         let (h, v): (i32, i32) = if m.extra.mount.is_some() {
             (1, 1)
         } else {
@@ -508,9 +508,9 @@ impl Transport {
                 }
                 for (key, _) in map.entries() {
                     let p = key.0;
-                    let d = (f64::from(p[0]) + 0.5 - m.position.x).powi(2)
-                        + (f64::from(p[1]) + 0.5 - m.position.y).powi(2)
-                        + (f64::from(p[2]) + 0.5 - m.position.z).powi(2);
+                    let d = (f64::from(p[0]) + 0.5 - m.core.position.x).powi(2)
+                        + (f64::from(p[1]) + 0.5 - m.core.position.y).powi(2)
+                        + (f64::from(p[2]) + 0.5 - m.core.position.z).powi(2);
                     if best.as_ref().map_or(f64::from(f32::MAX), |b| b.0) <= d {
                         continue;
                     }
@@ -591,13 +591,13 @@ impl Transport {
             if self.ticks == 1 {
                 // container.startOpen, before setOpenedChestPos.
                 for h in &t.halves {
-                    open_or_close(cx, *h, true, m.id);
+                    open_or_close(cx, *h, true, m.core.id);
                 }
                 m.extra.opened_chest = Some(t.pos);
                 m.extra.variant3 = state;
             }
             if self.ticks == 9 && !m.silent {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 cx.events.push(MobEvent::Sound(sound, at, 1.0, 1.0));
             }
             if self.ticks == 60 {
@@ -606,7 +606,7 @@ impl Transport {
                 // keeps Container's empty list, so a double chest is left
                 // to the openers recheck).
                 if t.halves.len() == 1 && has_open(cx.w, m, t.pos) {
-                    open_or_close(cx, t.pos, false, m.id);
+                    open_or_close(cx, t.pos, false, m.core.id);
                 }
                 m.extra.opened_chest = None;
             }

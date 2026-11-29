@@ -119,7 +119,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .map(|m| m.kind.id.clone());
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
                 if let Some(k) = kind {
@@ -140,7 +140,13 @@ impl crate::game::ServerGame<'_> {
                     .professions
                     .state_index(&new.extra.profession)
                     .is_none();
-                if let Some(slot) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(slot) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     // LivingEntity.readAdditionalSaveData only replaces a decoded
                     // Brain. A missing or unreadable memory map is not an empty map.
                     let unreadable_brain = !matches!(
@@ -150,7 +156,7 @@ impl crate::game::ServerGame<'_> {
                     let keep_liked_player =
                         unreadable_brain && slot.species() == sunrise_sim::mobs::Species::Allay;
                     // Runtime identity and lifetime stay on the resident owner.
-                    new.join = slot.join;
+                    new.core.join = slot.core.join;
                     new.random = slot.random.clone();
                     let old = sunrise_sim::join_seq::store_back(slot, new);
                     // Entity.load does not replace the live passenger graph or
@@ -222,7 +228,7 @@ impl crate::game::ServerGame<'_> {
                     // keeps: the next tick swaps the archetype modifiers.
                     slot.extra.adopted_body = old.extra.adopted_body;
                     slot.age = old.age;
-                    slot.previous = slot.position;
+                    slot.previous = slot.core.position;
                     // Wolf.readAdditionalSaveData initializes persistent anger at
                     // the live level clock, just as load_mob does on admission.
                     if slot.species() == sunrise_sim::mobs::Species::Wolf {
@@ -867,7 +873,12 @@ impl crate::game::ServerGame<'_> {
             Target::Mob(id) => {
                 // `saveWithoutId` writes the entity as saved, riders under
                 // `Passengers`: `/data get` reads the same tree persistence does (#1519).
-                let i = self.common.entities.mobs.iter().position(|m| m.id == id)?;
+                let i = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == id)?;
                 let mut tag = if include_id {
                     self.mob_tree_nbt(i)
                 } else {
@@ -1452,7 +1463,7 @@ impl crate::game::ServerGame<'_> {
             .any(|row| row.core.id == id)
         {
             Some(Target::General(id))
-        } else if self.common.entities.mobs.iter().any(|m| m.id == id) {
+        } else if self.common.entities.mobs.iter().any(|m| m.core.id == id) {
             Some(Target::Mob(id))
         } else if self.common.entities.dropped.iter().any(|e| e.core.id == id) {
             Some(Target::Item(id))

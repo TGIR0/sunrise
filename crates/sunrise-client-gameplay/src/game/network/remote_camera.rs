@@ -187,7 +187,7 @@ pub(in crate::game::client_side) fn mob_camera_entity(
     (scale, camera_distance): (f32, f64),
 ) -> CameraEntity {
     CameraEntity {
-        position: [m.position.x, m.position.y, m.position.z],
+        position: [m.core.position.x, m.core.position.y, m.core.position.z],
         previous: [m.previous.x, m.previous.y, m.previous.z],
         x_rot: m.head_pitch,
         y_rot: m.head_yaw,
@@ -385,7 +385,7 @@ pub(in crate::game) struct CameraEntities<'a> {
 #[cfg(test)]
 impl CameraEntities<'_> {
     pub(in crate::game::client_side) fn holds(&self, id: u32) -> bool {
-        self.mobs.iter().any(|m| m.id == id)
+        self.mobs.iter().any(|m| m.core.id == id)
             || self.stands.iter().any(|a| a.core.id == id)
             || self.boats.iter().any(|b| b.core.id == id)
             || self.frames.iter().any(|f| f.id == id)
@@ -405,7 +405,7 @@ impl CameraEntities<'_> {
 
     fn living_vehicle(&self, id: u32) -> Option<(f32, f64)> {
         let vehicle = self.vehicles.get(&id)?.vehicle;
-        if let Some(m) = self.mobs.iter().find(|m| m.id == vehicle) {
+        if let Some(m) = self.mobs.iter().find(|m| m.core.id == vehicle) {
             return Some((self.living)(m));
         }
         if let Some(a) = self.stands.iter().find(|a| a.core.id == vehicle) {
@@ -421,7 +421,7 @@ impl CameraEntities<'_> {
     }
 
     fn entity_view(&self, id: u32) -> Option<CameraEntity> {
-        if let Some(m) = self.mobs.iter().find(|m| m.id == id) {
+        if let Some(m) = self.mobs.iter().find(|m| m.core.id == id) {
             return Some(mob_camera_entity(m, (self.living)(m)));
         }
         if let Some(a) = self.stands.iter().find(|a| a.core.id == id) {
@@ -632,7 +632,7 @@ impl ClientGame<'_> {
             .common
             .mob_index
             .get_ref(&self.common.entities.mobs, uid)?;
-        let mob_id = m.id as i32;
+        let mob_id = m.core.id as i32;
         let max_health = self
             .common
             .motion
@@ -849,7 +849,7 @@ impl ClientGame<'_> {
             .motion
             .attributes()
             .id("minecraft:movement_speed")
-            .and_then(|attr| self.remote_attribute(m.id as i32, attr))
+            .and_then(|attr| self.remote_attribute(m.core.id as i32, attr))
             .unwrap_or(if m.attrs.speed > 0.0 {
                 m.attrs.speed
             } else {
@@ -1678,7 +1678,7 @@ impl ClientGame<'_> {
         let value = |name: &str, default: f64| {
             catalog
                 .id(name)
-                .and_then(|attribute| self.remote_attribute(m.id as i32, attribute))
+                .and_then(|attribute| self.remote_attribute(m.core.id as i32, attribute))
                 .or_else(|| m.kind.attributes.get(name).copied())
                 .unwrap_or(default)
         };
@@ -1827,7 +1827,12 @@ mod fog_blend_tests {
             let _server = logged_client(game);
             add_entity(game, 31, "minecraft:cow");
             game.remote_set_camera(31);
-            let mob = game.entities.mobs.iter_mut().find(|m| m.id == 31).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 31)
+                .unwrap();
             mob.extra
                 .client_effects
                 .list

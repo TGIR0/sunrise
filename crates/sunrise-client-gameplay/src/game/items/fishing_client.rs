@@ -159,8 +159,13 @@ impl crate::game::ClientGame<'_> {
                 if self.hides_as_camera(h.id) {
                     return None;
                 }
-                let owner = self.common.entities.mobs.iter().find(|m| m.id == h.owner)?;
-                let feet = lerp(owner.previous, owner.position);
+                let owner = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == h.owner)?;
+                let feet = lerp(owner.previous, owner.core.position);
                 let body = mod_api::client::camera::lerp(
                     alpha as f32,
                     owner.previous_body_yaw,
@@ -169,7 +174,7 @@ impl crate::game::ClientGame<'_> {
                 let angle = f64::from(body * (std::f64::consts::PI / 180.0) as f32);
                 let (sin, cos) = (f64::from(trig::sin(angle)), f64::from(trig::cos(angle)));
                 // The right arm; a crouching owner's eyes are lower.
-                let eye = owner.eye_y() - owner.position.y;
+                let eye = owner.eye_y() - owner.core.position.y;
                 let hand = feet
                     + glam::DVec3::new(
                         -cos * 0.35 - sin * 0.8,
@@ -311,8 +316,8 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == h.owner)
-                    .map(|m| m.position);
+                    .find(|m| m.core.id == h.owner)
+                    .map(|m| m.core.position);
                 (h.position, h.velocity, h.state, h.ground) = game.client_hook_step(
                     h.id,
                     owner,

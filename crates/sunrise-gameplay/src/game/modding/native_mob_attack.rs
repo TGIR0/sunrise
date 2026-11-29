@@ -104,7 +104,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == id && !m.removed)?;
+            .position(|m| m.core.id == id && !m.removed)?;
         let snapshot: Vec<_> = self
             .common
             .entities
@@ -117,7 +117,7 @@ impl ServerGame<'_> {
             |game, lifted| {
                 let mut lent = sunrise_sim::health::LentLevel::take(&mut game.common.world);
                 let mut w = game.mob_world_base(&snapshot);
-                let pos = lifted[index].position;
+                let pos = lifted[index].core.position;
                 w.difficulty = game.local_difficulty([pos.x, pos.y, pos.z]);
                 let mut events = Vec::new();
                 let answer = {
@@ -201,7 +201,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
                     .health
             };

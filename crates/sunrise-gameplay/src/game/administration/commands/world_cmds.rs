@@ -698,7 +698,13 @@ impl crate::game::ServerGame<'_> {
                 .map(Some)
             }
             Target::Mob(mob_id) => {
-                let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == mob_id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == mob_id)
+                else {
                     return Ok(None);
                 };
                 // The attributes the mob's gameplay reads live in `finalize`;
@@ -752,7 +758,7 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == mob_id)
+                            .find(|m| m.core.id == mob_id)
                             .map_or(0.0, |m| finalize::base_value(m, attr));
                         Ok(Some((
                             1,
@@ -855,7 +861,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && m.species() == sunrise_sim::mobs::Species::SulfurCube)
+                .any(|m| m.core.id == id && m.species() == sunrise_sim::mobs::Species::SulfurCube)
     }
     /// AttributeCommand on a living entity through its generic attribute map.
     pub(in crate::game::server_side) fn generic_attribute(
@@ -1187,8 +1193,8 @@ impl crate::game::ServerGame<'_> {
         let remaining = self
             .mob_objects()
             .filter(|m| m.extra.mount == Some(v))
-            .min_by_key(|m| (m.extra.vehicle_order, m.id))
-            .map(|m| m.id);
+            .min_by_key(|m| (m.extra.vehicle_order, m.core.id))
+            .map(|m| m.core.id);
         if let Some(vehicle) = self.mob_object_mut(v) {
             vehicle.extra.rider = remaining;
         }
@@ -1203,7 +1209,7 @@ impl crate::game::ServerGame<'_> {
         let at = if let Some(y) = removed_y {
             self.common.mob_object(rider).map(|mob| {
                 self.common.removed_vehicle_dismount_point(
-                    mob.position,
+                    mob.core.position,
                     f64::from(mob.width()),
                     f64::from(mob.height()),
                     y,
@@ -1221,7 +1227,7 @@ impl crate::game::ServerGame<'_> {
         let Some(m) = self.mob_object_mut(rider) else {
             return;
         };
-        let at = at.unwrap_or(m.position);
+        let at = at.unwrap_or(m.core.position);
         m.extra.passenger = false;
         m.extra.boarding_cooldown = super::super::boat_passengers::BOARDING_COOLDOWN;
         sunrise_sim::mobs::living::teleports::snap_to(m, at);
@@ -1238,10 +1244,10 @@ impl crate::game::ServerGame<'_> {
         let mob = self.common.mob_object(rider)?;
         if let Some(vehicle) = self.common.mob_object(v).filter(|vehicle| vehicle.removed) {
             return Some(self.common.removed_vehicle_dismount_point(
-                mob.position,
+                mob.core.position,
                 f64::from(mob.width()),
                 f64::from(mob.height()),
-                vehicle.position.y,
+                vehicle.core.position.y,
             ));
         }
         let removed_y = self
@@ -1276,7 +1282,7 @@ impl crate::game::ServerGame<'_> {
             });
         if let Some(y) = removed_y {
             return Some(self.common.removed_vehicle_dismount_point(
-                mob.position,
+                mob.core.position,
                 f64::from(mob.width()),
                 f64::from(mob.height()),
                 y,

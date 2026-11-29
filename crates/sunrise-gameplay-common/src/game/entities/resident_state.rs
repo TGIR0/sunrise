@@ -33,7 +33,7 @@ macro_rules! bind_resident_list {
         $list.bind_residency_with_subtype(
             $journal,
             $owner,
-            |entity| (entity.id, entity.join_seq()),
+            |entity| (entity.core.id, entity.join_seq()),
             |entity| {
                 if matches!(
                     entity.species(),

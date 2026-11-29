@@ -99,7 +99,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == mob && !m.removed) =>
+                    .any(|m| m.core.id == mob && !m.removed) =>
             {
                 Err(EntityReadError::Unavailable)
             }
@@ -120,7 +120,7 @@ impl crate::game::ClientGame<'_> {
         {
             return Some(Target::Dragon(uid));
         }
-        if self.common.entities.mobs.iter().any(|m| m.id == uid) {
+        if self.common.entities.mobs.iter().any(|m| m.core.id == uid) {
             return Some(Target::Mob(uid));
         }
         if self

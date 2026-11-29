@@ -397,9 +397,9 @@ impl crate::game::CommonGame<'_> {
             .filter(|m| m.distance_sqr(center) <= radius * radius)
             .map(|m| {
                 let mut state = serde_json::json!({
-                    "id": m.id,
+                    "id": m.core.id,
                     "kind": m.kind.id,
-                    "pos": [m.position.x, m.position.y, m.position.z],
+                    "pos": [m.core.position.x, m.core.position.y, m.core.position.z],
                     "health": m.health,
                     "baby": m.is_baby(),
                     "target": m.ai.target.map(|t| format!("{t:?}")),
@@ -499,7 +499,7 @@ impl crate::game::CommonGame<'_> {
                 }
             }
             Who::Mob(id) => {
-                if let Some(m) = self.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = self.entities.mobs.iter_mut().find(|m| m.core.id == id) {
                     m.ignite_for_ticks(seconds * 20);
                 }
             }
@@ -508,7 +508,7 @@ impl crate::game::CommonGame<'_> {
     }
 
     pub fn apply_setup(&mut self, id: u32, setup: &SpawnSetup) {
-        let Some(m) = self.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self.entities.mobs.iter_mut().find(|m| m.core.id == id) else {
             return;
         };
         if setup.baby {
@@ -523,7 +523,7 @@ impl crate::game::CommonGame<'_> {
         m.yaw = setup.yaw;
         m.body_yaw = setup.yaw;
         m.head_yaw = setup.yaw;
-        m.velocity = Vec3::new(setup.velocity[0], setup.velocity[1], setup.velocity[2]);
+        m.core.velocity = Vec3::new(setup.velocity[0], setup.velocity[1], setup.velocity[2]);
         if let Some(h) = setup.health {
             m.health = h;
         }
@@ -663,17 +663,19 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             // applies (`mob_hit`): a mob in its death animation is not clicked
             // by either path, so naming one in a packet must not reach the
             // feed, shear, leash or name paths either.
-            Some(t) => crate::game::item_actions::named_entity(&self.entities.mobs, t.id, |m| m.id)
-                .filter(|&i| {
-                    let m = &self.entities.mobs[i];
-                    named_mob_pickable(
-                        m.alive(),
-                        m.id,
-                        self.riding,
-                        self.side_live_remote_camera_id(),
-                    ) && !self.side_is_pick_camera(m.id)
-                })
-                .map(|i| (i, 0.0, [0.0; 3])),
+            Some(t) => {
+                crate::game::item_actions::named_entity(&self.entities.mobs, t.id, |m| m.core.id)
+                    .filter(|&i| {
+                        let m = &self.entities.mobs[i];
+                        named_mob_pickable(
+                            m.alive(),
+                            m.core.id,
+                            self.riding,
+                            self.side_live_remote_camera_id(),
+                        ) && !self.side_is_pick_camera(m.core.id)
+                    })
+                    .map(|i| (i, 0.0, [0.0; 3]))
+            }
             None => self.mob_hit(),
         })?;
         // Only a client's own pick is stopped by a block: the range check passed.

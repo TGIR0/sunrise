@@ -57,7 +57,7 @@ mod tests {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
             .health
     }
@@ -77,13 +77,21 @@ mod tests {
                 zombie(game, SPARED, -2.0);
                 explode(game);
                 let (hit, spared) = (
-                    game.entities.mobs.iter().find(|m| m.id == 900).unwrap(),
-                    game.entities.mobs.iter().find(|m| m.id == SPARED).unwrap(),
+                    game.entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == 900)
+                        .unwrap(),
+                    game.entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == SPARED)
+                        .unwrap(),
                 );
                 assert!(hit.health < 20.0);
-                assert_ne!(hit.velocity, Vec3::ZERO);
+                assert_ne!(hit.core.velocity, Vec3::ZERO);
                 assert_eq!(spared.health, 20.0);
-                assert_eq!(spared.velocity, Vec3::ZERO);
+                assert_eq!(spared.core.velocity, Vec3::ZERO);
             });
         });
         let heard = heard.lock().unwrap();
@@ -182,9 +190,14 @@ mod tests {
                 zombie(game, 910, -2.0);
                 game.server.combat.0.explosion_direct = Some((900, "minecraft:zombie"));
                 explode(game);
-                let source = game.entities.mobs.iter().find(|m| m.id == 900).unwrap();
+                let source = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 900)
+                    .unwrap();
                 assert_eq!(source.health, 20.0);
-                assert_eq!(source.velocity, Vec3::ZERO);
+                assert_eq!(source.core.velocity, Vec3::ZERO);
             });
         });
         let heard = heard.lock().unwrap();
@@ -227,8 +240,9 @@ mod tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|mob| mob.id == FAR)
+                        .find(|mob| mob.core.id == FAR)
                         .unwrap()
+                        .core
                         .velocity,
                     Vec3::ZERO
                 );
@@ -562,7 +576,7 @@ mod tests {
                             .iter()
                             .all(|boat| ![970, 971, 972].contains(&boat.core.id))
                     );
-                    if let Some(zombie) = game.entities.mobs.iter().find(|m| m.id == 971) {
+                    if let Some(zombie) = game.entities.mobs.iter().find(|m| m.core.id == 971) {
                         assert_eq!(zombie.health, 20.0, "the discarded zombie is not hurt");
                     }
                 })

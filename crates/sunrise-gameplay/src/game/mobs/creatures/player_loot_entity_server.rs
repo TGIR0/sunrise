@@ -23,7 +23,13 @@ impl crate::game::ServerGame<'_> {
         id: u32,
     ) -> Option<sunrise_world::loot::LootEntity> {
         use sunrise_world::loot::LootEntity;
-        if let Some(mob) = self.common.entities.mobs.iter().find(|mob| mob.id == id) {
+        if let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|mob| mob.core.id == id)
+        {
             let vehicle = mob
                 .extra
                 .mount

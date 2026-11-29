@@ -327,7 +327,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id)
+                .any(|m| m.core.id == id)
                 .then_some(id),
             None => None,
         };
@@ -409,7 +409,7 @@ impl ServerGame<'_> {
     /// `AbstractWindCharge.onHitEntity`: one point of damage.
     pub(in crate::game::server_side) fn wind_charge_damage(&mut self, p: &Projectile, who: Who) {
         let owner_breeze = matches!(p.owner, Some(Who::Mob(id))
-            if self.entities.mobs.iter().any(|m| m.id == id && m.species() == Species::Breeze));
+            if self.entities.mobs.iter().any(|m| m.core.id == id && m.species() == Species::Breeze));
         match who {
             Who::Player => {
                 if self.mob_hits_player(
@@ -447,7 +447,7 @@ impl ServerGame<'_> {
                 }
             }
             // Non-mob pickable target (stand, painting, frame, knot, cushion, vehicle, falling block).
-            Who::Mob(id) if !self.common.entities.mobs.iter().any(|m| m.id == id) => {
+            Who::Mob(id) if !self.common.entities.mobs.iter().any(|m| m.core.id == id) => {
                 let info = sunrise_gameplay_common::game::creatures::projectile_targets::ProjectileHitInfo::from_projectile(
                     p,
                     "minecraft:wind_charge",

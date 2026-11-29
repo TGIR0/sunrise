@@ -44,14 +44,15 @@ fn loaded_mob_arrow_predicate_survives_model_and_controls_actual_block_hit() {
             .entities
             .mobs
             .iter()
-            .find(|m| game.persist.uuid_of(m.id) == Some([197, 0, 0, 1]))
+            .find(|m| game.persist.uuid_of(m.core.id) == Some([197, 0, 0, 1]))
             .unwrap()
+            .core
             .id;
         assert_eq!(
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == owner)
+                .find(|m| m.core.id == owner)
                 .unwrap()
                 .health,
             10.0

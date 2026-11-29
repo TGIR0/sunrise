@@ -50,7 +50,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|other| other.id == mob)
+                .find(|other| other.core.id == mob)
                 .is_none_or(|other| other.ai.target.is_some())
         {
             return;
@@ -184,7 +184,7 @@ impl ServerGame<'_> {
         // setItemSlotAndDropWhenKilled, then persistenceRequired.
         set_drop_chance(m, slot, 2.0);
         m.persistent = true;
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         if let (true, Some(old)) = (drop_old, old) {
             self.spawn_item_own(old, at, 10);
         }
@@ -215,9 +215,9 @@ impl ServerGame<'_> {
         }
         let r = &mut self.common.world.random;
         let to = [
-            m.position.x + f64::from(r.next_float() * 8.0 - 4.0),
-            m.position.y + 1.0,
-            m.position.z + f64::from(r.next_float() * 8.0 - 4.0),
+            m.core.position.x + f64::from(r.next_float() * 8.0 - 4.0),
+            m.core.position.y + 1.0,
+            m.core.position.z + f64::from(r.next_float() * 8.0 - 4.0),
         ];
         self.piglin_throw(index, to, stack);
     }
@@ -236,11 +236,11 @@ impl ServerGame<'_> {
     /// Pickup delay is default (10 ticks). Hand Y pos is `eyeY - 0.3`.
     fn piglin_throw(&mut self, index: usize, target_pos: [f64; 3], stack: ItemStack) {
         let m = &self.common.entities.mobs[index];
-        let from = [m.position.x, m.eye_y() - 0.3, m.position.z];
+        let from = [m.core.position.x, m.eye_y() - 0.3, m.core.position.z];
         let d = [
-            target_pos[0] - m.position.x,
-            target_pos[1] - m.position.y,
-            target_pos[2] - m.position.z,
+            target_pos[0] - m.core.position.x,
+            target_pos[1] - m.core.position.y,
+            target_pos[2] - m.core.position.z,
         ];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
         const VELOCITY: f64 = 0.30000001192092896;
@@ -304,15 +304,15 @@ impl ServerGame<'_> {
             let m = &self.common.entities.mobs[i];
             if m.species() != Species::Piglin
                 || !m.alive()
-                || !self.common.creatures.ticked.contains(&m.id)
+                || !self.common.creatures.ticked.contains(&m.core.id)
             {
                 continue;
             }
             // `Piglin.wantsToPickUp`: NeoForge's `canEntityGrief` for the piglin.
-            if !self.entity_grief(m.id, griefing) {
+            if !self.entity_grief(m.core.id, griefing) {
                 continue;
             }
-            let pos = m.position;
+            let pos = m.core.position;
             // NearestItemSensor: the nearest wanted item within 32 that the piglin
             // sees (eye to eye); GoToWantedItem then walks to it within 9 blocks.
             let w = self.mob_world_base(&[]);
@@ -356,7 +356,7 @@ impl ServerGame<'_> {
                 continue;
             }
             // Nuggets come whole, anything else one at a time.
-            let (taken_item, id) = (e.clone(), self.common.entities.mobs[i].id);
+            let (taken_item, id) = (e.clone(), self.common.entities.mobs[i].core.id);
             let item = e.stack.item.clone();
             self.server_mob_take_item(&taken_item, id);
             // LivingEntity.onItemPickup, before PiglinAi.pickUpItem splits the stack.
@@ -409,7 +409,7 @@ impl ServerGame<'_> {
             m.extra
                 .set_slot_stack(sunrise_items::equipment::OFFHAND, None);
             set_slot_enchantments(m, OFFHAND, Vec::new());
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             self.spawn_item_own(old, at, 10);
         }
         let m = &mut self.common.entities.mobs[index];
@@ -453,7 +453,13 @@ impl ServerGame<'_> {
     /// after stashing or throwing the old item. An empty off hand (a second stop
     /// of the same hit) does nothing.
     pub fn finish_admiring(&mut self, mob: u32) {
-        let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+        let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == mob)
+        else {
             return;
         };
         let barter = !std::mem::take(&mut self.common.entities.mobs[i].extra.piglin.hit_stop);
@@ -519,7 +525,7 @@ impl ServerGame<'_> {
         // throws, so the barters leave the hand the piglin admires them in.
         self.common.entities.mobs[i].swing_hand_modified(true, SwingAnimation::DEFAULT);
         let m = &self.common.entities.mobs[i];
-        let at = m.position;
+        let at = m.core.position;
         let host = self
             .common
             .player
@@ -625,9 +631,9 @@ impl ServerGame<'_> {
                 || m.is_baby()
                 || !m.alive()
                 || !is_idle(m)
-                || (m.position.x - at.x).abs() > 16.0
-                || (m.position.y - at.y).abs() > 16.0
-                || (m.position.z - at.z).abs() > 16.0
+                || (m.core.position.x - at.x).abs() > 16.0
+                || (m.core.position.y - at.y).abs() > 16.0
+                || (m.core.position.z - at.z).abs() > 16.0
             {
                 continue;
             }
@@ -640,7 +646,7 @@ impl ServerGame<'_> {
             } else {
                 player_uuid
             };
-            let id = self.common.entities.mobs[i].id;
+            let id = self.common.entities.mobs[i].core.id;
             let change = if mod_api::__private::listened(mod_api::HookId::LivingChangeTarget) {
                 let original = self
                     .server
@@ -668,7 +674,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == id && !m.removed)
+                .position(|m| m.core.id == id && !m.removed)
             else {
                 continue;
             };

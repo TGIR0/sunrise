@@ -643,7 +643,7 @@ pub(crate) mod fake_action_tests {
                 game.player_perform_action(player, interact),
                 Ok(ActionOutcome::Consumed)
             );
-            let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             // With no offers the menu never opens, and this test would say nothing.
             let offers = mob.extra.trade.as_ref().map_or(0, |t| t.offers.len());
             assert!(offers > 0, "a wandering trader has offers");

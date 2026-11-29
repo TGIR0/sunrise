@@ -112,6 +112,9 @@ macro_rules! resident_owners {
 pub(crate) use resident_owners;
 
 macro_rules! resident_id {
+    (Mob, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
     (Item, $entity:expr) => {
         $crate::game::entity_residency::resident_id!(@core, $entity)
     };

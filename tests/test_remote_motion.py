@@ -70,13 +70,13 @@ impl End { fn remote_eye_motion(&mut self, _id: u32, _v: [f64; 3]) {} }
 #[derive(Default)]
 struct MobIndex;
 impl MobIndex {
-    fn get_mut<'a>(&mut self, mobs: &'a mut [Entity], id: u32) -> Option<&'a mut Entity> {
-        mobs.iter_mut().find(|m| m.id == id)
+    fn get_mut<'a>(&mut self, mobs: &'a mut [CoreEntity], id: u32) -> Option<&'a mut CoreEntity> {
+        mobs.iter_mut().find(|m| m.core.id == id)
     }
 }
 #[derive(Default)]
 struct EntityStore {
-    mobs: Vec<Entity>, dropped: Vec<CoreEntity>, falling: Vec<CoreEntity>, tnts: Vec<CoreEntity>, orbs: Vec<CoreEntity>,
+    mobs: Vec<CoreEntity>, dropped: Vec<CoreEntity>, falling: Vec<CoreEntity>, tnts: Vec<CoreEntity>, orbs: Vec<CoreEntity>,
     projectiles: Vec<CoreEntity>, tridents: Vec<Trident>, rockets: Vec<CoreEntity>, carts: Vec<CoreEntity>, boats: Vec<CoreEntity>,
 }
 #[derive(Default)]
@@ -95,12 +95,12 @@ METHOD
 }
 fn main() {
     let mut game = ClientGame::default();
-    game.common.entities.mobs.push(Entity { id: 42, ..Entity::default() });
+    game.common.entities.mobs.push(CoreEntity { core: Core { id: 42, ..Core::default() }, ..CoreEntity::default() });
     game.common.entities.dropped.push(CoreEntity { core: Core { id: 43, ..Core::default() }, ..CoreEntity::default() });
     // AddEntity initial motion and subsequent SetEntityMotion share this handler.
     for motion in [[0.12, -0.04, 0.08], [-0.05, 0.03, 0.2], [0.0; 3]] {
         game.remote_motion(42, motion);
-        assert_eq!(game.common.entities.mobs[0].velocity, Vec3::new(motion[0], motion[1], motion[2]));
+        assert_eq!(game.common.entities.mobs[0].core.velocity, Vec3::new(motion[0], motion[1], motion[2]));
         assert_eq!(game.common.entities.dropped[0].core.velocity, Vec3::default());
     }
     game.remote_motion(43, [0.1, 0.2, 0.3]);

@@ -38,7 +38,7 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     conn,
                 )?,
             ),
-            Target::Mob(id) => Body::Mob(self.entities.mobs.iter().find(|m| m.id == id)?),
+            Target::Mob(id) => Body::Mob(self.entities.mobs.iter().find(|m| m.core.id == id)?),
             t => Body::Other(t),
         })
     }
@@ -256,7 +256,7 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     conn,
                 )?
             }
-            Target::Mob(id) => self.entities.mobs.iter().find(|m| m.id == id)?.age as i32,
+            Target::Mob(id) => self.entities.mobs.iter().find(|m| m.core.id == id)?.age as i32,
             Target::Stand(id) => {
                 self.entities
                     .armor_stands

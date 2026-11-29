@@ -581,7 +581,7 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .iter()
             .filter(|mob| !mob.removed && mob.species() == Species::Shulker)
-            .map(|mob| mob.join)
+            .map(|mob| mob.core.join)
             .min();
         self.tick_armor_stands_before(first_shulker.unwrap_or(JoinSeq::MAX))
     }

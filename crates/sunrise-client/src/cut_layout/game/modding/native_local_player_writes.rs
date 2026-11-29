@@ -165,7 +165,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .position(|mob| mob.id == 43)
+                    .position(|mob| mob.core.id == 43)
                     .unwrap();
                 let mount = &mut game.common.entities.mobs[index];
                 mount.previous_body_yaw = 35.0;
@@ -185,9 +185,9 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .position(|mob| mob.id == 43)
+                    .position(|mob| mob.core.id == 43)
                     .unwrap();
-                game.common.entities.mobs[index].position.z += 3.0;
+                game.common.entities.mobs[index].core.position.z += 3.0;
                 game.tick_remote_player(false, false).unwrap();
                 assert_eq!(game.player.as_ref().unwrap().position.z, before + 3.0);
                 // No horizontal movement in the rider's own tick. A turn toward the

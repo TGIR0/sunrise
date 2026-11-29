@@ -1030,7 +1030,7 @@ impl ClientGame<'_> {
             }
         };
         let living = entity.living.as_ref()?;
-        let feet = mob.previous.lerp(mob.position, f64::from(partial));
+        let feet = mob.previous.lerp(mob.core.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
         let pose = mob_pose(feet - render_origin, living.body_rot);
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);

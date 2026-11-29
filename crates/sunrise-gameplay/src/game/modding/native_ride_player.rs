@@ -68,7 +68,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .ok_or(RidePlayerRefusal::NoEntity)?;
         if mob.extra.mount == Some(vehicle_id) {
             return Err(RidePlayerRefusal::AlreadyRiding);
@@ -136,7 +136,7 @@ impl crate::game::ServerGame<'_> {
                 m.extra
                     .mount
                     .filter(|&v| is_player(self, v))
-                    .map(|v| (m.id, v))
+                    .map(|v| (m.core.id, v))
             })
             .collect();
         for (id, v) in riders {
@@ -191,10 +191,10 @@ impl crate::game::ServerGame<'_> {
         let m = &mut self.common.entities.mobs[index];
         let offset = riders::vehicle_attachment(m, width);
         m.seated(vehicle, offset, player_box);
-        m.previous = m.position;
+        m.previous = m.core.position;
         m.extra.passenger = true;
         sunrise_sim::mobs::living::teleports::set_pos(m, Vec3::new(x, high[1] - offset, z));
-        m.velocity = Vec3::ZERO;
+        m.core.velocity = Vec3::ZERO;
         m.fall_distance = 0.0;
         m.ground.on_ground = false;
         m.ai.nav.stop();

@@ -42,7 +42,7 @@ impl crate::game::ServerGame<'_> {
                     .mobs
                     .iter()
                     .filter(|mob| mob.alive() && !mob.removed && bounds.intersects(mob.bounds()))
-                    .map(|mob| mob.join)
+                    .map(|mob| mob.core.join)
                     .collect();
                 let source = sunrise_sim::mobs::Damage {
                     from: attack.position,
@@ -55,7 +55,7 @@ impl crate::game::ServerGame<'_> {
                     if self.common.entities.mobs[index].removed {
                         continue;
                     }
-                    let mob_id = self.common.entities.mobs[index].id;
+                    let mob_id = self.common.entities.mobs[index].core.id;
                     let plan = self.prepare_knockback_credit(
                         mob_id as i32,
                         None,

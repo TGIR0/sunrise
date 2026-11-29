@@ -388,32 +388,6 @@ macro_rules! stored_ground {
 #[allow(unused_imports)]
 pub(in crate::game) use stored_ground;
 
-/// The fields every kind stores under the same names.
-macro_rules! stored_motion {
-    () => {
-        fn id(&self) -> u32 {
-            self.id
-        }
-        fn position(&self) -> Vec3 {
-            self.position
-        }
-        fn position_mut(&mut self) -> &mut Vec3 {
-            &mut self.position
-        }
-        fn previous_position(&self) -> Vec3 {
-            self.previous
-        }
-        fn velocity(&self) -> Vec3 {
-            self.velocity
-        }
-        fn velocity_mut(&mut self) -> &mut Vec3 {
-            &mut self.velocity
-        }
-    };
-}
-#[allow(unused_imports)]
-pub(in crate::game) use stored_motion;
-
 macro_rules! stored_core_motion {
     () => {
         #[inline(always)]
@@ -750,11 +724,11 @@ impl Entity for Mob {
         if gate.skipped() {
             return;
         }
-        let moved = self.position.add_vector(movement);
+        let moved = self.core.position.add_vector(movement);
         if self.species() == Species::Shulker {
             sunrise_sim::mobs::shulker::client_set_pos(self, moved.x, moved.y, moved.z);
         } else {
-            self.position = moved;
+            self.core.position = moved;
         }
     }
     fn rotation(&self) -> [f32; 2] {
@@ -777,11 +751,11 @@ impl Entity for Mob {
     fn native_type(&self) -> Cow<'_, str> {
         super::native_hooks::mob_kind(self).into()
     }
-    stored_motion!();
+    stored_core_motion!();
     /// `PersistentEntitySectionManager.Callback.onRemove`: discard stops
     /// section enumeration immediately, before the entity list is swept.
     fn selector_target(&self) -> Option<Target> {
-        (!self.removed && self.death_time == 0).then_some(Target::Mob(self.id))
+        (!self.removed && self.death_time == 0).then_some(Target::Mob(self.core.id))
     }
     fn bounds(&self) -> Aabb {
         Mob::bounds(self)
@@ -808,7 +782,7 @@ impl Entity for Mob {
     /// `Warden.ignoreExplosion`: while it digs or emerges.
     fn ignores_explosion(&self, blast: &Blast) -> bool {
         !self.alive()
-            || blast.spared == Some(self.id)
+            || blast.spared == Some(self.core.id)
             || (self.species() == Species::Warden
                 && sunrise_sim::mobs::warden::digging_or_emerging(self))
     }
@@ -820,10 +794,10 @@ impl Entity for Mob {
     }
     /// `Entity.push` sets `needsSync`.
     fn push_from_explosion(&mut self, push: Vec3) {
-        self.velocity = Vec3::new(
-            self.velocity.x + push.x,
-            self.velocity.y + push.y,
-            self.velocity.z + push.z,
+        self.core.velocity = Vec3::new(
+            self.core.velocity.x + push.x,
+            self.core.velocity.y + push.y,
+            self.core.velocity.z + push.z,
         );
         self.needs_sync = true;
     }
@@ -836,7 +810,7 @@ impl Entity for Mob {
     }
     /// The kind's own size, as the strike has always read it.
     fn thunder_bounds(&self) -> Aabb {
-        let (p, w) = (self.position, self.kind.width / 2.0);
+        let (p, w) = (self.core.position, self.kind.width / 2.0);
         Aabb::new(
             Vec3::new(p.x - w, p.y, p.z - w),
             Vec3::new(p.x + w, p.y + self.kind.height, p.z + w),

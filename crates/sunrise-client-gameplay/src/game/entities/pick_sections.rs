@@ -404,7 +404,12 @@ pub(in crate::game) fn visit_section_members(
     consider: &mut impl FnMut(u64, PickKind, u32, [f64; 3]),
 ) {
     for e in game.entities.mobs.iter().filter(|e| {
-        game.is_logical_server() || game.entities.dragon.as_ref().is_none_or(|d| d.id != e.id)
+        game.is_logical_server()
+            || game
+                .entities
+                .dragon
+                .as_ref()
+                .is_none_or(|d| d.id != e.core.id)
     }) {
         let p = e.position();
         consider(e.join_seq().get(), PickKind::Mob, e.id(), [p.x, p.y, p.z]);
@@ -719,7 +724,7 @@ impl crate::game::ClientGame<'_> {
             .mob_index
             .find_ref(&self.common.entities.mobs, id)
         {
-            let p = self.common.entities.mobs[i].position;
+            let p = self.common.entities.mobs[i].core.position;
             return Some((PickKind::Mob, [p.x, p.y, p.z]));
         }
         if let Some(b) = self.common.entities.boats.iter().find(|e| e.id() == id) {
@@ -995,7 +1000,7 @@ impl crate::game::ClientGame<'_> {
                 .mob_index
                 .find_ref(&self.common.entities.mobs, id)
                 .map(|i| {
-                    let p = self.common.entities.mobs[i].position;
+                    let p = self.common.entities.mobs[i].core.position;
                     [p.x, p.y, p.z]
                 }),
             PickKind::Boat => self
@@ -1154,7 +1159,7 @@ impl crate::game::ClientGame<'_> {
                     .common
                     .mob_index
                     .find_ref(&self.common.entities.mobs, id)?];
-                m.is_pickable().then(|| (m.id, m.bounds(), 0.0))
+                m.is_pickable().then(|| (m.core.id, m.bounds(), 0.0))
             }
             PickKind::Boat => self
                 .common

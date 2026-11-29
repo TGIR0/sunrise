@@ -558,7 +558,11 @@ pub(crate) mod h255_mob_piston_ground_tests {
             .iter()
             .find_map(|(id, u)| (*u == [255, 1, 0, n]).then_some(*id))
             .unwrap();
-        game.entities.mobs.iter().position(|m| m.id == id).unwrap()
+        game.entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap()
     }
 
     #[test]
@@ -584,13 +588,13 @@ pub(crate) mod h255_mob_piston_ground_tests {
             let main = mob_index(game, 1);
             let idle = mob_index(game, 2);
             let vertical = mob_index(game, 3);
-            let id = game.entities.mobs[main].id;
+            let id = game.entities.mobs[main].core.id;
             let age = game.entities.mobs[main].age;
             assert!(game.entities.mobs[main].ground.on_ground);
             assert!(game.entities.mobs[idle].ground.on_ground);
             assert!(!game.entities.mobs[vertical].ground.on_ground);
             assert_eq!(
-                game.entities.mobs[main].position,
+                game.entities.mobs[main].core.position,
                 Vec3::new(4.5, 202.0, 4.5)
             );
             assert_eq!(
@@ -626,19 +630,19 @@ pub(crate) mod h255_mob_piston_ground_tests {
                         .default_state("minecraft:honey_block")
                         .unwrap()
                 );
-                assert_eq!(game.entities.mobs[main].id, id);
+                assert_eq!(game.entities.mobs[main].core.id, id);
                 assert_eq!(game.uuid_for(id), [255, 1, 0, 1]);
                 assert_eq!(game.entities.mobs[main].age, age + tick);
                 assert!(game.entities.mobs[main].no_ai);
                 assert_eq!(game.entities.mobs[main].health, 10.0);
-                assert_eq!(game.entities.mobs[main].velocity, Vec3::ZERO);
+                assert_eq!(game.entities.mobs[main].core.velocity, Vec3::ZERO);
                 if game.entities.mobs[main].ground.on_ground {
                     failures.push(format!("tick{tick}: actual Mob still grounded"));
                 }
-                if game.entities.mobs[main].position != Vec3::new(5.0, 202.0, 4.5) {
+                if game.entities.mobs[main].core.position != Vec3::new(5.0, 202.0, 4.5) {
                     failures.push(format!(
                         "tick{tick}: position {:?}",
-                        game.entities.mobs[main].position
+                        game.entities.mobs[main].core.position
                     ));
                 }
                 if game.mob_tree_nbt(main).get("OnGround") != Some(&sunrise_core::nbt::Tag::Byte(0))
@@ -646,12 +650,12 @@ pub(crate) mod h255_mob_piston_ground_tests {
                     failures.push(format!("tick{tick}: saved ground is stale"));
                 }
                 assert_eq!(
-                    game.entities.mobs[idle].position,
+                    game.entities.mobs[idle].core.position,
                     Vec3::new(4.5, 202.0, 12.5)
                 );
                 assert!(game.entities.mobs[idle].ground.on_ground);
                 assert_eq!(
-                    game.entities.mobs[vertical].position,
+                    game.entities.mobs[vertical].core.position,
                     Vec3::new(12.5, if tick == 1 { 202.51 } else { 203.01 }, 12.5)
                 );
                 assert!(!game.entities.mobs[vertical].ground.on_ground);
@@ -678,7 +682,7 @@ pub(crate) mod h255_mob_piston_ground_tests {
         let i = mob_index(game, n);
         assert_eq!(game.entities.mobs[i].no_ai, no_ai);
         assert!(game.entities.mobs[i].ground.on_ground);
-        assert_eq!(game.uuid_for(game.entities.mobs[i].id), [255, 1, 0, n]);
+        assert_eq!(game.uuid_for(game.entities.mobs[i].core.id), [255, 1, 0, n]);
         i
     }
 
@@ -690,7 +694,7 @@ pub(crate) mod h255_mob_piston_ground_tests {
         let m = &game.entities.mobs[i];
         let (bounds, at, step, ground) = (
             m.bounds(),
-            [m.position.x, m.position.z],
+            [m.core.position.x, m.core.position.z],
             m.kind.step_height as f32,
             m.ground.on_ground,
         );
@@ -797,29 +801,35 @@ pub(crate) mod h255_mob_piston_ground_tests {
             let i = added_mob(game, 20, "horse", true, 8.5);
             added_push(game, i, Vec3::ZERO);
             assert!(game.entities.mobs[i].ground.on_ground);
-            assert_eq!(game.entities.mobs[i].position, Vec3::new(8.5, 202.0, 4.5));
+            assert_eq!(
+                game.entities.mobs[i].core.position,
+                Vec3::new(8.5, 202.0, 4.5)
+            );
             game.entities.mobs[i].set_saddle(Some(sunrise_items::items::ItemStack::new(
                 "minecraft:saddle",
                 1,
             )));
             assert!(game.run_command("ride @s mount 000000ff-0000-0001-0000-000000000014"));
-            assert_eq!(game.riding, Some(game.entities.mobs[i].id));
+            assert_eq!(game.riding, Some(game.entities.mobs[i].core.id));
             added_push(game, i, Vec3::new(0.51, 0.0, 0.0));
             assert!(
                 game.entities.mobs[i].ground.on_ground,
                 "occupied path remains excluded"
             );
-            assert_eq!(game.entities.mobs[i].position, Vec3::new(9.01, 202.0, 4.5));
+            assert_eq!(
+                game.entities.mobs[i].core.position,
+                Vec3::new(9.01, 202.0, 4.5)
+            );
             assert!(game.run_command("setblock 9 201 4 slime_block"));
-            game.entities.mobs[i].position.y = 202.25;
-            game.entities.mobs[i].velocity = Vec3::new(0.0, -1.0, 0.0);
+            game.entities.mobs[i].core.position.y = 202.25;
+            game.entities.mobs[i].core.velocity = Vec3::new(0.0, -1.0, 0.0);
             game.entities.mobs[i].sync_position = false;
             added_push(game, i, Vec3::new(0.0, -0.5, 0.0));
             assert_eq!(
-                game.entities.mobs[i].velocity.y, -1.0,
+                game.entities.mobs[i].core.velocity.y, -1.0,
                 "the controlling rider's client owns restitution"
             );
-            assert_eq!(game.entities.mobs[i].position.y, 202.0);
+            assert_eq!(game.entities.mobs[i].core.position.y, 202.0);
             assert!(
                 game.entities.mobs[i].ground.on_ground,
                 "even the observer records vertical collision"
@@ -831,10 +841,10 @@ pub(crate) mod h255_mob_piston_ground_tests {
             assert!(game.entities.mobs[i].extra.rider.is_none());
             assert!(game.entities.mobs[i].extra.mount.is_none());
             assert!(!game.entities.mobs[i].extra.passenger);
-            let before = game.entities.mobs[i].position;
+            let before = game.entities.mobs[i].core.position;
             added_push(game, i, Vec3::new(0.25, 0.0, 0.0));
             assert_eq!(
-                game.entities.mobs[i].position, before,
+                game.entities.mobs[i].core.position, before,
                 "real same-tick piston budget is exhausted"
             );
             assert!(
@@ -853,10 +863,10 @@ pub(crate) mod h255_mob_piston_ground_tests {
             let x = 9.0 - f64::from(width) * 0.5;
             let i = added_mob(game, 21, "husk", true, x);
             assert_eq!(game.entities.mobs[i].bounds().max_position().x, 9.0);
-            let before = game.entities.mobs[i].position;
+            let before = game.entities.mobs[i].core.position;
             added_push(game, i, Vec3::new(0.25, 0.0, 0.0));
             assert_eq!(
-                game.entities.mobs[i].position, before,
+                game.entities.mobs[i].core.position, before,
                 "actual loaded wall blocks the nonzero request"
             );
             assert!(
@@ -886,9 +896,12 @@ pub(crate) mod h255_mob_piston_ground_tests {
         ] {
             with_role_game(role, |game| {
                 let i = added_mob(game, 22, "husk", no_ai, 8.5);
-                let before = game.entities.mobs[i].position;
+                let before = game.entities.mobs[i].core.position;
                 added_push(game, i, movement);
-                assert_eq!(game.entities.mobs[i].position, before.add_vector(movement));
+                assert_eq!(
+                    game.entities.mobs[i].core.position,
+                    before.add_vector(movement)
+                );
                 assert_eq!(
                     game.entities.mobs[i].ground.on_ground, on_ground,
                     "{role:?}, NoAI={no_ai}"
@@ -903,12 +916,15 @@ pub(crate) mod h255_mob_piston_ground_tests {
         with_game(|game| {
             assert!(game.run_command("setblock 8 201 4 slime_block"));
             let i = added_mob(game, 23, "iron_golem", true, 8.5);
-            game.entities.mobs[i].position.y = 202.25;
-            game.entities.mobs[i].velocity = Vec3::new(0.0, -1.0, 0.0);
+            game.entities.mobs[i].core.position.y = 202.25;
+            game.entities.mobs[i].core.velocity = Vec3::new(0.0, -1.0, 0.0);
             game.entities.mobs[i].sync_position = false;
             added_push(game, i, Vec3::new(0.0, -0.5, 0.0));
-            assert_eq!(game.entities.mobs[i].position, Vec3::new(8.5, 202.0, 4.5));
-            assert!(game.entities.mobs[i].velocity.y > 0.9);
+            assert_eq!(
+                game.entities.mobs[i].core.position,
+                Vec3::new(8.5, 202.0, 4.5)
+            );
+            assert!(game.entities.mobs[i].core.velocity.y > 0.9);
             assert!(game.entities.mobs[i].sync_position);
         });
     }
@@ -933,6 +949,7 @@ pub(crate) mod lid_push_tests {
             .iter()
             .find(|m| m.species() == Species::Shulker)
             .expect("the shulker")
+            .core
             .id
     }
 
@@ -1016,8 +1033,9 @@ pub(crate) mod lid_push_tests {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == shulker)
+                        .find(|m| m.core.id == shulker)
                         .unwrap()
+                        .core
                         .join;
                     assert!(game.entities.armor_stands[0].core.join < shulker_join);
                     assert!(game.entities.armor_stands[1].core.join > shulker_join);
@@ -1099,7 +1117,7 @@ pub(crate) mod lid_push_tests {
                 .mobs
                 .iter()
                 .find(|m| m.species() == Species::Pig);
-            let pig = pig.expect("the pig").position.y;
+            let pig = pig.expect("the pig").core.position.y;
             let pig_height = f64::from(0.9_f32);
             assert!(
                 (pig - (201.0 - pig_height)).abs() < 1.0e-9,
@@ -1174,7 +1192,7 @@ pub(crate) mod lid_push_tests {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == shulker)
+                .position(|m| m.core.id == shulker)
                 .unwrap();
             game.entities.mobs[i].extra.mount = Some(boat);
             game.riding = Some(boat);
@@ -1212,9 +1230,9 @@ pub(crate) mod lid_push_tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id != shulker)
+                .find(|m| m.core.id != shulker)
                 .expect("the other shulker");
-            assert_eq!(other.position.y, 200.0, "a shulker is not pushed");
+            assert_eq!(other.core.position.y, 200.0, "a shulker is not pushed");
             game.lid_push(Lid::Box, lid, lift);
             assert_eq!(
                 game.entities.armor_stands[0].core.position.y, 200.25,

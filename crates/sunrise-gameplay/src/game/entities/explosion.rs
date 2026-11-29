@@ -283,7 +283,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == cause.entity.0 && !m.removed);
+                .any(|m| m.core.id == cause.entity.0 && !m.removed);
         }
         let acting = self
             .server
@@ -315,7 +315,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == cause.entity.0)
+                .any(|m| m.core.id == cause.entity.0)
             && !self
                 .server
                 .combat
@@ -470,7 +470,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .any(|m| m.id == id && !m.removed);
+                        .any(|m| m.core.id == id && !m.removed);
                 }
             }
         }
@@ -498,7 +498,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == *id && !m.removed)
+                .any(|m| m.core.id == *id && !m.removed)
                 .then_some(Who::Mob(*id));
         }
         if let Some(id) = self.server.combat.0.explosion_owner {
@@ -507,7 +507,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && !m.removed)
+                .any(|m| m.core.id == id && !m.removed)
                 .then_some(Who::Mob(id));
         }
         // The exploding mob itself: `Explosion.getIndirectSourceEntity` names
@@ -1198,7 +1198,7 @@ impl crate::game::ServerGame<'_> {
                     .0
                     .explosion_owner
                     .or(exploding)
-                    .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id))
+                    .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
                     .map(|m| m.species())
             });
         // `ServerExplosion.hurtEntities`: every entity in reach, on the walk. Each
@@ -1324,7 +1324,7 @@ impl crate::game::ServerGame<'_> {
                 match handle {
                     _ if !hurts => {}
                     EntityHandle::Mob(i) => {
-                        let victim = self.common.entities.mobs[i].id;
+                        let victim = self.common.entities.mobs[i].core.id;
                         let hurtable = teams_allow(self, self.mob_team(victim));
                         // The exploding mob is the damage source's entity, so
                         // victims it kills drop its charged-creeper loot
@@ -2933,7 +2933,7 @@ pub mod tests {
             Mob::new(id, std::sync::Arc::new(kind), Vec3::ZERO, 0.0)
         };
         let pushed = |m: &Mob| {
-            assert_eq!(m.velocity, Vec3::new(0.5, 0.25, -0.5));
+            assert_eq!(m.core.velocity, Vec3::new(0.5, 0.25, -0.5));
             assert!(m.needs_sync);
         };
         // An ordinary mob is hurt and pushed.

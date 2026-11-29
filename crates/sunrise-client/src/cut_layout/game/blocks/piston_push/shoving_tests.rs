@@ -111,9 +111,9 @@ fn shove(game: &mut sunrise_gameplay::game::ServerGame<'_>, holder: u32, x: f64)
         .entities
         .mobs
         .iter()
-        .position(|m| m.id == holder)
+        .position(|m| m.core.id == holder)
         .unwrap();
-    game.entities.mobs.update(i, |m| m.position.x = x);
+    game.entities.mobs.update(i, |m| m.core.position.x = x);
     game.carry_pass(&start);
 }
 
@@ -299,9 +299,11 @@ fn an_upward_shove_leaves_the_colliders_vertical_speed() {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == holder)
+                    .position(|m| m.core.id == holder)
                     .unwrap();
-                game.entities.mobs.update(i, |m| m.position.y = PIG_Y + 0.3);
+                game.entities
+                    .mobs
+                    .update(i, |m| m.core.position.y = PIG_Y + 0.3);
                 game.carry_pass(&start);
                 assert!(
                     (game.entities.dropped[0].core.position.y - 70.41).abs() < 1.0e-6,

@@ -2835,7 +2835,7 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             return false;
         }
         let (entity, kind) = (
-            mob.id as i32,
+            mob.core.id as i32,
             sunrise_command::args::normalize(&mob.kind.id),
         );
         let Some(stack) = self.held().filter(|stack| stack.count > 0).cloned() else {
@@ -2976,7 +2976,7 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let mut nearest = f64::INFINITY;
         let mut best: Option<(usize, f64, [f64; 3])> = None;
         for (i, m) in self.entities.mobs.iter().enumerate() {
-            if m.removed || Some(m.id) == source {
+            if m.removed || Some(m.core.id) == source {
                 continue;
             }
             if let Some(t) = ray_box(eye, dir, reach, m.bounds())
@@ -2989,7 +2989,7 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     eye[1] + dir[1] * t,
                     eye[2] + dir[2] * t,
                 );
-                best = Some((i, t, interact_location(point, m.position)));
+                best = Some((i, t, interact_location(point, m.core.position)));
             }
         }
         best

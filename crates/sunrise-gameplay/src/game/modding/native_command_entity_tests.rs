@@ -84,6 +84,7 @@ fn only_mob(game: &mut ServerGame<'_>, dim: Dim) -> EntityRef {
         .iter()
         .next()
         .expect("the mob was summoned")
+        .core
         .id;
     let entity = game.entity(id).expect("a summoned mob has a handle");
     if let Some(back) = back {

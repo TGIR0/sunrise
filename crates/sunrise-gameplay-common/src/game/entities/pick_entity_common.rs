@@ -98,7 +98,7 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| m.kind.id.as_str())
             .or_else(|| {
                 self.entities
@@ -153,7 +153,7 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == uid)
+                    .find(|m| m.core.id == uid)
                     .map(|m| m.bounds())
                     .or_else(|| self.tracked_special_box(id))
                     .or_else(|| self.side_pick_knot_fence(uid).map(knot_bounds))?;

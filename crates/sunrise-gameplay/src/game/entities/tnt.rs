@@ -357,7 +357,7 @@ impl ServerGame<'_> {
                     .map(|g| uuid_ints(g.uuid)),
                 None => self.common.level.player_uuid,
             },
-            Who::Mob(id) if self.common.entities.mobs.iter().any(|m| m.id == id) => {
+            Who::Mob(id) if self.common.entities.mobs.iter().any(|m| m.core.id == id) => {
                 Some(self.uuid_for(id))
             }
             Who::Mob(id) => self.common.persist.uuids.get(&id).copied(),

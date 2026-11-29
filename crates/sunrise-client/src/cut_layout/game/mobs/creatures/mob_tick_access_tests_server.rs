@@ -45,13 +45,16 @@ fn a_mob_moved_in_one_arrows_post_is_hit_by_the_next_arrow() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == 72)
+                .find(|m| m.core.id == 72)
                 .unwrap()
                 .health;
             game.server.ticked_entities_through = u32::MAX;
             game.tick_projectiles().unwrap();
-            let pig = game.entities.mobs.iter().find(|m| m.id == 72).unwrap();
-            assert_eq!(pig.position.z, 5.5, "the first arrow's Post moved the pig");
+            let pig = game.entities.mobs.iter().find(|m| m.core.id == 72).unwrap();
+            assert_eq!(
+                pig.core.position.z, 5.5,
+                "the first arrow's Post moved the pig"
+            );
             assert!(
                 pig.health < health,
                 "the second arrow hit the pig where the Post moved it: {} of {health}",
@@ -81,7 +84,7 @@ fn a_mob_outside_the_entity_tick_list_checks_no_despawn() {
             game.world
                 .chunks
                 .insert((1, 0), Arc::new(Chunk::empty(1, 0)));
-            game.entities.mobs[1].position = Vec3::new(24.5, 80.0, 0.5);
+            game.entities.mobs[1].core.position = Vec3::new(24.5, 80.0, 0.5);
             // Only chunk (0, 0) is forced: (1, 0) is loaded at the next level out.
             game.server
                 .chunk_ticking
@@ -96,7 +99,7 @@ fn a_mob_outside_the_entity_tick_list_checks_no_despawn() {
             let heard: Vec<u32> = records.lock().unwrap().0.iter().map(|r| r.0).collect();
             assert_eq!(heard, [71], "only the listed mob checks despawning");
             assert!(
-                game.entities.mobs.iter().any(|mob| mob.id == 72),
+                game.entities.mobs.iter().any(|mob| mob.core.id == 72),
                 "the unlisted mob stays, though its listener would allow the despawn"
             );
         });

@@ -89,8 +89,9 @@ pub(crate) fn owner(game: &sunrise_gameplay::game::ServerGame<'_>) -> u32 {
     game.entities
         .mobs
         .iter()
-        .find(|m| game.persist.uuid_of(m.id) == Some([114, 0, 0, 99]))
+        .find(|m| game.persist.uuid_of(m.core.id) == Some([114, 0, 0, 99]))
         .unwrap()
+        .core
         .id
 }
 /// #14440: an orb's move adds its drop to the fall outside water; landing

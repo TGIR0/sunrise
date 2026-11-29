@@ -57,7 +57,7 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
                     .clone()
             };
@@ -66,12 +66,16 @@ pub(crate) mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 12)
+                .find(|m| m.core.id == 12)
                 .unwrap()
                 .extra
                 .ints[0] |= mobs::fox::DEFENDING;
             mobs::fox::add_trusted_entity(
-                game.entities.mobs.iter_mut().find(|m| m.id == 12).unwrap(),
+                game.entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == 12)
+                    .unwrap(),
                 [1, 2, 3, 4],
             );
             assert!(fox.set_target(game, Some(other)));
@@ -83,7 +87,12 @@ pub(crate) mod tests {
             assert!(mobs::fox::trusts(&state(game, 12), [1, 2, 3, 4]));
 
             // Enderman target changes also update the synced flags and attack speed.
-            let enderman_state = game.entities.mobs.iter_mut().find(|m| m.id == 13).unwrap();
+            let enderman_state = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 13)
+                .unwrap();
             enderman_state.age = 1234;
             enderman_state.extra.flag2 = true;
             game.start_audio_capture();
@@ -93,7 +102,7 @@ pub(crate) mod tests {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == 13)
+                    .find(|m| m.core.id == 13)
                     .unwrap()
                     .outbox,
             );
@@ -122,7 +131,7 @@ pub(crate) mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 14)
+                .find(|m| m.core.id == 14)
                 .unwrap()
                 .random = LegacyRandom::new(2026);
             assert!(piglin.set_target(game, Some(other)));
@@ -351,7 +360,7 @@ pub(crate) mod tests {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == handle.entity().id())
+                        .find(|m| m.core.id == handle.entity().id())
                         .unwrap();
                     assert_eq!(game.mob_portal_eligible(mob), expected);
                     let host: &dyn mod_api::Host = game;
@@ -624,7 +633,7 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 13)
+                    .find(|m| m.core.id == 13)
                     .unwrap()
                     .ai
                     .last_hurt_by_player,
@@ -636,7 +645,7 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 13)
+                    .find(|m| m.core.id == 13)
                     .unwrap()
                     .ai
                     .last_hurt_by_player,
@@ -651,7 +660,7 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 13)
+                    .find(|m| m.core.id == 13)
                     .unwrap()
                     .ai
                     .last_hurt_by_player,
@@ -759,7 +768,9 @@ pub(crate) mod tests {
                 assert!(mob.set_brain_target(game, Some(golem)), "mob {id}");
                 assert_eq!(mob.target(game), Some(golem), "mob {id}");
                 assert_eq!(
-                    mobs::ai::brain_target(game.entities.mobs.iter().find(|m| m.id == id).unwrap()),
+                    mobs::ai::brain_target(
+                        game.entities.mobs.iter().find(|m| m.core.id == id).unwrap()
+                    ),
                     Some(Some(Who::Mob(21))),
                     "mob {id}"
                 );
@@ -770,7 +781,7 @@ pub(crate) mod tests {
             // (the sonic-boom cooldown among them) do not run.
             let warden = handle(game, 12);
             assert!(warden.set_brain_target(game, Some(golem)));
-            let st = game.entities.mobs.iter().find(|m| m.id == 12).unwrap();
+            let st = game.entities.mobs.iter().find(|m| m.core.id == 12).unwrap();
             assert!(
                 !st.extra
                     .warden
@@ -849,7 +860,11 @@ pub(crate) mod tests {
             }
             let brain = game.mob(game.entity(16).unwrap()).unwrap();
             mobs::monster_brain::set_attack_target(
-                game.entities.mobs.iter_mut().find(|m| m.id == 16).unwrap(),
+                game.entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == 16)
+                    .unwrap(),
                 Some(Who::Mob(13)),
             );
             assert_eq!(brain.target(game), Some(other));

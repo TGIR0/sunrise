@@ -203,8 +203,9 @@ pub(crate) mod tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .unwrap()
+                        .core
                         .velocity
                 };
 
@@ -256,7 +257,7 @@ pub(crate) mod tests {
                     sunrise_game_data::gamerules::Value::Bool(false),
                 ));
                 for m in &mut game.entities.mobs {
-                    m.velocity = Vec3::ZERO;
+                    m.core.velocity = Vec3::ZERO;
                 }
                 probe.knockback_order.lock().unwrap().clear();
                 probe.knockback_saw_edited_blocks.lock().unwrap().clear();

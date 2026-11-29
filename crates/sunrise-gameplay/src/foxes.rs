@@ -17,12 +17,16 @@ pub fn tick_foxes(level: &mut impl MobLevel) {
         let (id, reach, can_loot) = {
             let p = level.parts();
             let m = &p.mobs[i];
-            if m.species() != Species::Fox || !m.alive() || m.removed || !p.ticked.contains(&m.id) {
+            if m.species() != Species::Fox
+                || !m.alive()
+                || m.removed
+                || !p.ticked.contains(&m.core.id)
+            {
                 continue;
             }
             // `Mob.aiStep`: the items in the box grown by (1, 0, 1), in order.
             (
-                m.id,
+                m.core.id,
                 m.bounds().inflate(Vec3::new(1.0, 0.0, 1.0)),
                 m.can_pick_up_loot(),
             )
@@ -79,14 +83,14 @@ pub fn tick_dolphins(level: &mut impl MobLevel) {
             if m.species() != Species::Dolphin
                 || !m.alive()
                 || m.removed
-                || !p.ticked.contains(&m.id)
+                || !p.ticked.contains(&m.core.id)
             {
                 continue;
             }
             // `Mob.aiStep`: the items in the box grown by (1, 0, 1); `Dolphin.pickUpItem`
             // takes the whole stack when the mouth is empty (`Mob.canHoldItem` is true).
             (
-                m.id,
+                m.core.id,
                 m.bounds().inflate(Vec3::new(1.0, 0.0, 1.0)),
                 m.can_pick_up_loot(),
             )
@@ -112,7 +116,7 @@ pub fn tick_dolphins(level: &mut impl MobLevel) {
                 let m = &mut level.parts().mobs[i];
                 set_item_stack(m, Slot::MainHand.index(), before.stack.clone());
                 set_drop_chance(m, Slot::MainHand.index(), 2.0);
-                let id = m.id;
+                let id = m.core.id;
                 level.take(id, before);
                 level.discard_item(j);
             }
@@ -158,7 +162,7 @@ fn fox_pick_up(level: &mut impl MobLevel, fox_index: usize, item_index: usize) {
         let m = &p.mobs[fox_index];
         (
             p.dropped[item_index].clone(),
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
         )
     };
     let mut stack = before.stack.clone();
@@ -177,7 +181,7 @@ fn fox_pick_up(level: &mut impl MobLevel, fox_index: usize, item_index: usize) {
         let from = [at[0] + look[0], at[1] + 1.0, at[2] + look[2]];
         level.spawn_item_own(held, from, 40);
         // A listener on the spawn may have put another mob in this slot: its UUID tags the item.
-        let fox_id = level.parts().mobs[fox_index].id;
+        let fox_id = level.parts().mobs[fox_index].core.id;
         let id = level.mob_uuid(fox_id);
         if let Some(thrown) = level.just_spawned_item() {
             thrown.thrower = Some(id);
@@ -190,7 +194,7 @@ fn fox_pick_up(level: &mut impl MobLevel, fox_index: usize, item_index: usize) {
     set_item_stack(m, Slot::MainHand.index(), stack);
     set_drop_chance(m, Slot::MainHand.index(), 2.0);
     fox::took_item(m);
-    let id = m.id;
+    let id = m.core.id;
     // `take(entity, count)` and `entity.discard()`.
     level.take(id, before);
     level.discard_item(item_index);

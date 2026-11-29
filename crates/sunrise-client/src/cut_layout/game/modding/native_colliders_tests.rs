@@ -573,10 +573,12 @@ fn two_hundred_items_over_a_capped_collider_rest_and_the_tick_is_timed() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == holder)
+            .position(|m| m.core.id == holder)
             .unwrap();
         let mut step = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
-            game.entities.mobs.update(index, |m| m.position.x += 0.001);
+            game.entities
+                .mobs
+                .update(index, |m| m.core.position.x += 0.001);
         };
         let moving = time(game, 40, Some(&mut step));
         assert_eq!(rests(game), 200, "and they still rest on it while it moves");
@@ -586,7 +588,7 @@ fn two_hundred_items_over_a_capped_collider_rest_and_the_tick_is_timed() {
         let began = Instant::now();
         for _ in 0..40 {
             tick_level_moving(game, |g| {
-                g.entities.mobs.update(index, |m| m.position.x += 0.05);
+                g.entities.mobs.update(index, |m| m.core.position.x += 0.05);
             });
         }
         let carried = began.elapsed().as_secs_f64() * 1000.0 / 40.0;
@@ -636,13 +638,13 @@ fn shift_stand(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, by: V
         .entities
         .mobs
         .iter()
-        .position(|m| m.id == id)
+        .position(|m| m.core.id == id)
         .expect("a pig");
     game.entities.mobs.update(index, |m| {
-        m.position = Vec3::new(
-            m.position.x + by.x,
-            m.position.y + by.y,
-            m.position.z + by.z,
+        m.core.position = Vec3::new(
+            m.core.position.x + by.x,
+            m.core.position.y + by.y,
+            m.core.position.z + by.z,
         );
     });
 }
@@ -811,8 +813,9 @@ fn a_carried_body_stops_at_a_wall_and_the_collider_goes_on() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == holder)
+            .find(|m| m.core.id == holder)
             .unwrap()
+            .core
             .position
             .x;
         assert!(
@@ -962,7 +965,7 @@ fn a_carried_vehicle_takes_its_passengers_and_theirs_with_it() {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == id)
+                .position(|m| m.core.id == id)
                 .expect("a pig");
             game.entities.mobs.update(at, |m| f(m));
         };
@@ -974,8 +977,8 @@ fn a_carried_vehicle_takes_its_passengers_and_theirs_with_it() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map(|m| m.position)
+                .find(|m| m.core.id == id)
+                .map(|m| m.core.position)
                 .expect("a pig")
         };
         let before = [vehicle, middle, top].map(|id| position(game, id));
@@ -1008,8 +1011,8 @@ fn the_level_records_its_colliders_as_each_tick_begins() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == holder)
-                .map(|m| m.position.x)
+                .find(|m| m.core.id == holder)
+                .map(|m| m.core.position.x)
                 .unwrap()
         };
         let mut began = Vec::new();

@@ -404,7 +404,7 @@ impl crate::game::ClientGame<'_> {
         let mount = self
             .common
             .riding
-            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id))
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
             .map(Mob::camera_scale_and_distance);
         // AbstractBoat.positionRider turns a passenger by the boat's
         // deltaRotation after its yRotO was saved, and LocalPlayer.getViewYRot
@@ -582,7 +582,7 @@ impl crate::game::ClientGame<'_> {
         let (from, at) =
             player_model_positions(previous_position, position, m.extra.crouching, crouching);
         m.previous = from;
-        m.position = at;
+        m.core.position = at;
         // The rider's own tick turns its body before the vehicle positions it
         // (Entity.rideTick). Seat displacement only updates the drawn position.
         let turn_movement = if riding {
@@ -645,8 +645,8 @@ impl crate::game::ClientGame<'_> {
         // `LivingEntityRenderer.isShaking` (#11217).
         m.ticks_frozen = ticks_frozen;
         m.extra.passenger = riding;
-        m.extra.previous_velocity = m.velocity;
-        m.velocity = velocity;
+        m.extra.previous_velocity = m.core.velocity;
+        m.core.velocity = velocity;
         m.extra.fall_flying = fall_flying;
         m.extra.fall_fly_ticks = fly_ticks;
         m.extra.auto_spin_attack = spinning;
@@ -878,7 +878,7 @@ impl crate::game::ClientGame<'_> {
             .player
             .as_ref()
             .map_or_else(|| m.eye_height(), |p| f64::from(p.dimensions.eye_height));
-        let probe = entity_light_block(m.position, m.extra.crouching, eye);
+        let probe = entity_light_block(m.core.position, m.extra.crouching, eye);
         let light = self.common.world.light(probe[0], probe[1], probe[2]);
         let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
         let atlas = &self.client.gui.atlas;
@@ -1070,16 +1070,16 @@ impl crate::game::ClientGame<'_> {
         // preview is the same size whatever the player's scale.
         m.extra.model_scale = 0.0;
         // The render state: still, facing out, the head toward the cursor.
-        m.previous = m.position;
+        m.previous = m.core.position;
         m.body_yaw = 180.0 + x_angle * 20.0;
         m.previous_body_yaw = m.body_yaw;
         m.head_yaw = m.body_yaw + x_angle * 20.0;
         m.previous_head_yaw = m.head_yaw;
         m.head_pitch = -y_angle * 20.0;
         m.previous_head_pitch = m.head_pitch;
-        m.position.y += 0.125 * f64::from(u8::from(m.extra.crouching));
-        m.previous = m.position;
-        let camera = glam::DVec3::new(m.position.x, m.position.y, m.position.z);
+        m.core.position.y += 0.125 * f64::from(u8::from(m.extra.crouching));
+        m.previous = m.core.position;
+        let camera = glam::DVec3::new(m.core.position.x, m.core.position.y, m.core.position.z);
         let atlas = &self.client.gui.atlas;
         let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let mut verts = Vec::new();

@@ -39,7 +39,7 @@ mod projection_check {
             let mut positions = vec![None; rows.len()];
             for (position, mob) in mobs.iter().enumerate() {
                 let current = mob.seen(player, items);
-                let slot = *index.entry(mob.id).or_insert(rows.len() as u32) as usize;
+                let slot = *index.entry(mob.core.id).or_insert(rows.len() as u32) as usize;
                 if slot == rows.len() {
                     rows.push(current);
                     positions.push(Some(position));

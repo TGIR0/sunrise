@@ -137,7 +137,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == entity.id())
+                .any(|m| m.core.id == entity.id())
                 || self
                     .common
                     .entities
@@ -157,7 +157,12 @@ impl crate::game::ClientGame<'_> {
             });
         }
         let hit = self.pick_entity_hit_unified()?;
-        if self.common.entities.mobs.iter().any(|m| m.id == hit.id)
+        if self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .any(|m| m.core.id == hit.id)
             || self
                 .common
                 .entities
@@ -311,13 +316,13 @@ impl crate::game::ClientGame<'_> {
         for m in &mut self.common.entities.mobs {
             // `Entity.isVehicle` (the saddle reins of a ridden horse): the
             // server sends no rider on the mob itself, only this list.
-            if m.id == vehicle_id {
+            if m.core.id == vehicle_id {
                 m.extra.rider = passengers.first().map(|&p| p as u32);
             }
-            if m.extra.mount == Some(vehicle_id) && !passengers.contains(&(m.id as i32)) {
+            if m.extra.mount == Some(vehicle_id) && !passengers.contains(&(m.core.id as i32)) {
                 m.extra.mount = None;
                 m.extra.passenger = false;
-            } else if passengers.contains(&(m.id as i32)) {
+            } else if passengers.contains(&(m.core.id as i32)) {
                 m.extra.mount = Some(vehicle_id);
                 m.extra.passenger = true;
             }
@@ -414,7 +419,7 @@ impl crate::game::ClientGame<'_> {
             // STAYS_STILL confirms it), and the rider lands on top of the ghast
             // (`place_ghast_under`).
             if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| {
-                m.id == vehicle_id && m.species() == sunrise_sim::mobs::Species::HappyGhast
+                m.core.id == vehicle_id && m.species() == sunrise_sim::mobs::Species::HappyGhast
             }) {
                 m.extra.counter = 10;
                 if let Some(r) = self.client.remote.as_mut() {
@@ -494,7 +499,13 @@ impl crate::game::ClientGame<'_> {
         // Settle an invisible seat riding a moving avatar before reading it.
         // The normal end-of-tick pass alone leaves the local rider a tick behind.
         self.position_riders();
-        if let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             // LocalPlayer.aiStep: the jump bar charges while jump is held.
             let jump = self.common.charge_mount_jump(i, keys);
             if self.drives(&self.common.entities.mobs[i]) {
@@ -705,7 +716,7 @@ impl crate::game::ClientGame<'_> {
             .player
             .as_ref()
             .map_or(Vec3::ZERO, |p| p.velocity);
-        if let Some(m) = self.driven_mount().filter(|m| m.id == id) {
+        if let Some(m) = self.driven_mount().filter(|m| m.core.id == id) {
             let at = self.driven_mount_heading(m);
             let [x, y, z] = at.position;
             return Some((Vec3::new(x, y, z), at.yaw, at.pitch, known));
@@ -755,7 +766,7 @@ impl crate::game::ClientGame<'_> {
         on_ground: bool,
     ) {
         let at = Vec3::new(to[0], to[1], to[2]);
-        if let Some(id) = self.driven_mount().map(|m| m.id) {
+        if let Some(id) = self.driven_mount().map(|m| m.core.id) {
             // tooBigToInterpolate measures from where the mount is going while it eases.
             let far = self.driven_mount().is_some_and(|m| {
                 let [x, y, z] = self.driven_mount_heading(m).position;
@@ -763,7 +774,13 @@ impl crate::game::ClientGame<'_> {
             });
             if far {
                 self.remote_move_vehicle_and_file(to, rotation);
-            } else if let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) {
+            } else if let Some(i) = self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+            {
                 let at = PosRot {
                     position: to,
                     yaw: rotation.0,
@@ -776,7 +793,7 @@ impl crate::game::ClientGame<'_> {
                 .mob_index
                 .get_mut(&mut self.common.entities.mobs, id)
             {
-                m.velocity = velocity;
+                m.core.velocity = velocity;
                 m.ground.on_ground = on_ground;
             }
             if far && let Some(report) = self.remote_vehicle_packets().into_iter().next() {
@@ -827,17 +844,17 @@ impl crate::game::ClientGame<'_> {
         let at = Vec3::new(position[0], position[1], position[2]);
         // absSnapRotationTo.
         let (yaw, pitch) = (yaw % 360.0, pitch.clamp(-90.0, 90.0) % 360.0);
-        if let Some(id) = self.driven_mount().map(|m| m.id) {
+        if let Some(id) = self.driven_mount().map(|m| m.core.id) {
             self.cancel_driven_mount_interpolation(id);
         }
-        if let Some(id) = self.driven_mount().map(|m| m.id)
+        if let Some(id) = self.driven_mount().map(|m| m.core.id)
             && let Some(m) = self
                 .common
                 .mob_index
                 .get_mut(&mut self.common.entities.mobs, id)
         {
             m.previous = at;
-            m.position = at;
+            m.core.position = at;
             m.yaw = yaw;
             m.previous_yaw = yaw;
             m.head_pitch = pitch;
@@ -930,7 +947,7 @@ impl crate::game::ClientGame<'_> {
     /// first passenger (`AbstractHorse.getControllingPassenger`), on its
     /// saddle (`isLocalInstanceAuthoritative`).
     pub(in crate::game) fn drives(&self, m: &Mob) -> bool {
-        self.common.riding == Some(m.id)
+        self.common.riding == Some(m.core.id)
             && client_moves(
                 m,
                 self.client
@@ -956,7 +973,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && self.drives(m))
+            .find(|m| m.core.id == id && self.drives(m))
     }
 
     /// `LocalPlayer.aiStep` decides sprint after the rider's base tick sampled fluids.

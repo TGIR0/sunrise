@@ -107,7 +107,7 @@ pub fn summon_target(game: &mut crate::game::ServerGame<'_>, target: &str) -> Tr
             assert!(game.run_command(
                 "summon minecraft:pig 3.5 64.0 6.5 {NoAI:1b,Silent:1b,leash:[I;3,64,4]}"
             ));
-            let pig_id = game.common.entities.mobs.last().unwrap().id;
+            let pig_id = game.common.entities.mobs.last().unwrap().core.id;
             game.tick_server(false).unwrap();
             let id = *game
                 .server

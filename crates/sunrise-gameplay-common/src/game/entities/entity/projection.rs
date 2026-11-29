@@ -88,11 +88,11 @@ pub fn knot_bounds(fence: [i32; 3]) -> Aabb {
 }
 
 macro_rules! impl_vanilla_typed_projection {
-    ($($ty:ty $(=> $core:ident)?),+ $(,)?) => {$(
+    ($($ty:ty),+ $(,)?) => {$(
         impl EntityProjection for $ty {
             #[inline(always)]
             fn projected_position(&self) -> Vec3 {
-                self.$($core .)?position
+                self.core.position
             }
             #[inline(always)]
             fn projected_rotation(&self) -> Option<[f32; 2]> {
@@ -108,16 +108,16 @@ macro_rules! impl_vanilla_typed_projection {
 
 impl_vanilla_typed_projection!(
     Mob,
-    ItemEntity => core,
-    ExperienceOrb => core,
-    Boat => core,
-    Minecart => core,
-    ArmorStand => core,
-    PrimedTnt => core,
-    FallingBlock => core,
-    Projectile => core,
-    Rocket => core,
-    ThrownTrident => core,
+    ItemEntity,
+    ExperienceOrb,
+    Boat,
+    Minecart,
+    ArmorStand,
+    PrimedTnt,
+    FallingBlock,
+    Projectile,
+    Rocket,
+    ThrownTrident,
 );
 
 impl EntityProjection for GeneralRow {
@@ -391,7 +391,7 @@ pub fn with_common_entity_projection<R>(
             .entities
             .mobs
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Item(id) => common
             .entities

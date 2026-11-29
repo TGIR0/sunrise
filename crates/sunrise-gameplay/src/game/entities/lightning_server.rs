@@ -115,9 +115,9 @@ impl crate::game::ServerGame<'_> {
             .filter(|m| m.alive())
             .map(|m| {
                 [
-                    m.position.x.floor() as i32,
-                    m.position.y.floor() as i32,
-                    m.position.z.floor() as i32,
+                    m.core.position.x.floor() as i32,
+                    m.core.position.y.floor() as i32,
+                    m.core.position.z.floor() as i32,
                 ]
             })
             .filter(|p| (p[0] - x).abs() <= 3 && (p[2] - z).abs() <= 3 && p[1] >= top.y - 3)
@@ -229,10 +229,10 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == vehicle && !m.removed)
+            .find(|m| m.core.id == vehicle && !m.removed)
         {
-            let y = mob.position.y + f64::from(mob.height());
-            return Some([mob.position.x, y, mob.position.z]);
+            let y = mob.core.position.y + f64::from(mob.height());
+            return Some([mob.core.position.x, y, mob.core.position.z]);
         }
         if let Some(boat) = self
             .common
@@ -542,8 +542,13 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|m| m.alive() && !hit.contains(&m.id))
-            .filter(|m| in_viewer_box(at, [m.position.x, m.position.y, m.position.z]))
+            .filter(|m| m.alive() && !hit.contains(&m.core.id))
+            .filter(|m| {
+                in_viewer_box(
+                    at,
+                    [m.core.position.x, m.core.position.y, m.core.position.z],
+                )
+            })
             .map(|m| self.mob_entity(m))
             .collect();
         // The item entities in the box are viewers too (`getEntities` is every entity).
@@ -738,8 +743,8 @@ impl crate::game::ServerGame<'_> {
                 Species::Villager if !peaceful => Some("minecraft:witch"),
                 _ => None,
             };
-            state.hit.push(self.common.entities.mobs[i].id);
-            if !self.lightning_may_strike(self.common.entities.mobs[i].id, bolt) {
+            state.hit.push(self.common.entities.mobs[i].core.id);
+            if !self.lightning_may_strike(self.common.entities.mobs[i].core.id, bolt) {
                 continue;
             }
             if let Some(outcome) = outcome {
@@ -756,11 +761,11 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             let m = &mut self.common.entities.mobs[i];
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             match m.species() {
                 Species::Mooshroom => {
-                    if !state.converted.contains(&m.id) {
-                        state.converted.push(m.id);
+                    if !state.converted.contains(&m.core.id) {
+                        state.converted.push(m.core.id);
                         m.extra.variant = 1 - m.extra.variant.min(1);
                         self.server_play_sound("minecraft:entity.mooshroom.convert", at, 2.0, 1.0);
                     }
@@ -782,18 +787,18 @@ impl crate::game::ServerGame<'_> {
                 }
                 Species::Creeper => {
                     m.extra.charged = true;
-                    powered.push(m.id);
+                    powered.push(m.core.id);
                 }
                 // CopperGolem.thunderHit (after Entity.thunderHit's fire and
                 // damage): once per bolt, an oxidized golem goes back one step
                 // and its weathering timer (or wax, -2) is reset to -1.
-                Species::CopperGolem if !state.converted.contains(&m.id) => {
-                    state.converted.push(m.id);
+                Species::CopperGolem if !state.converted.contains(&m.core.id) => {
+                    state.converted.push(m.core.id);
                     if m.extra.variant > 0 {
                         m.extra.vector[0] = -1.0;
                         m.extra.variant =
                             sunrise_sim::mobs::copper_golem::weather_previous(m.extra.variant);
-                        self.common.persist.force_meta(m.id, 16);
+                        self.common.persist.force_meta(m.core.id, 16);
                     }
                 }
                 _ => {}
@@ -1047,7 +1052,12 @@ impl crate::game::ServerGame<'_> {
                 let at = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
                 // ServerLevel.tickChunk: a trap horse waits for a player.
                 if let Some(id) = self.spawn_mob_raw("minecraft:skeleton_horse", at, false)
-                    && let Some(h) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+                    && let Some(h) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
                 {
                     h.extra.trap = true;
                     h.extra.age = 0;
@@ -1213,7 +1223,7 @@ mod strike_tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id && !m.removed)
+                        .find(|m| m.core.id == id && !m.removed)
                         .map(|m| m.species())
                 };
                 assert_eq!(kind(game, spared), Some(Species::Pig));
@@ -1222,7 +1232,7 @@ mod strike_tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == spared && !m.removed)
+                    .find(|m| m.core.id == spared && !m.removed)
                     .unwrap();
                 assert!(spared_pig.fire_ticks <= 0, "no fire");
                 let mut heard = heard.lock().unwrap().clone();

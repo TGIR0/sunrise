@@ -169,14 +169,14 @@ fn cart_index_finds_the_mobs_a_scan_finds() {
         };
         game.vehicles_ticking(true);
         check(game, "as placed");
-        game.entities.mobs[10].position = carts[3].core.position;
+        game.entities.mobs[10].core.position = carts[3].core.position;
         game.entities.mobs[11].extra.mount = Some(carts[4].core.id);
         check(game, "one moved, one boarded");
         let kind = kinds[0].clone();
         game.entities
             .mobs
             .insert(0, Mob::new(500, kind, carts[5].core.position, 0.0));
-        game.entities.mobs.retain(|m| m.id % 7 != 0);
+        game.entities.mobs.retain(|m| m.core.id % 7 != 0);
         check(game, "added and removed");
     });
 }

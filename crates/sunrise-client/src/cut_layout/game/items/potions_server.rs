@@ -1034,7 +1034,9 @@ pub(crate) mod mob_absorption_max_tests {
     }
     fn pig(game: &sunrise_gameplay::game::ServerGame<'_>, n: i32) -> usize {
         let i: Vec<usize> = (0..game.entities.mobs.len())
-            .filter(|&i| game.persist.uuid_of(game.entities.mobs[i].id) == Some([203, 0, 0, n]))
+            .filter(|&i| {
+                game.persist.uuid_of(game.entities.mobs[i].core.id) == Some([203, 0, 0, n])
+            })
             .collect();
         assert_eq!(i.len(), 1, "one live pig with UUID {n}");
         i[0]
@@ -1211,7 +1213,9 @@ pub(crate) mod mob_health_boost_tests {
     }
     fn pig(game: &sunrise_gameplay::game::ServerGame<'_>, n: i32) -> usize {
         let i: Vec<usize> = (0..game.entities.mobs.len())
-            .filter(|&i| game.persist.uuid_of(game.entities.mobs[i].id) == Some([205, 0, 0, n]))
+            .filter(|&i| {
+                game.persist.uuid_of(game.entities.mobs[i].core.id) == Some([205, 0, 0, n])
+            })
             .collect();
         assert_eq!(i.len(), 1, "one live pig with UUID {n}");
         i[0]
@@ -1475,7 +1479,9 @@ pub(crate) mod depleted_absorption_tests {
     /// The mob in the level with UUID word `n`.
     fn pig(game: &sunrise_gameplay::game::ServerGame<'_>, n: i32) -> usize {
         let i: Vec<usize> = (0..game.entities.mobs.len())
-            .filter(|&i| game.persist.uuid_of(game.entities.mobs[i].id) == Some([204, 0, 0, n]))
+            .filter(|&i| {
+                game.persist.uuid_of(game.entities.mobs[i].core.id) == Some([204, 0, 0, n])
+            })
             .collect();
         assert_eq!(i.len(), 1, "one live pig with UUID {n}");
         i[0]
@@ -1578,7 +1584,7 @@ pub(crate) mod depleted_absorption_tests {
                     ));
                 }
                 let saved = game
-                    .command_target_nbt(Target::Mob(game.entities.mobs[i].id))
+                    .command_target_nbt(Target::Mob(game.entities.mobs[i].core.id))
                     .unwrap();
                 let listed = matches!(saved.get("active_effects"), Some(sunrise_core::nbt::Tag::List(l)) if !l.is_empty());
                 if listed != expected.is_some() {

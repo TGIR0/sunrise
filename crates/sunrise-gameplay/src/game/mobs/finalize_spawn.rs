@@ -93,7 +93,13 @@ impl finalize::FinalizeLevel for FinalizeGame<'_, '_> {
         self.game.finalize_free_chicken(bounds)
     }
     fn ride_chicken(&mut self, chicken: u32, rider: u32) {
-        if let Some(c) = self.game.entities.mobs.iter_mut().find(|m| m.id == chicken) {
+        if let Some(c) = self
+            .game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == chicken)
+        {
             c.extra.jockey = true;
             c.extra.rider = Some(rider);
         }
@@ -148,7 +154,7 @@ impl ServerGame<'_> {
                     && c.extra.mount.is_none()
                     && c.bounds().intersects(bounds)
             })
-            .map(|c| c.id)
+            .map(|c| c.core.id)
     }
     /// `Fallable.isHalloween` at the level's clock.
     pub(in crate::game::server_side) fn finalize_halloween(&self) -> bool {

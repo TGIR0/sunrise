@@ -152,8 +152,13 @@ pub(crate) mod tests {
             None,
         )
         .unwrap();
-        let id = game.entities.mobs.last().unwrap().id;
-        let pig = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        let id = game.entities.mobs.last().unwrap().core.id;
+        let pig = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            .unwrap();
         pig.extra.mount = Some(vehicle);
         pig.extra.vehicle_order = 0;
         id
@@ -326,7 +331,7 @@ pub(crate) mod tests {
             );
             assert!(game.server.others.0.iter().all(|o| o.id != DISPLAY));
             assert!(
-                game.entities.mobs.iter().any(|m| m.id == pig),
+                game.entities.mobs.iter().any(|m| m.core.id == pig),
                 "the rider stays in the level"
             );
         });

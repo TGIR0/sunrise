@@ -9,7 +9,7 @@ impl ClientGame<'_> {
             &self.common.world,
             mob,
             alpha,
-            self.tracked_entity_on_fire(mob.id),
+            self.tracked_entity_on_fire(mob.core.id),
         )
     }
 }

@@ -174,7 +174,7 @@ impl crate::game::ClientGame<'_> {
             .mob_index
             .get_ref(&self.common.entities.mobs, eid)
         {
-            return Some([m.position.x, m.position.y, m.position.z]);
+            return Some([m.core.position.x, m.core.position.y, m.core.position.z]);
         }
         if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == eid) {
             return Some([b.core.position.x, b.core.position.y, b.core.position.z]);
@@ -357,7 +357,7 @@ impl crate::game::ClientGame<'_> {
             }
             (mob.yaw, mob.previous_yaw) = (yaw, yaw);
             (mob.head_pitch, mob.previous_head_pitch) = (pitch, pitch);
-            self.common.entities.mobs.retain(|m| m.id != id as u32);
+            self.common.entities.mobs.retain(|m| m.core.id != id as u32);
             self.common.entities.mobs.push(mob);
         }
         if let Some(r) = self.client.remote.as_mut() {

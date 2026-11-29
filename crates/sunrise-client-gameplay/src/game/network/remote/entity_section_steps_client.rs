@@ -80,7 +80,7 @@ impl ClientGame<'_> {
             .mob_index
             .get_ref(&self.common.entities.mobs, id as u32)
         {
-            [m.position.x, m.position.z]
+            [m.core.position.x, m.core.position.z]
         } else if let Some(i) = self.client.interactions.get(&id) {
             [i.position.x, i.position.z]
         } else if let Some(a) = self
@@ -138,7 +138,7 @@ impl ClientGame<'_> {
     ) {
         self.remote_move_vehicle(position, rotation);
         let boat = self.common.riding.filter(|&id| self.controls_boat(id));
-        if let Some(id) = self.driven_mount().map(|m| m.id).or(boat) {
+        if let Some(id) = self.driven_mount().map(|m| m.core.id).or(boat) {
             self.entity_section_moved_id(id);
         }
     }

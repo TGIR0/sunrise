@@ -491,8 +491,9 @@ fn level_batches_keep_their_ordered_cuts_and_resume_interleaved_mobs() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id != shulker && m.id != cow)
+            .find(|m| m.core.id != shulker && m.core.id != cow)
             .unwrap()
+            .core
             .id;
         let joined_arrow = game
             .entities
@@ -864,7 +865,7 @@ fn projection_items(game: &mut ServerGame<'_>, field_backed: bool) {
 
 fn reseed_entities(game: &mut ServerGame<'_>) {
     for mob in &mut game.entities.mobs {
-        mob.random = LegacyRandom::new(i64::from(mob.id));
+        mob.random = LegacyRandom::new(i64::from(mob.core.id));
     }
     for stand in &mut game.entities.armor_stands {
         stand.random = LegacyRandom::new(i64::from(stand.core.id));
@@ -890,9 +891,16 @@ impl ProjectionOutcome {
                     // Absolute section serials are allocated process-wide.
                     seen.section.1 = 0;
                     (
-                        mob.id,
+                        mob.core.id,
                         mob.age,
-                        mob_to_nbt(mob, [0, 0, 0, mob.id as i32], None, None, |_| None, items),
+                        mob_to_nbt(
+                            mob,
+                            [0, 0, 0, mob.core.id as i32],
+                            None,
+                            None,
+                            |_| None,
+                            items,
+                        ),
                         seen,
                         std::array::from_fn(|_| random.next_long()),
                     )
@@ -964,7 +972,7 @@ fn ordered_projection_outcome(
         game.entities
             .mobs
             .iter()
-            .map(|mob| mob.id)
+            .map(|mob| mob.core.id)
             .collect::<Vec<_>>(),
         mobs
     );
@@ -1573,14 +1581,19 @@ fn mob_cuts_keep_callback_edits_removals_and_births() {
                 );
             }
         }
-        let pig = game.entities.mobs.iter().find(|mob| mob.id == pig).unwrap();
-        assert_eq!(pig.velocity.x.to_bits(), 0.125_f64.to_bits());
+        let pig = game
+            .entities
+            .mobs
+            .iter()
+            .find(|mob| mob.core.id == pig)
+            .unwrap();
+        assert_eq!(pig.core.velocity.x.to_bits(), 0.125_f64.to_bits());
         assert!(pig.seen(None, game.common.res.items()).invisible);
         let horse = game
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == horse)
+            .find(|mob| mob.core.id == horse)
             .unwrap();
         let horse = horse.seen(None, game.common.res.items());
         assert!(horse.baby);
@@ -1590,13 +1603,13 @@ fn mob_cuts_keep_callback_edits_removals_and_births() {
             game.entities
                 .mobs
                 .iter()
-                .all(|mob| mob.id != removed || mob.removed)
+                .all(|mob| mob.core.id != removed || mob.removed)
         );
         let child = game
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.position.z == 14.5)
+            .find(|mob| mob.core.position.z == 14.5)
             .unwrap();
         assert_eq!(child.age, 0);
     });
@@ -2066,9 +2079,9 @@ fn mob_projection_repairs_a_move_across_grid_columns() {
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == moved)
+            .find(|mob| mob.core.id == moved)
             .unwrap();
-        assert_eq!(mob.position.x, 11.5, "cross-column destination");
+        assert_eq!(mob.core.position.x, 11.5, "cross-column destination");
         assert_eq!(counts, [1, 0, 0, 1], "cross-column repair");
     });
 }
@@ -2082,7 +2095,7 @@ fn mob_projection_reuse_shrinks_grid_reach_after_a_mob_turn() {
         summon(game, "minecraft:armor_stand", 7.5, 7.5, QUIET_STAND);
         summon(game, "minecraft:pig", 14.5, 2.5, QUIET_MOB);
         for mob in &mut game.entities.mobs {
-            if mob.id == fish {
+            if mob.core.id == fish {
                 Arc::make_mut(&mut mob.kind).width = 2.0;
                 mob.extra.size = 2;
                 mob.extra.counter2 = 61;
@@ -2092,7 +2105,7 @@ fn mob_projection_reuse_shrinks_grid_reach_after_a_mob_turn() {
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == fish)
+            .find(|mob| mob.core.id == fish)
             .unwrap()
             .bounds()
             .size()
@@ -2102,7 +2115,7 @@ fn mob_projection_reuse_shrinks_grid_reach_after_a_mob_turn() {
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == fish)
+            .find(|mob| mob.core.id == fish)
             .unwrap();
         assert_eq!(fish.extra.size, 1, "pufferfish deflated");
         assert!(fish.bounds().size().x < before, "the widest mob shrank");
@@ -2168,7 +2181,10 @@ fn mob_projection_rebuilds_after_visiting_a_departed_row() {
             "unvisited departing row"
         );
         assert!(
-            game.entities.mobs.iter().all(|mob| mob.id != departing),
+            game.entities
+                .mobs
+                .iter()
+                .all(|mob| mob.core.id != departing),
             "departed from the source list"
         );
         assert_eq!(
@@ -2235,7 +2251,7 @@ fn mob_projection_keeps_a_split_parent_until_owning_removal() {
                     2,
                     "the parent leaves and no children join"
                 );
-                assert_eq!(game.entities.mobs[1].id, tail);
+                assert_eq!(game.entities.mobs[1].core.id, tail);
                 assert_eq!(
                     game.entities.mobs[1].age, 1,
                     "the mob pass resumes after special removal"
@@ -2400,7 +2416,7 @@ fn parked_guest_views_match_full_turns_across_level_tick() {
                         .entities
                         .mobs
                         .iter()
-                        .map(|m| m.id)
+                        .map(|m| m.core.id)
                         .chain(
                             game.common
                                 .entities

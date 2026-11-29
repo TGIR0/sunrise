@@ -333,7 +333,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| self.mob_entity(m))
                 .unwrap_or_default(),
             // A server's player: what its last `ServerboundPlayerInputPacket`
@@ -628,7 +628,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| Box::new(self.mob_entity(m)))
                 .or_else(|| {
                     self.common
@@ -768,19 +768,19 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|r| r.extra.mount == Some(m.id))
+            .filter(|r| r.extra.mount == Some(m.core.id))
             .map(|r| self.mob_entity(r))
-            .chain(self.rider_entity(m.id))
+            .chain(self.rider_entity(m.core.id))
             .collect();
         let nbt = self.common.adv.tree.tests_nbt().then(|| {
             let uuid = self
                 .common
                 .persist
                 .uuids
-                .get(&m.id)
+                .get(&m.core.id)
                 .copied()
                 .unwrap_or_default();
-            let raw = self.common.persist.raw.get(&m.id);
+            let raw = self.common.persist.raw.get(&m.core.id);
             let registry = Some(self.common.pack.assets.registry);
             let mut tag = sunrise_sim::entity_nbt::mob_to_nbt(
                 m,
@@ -797,21 +797,21 @@ impl crate::game::ServerGame<'_> {
         });
         let movement = (m.extra.mount.is_none()
             && m.rider.is_none()
-            && self.common.riding != Some(m.id)
+            && self.common.riding != Some(m.core.id)
             && self.server.lan.as_ref().is_none_or(|host| {
                 host.hub
                     .guests
                     .iter()
-                    .all(|guest| guest.vehicle != Some(m.id))
+                    .all(|guest| guest.vehicle != Some(m.core.id))
             }))
         .then_some(adv::MovementView {
-            per_tick: [m.velocity.x, m.velocity.y, m.velocity.z],
+            per_tick: [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z],
             fall_distance: m.fall_distance,
         });
         EntityView {
             movement,
             kind: m.kind.id.clone(),
-            position: [m.position.x, m.position.y, m.position.z],
+            position: [m.core.position.x, m.core.position.y, m.core.position.z],
             on_fire: m.fire_ticks > 0 && !m.mod_fire_immune,
             baby: m.is_baby(),
             on_ground: m.ground.on_ground,
@@ -1611,7 +1611,7 @@ impl crate::game::ServerGame<'_> {
         let lava = self
             .common
             .riding
-            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id))
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
             .is_some_and(|m| m.fluids.in_lava);
         match (falling, self.common.adv.marks.fall) {
             (true, None) => {
@@ -1914,7 +1914,7 @@ impl crate::game::ServerGame<'_> {
         }
         Some(match t {
             Target::Mob(id) => {
-                self.mob_entity(self.common.entities.mobs.iter().find(|m| m.id == id)?)
+                self.mob_entity(self.common.entities.mobs.iter().find(|m| m.core.id == id)?)
             }
             Target::Boat(id) => self.boat_entity(
                 self.common
@@ -2039,7 +2039,7 @@ impl crate::game::ServerGame<'_> {
             self.trigger_item_entity("minecraft:thrown_item_picked_up_by_entity", stack, &me);
             me
         } else if let Some(id) = self.mob_by_uuid(thrower) {
-            let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+            let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
                 return;
             };
             self.mob_entity(m)
@@ -2443,7 +2443,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .map(|m| (m.id, m.extra.mount))
+            .map(|m| (m.core.id, m.extra.mount))
             .collect();
         let aboard = super::boarding::passenger_vehicles(vehicle, &mounts);
         self.for_each_player(|g| {

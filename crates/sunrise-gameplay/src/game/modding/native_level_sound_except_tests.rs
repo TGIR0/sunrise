@@ -438,7 +438,7 @@ fn committed_effects_leave_unrelated_queues_intact_prevent_sound_recursion_and_k
                     game.entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == zombie_id)
+                        .find(|m| m.core.id == zombie_id)
                         .unwrap()
                         .set_equipment_stack(EquipmentSlot::Head as usize, Some(helmet));
                     let zombie_living = LivingRef::new(game.entity(zombie_id).unwrap());

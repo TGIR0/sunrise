@@ -330,7 +330,7 @@ fn assert_passive_unchanged(game: &ServerGame<'_>, dim: Dim, before: PassiveSnap
 #[inline(always)]
 fn body_identity(body: MembershipBody<'_>) -> (BodyTag, u32, JoinSeq) {
     match body {
-        MembershipBody::Mob(e) => (BodyTag::Mob, e.id, e.join_seq()),
+        MembershipBody::Mob(e) => (BodyTag::Mob, e.core.id, e.join_seq()),
         MembershipBody::Item(e) => (BodyTag::Item, e.core.id, e.join_seq()),
         MembershipBody::Orb(e) => (BodyTag::Orb, e.core.id, e.join_seq()),
         MembershipBody::Projectile(e) => (BodyTag::Projectile, e.core.id, e.join_seq()),
@@ -590,7 +590,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Mob,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Mob,
             RowOverrides {
                 mob_removed: e.removed,
@@ -1995,7 +1995,7 @@ fn all_bound_families_and_actors_match_raw_storage_oracle() {
 #[inline(always)]
 fn legacy_kind(game: &ServerGame<'_>, handle: EntityHandle) -> (Kind, u32) {
     match handle {
-        EntityHandle::Mob(i) => (Kind::Mob, game.common.entities.mobs[i].id),
+        EntityHandle::Mob(i) => (Kind::Mob, game.common.entities.mobs[i].core.id),
         EntityHandle::Item(i) => (Kind::Item, game.common.entities.dropped[i].core.id),
         EntityHandle::Boat(i) => (Kind::Boat, game.common.entities.boats[i].core.id),
         EntityHandle::Cart(i) => (Kind::Cart, game.common.entities.carts[i].core.id),
@@ -2171,7 +2171,7 @@ fn twelve_family_restriction_matches_legacy_join_order_walk_and_survives_spawns_
             .entities
             .mobs
             .restore(taken, RestoreOrder::SpawnsFirst);
-        assert!(game.common.entities.mobs[0].join > game.common.entities.mobs[1].join);
+        assert!(game.common.entities.mobs[0].core.join > game.common.entities.mobs[1].core.join);
 
         let mut prefix = Vec::new();
         let err = entity_lists_of!(&game.common).walk_in_join_order(|handle, join| {
@@ -2795,7 +2795,13 @@ fn callback_vetoed_admission_and_provisional_probe_inside_callback() {
                 assert!(cows.next().is_none());
                 id
             };
-            assert!(game.common.entities.mobs.iter().any(|row| row.id == cow_id));
+            assert!(
+                game.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .any(|row| row.core.id == cow_id)
+            );
 
             // 2. Callback-vetoed natural-spawning candidate: stays detached in server.natural_admission.
             let sheep_id = game.take_entity_id();
@@ -3135,7 +3141,7 @@ fn exceptional_owners_and_passenger_tree_match_oracle() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == rider_id)
+            .position(|m| m.core.id == rider_id)
             .unwrap();
         game.common.entities.mobs[rider_idx].extra.mount = None;
         game.common.entities.mobs[rider_idx].extra.passenger = false;

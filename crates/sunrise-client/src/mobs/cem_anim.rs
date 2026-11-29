@@ -445,7 +445,7 @@ impl Animation {
         // The matching random-model rule's number: a grazing cow reads 2.
         let rule_index = super::cem::rule_index(&self.rules, m);
         self.run_with(
-            m.id,
+            m.core.id,
             frame.frame_counter,
             |slots| params(m, s, frame, rule_index, slots, synced),
             poses,
@@ -587,13 +587,13 @@ fn params(
 ) {
     let max_health = super::finalize::max_health(m);
     let (dx, dy, dz) = (
-        m.position.x - frame.player[0],
-        m.position.y - frame.player[1],
-        m.position.z - frame.player[2],
+        m.core.position.x - frame.player[0],
+        m.core.position.y - frame.player[1],
+        m.core.position.z - frame.player[2],
     );
     // The movement's direction against the head's: EMF's move_forward and move_strafing.
     let (forward, strafing) = {
-        let (vx, vz) = (m.velocity.x as f32, m.velocity.z as f32);
+        let (vx, vz) = (m.core.velocity.x as f32, m.core.velocity.z as f32);
         let len = (vx * vx + vz * vz).sqrt();
         if len < 1.0e-4 {
             (0.0, 0.0)
@@ -636,9 +636,9 @@ fn params(
             // them so: an expression comparing exact values stays exact.
             HurtTime => m.hurt_time.max(0) as f32,
             DeathTime => m.death_time.max(0) as f32,
-            PosX => m.position.x as f32,
-            PosY => m.position.y as f32,
-            PosZ => m.position.z as f32,
+            PosX => m.core.position.x as f32,
+            PosY => m.core.position.y as f32,
+            PosZ => m.core.position.z as f32,
             // EMF's getEntityRX/RY: radians, lerped within the tick (`Mth.rotLerp`) from the
             // pitch and the body yaw. A pack's turn-in-place counter-rotation reads it.
             RotX => (m.previous_head_pitch
@@ -647,7 +647,7 @@ fn params(
             RotY => (m.previous_body_yaw
                 + super::living::wrap(m.body_yaw - m.previous_body_yaw) * s.partial)
                 .to_radians(),
-            Id => m.id as f32,
+            Id => m.core.id as f32,
             // OptiFine's `time` loops at 27720 ticks to keep float precision.
             Time => (frame.time % 27720.0) as f32,
             DayTime => (frame.day_time % 24000.0) as f32,
@@ -694,7 +694,7 @@ fn params(
             // `Entity.isVehicle`: SetPassengers names its first rider.
             Ridden => flag(m.extra.rider.is_some() || m.rider.is_some()),
             Climbing => flag(m.climbing),
-            Jumping => flag(!m.ground.on_ground && m.velocity.y > 0.0),
+            Jumping => flag(!m.ground.on_ground && m.core.velocity.y > 0.0),
             Paused => flag(frame.paused),
             InGui => flag(IN_GUI.get()),
             FirstPerson => flag(frame.first_person),
@@ -956,7 +956,7 @@ mod tests {
         m.hurt_time = 5;
         m.fire_ticks = 3;
         m.ground.on_ground = false;
-        m.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.1, 0.0);
+        m.core.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.1, 0.0);
         let s = State {
             pos: 1.5,
             speed: 0.0,

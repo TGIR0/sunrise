@@ -1141,16 +1141,22 @@ impl crate::game::ServerGame<'_> {
                 .map(|&j| &self.common.entities.mobs[j as usize])
                 .filter(|m| {
                     offered_pickup(m.pushable(), m.species(), m.alive())
-                        && pushable_by(own, teams.of(Who::Mob(m.id)), true)
+                        && pushable_by(own, teams.of(Who::Mob(m.core.id)), true)
                 })
-                .map(|m| m.id)
+                .map(|m| m.core.id)
                 .collect()
         };
         index.near = near;
         for mob in candidates {
             // By id: a mod's mount hook may have removed mobs since the list
             // was made, which moves the others' indices.
-            let Some(j) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+            let Some(j) = self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == mob)
+            else {
                 continue;
             };
             let species = self.common.entities.mobs[j].species();
@@ -1161,7 +1167,12 @@ impl crate::game::ServerGame<'_> {
                 // Entity.startRiding: a mod may cancel it (EntityMountEvent).
                 if can_ride_cart(species, cooldown)
                     && self.native_mob_may_ride(mob, id, true)
-                    && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == mob)
+                    && let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
                 {
                     sunrise_sim::mobs::shulker::on_start_riding(m);
                     m.extra.mount = Some(id);
@@ -1179,7 +1190,7 @@ impl crate::game::ServerGame<'_> {
             if !takes_push_from_cart(species) {
                 continue;
             }
-            let other = self.common.entities.mobs[j].position;
+            let other = self.common.entities.mobs[j].core.position;
             let Some(v) = sunrise_gameplay_common::game::boats_common::push_impulse(pos, other)
             else {
                 continue;
@@ -1192,7 +1203,7 @@ impl crate::game::ServerGame<'_> {
             }
             let m = &mut self.common.entities.mobs[j];
             if m.pushable() {
-                m.velocity = m.velocity.add_vector(v);
+                m.core.velocity = m.core.velocity.add_vector(v);
                 m.needs_sync = true;
             }
         }
@@ -1330,14 +1341,14 @@ impl crate::game::ServerGame<'_> {
                 reach.is_none_or(|r| {
                     coarse
                         .as_ref()
-                        .is_none_or(|c| c.may_meet(r.around(m.position)))
+                        .is_none_or(|c| c.may_meet(r.around(m.core.position)))
                 }) && !m.removed
                     && m.alive()
                     && m.species() != Species::Bat
                     && reach.is_none_or(|r| self.mob_may_meet_cart(r, m, cells, &mut near))
-                    && pushable_by(teams.of(Who::Mob(m.id)), None, true)
+                    && pushable_by(teams.of(Who::Mob(m.core.id)), None, true)
             })
-            .map(|(j, m)| (j, m.position, m.bounds()))
+            .map(|(j, m)| (j, m.core.position, m.bounds()))
             .collect();
         drop(teams);
         for (j, feet, bb) in pushers {
@@ -1360,8 +1371,8 @@ impl crate::game::ServerGame<'_> {
                     c.core.velocity.z -= za;
                     let m = &mut self.common.entities.mobs[j];
                     if m.pushable() && m.rider.is_none() && m.extra.rider.is_none() {
-                        m.velocity.x += xa / 4.0;
-                        m.velocity.z += za / 4.0;
+                        m.core.velocity.x += xa / 4.0;
+                        m.core.velocity.z += za / 4.0;
                         m.needs_sync = true;
                     }
                 });

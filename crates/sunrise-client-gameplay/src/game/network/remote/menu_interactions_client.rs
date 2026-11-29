@@ -412,7 +412,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == entity)
+            .find(|m| m.core.id == entity)
             .map(sunrise_sim::mobs::Mob::species)
             .filter(|&s| sunrise_gameplay_common::mount_rules::has_mount_menu(s))
         else {

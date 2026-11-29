@@ -550,8 +550,8 @@ impl crate::game::ClientGame<'_> {
         });
         let entity = self.mob_hit().map(|(i, d, _)| {
             let m = &self.common.entities.mobs[i];
-            json!({ "id": m.id, "type": m.kind.id, "health": m.health, "distance": d,
-                    "pos": [m.position.x, m.position.y, m.position.z] })
+            json!({ "id": m.core.id, "type": m.kind.id, "health": m.health, "distance": d,
+                    "pos": [m.core.position.x, m.core.position.y, m.core.position.z] })
         });
         let kind = match (&block, &entity) {
             (Some(b), Some(e)) if e["distance"].as_f64() <= b["distance"].as_f64() => "entity",
@@ -806,7 +806,7 @@ impl crate::game::ClientGame<'_> {
         // CAN_BE_PICKED's isPickable (`!isRemoved`): a dead-but-tracked mob
         // — a fake player the server keeps at health 0 — is still here.
         for m in self.common.entities.mobs.iter().filter(|m| !m.removed) {
-            let mut v = json!({ "id": m.id, "kind": "mob", "health": m.health, "baby": m.is_baby(), "hurt_time": m.hurt_time });
+            let mut v = json!({ "id": m.core.id, "kind": "mob", "health": m.health, "baby": m.is_baby(), "hurt_time": m.hurt_time });
             // VillagerData as this game knows it: on a client, what the
             // server's synched data says.
             if matches!(m.species(), Species::Villager | Species::ZombieVillager) {
@@ -817,7 +817,7 @@ impl crate::game::ClientGame<'_> {
                 });
             }
             push(
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 m.kind.id.as_ref(),
                 v,
             );
@@ -1440,7 +1440,7 @@ impl crate::game::ClientGame<'_> {
                             .entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == id)
+                            .find(|m| m.core.id == id)
                             .ok_or_else(|| format!("no entity {id}"))?;
                         let c = m.center();
                         self.face_point(c)?;
@@ -1484,7 +1484,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .ok_or_else(|| format!("no entity {id}"))?;
                     let c = m.center();
                     self.face_point(c)?;
@@ -1503,7 +1503,7 @@ impl crate::game::ClientGame<'_> {
                 }
                 let target = self.mob_hit().map(|(i, _, _)| {
                     (
-                        self.common.entities.mobs[i].id,
+                        self.common.entities.mobs[i].core.id,
                         self.common.entities.mobs[i].health,
                     )
                 });
@@ -2091,7 +2091,7 @@ impl crate::game::ClientGame<'_> {
         }
         let picked = self
             .mob_hit()
-            .map(|(i, _, _)| self.common.entities.mobs[i].id);
+            .map(|(i, _, _)| self.common.entities.mobs[i].core.id);
         let Some(Task {
             kind: TaskKind::Attack { id, aimed, .. },
             ..
@@ -2371,7 +2371,7 @@ impl crate::game::ClientGame<'_> {
                     let target = self
                         .mob_hit()
                         .map(|(i, _, _)| &self.common.entities.mobs[i]);
-                    if target.map(|m| m.id) != *id {
+                    if target.map(|m| m.core.id) != *id {
                         return Some(
                             json!({ "error": "that entity is out of reach or hidden; get closer" }),
                         );
@@ -2406,7 +2406,8 @@ impl crate::game::ClientGame<'_> {
                 if matches!(*aimed, Some(AttackAim::Clicked { .. } | AttackAim::Dropped)) {
                     return Some(json!({ "error": "the attack click was not taken" }));
                 }
-                let now = id.and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id));
+                let now =
+                    id.and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id));
                 Some(json!({
                     "ok": true,
                     "target": id,

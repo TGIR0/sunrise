@@ -18,8 +18,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map_or(0.0, |m| m.eye_y() - m.position.y),
+                .find(|m| m.core.id == id)
+                .map_or(0.0, |m| m.eye_y() - m.core.position.y),
             // ArmorStand.getDefaultDimensions: a marker's are empty, a small
             // stand's are BABY_DIMENSIONS, whose eye height is 0.9875F.
             Target::Stand(id) => match self

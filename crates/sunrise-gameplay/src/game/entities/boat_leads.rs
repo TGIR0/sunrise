@@ -133,14 +133,14 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && m.alive())
+                    .find(|m| m.core.id == id && m.alive())
                 else {
                     return Held::Gone;
                 };
                 let (lo, hi) = (m.bounds().min_position(), m.bounds().max_position());
                 Held::At(
                     HolderState {
-                        position: m.position,
+                        position: m.core.position,
                         center: Vec3::new(
                             (lo.x + hi.x) / 2.0,
                             (lo.y + hi.y) / 2.0,
@@ -149,7 +149,7 @@ impl ServerGame<'_> {
                         width: hi.x - lo.x,
                         height: hi.y - lo.y,
                         yaw: m.yaw,
-                        velocity: m.velocity,
+                        velocity: m.core.velocity,
                     },
                     leash::quad_holder_offsets(m).is_some(),
                 )
@@ -267,7 +267,12 @@ impl ServerGame<'_> {
         // Leashable.whenLeashedTo: `leashHolder.notifyLeashHolder(this)`; a
         // boat supports a quad lead.
         if let Holder::Mob(id) = holder
-            && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+            && let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
         {
             sunrise_sim::mobs::happy_ghast::notify_leash_holder(m);
         }
@@ -578,7 +583,7 @@ impl ServerGame<'_> {
                 .mobs
                 .iter()
                 .filter(|m| m.extra.leash == Some(Holder::Boat(id)))
-                .map(|m| m.id)
+                .map(|m| m.core.id)
                 .collect();
             let mut held_boats = self.boats_on(Holder::Boat(id));
             if self.common.entities.boats[i].leash.is_some() {

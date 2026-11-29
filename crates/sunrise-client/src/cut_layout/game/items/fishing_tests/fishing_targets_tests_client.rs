@@ -140,7 +140,7 @@ pub(crate) fn run_extra_case(
             assert!(game.run_command("summon minecraft:oak_boat 2.5 64.0 4.5 {}"));
             let boat_id = game.entities.boats.last().unwrap().core.id;
             assert!(game.run_command("summon minecraft:pig 2.5 64.0 4.5 {NoAI:1b,Silent:1b}"));
-            let pig_id = game.entities.mobs.last().unwrap().id;
+            let pig_id = game.entities.mobs.last().unwrap().core.id;
             assert!(game.start_riding_target(Target::Player, Target::Boat(boat_id), true));
             assert!(game.start_riding_target(Target::Mob(pig_id), Target::Boat(boat_id), true));
             assert!(game.run_command("summon minecraft:armor_stand 5.5 64.0 4.5 {}"));

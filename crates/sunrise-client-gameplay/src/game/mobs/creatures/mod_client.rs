@@ -158,13 +158,13 @@ impl crate::game::ClientGame<'_> {
                 ))
             }
             Who::Mob(id) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 Some(glam::DVec3::new(
-                    m.previous.x + (m.position.x - m.previous.x) * alpha,
+                    m.previous.x + (m.core.position.x - m.previous.x) * alpha,
                     m.previous.y
-                        + (m.position.y - m.previous.y) * alpha
+                        + (m.core.position.y - m.previous.y) * alpha
                         + f64::from(m.height()) * 0.5,
-                    m.previous.z + (m.position.z - m.previous.z) * alpha,
+                    m.previous.z + (m.core.position.z - m.previous.z) * alpha,
                 ))
             }
         }
@@ -362,7 +362,7 @@ impl crate::game::ClientGame<'_> {
             if !m.alive() || !matches!(m.species(), Species::Guardian | Species::ElderGuardian) {
                 continue;
             }
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             if m.extra.flag2 && m.fluids.in_water {
                 let (width, height, _) = m.dims();
                 swimming.push((at, width, height, m.view_vector()));

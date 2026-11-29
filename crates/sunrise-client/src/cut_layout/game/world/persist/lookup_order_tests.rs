@@ -247,10 +247,15 @@ pub(crate) fn run_a_crossing_without_a_listener_saves_after_the_entity_already_i
         assert_eq!(save(game), vec![vec![0, 0, 1, 2]]);
         // The pig walks up into section 4, which already holds the zombie.
         let id = game.mob_by_uuid([2703, 0, 0, 1]).unwrap();
-        let pig = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
-        let from = game.entities.mobs[pig].position;
+        let pig = game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap();
+        let from = game.entities.mobs[pig].core.position;
         let to = Vec3::new(from.x, 70.0, from.z);
-        game.entities.mobs.update(pig, |m| m.position = to);
+        game.entities.mobs.update(pig, |m| m.core.position = to);
         game.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         // Vanilla's onMove puts it at the end of that section, after the zombie.
         assert_eq!(save(game), vec![vec![0, 0, 2, 1]]);

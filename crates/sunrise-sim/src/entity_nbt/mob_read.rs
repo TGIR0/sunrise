@@ -14,7 +14,7 @@ fn mob_from_nbt_at(
     } else {
         Mob::remote_with_random(id, kind, position, yaw, random)
     };
-    m.velocity = motion(tag);
+    m.core.velocity = motion(tag);
     m.head_pitch = pitch;
     // LivingEntity.readAdditionalSaveData: `setSharedFlag(7, getBooleanOr(FallFlying, false))`.
     m.extra.fall_flying = flag(tag, "FallFlying");
@@ -638,9 +638,9 @@ fn mob_from_nbt_at(
         m.extra.home = Some(match tag.get("home_pos") {
             Some(Tag::IntArray(home)) if home.len() == 3 => [home[0], home[1], home[2]],
             _ => [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ],
         });
     }
@@ -753,19 +753,19 @@ fn mob_from_nbt_at(
     }
     if m.species() == crate::mobs::Species::Shulker {
         // `Shulker.setDeltaMovement` ignores the loaded `Motion`.
-        m.velocity = Vec3::ZERO;
+        m.core.velocity = Vec3::ZERO;
         m.extra.variant3 = (number(tag.get("AttachFace")).unwrap_or(0) as i8 % 6).unsigned_abs();
         m.extra.counter = number(tag.get("Peek")).map_or(0, |v| v as i8 as i32);
         m.extra.color = number(tag.get("Color")).map_or(16, |v| v as i8 as u8);
         m.anim.v[0] = m.extra.counter as f32 * 0.01;
         m.anim.vo[0] = m.anim.v[0];
         // Shulker.setPos: square on its block.
-        m.position = sunrise_core::geometry::Vec3::new(
-            m.position.x.floor() + 0.5,
-            (m.position.y + 0.5).floor(),
-            m.position.z.floor() + 0.5,
+        m.core.position = sunrise_core::geometry::Vec3::new(
+            m.core.position.x.floor() + 0.5,
+            (m.core.position.y + 0.5).floor(),
+            m.core.position.z.floor() + 0.5,
         );
-        m.previous = m.position;
+        m.previous = m.core.position;
     }
     if matches!(
         m.species(),

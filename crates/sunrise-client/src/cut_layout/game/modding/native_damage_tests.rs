@@ -637,7 +637,7 @@ fn killing_blow(cancel: bool) -> (Vec<(&'static str, i64)>, f32) {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == 225017)
+                .find(|m| m.core.id == 225017)
                 .unwrap()
                 .health;
         });
@@ -841,11 +841,11 @@ fn projectile_killing_hit_posts_before_its_follow_up() {
             let center = Vec3::new(4.5, 80.0, 4.5);
             let (direct, blast) = (225034, 225035);
             let mut target = mob(game, direct, "minecraft:pig");
-            target.position = center;
+            target.core.position = center;
             target.health = 0.5;
             game.entities.mobs.push(target);
             let mut bystander = mob(game, blast, "minecraft:pig");
-            bystander.position = center.add_vector(Vec3::new(1.5, 0.0, 0.0));
+            bystander.core.position = center.add_vector(Vec3::new(1.5, 0.0, 0.0));
             game.entities.mobs.push(bystander);
             let mut shot =
                 Projectile::new(ProjectileKind::LargeFireball { power: 1 }, center, None);
@@ -1104,9 +1104,9 @@ fn a_falling_block_finishes_each_hit_before_the_next_victim() {
             let at = Vec3::new(0.5, 64.0, 0.5);
             let mut first = mob(game, 225048, "minecraft:pig");
             first.health = 0.5;
-            first.position = at;
+            first.core.position = at;
             let mut second = mob(game, 225049, "minecraft:pig");
-            second.position = at;
+            second.core.position = at;
             game.entities.mobs.push(first);
             game.entities.mobs.push(second);
             let mut anvil = sunrise_gameplay_common::game::FallingBlock {
@@ -1278,7 +1278,7 @@ fn borrowed_pufferfish_posts_before_poison_and_the_next_sting() {
             );
             // Same chunk/section, in the order the contact query visits them.
             let mut puffer = mob(game, fish, "minecraft:pufferfish");
-            puffer.position = Vec3::new(1.5, 80.0, 1.5);
+            puffer.core.position = Vec3::new(1.5, 80.0, 1.5);
             puffer.extra.size = 2;
             puffer.no_ai = true;
             puffer.no_gravity = true;
@@ -1286,7 +1286,7 @@ fn borrowed_pufferfish_posts_before_poison_and_the_next_sting() {
             game.entities.mobs.push(puffer);
             for (id, x) in [(first, 1.25), (second, 1.75)] {
                 let mut pig = mob(game, id, "minecraft:pig");
-                pig.position = Vec3::new(x, 80.0, 1.5);
+                pig.core.position = Vec3::new(x, 80.0, 1.5);
                 pig.no_ai = true;
                 pig.no_gravity = true;
                 if id == first {
@@ -1309,9 +1309,19 @@ fn borrowed_pufferfish_posts_before_poison_and_the_next_sting() {
                     FishTickPost(vec![(120, 0)])
                 ]
             );
-            let revived = game.entities.mobs.iter().find(|m| m.id == first).unwrap();
+            let revived = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == first)
+                .unwrap();
             assert!(revived.alive(), "the death veto revived the first victim");
-            let puffer = game.entities.mobs.iter().find(|m| m.id == fish).unwrap();
+            let puffer = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == fish)
+                .unwrap();
             assert_eq!(
                 puffer.age,
                 age + 1,
@@ -1444,7 +1454,7 @@ fn borrowed_bee_posts_at_both_server_ai_hurts() {
                 .unwrap();
             game.world.set(1, 80, 1, water).unwrap();
             let mut body = mob(game, id, "minecraft:bee");
-            body.position = Vec3::new(1.5, 80.0, 1.5);
+            body.core.position = Vec3::new(1.5, 80.0, 1.5);
             body.health = 0.5;
             body.ai.goals.clear();
             body.ai.targets.clear();
@@ -1465,7 +1475,7 @@ fn borrowed_bee_posts_at_both_server_ai_hurts() {
 
             game.tick_creature_entities().unwrap();
 
-            let body = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let body = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             let bee = bee::get(body).unwrap();
             use BeeAiMoment::*;
             if snapshot {
@@ -1536,8 +1546,8 @@ fn borrowed_base_tick_damage_settles_before_the_next_mob_tick() {
                     },
                 );
                 let mut second = mob(game, 225044, "minecraft:axolotl");
-                first.position = Vec3::new(1.0, 80.0, 1.0);
-                second.position = Vec3::new(3.0, 80.0, 1.0);
+                first.core.position = Vec3::new(1.0, 80.0, 1.0);
+                second.core.position = Vec3::new(3.0, 80.0, 1.0);
                 first.health = 0.5;
                 match hazard {
                     "burn" => first.fire_ticks = 20,
@@ -1551,10 +1561,10 @@ fn borrowed_base_tick_damage_settles_before_the_next_mob_tick() {
                             .default_state("minecraft:stone")
                             .unwrap();
                         game.world.set(1, 79, 1, stone).unwrap();
-                        first.position = Vec3::new(1.5, 80.0, 1.5);
+                        first.core.position = Vec3::new(1.5, 80.0, 1.5);
                         // Travel lands on stone before dry-out, with no gravity
                         // or AI speed to change the settled velocity again.
-                        first.velocity = Vec3::new(0.0, -0.1, 0.0);
+                        first.core.velocity = Vec3::new(0.0, -0.1, 0.0);
                         first.no_gravity = true;
                         first.attrs.speed = 0.0;
                         first.extra.counter = 1;
@@ -1581,8 +1591,13 @@ fn borrowed_base_tick_damage_settles_before_the_next_mob_tick() {
                 );
                 if hazard == "dolphin dry-out" {
                     assert_eq!(*trace.dry_out_velocity.lock().unwrap(), Some([0.0; 3]));
-                    let dolphin = game.entities.mobs.iter().find(|m| m.id == 225043).unwrap();
-                    assert_eq!(dolphin.velocity.y, 0.5, "one hop after death and Post");
+                    let dolphin = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == 225043)
+                        .unwrap();
+                    assert_eq!(dolphin.core.velocity.y, 0.5, "one hop after death and Post");
                     assert!(!dolphin.ground.on_ground);
                     assert_eq!(dolphin.extra.counter, 0, "dry-out ran only once");
                 }
@@ -1644,7 +1659,12 @@ fn borrowed_mod_effect_posts_before_the_next_action() {
             ]
         );
         assert_eq!(applied.load(Relaxed), 1);
-        let pig = game.entities.mobs.iter().find(|m| m.id == 225046).unwrap();
+        let pig = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == 225046)
+            .unwrap();
         assert_eq!(pig.health, 4.0, "revived to 5, lost 2, healed once for 1");
         assert_eq!(
             sunrise_gameplay_common::game::creatures::source_damage_type(
@@ -1908,8 +1928,8 @@ fn borrowed_mob_landing_posts_before_the_travel_tail() {
                 .unwrap();
             game.world.set(1, 63, 1, block).unwrap();
             let mut pig = mob(game, id, "minecraft:pig");
-            pig.position = Vec3::new(1.5, 64.125, 1.5);
-            pig.velocity.y = -0.5;
+            pig.core.position = Vec3::new(1.5, 64.125, 1.5);
+            pig.core.velocity.y = -0.5;
             pig.fall_distance = 6.0;
             pig.health = 0.5;
             pig.ai.goals = Default::default();
@@ -1917,7 +1937,7 @@ fn borrowed_mob_landing_posts_before_the_travel_tail() {
             game.entities.mobs.push(pig);
             game.entity_section_joined(id, [1.5, 64.125, 1.5]);
             let mut drying = mob(game, next_hit, "minecraft:axolotl");
-            drying.position = Vec3::new(3.5, 64.125, 1.5);
+            drying.core.position = Vec3::new(3.5, 64.125, 1.5);
             drying.air = -19;
             game.entities.mobs.push(drying);
 
@@ -1944,9 +1964,9 @@ fn borrowed_mob_landing_posts_before_the_travel_tail() {
             ]);
             assert_eq!(*trace.lock().unwrap(), expected);
             let pig = &game.entities.mobs[0];
-            assert_eq!(pig.position.y, 64.0);
+            assert_eq!(pig.core.position.y, 64.0);
             assert_eq!(
-                pig.velocity.y,
+                pig.core.velocity.y,
                 -0.08 * f64::from(0.98_f32),
                 "one travel tail after the hurt"
             );
@@ -2099,8 +2119,8 @@ fn a_dolphin_goal_move_posts_before_the_next_goal() {
                 "minecraft:dolphin"
             };
             let mut mover = mob(game, id, kind);
-            mover.position = Vec3::new(1.5, 80.0, 1.5);
-            mover.velocity.y = -0.5;
+            mover.core.position = Vec3::new(1.5, 80.0, 1.5);
+            mover.core.velocity.y = -0.5;
             mover.fall_distance = 6.0;
             mover.health = 0.5;
             mover.ai.goals.clear();
@@ -2464,7 +2484,7 @@ fn player_melee_hit_preserves_the_attackers_position_and_direct_entity() {
         game.player = Some(player);
         game.set_game_mode(GameMode::Survival);
         let mut zombie = mob(game, 42, "minecraft:zombie");
-        zombie.position = Vec3::new(0.0, 0.0, -2.0);
+        zombie.core.position = Vec3::new(0.0, 0.0, -2.0);
         game.entities.mobs.push(zombie);
         assert!(game.hurt_player_from(
             8.0,
@@ -2557,7 +2577,7 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
                 .extra
                 .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
             if gone {
-                game.entities.mobs.retain(|m| m.id != 42);
+                game.entities.mobs.retain(|m| m.core.id != 42);
             }
             game.projectile_hit(
                 &arrow,
@@ -2585,7 +2605,7 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
                             game.entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == 43)
+                                .find(|m| m.core.id == 43)
                                 .unwrap()
                                 .health,
                             9.0
@@ -2595,7 +2615,7 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
                             game.entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == 43)
+                                .find(|m| m.core.id == 43)
                                 .unwrap()
                                 .health
                                 < 9.0
@@ -2709,7 +2729,7 @@ fn guest_projectile_uses_current_main_hand_or_none_after_departure() {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 43)
+                    .find(|m| m.core.id == 43)
                     .unwrap()
                     .health;
                 if gone {
@@ -2840,7 +2860,7 @@ fn a_mob_blast_keeps_its_direct_entity_and_centre() {
             game.entities
                 .mobs
                 .iter()
-                .any(|m| m.id == 43 && m.health < 10.0)
+                .any(|m| m.core.id == 43 && m.health < 10.0)
         );
     });
     assert_eq!(

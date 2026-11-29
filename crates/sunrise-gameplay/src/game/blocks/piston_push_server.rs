@@ -1042,21 +1042,21 @@ impl crate::game::ServerGame<'_> {
             // Even an observing copy updates support after a vertical move.
             let authoritative = if server {
                 use super::commands::Target;
-                let own = (self.common.riding == Some(mob.id))
+                let own = (self.common.riding == Some(mob.core.id))
                     .then(|| self.riding_player())
                     .flatten();
                 let guests = self.server.lan.as_ref().into_iter().flat_map(|host| {
                     host.hub
                         .guests
                         .iter()
-                        .filter(|g| host.hub.here(g) && g.vehicle == Some(mob.id))
+                        .filter(|g| host.hub.here(g) && g.vehicle == Some(mob.core.id))
                 });
                 let mut players = guests
                     .map(|g| (g.entity_id as u32, Target::Guest(g.conn)))
                     .chain(own.map(|(id, _)| (id, Target::Player)))
                     .peekable();
                 let controller = if players.peek().is_some() {
-                    self.first_seated_passenger(mob.id)
+                    self.first_seated_passenger(mob.core.id)
                         .filter(|&(_, _, is_player)| is_player)
                         .and_then(|(_, first, _)| players.find(|(id, _)| *id == first))
                 } else {

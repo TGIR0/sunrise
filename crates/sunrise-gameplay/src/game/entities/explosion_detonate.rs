@@ -101,7 +101,13 @@ impl ServerGame<'_> {
     /// the dragon and its parts, hooks, players) answer None: their own
     /// passes and the player walk read the list for them.
     pub(in crate::game::server_side) fn blast_handle(&self, id: u32) -> Option<EntityHandle> {
-        if let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Mob(i));
         }
         if let Some(i) = self

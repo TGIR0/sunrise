@@ -77,9 +77,11 @@ pub(crate) use sunrise_gameplay::game::server_side::commands_server::execute::te
                 game.entities
                     .mobs
                     .iter()
-                    .any(|m| game.persist.uuids.get(&m.id) == Some(&[147, 0, 0, n])
-                        && m.kind.id == "minecraft:pig"
-                        && m.health == 10.0)
+                    .any(
+                        |m| game.persist.uuids.get(&m.core.id) == Some(&[147, 0, 0, n])
+                            && m.kind.id == "minecraft:pig"
+                            && m.health == 10.0
+                    )
             );
         }
         let time = game.world.game_time;

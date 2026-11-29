@@ -2201,7 +2201,7 @@ pub mod item_part_tests {
                     };
 
                     spawn(game, 61, "minecraft:villager");
-                    game.entities.mobs[0].position =
+                    game.entities.mobs[0].core.position =
                         sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5);
                     game.entities.mobs[0].extra.trade = Some(Box::new(Trader {
                         offers: vec![offer("minecraft:coal", "minecraft:diamond")],

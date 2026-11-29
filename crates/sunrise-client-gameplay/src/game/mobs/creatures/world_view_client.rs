@@ -111,11 +111,11 @@ impl crate::game::ClientGame<'_> {
                     velocity: b.core.velocity,
                 });
             }
-            let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+            let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
             matches!(m.species(), Species::Nautilus | Species::ZombieNautilus).then(|| Vehicle {
                 nautilus: true,
                 bounds: m.bounds(),
-                velocity: m.velocity,
+                velocity: m.core.velocity,
             })
         });
         Some(PlayerView {

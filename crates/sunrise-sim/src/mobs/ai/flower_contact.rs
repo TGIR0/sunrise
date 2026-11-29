@@ -17,7 +17,7 @@ pub(super) fn flower_contact_effects(m: &mut Mob, w: &MobWorld) {
     if !want_rose && !want_blossom {
         return;
     }
-    let (from, to) = (m.previous, m.position);
+    let (from, to) = (m.previous, m.core.position);
     let reach = m.bounds_at(from).union_bounds(m.bounds_at(to));
     let (lo, hi) = (reach.min_position(), reach.max_position());
     if lo.x.is_finite()

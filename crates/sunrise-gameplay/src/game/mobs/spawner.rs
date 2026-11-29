@@ -206,7 +206,7 @@ impl crate::game::ServerGame<'_> {
         }
         let mut tree = SpawnTree::decode(self, tag)?;
         let key = l.provisional_id();
-        tree.root_mob_mut()?.0.id = key;
+        tree.root_mob_mut()?.0.core.id = key;
         Some((tree, key))
     }
     /// The spawner's `loadEntityRecursive` and `tryAddFreshEntityWithPassengers`:
@@ -240,7 +240,7 @@ impl crate::game::ServerGame<'_> {
             Planned::Finalized(mob) => (mob, None),
             Planned::Loaded(tree, key) => {
                 let (mob, tag) = tree.root_mob_mut()?;
-                mob.id = *key;
+                mob.core.id = *key;
                 (mob, Some(tag))
             }
         };
@@ -278,7 +278,9 @@ impl crate::game::ServerGame<'_> {
             };
             sunrise_sim::mobs::finalize::finalize(&mut cx, mob, reason, group);
             if decision.veto_admission {
-                l.rides.borrow_mut().retain(|&(_, rider)| rider != mob.id);
+                l.rides
+                    .borrow_mut()
+                    .retain(|&(_, rider)| rider != mob.core.id);
             } else {
                 for m in cx.created {
                     l.record_pending(&m);
@@ -309,7 +311,7 @@ impl crate::game::ServerGame<'_> {
         if decision.veto_admission {
             return None;
         }
-        let key = mob.id;
+        let key = mob.core.id;
         if let Some(given) = configured_tags {
             let edited = std::mem::take(&mut mob.extra.spawn_tags);
             if edited != given
@@ -425,10 +427,10 @@ impl crate::game::ServerGame<'_> {
     }
     /// `LivingEntity.makePoofParticles` (entity event 20) for a mob.
     pub(in crate::game) fn mob_poof(&mut self, id: u32) {
-        let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return;
         };
-        let at = m.position;
+        let at = m.core.position;
         self.lan_entity_event(id as i32, 20, [at.x, at.y, at.z]);
     }
     /// `SpawnEggItem.useOn` on a spawner: the egg sets its mob, and an op's

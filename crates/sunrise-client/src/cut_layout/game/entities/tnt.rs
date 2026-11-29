@@ -335,14 +335,15 @@ pub(crate) mod tests {
             .entities
             .mobs
             .iter()
-            .find(|m| game.persist.uuid_of(m.id) == Some([89, 0, 0, 3]))
+            .find(|m| game.persist.uuid_of(m.core.id) == Some([89, 0, 0, 3]))
             .unwrap()
+            .core
             .id;
         assert_eq!(
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pig)
+                .find(|m| m.core.id == pig)
                 .unwrap()
                 .kind
                 .id,
@@ -560,14 +561,19 @@ pub(crate) mod tests {
                         sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                     )
                     .unwrap();
-                let mob = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                    .unwrap();
                 mob.silent = silent;
                 mob.swell = mob.max_swell;
                 mob.extra.flag = true;
                 let mut events = Vec::new();
                 sunrise_sim::mobs::hostile::creeper_tick(mob, &mut events);
                 assert!(mob.removed);
-                game.entities.mobs.retain(|m| m.id != id);
+                game.entities.mobs.retain(|m| m.core.id != id);
                 game.server.pending_sounds.clear();
                 let particles = particle_count(&game);
                 game.handle_mob_events(events).unwrap();

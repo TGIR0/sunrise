@@ -161,7 +161,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .is_some_and(|m| {
                     m.extra.sprinting = sprinting;
                     m.needs_sync = true;
@@ -200,7 +200,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -411,7 +411,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|mob| mob.id == id)
+                .find(|mob| mob.core.id == id)
             {
                 Some(mob) => {
                     mob.air = air;
@@ -446,7 +446,7 @@ impl crate::game::ServerGame<'_> {
                     .is_some(),
             ),
             Target::Mob(id) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 Some(m.is_invisible())
             }
             Target::Stand(id) => Some(
@@ -493,7 +493,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .is_some_and(|m| {
                     m.ticks_frozen = ticks;
                     m.needs_sync = true;
@@ -535,7 +535,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .is_some_and(|m| {
                     m.invisible = invisible;
                     m.needs_sync = true;
@@ -977,7 +977,7 @@ pub mod tests {
             game.find_entity_portals();
             game.handle_entity_portals();
             assert!(
-                game.entities.mobs.iter().any(|m| m.id == 40),
+                game.entities.mobs.iter().any(|m| m.core.id == 40),
                 "the mob stays in its portal"
             );
             let held = mob.portal_cooldown(game).unwrap();
@@ -991,8 +991,9 @@ pub mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 40)
+                .find(|m| m.core.id == 40)
                 .unwrap()
+                .core
                 .position = Vec3::new(0.5, 64.0, 12.5);
             game.handle_entity_portals();
             assert_eq!(mob.portal_cooldown(game), Some(held - 1));
@@ -1005,15 +1006,16 @@ pub mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 40)
+                .find(|m| m.core.id == 40)
                 .unwrap()
+                .core
                 .position = Vec3::new(0.5, 64.0, 8.5);
             assert!(mob.set_portal_cooldown(game, 0));
             assert_eq!(mob.portal_cooldown(game), Some(0));
             game.find_entity_portals();
             game.handle_entity_portals();
             assert!(
-                !game.entities.mobs.iter().any(|m| m.id == 40),
+                !game.entities.mobs.iter().any(|m| m.core.id == 40),
                 "0 lets the mob through"
             );
         });

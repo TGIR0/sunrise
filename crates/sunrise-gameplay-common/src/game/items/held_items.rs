@@ -178,11 +178,11 @@ impl crate::game::CommonGame<'_> {
         while let Some(vehicle) = mob
             .extra
             .mount
-            .and_then(|v| self.entities.mobs.iter().find(|m| m.id == v))
+            .and_then(|v| self.entities.mobs.iter().find(|m| m.core.id == v))
         {
             mob = vehicle;
         }
-        mob.position.subtract(mob.previous).scale(20.0)
+        mob.core.position.subtract(mob.previous).scale(20.0)
     }
 
     /// The armour (head first) and off hand in `EquipmentSlot` order.
@@ -1287,8 +1287,8 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     self.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id && m.alive())
-                        .map(|m| (m.position, f64::from(m.height())))
+                        .find(|m| m.core.id == id && m.alive())
+                        .map(|m| (m.core.position, f64::from(m.height())))
                         .or_else(|| {
                             self.entities
                                 .carts

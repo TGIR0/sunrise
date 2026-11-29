@@ -148,18 +148,18 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && m.species() == sunrise_sim::mobs::Species::HappyGhast)
+            .find(|m| m.core.id == id && m.species() == sunrise_sim::mobs::Species::HappyGhast)
         else {
             return;
         };
         let at = Vec3::new(spot.x, spot.y - f64::from(m.height()), spot.z);
         // Only a teleport that is that dismount: right above the ghast.
-        if (at.x - m.position.x).powi(2) + (at.z - m.position.z).powi(2) > 25.0
-            || (at.y - m.position.y).abs() > 5.0
+        if (at.x - m.core.position.x).powi(2) + (at.z - m.core.position.z).powi(2) > 25.0
+            || (at.y - m.core.position.y).abs() > 5.0
         {
             return;
         }
-        m.position = at;
+        m.core.position = at;
         m.previous = at;
         if let Some(handler) = self
             .client
@@ -374,13 +374,13 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == e.id as u32)?;
+                    .find(|m| m.core.id == e.id as u32)?;
                 let y = if e.anchor == EYES {
                     m.eye_y()
                 } else {
-                    m.position.y
+                    m.core.position.y
                 };
-                Some([m.position.x, y, m.position.z])
+                Some([m.core.position.x, y, m.core.position.z])
             })
             .unwrap_or(p.target);
         (self.common.yaw, self.common.pitch) = look_at_rotation(from, to);

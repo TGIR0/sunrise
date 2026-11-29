@@ -74,7 +74,10 @@ fn heart_with_a_creaking(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> (
             .iter()
             .find(|m| m.species() == Species::Creaking)
         {
-            return (m.id, [m.position.x, m.position.y, m.position.z]);
+            return (
+                m.core.id,
+                [m.core.position.x, m.core.position.y, m.core.position.z],
+            );
         }
     }
     panic!(
@@ -117,12 +120,16 @@ fn a_heart_spawn_posts_entity_place_and_the_poof() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == mob as u32)
+                .find(|m| m.core.id == mob as u32)
                 .unwrap();
             (
                 mob,
                 event,
-                [entity.position.x, entity.position.y, entity.position.z],
+                [
+                    entity.core.position.x,
+                    entity.core.position.y,
+                    entity.core.position.z,
+                ],
             )
         })
         .collect();
@@ -193,10 +200,10 @@ fn shearing_a_copper_golem_posts_shear_at_the_golem() {
         .position(|m| m.species() == Species::CopperGolem)
         .expect("the golem");
     // OfferFlowerGoal.stop: the poppy on the antenna.
-    game.receive_gift(game.entities.mobs[index].id, "minecraft:poppy");
+    game.receive_gift(game.entities.mobs[index].core.id, "minecraft:poppy");
     assert!(game.golem_shearable(index), "the antenna holds the poppy");
     let at = {
-        let p = game.entities.mobs[index].position;
+        let p = game.entities.mobs[index].core.position;
         [p.x, p.y, p.z]
     };
     game.common.inventory[game.common.selected] =

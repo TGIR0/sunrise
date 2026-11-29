@@ -110,7 +110,13 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         let saved = name.as_ref().map(|n| json_to_tag(&n.component()));
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.custom_name = name.as_ref().map(Text::plain);
             m.custom_name_text = name;
         } else if let Some(a) = self
@@ -154,7 +160,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && m.name_visible),
+                .any(|m| m.core.id == id && m.name_visible),
             Target::Stand(_) => self
                 .common
                 .entities
@@ -184,7 +190,13 @@ impl crate::game::ServerGame<'_> {
         let Some(id) = self.name_holder(entity) else {
             return false;
         };
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.name_visible = visible;
         } else if let Some(a) = self
             .common
@@ -212,7 +224,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .category(),
             ),
             Target::Dragon(_) => MobCategory::Monster,

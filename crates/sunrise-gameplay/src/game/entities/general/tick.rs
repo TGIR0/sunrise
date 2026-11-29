@@ -229,7 +229,7 @@ impl ServerGame<'_> {
             let mut at = 0;
             while let Some(mob) = self.common.entities.mobs.get(at) {
                 if !mob.removed && mob.extra.mount == Some(id) {
-                    let rider = mob.id;
+                    let rider = mob.core.id;
                     let position = self.rider_position_override(slot, id, rider);
                     let mob = &mut self.common.entities.mobs[at];
                     match position {

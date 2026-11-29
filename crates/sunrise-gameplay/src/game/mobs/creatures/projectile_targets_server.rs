@@ -167,7 +167,7 @@ impl<'r> crate::game::ServerGame<'r> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .and_then(|m| m.extra.mount)
                 })
                 .or_else(|| {
@@ -235,7 +235,7 @@ impl<'r> crate::game::ServerGame<'r> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && m.alive() && !m.removed)
+                    .find(|m| m.core.id == id && m.alive() && !m.removed)
                 {
                     return Some(m.bounds());
                 }
@@ -360,7 +360,7 @@ impl<'r> crate::game::ServerGame<'r> {
                 if self.common.is_crystal_id(id) {
                     return Some("minecraft:end_crystal".to_owned());
                 }
-                if let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) {
+                if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
                     return Some(m.kind.id.clone());
                 }
                 if self.lan_guest_conn_by_id(id).is_some() {
@@ -897,7 +897,7 @@ impl<'r> crate::game::ServerGame<'r> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == id && !m.removed)
+                    .any(|m| m.core.id == id && !m.removed)
                     || self.lan_guest_conn_by_id(id).is_some()
                 {
                     Some(Who::Mob(id))
@@ -928,10 +928,10 @@ impl<'r> crate::game::ServerGame<'r> {
         for m in self.common.entities.mobs.iter() {
             if m.can_be_hit_by_projectile() && (!query.skip_no_physics || !m.no_physics(None)) {
                 visit(TargetCandidate {
-                    who: Who::Mob(m.id),
+                    who: Who::Mob(m.core.id),
                     bounds: m.bounds(),
-                    position: m.position,
-                    order: TargetOrder::entity(m.position, m.join.get()),
+                    position: m.core.position,
+                    order: TargetOrder::entity(m.core.position, m.core.join.get()),
                 });
             }
         }

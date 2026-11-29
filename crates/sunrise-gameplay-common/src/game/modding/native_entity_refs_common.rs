@@ -580,7 +580,7 @@ pub trait NativeEntityRefsCommonGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == id)?
+                    .find(|mob| mob.core.id == id)?
                     .kind
                     .type_key
             }
@@ -600,7 +600,7 @@ pub trait NativeEntityRefsCommonGameExt4<'__sg>: crate::game::SideGame<'__sg> {
             Target::Player | Target::Guest(_) => super::native_living_body::PLAYER,
             Target::Mob(id) => {
                 super::native_living_body::body_kind_name(sunrise_sim::health::LivingBody::Mob(
-                    self.entities.mobs.iter().find(|mob| mob.id == id)?,
+                    self.entities.mobs.iter().find(|mob| mob.core.id == id)?,
                 ))
             }
             Target::Item(_) => "minecraft:item",
@@ -988,7 +988,7 @@ pub trait NativeEntityRefsCommonGameExt6<'__sg>: crate::game::SideGame<'__sg> {
         let Target::Mob(id) = self.native_entity_target(mob.entity())? else {
             return None;
         };
-        let mob = self.entities.mobs.iter().find(|m| m.id == id)?;
+        let mob = self.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(self.mob_portal_eligible(mob))
     }
 }
@@ -1044,7 +1044,7 @@ pub trait NativeEntityRefsCommonGameExt7<'__sg>: crate::game::SideGame<'__sg> {
         match self.native_entity_read_target(entity)? {
             Target::Player | Target::Guest(_) => None,
             Target::Mob(id) => {
-                let mob = self.entities.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.entities.mobs.iter().find(|m| m.core.id == id)?;
                 mob.custom_name_text.clone().or_else(|| {
                     mob.custom_name
                         .as_deref()

@@ -408,7 +408,7 @@ impl crate::game::ClientGame<'_> {
         if let Some((i, distance, location)) = self.mob_hit()
             && self.before_block(distance)
         {
-            let id = self.common.entities.mobs[i].id as i32;
+            let id = self.common.entities.mobs[i].core.id as i32;
             self.send(interact_packet(id, location));
             if let Some(done) = self.entity_interaction(hand, id) {
                 return done;

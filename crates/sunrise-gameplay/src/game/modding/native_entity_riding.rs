@@ -173,7 +173,7 @@ impl crate::game::ServerGame<'_> {
         match vehicle {
             Target::Boat(_) if is_player => Some(LivingRef::new(first)),
             Target::Mob(id) => {
-                let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 if is_player {
                     return self
                         .native_player_controls(mob, rider)
@@ -184,7 +184,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == first.id())?;
+                    .find(|m| m.core.id == first.id())?;
                 let tagged = self.items().entity_type_tags.has_bit(
                     rider.kind.flags.entity_tag_slot,
                     sunrise_items::items::EntityTypeTags::NON_CONTROLLING_RIDER,
@@ -276,7 +276,7 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn entity_leash_holder(&self, entity: EntityRef) -> Option<LeashHolder> {
         match self.native_entity_target(entity)? {
             Target::Mob(id) => {
-                let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 if mob.extra.leash_pending.is_some() {
                     return None;
                 }
@@ -455,7 +455,12 @@ impl crate::game::ServerGame<'_> {
                     // rider keeps their view, whatever the vehicle's yaw.
                     Target::Boat(_) => {}
                     Target::Mob(id) => {
-                        if let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+                        if let Some(mob) = self
+                            .common
+                            .entities
+                            .mobs
+                            .iter_mut()
+                            .find(|m| m.core.id == id)
                         {
                             mob.extra.flag = false;
                             mob.extra.counter = 0;
@@ -535,7 +540,7 @@ impl crate::game::ServerGame<'_> {
             _ => return Err(R::UnsupportedVehicle),
         };
         if self.entity(vehicle_id).is_none()
-            || matches!(rider, Target::Mob(id) if self.entities.mobs.iter().all(|m| m.id != id || m.removed))
+            || matches!(rider, Target::Mob(id) if self.entities.mobs.iter().all(|m| m.core.id != id || m.removed))
             || matches!(rider, Target::General(id) if self.general_row(id).is_none())
         {
             return Err(R::NoEntity);
@@ -583,7 +588,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .is_none_or(|m| {
                             m.extra.boarding_cooldown > 0
                                 || matches!(
@@ -645,7 +650,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && m.alive())
+                    .find(|m| m.core.id == id && m.alive())
                     .ok_or(R::NoEntity)?;
                 let seats = self.seated_passengers(id);
                 let players = seats
@@ -1550,7 +1555,12 @@ pub mod tests {
                 Some(first)
             );
             game.mob_object_mut(81).unwrap().health = 1.0;
-            let index = game.entities.mobs.iter().position(|m| m.id == 81).unwrap();
+            let index = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == 81)
+                .unwrap();
             let ghost = game.entities.mobs.remove(index);
             game.persist.off_level.insert(
                 81,
@@ -1591,7 +1601,12 @@ pub mod tests {
                 None,
                 "retained objects cannot revive stale handles"
             );
-            let index = game.entities.mobs.iter().position(|m| m.id == 82).unwrap();
+            let index = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == 82)
+                .unwrap();
             let ghost = game.entities.mobs.remove(index);
             game.persist.off_level.insert(
                 82,
@@ -1610,7 +1625,12 @@ pub mod tests {
                 collect_entity_visit(|visit| camel.visit_indirect_passengers(game, visit)),
                 Ok(vec![top])
             );
-            let index = game.entities.mobs.iter().position(|m| m.id == 80).unwrap();
+            let index = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == 80)
+                .unwrap();
             let ghost = game.entities.mobs.remove(index);
             game.persist.off_level.insert(
                 80,
@@ -1633,7 +1653,7 @@ pub mod tests {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == other_root.id())
+                .position(|m| m.core.id == other_root.id())
                 .unwrap();
             let ghost = game.entities.mobs.remove(index);
             game.persist.off_level.insert(
@@ -1705,7 +1725,12 @@ pub mod tests {
                 Ok(vec![last, next, driver])
             );
             // `Entity.saveWithoutId` writes `getPassengers`, so a reload keeps the order.
-            let index = game.entities.mobs.iter().position(|m| m.id == 86).unwrap();
+            let index = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == 86)
+                .unwrap();
             let saved = game.mob_tree_nbt(index);
             let Some(Tag::List(riders)) = saved.get("Passengers") else {
                 panic!("no Passengers in {saved:?}");
@@ -1861,7 +1886,12 @@ pub mod tests {
                 Ok(vec![player])
             );
             assert_eq!(pig.controlling_passenger(game), None);
-            let index = game.entities.mobs.iter().position(|m| m.id == 96).unwrap();
+            let index = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == 96)
+                .unwrap();
             game.entities.mobs[index].extra.set_saddled(true);
             assert_eq!(pig.controlling_passenger(game), None);
             game.server
@@ -1884,7 +1914,11 @@ pub mod tests {
                 assert_eq!(entity.controlling_passenger(game), None, "{name}");
                 (
                     entity,
-                    game.entities.mobs.iter().position(|m| m.id == id).unwrap(),
+                    game.entities
+                        .mobs
+                        .iter()
+                        .position(|m| m.core.id == id)
+                        .unwrap(),
                 )
             };
             for (id, name) in [(97, "minecraft:horse"), (98, "minecraft:nautilus")] {
@@ -2029,7 +2063,12 @@ pub mod tests {
                 assert_near(get_off(game, rider, vehicle), [0.5, 64.0 + height, 0.5]);
             }
             // At a right-handed rider's right, `(1.3964844 + 0.6 + 1e-5) / 2` from a horse's centre.
-            let index = game.entities.mobs.iter().position(|m| m.id == 100).unwrap();
+            let index = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == 100)
+                .unwrap();
             game.entities.mobs[index].extra.left_handed = false;
             let horse = add_mob(game, 105, "minecraft:horse", at);
             assert_near(get_off(game, rider, horse), [-0.49825, 64.0, 0.5]);
@@ -2283,7 +2322,12 @@ pub mod tests {
 
                 // A holder unresolved from a save reads as unknown, and `dropLeash` leaves it;
                 // `setLeashedTo` replaces it.
-                let index = game.entities.mobs.iter().position(|m| m.id == 110).unwrap();
+                let index = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == 110)
+                    .unwrap();
                 game.entities.mobs[index].extra.leash_pending = Some(Pending::Uuid([0, 0, 0, 99]));
                 assert_eq!(cow.leash_holder(game), None);
                 assert!(!cow.detach_leash(game, true));

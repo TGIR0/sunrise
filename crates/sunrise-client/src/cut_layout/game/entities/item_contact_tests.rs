@@ -1396,7 +1396,7 @@ fn contact_hurt_uses_the_world_damage_type_tags_and_death_message() {
                     );
                     mob.no_ai = true;
                     mob.ground.on_ground = true;
-                    mob.velocity.y = -0.08;
+                    mob.core.velocity.y = -0.08;
                     if id == 74 {
                         let mut boots = ItemStack::new("minecraft:leather_boots", 1);
                         boots.enchant("minecraft:frost_walker", 1);
@@ -1410,7 +1410,7 @@ fn contact_hurt_uses_the_world_damage_type_tags_and_death_message() {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|mob| mob.id == id)
+                        .find(|mob| mob.core.id == id)
                         .unwrap()
                         .health
                 };
@@ -1446,7 +1446,7 @@ fn contact_hurt_uses_the_world_damage_type_tags_and_death_message() {
                     .entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == 73)
+                    .find(|mob| mob.core.id == 73)
                     .unwrap()
                     .clone();
                 assert_eq!(dead.health, 0.0);

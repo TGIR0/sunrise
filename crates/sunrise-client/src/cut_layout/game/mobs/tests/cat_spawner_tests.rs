@@ -66,7 +66,11 @@ fn a_cat_spawner_cat_faces_south_without_a_level_draw() {
         assert_eq!(cat.head_yaw, 0.0);
         // `snapTo(BlockPos, ..)` is `Vec3.atBottomCenterOf`: x + 0.5, y, z + 0.5.
         assert_eq!(
-            [cat.position.x, cat.position.y, cat.position.z],
+            [
+                cat.core.position.x,
+                cat.core.position.y,
+                cat.core.position.z
+            ],
             [4.5, 100.0, 8.5]
         );
     }

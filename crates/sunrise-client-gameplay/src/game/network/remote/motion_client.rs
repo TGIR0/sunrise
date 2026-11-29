@@ -23,7 +23,7 @@ impl crate::game::ClientGame<'_> {
         self.client
             .remote
             .as_ref()
-            .and_then(|r| r.stepped.get(&(m.id as i32)))
+            .and_then(|r| r.stepped.get(&(m.core.id as i32)))
             .map_or(at, |h| h.heading(at))
     }
     /// `Entity.commonTick` for the mount this client drives, `mobs[i]`: an
@@ -36,7 +36,7 @@ impl crate::game::ClientGame<'_> {
         &mut self,
         i: usize,
     ) -> Option<(Vec3, f32, f32)> {
-        let id = self.common.entities.mobs[i].id as i32;
+        let id = self.common.entities.mobs[i].core.id as i32;
         let handler = self
             .client
             .remote
@@ -52,11 +52,11 @@ impl crate::game::ClientGame<'_> {
             let bounds = m.bounds_at(Vec3::new(to[0], to[1], to[2]));
             scene.unobstructed(bounds).unwrap_or(false)
         });
-        let before = (m.position, m.yaw, m.head_pitch);
+        let before = (m.core.position, m.yaw, m.head_pitch);
         let at = handler.interpolate()?;
         place_interpolated(m, at);
         // A step that crosses a section is filed where it happens.
-        let to = m.position;
+        let to = m.core.position;
         if to != before.0 {
             let from = before.0;
             self.entity_section_step(id as u32, [from.x, from.y, from.z], [to.x, to.y, to.z]);
@@ -74,7 +74,7 @@ impl crate::game::ClientGame<'_> {
         let Some(r) = self.client.remote.as_mut() else {
             return;
         };
-        let handler = r.stepped.entry(m.id as i32).or_insert_with(|| {
+        let handler = r.stepped.entry(m.core.id as i32).or_insert_with(|| {
             let interval = sunrise_sim::lan::tracking::settings(&m.kind.id).1;
             SteppedInterpolation::new(interval as i32)
         });
@@ -115,7 +115,7 @@ impl crate::game::ClientGame<'_> {
             .get_mut(&mut self.common.entities.mobs, id as u32)
         {
             // Squid.aiStep derives its body pitch and roll from network motion.
-            m.velocity = v;
+            m.core.velocity = v;
         } else if let Some(d) = self
             .common
             .entities
@@ -254,7 +254,7 @@ impl crate::game::ClientGame<'_> {
             .dragon
             .as_ref()
             .is_some_and(|d| d.id as i32 == id);
-        let driven = self.driven_mount().is_some_and(|m| m.id as i32 == id)
+        let driven = self.driven_mount().is_some_and(|m| m.core.id as i32 == id)
             || u32::try_from(id).is_ok_and(|id| self.controls_boat(id));
         let mob = self
             .common
@@ -273,7 +273,7 @@ impl crate::game::ClientGame<'_> {
             .or(tracked)
             .or_else(|| {
                 mob.as_ref()
-                    .map(|m| [m.position.x, m.position.y, m.position.z])
+                    .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z])
             })
             .unwrap_or([0.0; 3]);
         if self.client.remote.is_some() {
@@ -347,7 +347,7 @@ impl crate::game::ClientGame<'_> {
                     }
                     // LivingEntity SteppedInterpolationHandler over its type's update interval.
                     let entity = PosRot {
-                        position: [m.position.x, m.position.y, m.position.z],
+                        position: [m.core.position.x, m.core.position.y, m.core.position.z],
                         yaw: m.yaw,
                         pitch: m.head_pitch,
                     };
@@ -365,7 +365,7 @@ impl crate::game::ClientGame<'_> {
                             m.previous_yaw = old.yaw;
                             m.previous_head_pitch = (old.pitch % 360.0).clamp(-90.0, 90.0);
                         } else {
-                            m.previous = m.position;
+                            m.previous = m.core.position;
                             m.previous_yaw = m.yaw;
                             m.previous_head_pitch = m.head_pitch;
                         }
@@ -643,7 +643,7 @@ impl crate::game::ClientGame<'_> {
         if id == remote.entity_id {
             return true;
         }
-        self.driven_mount().is_some_and(|m| m.id == entity_id)
+        self.driven_mount().is_some_and(|m| m.core.id == entity_id)
             || self.controls_boat(entity_id)
             || self
                 .common

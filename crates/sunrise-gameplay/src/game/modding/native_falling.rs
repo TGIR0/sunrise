@@ -833,7 +833,7 @@ mod tests {
                     }
                     game.spawn_loaded_entities();
                     assert_eq!(game.entities.mobs.len(), 1);
-                    let mob_id = game.entities.mobs[0].id;
+                    let mob_id = game.entities.mobs[0].core.id;
                     assert_eq!(game.uuid_for(mob_id), existing_uuid);
                     assert_eq!(game.entities.falling.len(), 1);
                     let sand = game

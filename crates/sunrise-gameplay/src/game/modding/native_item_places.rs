@@ -121,7 +121,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id && m.extra.chested)?;
+                .find(|m| m.core.id == id && m.extra.chested)?;
             let size = sunrise_gameplay_common::mount_rules::mount_columns(m) * 3;
             if m.extra.items.len() < size {
                 let dim = self.common.dim;
@@ -130,7 +130,7 @@ impl ServerGame<'_> {
                 }
                 m.extra.items.resize(size, None);
             }
-            return Some(edit(&mut m.extra.items[..size], at(&m.position)));
+            return Some(edit(&mut m.extra.items[..size], at(&m.core.position)));
         };
         if self.common.entities.carts.iter().any(container) {
             return self.edit_cart_slots(id, |slots| edit(slots, position));
@@ -218,7 +218,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == entity && m.extra.chested)?;
+                .find(|m| m.core.id == entity && m.extra.chested)?;
             Some(sunrise_gameplay_common::mount_rules::mount_columns(m) * 3)
         })
     }
@@ -263,7 +263,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == entity && !m.removed)
+            .any(|m| m.core.id == entity && !m.removed)
             || self
                 .common
                 .entities
@@ -365,7 +365,7 @@ impl ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == *entity && m.extra.chested)?;
+                        .find(|m| m.core.id == *entity && m.extra.chested)?;
                     let size = sunrise_gameplay_common::mount_rules::mount_columns(mob) * 3;
                     &mob.extra.items[..size.min(mob.extra.items.len())]
                 };
@@ -473,7 +473,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == entity && !m.removed)
+                    .find(|m| m.core.id == entity && !m.removed)
                 {
                     let prepared = prepare(finalize::equipment_slot(mob, slot))?;
                     (
@@ -1045,7 +1045,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == entity && !m.removed)
+            .find(|m| m.core.id == entity && !m.removed)
         {
             return Some(finalize::equipment_slot(mob, slot));
         }
@@ -1164,7 +1164,7 @@ pub mod tests {
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == entity)
+            .find(|mob| mob.core.id == entity)
             .unwrap();
         let saved = sunrise_sim::entity_nbt::mob_to_nbt(
             mob,

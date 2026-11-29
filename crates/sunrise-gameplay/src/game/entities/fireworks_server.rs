@@ -256,8 +256,11 @@ impl crate::game::ServerGame<'_> {
             for m in self.common.entities.mobs.iter() {
                 if !m.removed && m.bounds().intersects(reach) {
                     candidates.push((
-                        sunrise_sim::projectiles::TargetOrder::entity(m.position, m.join.get()),
-                        SplashTarget::Mob(m.id),
+                        sunrise_sim::projectiles::TargetOrder::entity(
+                            m.core.position,
+                            m.core.join.get(),
+                        ),
+                        SplashTarget::Mob(m.core.id),
                     ));
                 }
             }
@@ -307,22 +310,24 @@ impl crate::game::ServerGame<'_> {
                                 .entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == id && !m.removed)
+                                .find(|m| m.core.id == id && !m.removed)
                                 .and_then(|m| {
-                                    let d2 = (m.position.x - from.x).powi(2)
-                                        + (m.position.y - from.y).powi(2)
-                                        + (m.position.z - from.z).powi(2);
+                                    let d2 = (m.core.position.x - from.x).powi(2)
+                                        + (m.core.position.y - from.y).powi(2)
+                                        + (m.core.position.z - from.z).powi(2);
                                     let sees = d2 <= 25.0
                                         && (0..2).any(|step| {
                                             let to = Vec3::new(
-                                                m.position.x,
-                                                m.position.y
+                                                m.core.position.x,
+                                                m.core.position.y
                                                     + f64::from(m.height()) * 0.5 * f64::from(step),
-                                                m.position.z,
+                                                m.core.position.z,
                                             );
                                             world.clear_between(from, to, false)
                                         });
-                                    sees.then(|| (m.id, blast_damage(damage, from, m.position)))
+                                    sees.then(|| {
+                                        (m.core.id, blast_damage(damage, from, m.core.position))
+                                    })
                                 })
                         };
                         if let Some(hit) = hit {
@@ -339,7 +344,7 @@ impl crate::game::ServerGame<'_> {
                                         .hub
                                         .guest(conn)
                                         .is_some_and(|guest| guest.participates_online())
-                                    && self.common.entities.mobs.iter().any(|m| m.id == hit.0)
+                                    && self.common.entities.mobs.iter().any(|m| m.core.id == hit.0)
                                 {
                                     host.mob_players.insert(hit.0, conn);
                                 }
@@ -521,7 +526,7 @@ impl crate::game::ServerGame<'_> {
             let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
             if let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id) {
                 let before = self.common.entities.mobs[index].health;
-                let join = self.common.entities.mobs[index].join;
+                let join = self.common.entities.mobs[index].core.join;
                 let (victim, lend) =
                     crate::game::entity_server::victim_and_causer!(self, index, causing, decision);
                 let hurt = victim.damage(
@@ -534,7 +539,7 @@ impl crate::game::ServerGame<'_> {
                 };
                 // LivingEntity.actuallyHurt posts after health loss, before death settlement.
                 if self.common.entities.mobs[index].health < before {
-                    let pos = self.common.entities.mobs[index].position.components();
+                    let pos = self.common.entities.mobs[index].core.position.components();
                     let ctx = self.who_context(Some(Who::Mob(id)), None);
                     self.post_game_event("minecraft:entity_damage", pos, ctx);
                 }
@@ -542,7 +547,7 @@ impl crate::game::ServerGame<'_> {
                 // last player to hurt it (`setLastHurtByPlayer`), so its death
                 // message names them and their item.
                 if let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id)
-                    && self.common.entities.mobs[index].join == join
+                    && self.common.entities.mobs[index].core.join == join
                 {
                     if hurt && attacker == Some(Who::Player) {
                         self.remember_mob_player_credit(id);
@@ -779,7 +784,7 @@ impl crate::game::ServerGame<'_> {
         let (id, join) = (r.core.id, r.core.join);
         let hit = self.with_entity_held_out(id, |game| game.advance_rocket(&mut r));
         let deflected = matches!(hit, ProjectileHit::Entity { who: Who::Mob(id), .. }
-            if self.entities.mobs.iter().any(|m| m.id == id && m.alive() && m.species() == Species::Breeze));
+            if self.entities.mobs.iter().any(|m| m.core.id == id && m.alive() && m.species() == Species::Breeze));
         let canceled =
             if !deflected && !matches!(hit, ProjectileHit::None) && self.native_hears_impacts() {
                 let Some((rocket, canceled)) = self.rocket_impact(index, r, hit) else {

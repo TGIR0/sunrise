@@ -126,11 +126,11 @@ trait Rideable {
 
 impl Rideable for Mob {
     fn id(&self) -> u32 {
-        self.id
+        self.core.id
     }
     fn arrive(&mut self, at: Vec3, yaw: f32, _motion: Vec3) {
         sunrise_sim::mobs::living::teleports::snap_to(self, at);
-        self.velocity = Vec3::ZERO;
+        self.core.velocity = Vec3::ZERO;
         self.yaw = yaw;
         self.previous_yaw = yaw;
         self.fall_distance = 0.0;
@@ -708,7 +708,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == rider.id() && !m.alive())
+                    .any(|m| m.core.id == rider.id() && !m.alive())
             {
                 // Reject callback topology changes: the shared mount path
                 // checks live handles, dimension, cycles and vehicle capacity.
@@ -1570,8 +1570,8 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|body| body.id == id)
-                    .map(|body| (body.position, [body.yaw, body.head_pitch]))
+                    .find(|body| body.core.id == id)
+                    .map(|body| (body.core.position, [body.yaw, body.head_pitch]))
             });
         let Some((from, rotation)) = before else {
             return;
@@ -1619,7 +1619,7 @@ impl crate::game::ServerGame<'_> {
         let mut transfers = std::mem::take(&mut self.common.persist.passenger_transfers);
         for mut mob in passengers {
             let destination =
-                super::vehicle_teleport::passenger_destination(from, at, mob.position);
+                super::vehicle_teleport::passenger_destination(from, at, mob.core.position);
             sunrise_sim::mobs::living::teleports::snap_to(&mut mob, destination);
             let [turned_yaw, pitch] = super::vehicle_teleport::passenger_rotation(
                 rotation,
@@ -1632,7 +1632,7 @@ impl crate::game::ServerGame<'_> {
             mob.head_yaw = turned_yaw;
             mob.head_pitch = pitch;
             mob.previous_head_pitch = pitch;
-            transfers.remove(&mob.id);
+            transfers.remove(&mob.core.id);
             self.admit_transferred_object(OffLevel::Mob(mob));
         }
         drop(root_membership);

@@ -70,8 +70,8 @@ pub fn write_mob(
     let base = Base {
         id: &m.kind.id,
         uuid,
-        position: m.position,
-        motion: m.velocity,
+        position: m.core.position,
+        motion: m.core.velocity,
         rotation: [m.yaw, m.head_pitch],
         on_ground: m.ground.on_ground,
         fall_distance: m.fall_distance,

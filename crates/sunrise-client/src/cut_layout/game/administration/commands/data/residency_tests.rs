@@ -16,7 +16,7 @@ fn identity<'a>(
         }};
     }
     match target {
-        Target::Mob(id) => fields!(game.entities.mobs, id),
+        Target::Mob(id) => fields!(game.entities.mobs, id, core),
         Target::Item(id) => fields!(game.entities.dropped, id, core),
         Target::Stand(id) => fields!(game.entities.armor_stands, id, core),
         Target::Frame(id) => fields!(game.entities.item_frames, id),
@@ -56,7 +56,7 @@ fn reload_preserves_runtime_identity(kind: &str) {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|mob| mob.id == id)
+                    .find(|mob| mob.core.id == id)
                     .unwrap();
                 mob.age = 17;
                 mob.invulnerable = 9;
@@ -103,7 +103,12 @@ fn reload_preserves_runtime_identity(kind: &str) {
         );
         match target {
             Target::Mob(id) => {
-                let mob = game.entities.mobs.iter().find(|mob| mob.id == id).unwrap();
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|mob| mob.core.id == id)
+                    .unwrap();
                 assert_eq!((mob.age, mob.invulnerable, mob.last_hurt), (17, 9, 2.0));
             }
             Target::Item(id) => assert_eq!(
@@ -167,12 +172,13 @@ fn data_edits_keep_hit_cooldown_separate_from_saved_immunity() {
             .iter()
             .find(|m| m.species() == sunrise_sim::mobs::Species::Cow)
             .unwrap()
+            .core
             .id;
         let health = |game: &sunrise_gameplay::game::ServerGame<'_>| {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .health
         };
@@ -192,7 +198,7 @@ fn data_edits_keep_hit_cooldown_separate_from_saved_immunity() {
             "a stronger hit only deals the difference"
         );
         assert!(game.run_command("data merge entity @e[type=cow,limit=1] {invulnerable_time:7}"));
-        let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+        let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
         assert_eq!(mob.invulnerable, 20);
         assert_eq!(mob.invulnerable_time, 7);
     });

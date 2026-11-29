@@ -349,7 +349,11 @@ mod tests {
             [46]
         );
         assert_eq!(
-            game.entities.mobs.iter().map(|e| e.id).collect::<Vec<_>>(),
+            game.entities
+                .mobs
+                .iter()
+                .map(|e| e.core.id)
+                .collect::<Vec<_>>(),
             [48]
         );
         assert_eq!(

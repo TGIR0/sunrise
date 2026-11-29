@@ -122,7 +122,12 @@ pub(crate) mod wolf_live_anger_tests {
                 .collect(),
             );
             let id = game.load_mob(tag, None).unwrap();
-            let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+                .unwrap();
             game.entities.mobs[i].invulnerable = 17;
             game.entities.mobs[i].last_hurt = 2.0;
             game.entities.mobs[i].age = 6;
@@ -196,7 +201,7 @@ pub(crate) mod boat_passenger_tree_tests {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == child)
+                .position(|m| m.core.id == child)
                 .unwrap();
             game.entities.mobs[ci].no_ai = true;
             game.entities.mobs[ci].no_gravity = true;
@@ -248,7 +253,7 @@ pub(crate) mod boat_passenger_tree_tests {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == control)
+                .position(|m| m.core.id == control)
                 .unwrap();
             game.entities.mobs[di].no_ai = true;
             game.entities.mobs[di].no_gravity = true;

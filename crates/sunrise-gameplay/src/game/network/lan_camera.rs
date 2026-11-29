@@ -33,7 +33,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|x| x.id == m && x.alive())
+                .any(|x| x.core.id == m && x.alive())
         {
             return None;
         }

@@ -104,7 +104,7 @@ fn mob_thorns_melee_projectiles_and_non_attacks() {
             (ProjectileKind::Egg, false),
         ] {
             pair(g, f::CHEST);
-            let mut p = Projectile::new(kind, g.entities.mobs[1].position, Some(Who::Mob(41)));
+            let mut p = Projectile::new(kind, g.entities.mobs[1].core.position, Some(Who::Mob(41)));
             p.core.velocity = Vec3::new(-1.0, 0.0, 0.0);
             g.projectile_hit(
                 &p,

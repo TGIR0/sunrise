@@ -959,7 +959,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map_or_else(String::new, |m| {
                     sunrise_command::args::normalize(&m.kind.id)
                 }),
@@ -1034,7 +1034,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map_or_else(|| Text::translate("entity.", &[]), |m| m.command_name()),
             // ItemEntity.getName: its CustomName, else the stack's item name
             // (`getItemName`: a mod item's Part, else the item's own `getName`).
@@ -1103,7 +1103,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
 
     /// `Entity.getDisplayName` for the mob `id`.
     fn mob_command_name(&self, id: u32) -> Text {
-        let Some(m) = self.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.entities.mobs.iter().find(|m| m.core.id == id) else {
             return Text::translate("entity.", &[]);
         };
         self.decorate_entity_display_name(id, &m.kind.id, self.mob_team_of(m), m.command_name())

@@ -1065,8 +1065,13 @@ pub(crate) mod sweep_tests {
                 let (hurt, at_hurt_return) = part.0.lock().unwrap().unwrap();
                 assert!(hurt);
                 assert_eq!(at_hurt_return.map(f64::to_bits), expected);
-                let mob = game.entities.mobs.iter().find(|m| m.id == 200).unwrap();
-                assert_eq!(mob.position.components().map(f64::to_bits), expected);
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 200)
+                    .unwrap();
+                assert_eq!(mob.core.position.components().map(f64::to_bits), expected);
                 assert_eq!(mob.random.state(), 0xf46e_d8cd_4912);
             });
         });
@@ -1111,7 +1116,7 @@ pub(crate) mod sweep_tests {
             mob.ai.targets = GoalSelector::default();
             mob.no_gravity = true;
             mob.persistent = true;
-            mob.velocity = Vec3::new(0.25, 0.0, 0.0);
+            mob.core.velocity = Vec3::new(0.25, 0.0, 0.0);
             mob.fire_ticks = 21;
             mob.random = LegacyRandom::new(1);
             game.entities.mobs.push(mob);
@@ -1120,7 +1125,12 @@ pub(crate) mod sweep_tests {
                 Some("minecraft:overworld"),
                 || game.tick_creatures().unwrap(),
             );
-            let mob = game.entities.mobs.iter().find(|m| m.id == 200).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == 200)
+                .unwrap();
             assert_eq!(game.world.block(8, 100, 8), air);
             assert_eq!((mob.fire_ticks, mob.ticks_frozen, mob.health), (0, 1, 10.0));
             // Java Random(seed=1) after the ambient nextInt(1000) and the two

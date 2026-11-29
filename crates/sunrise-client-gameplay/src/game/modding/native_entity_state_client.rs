@@ -64,7 +64,7 @@ impl crate::game::ClientGame<'_> {
             }
             Target::Guest(_) => return None,
             Target::Mob(id) => {
-                let mob = common.entities.mobs.iter().find(|mob| mob.id == id)?;
+                let mob = common.entities.mobs.iter().find(|mob| mob.core.id == id)?;
                 (mob.fire_ticks, mob.fire_immune(), None)
             }
             Target::Stand(id) => {
@@ -206,7 +206,12 @@ impl crate::game::ClientGame<'_> {
         Some(match self.native_entity_read_target(entity)? {
             Target::Player => self.own_player_is_spectator(),
             Target::Mob(id) => {
-                let mob = self.common.entities.mobs.iter().find(|mob| mob.id == id)?;
+                let mob = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|mob| mob.core.id == id)?;
                 &*mob.kind.id == "minecraft:player" && mob.extra.spectator
             }
             _ => false,
@@ -275,7 +280,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .main_arm_left(),
             Target::Stand(_) | Target::Dragon(_) => false,
             _ => return None,
@@ -300,7 +305,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == id && !m.removed)
+                        .find(|m| m.core.id == id && !m.removed)
                     else {
                         return false;
                     };
@@ -398,7 +403,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .invulnerable_time,
             ),
             _ => None,
@@ -413,7 +418,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .invulnerable,
             ),
             _ => None,

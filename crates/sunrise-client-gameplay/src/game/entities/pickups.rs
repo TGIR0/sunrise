@@ -91,8 +91,8 @@ impl ClientGame<'_> {
                 (p.position, f64::from(p.dimensions.eye_height))
             }
             Collector::Mob(id) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
-                (m.position, m.eye_height())
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
+                (m.core.position, m.eye_height())
             }
         };
         Some([p.x, (p.y + (p.y + eye)) / 2.0, p.z])

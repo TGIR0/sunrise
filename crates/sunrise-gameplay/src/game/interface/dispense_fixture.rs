@@ -304,7 +304,13 @@ impl crate::game::ServerGame<'_> {
                 Some(Target::Mob(h)) => sunrise_sim::mobs::leash::Holder::Mob(*h),
                 _ => continue,
             };
-            if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == *id) {
+            if let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == *id)
+            {
                 m.extra.leash = Some(holder);
             }
         }
@@ -313,7 +319,13 @@ impl crate::game::ServerGame<'_> {
         self.common.world.block_log = Some(Vec::new());
         self.start_audio_capture();
         LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
-        let old_mobs: Vec<u32> = self.common.entities.mobs.iter().map(|m| m.id).collect();
+        let old_mobs: Vec<u32> = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .map(|m| m.core.id)
+            .collect();
         let old_stands: Vec<u32> = self
             .common
             .entities
@@ -953,18 +965,18 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == id)
+                    .position(|m| m.core.id == id)
                     .ok_or("the target is gone")?;
                 let kind = self.common.entities.mobs[index].kind.id.clone();
                 let bonus = self.smash_damage_bonus(&kind, Some(id));
-                let join = self.common.entities.mobs[index].join;
+                let join = self.common.entities.mobs[index].core.join;
                 let (hurt, _) = self.hurt_by_player(index, base + bonus, source);
                 let index = self
                     .common
                     .mob_index
                     .find(&self.common.entities.mobs, id)
                     .filter(|&i| {
-                        self.common.entities.mobs[i].join == join
+                        self.common.entities.mobs[i].core.join == join
                             && !self.common.entities.mobs[i].removed
                     })
                     .ok_or("the target is gone")?;
@@ -1040,8 +1052,9 @@ impl crate::game::ServerGame<'_> {
         ));
         for (i, t) in targets.iter().enumerate() {
             let (health, v) = match *t {
-                Target::Mob(id) => match self.common.entities.mobs.iter().find(|m| m.id == id) {
-                    Some(m) => (num(f64::from(m.health)), m.velocity),
+                Target::Mob(id) => match self.common.entities.mobs.iter().find(|m| m.core.id == id)
+                {
+                    Some(m) => (num(f64::from(m.health)), m.core.velocity),
                     None => continue,
                 },
                 Target::Stand(id) => match self
@@ -1068,7 +1081,7 @@ impl crate::game::ServerGame<'_> {
         }
         // What the first target wears, worn by its Thorns.
         if let Some(&Target::Mob(id)) = targets.first()
-            && let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id)
+            && let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id)
         {
             use sunrise_sim::mobs::finalize as f;
             for (slot, name) in [
@@ -1336,7 +1349,7 @@ impl crate::game::ServerGame<'_> {
         let mut events = Vec::new();
         let w = self.mob_world_base(&[]);
         sunrise_sim::mobs::villager::stop_sleeping(&mut villager, &w, &mut events);
-        let p = villager.position;
+        let p = villager.core.position;
         Ok(format!(
             "wake {} {} {} {}",
             num(p.x),
@@ -1557,7 +1570,7 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Mob(id) => {
-                let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+                let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
                     return line + "removed";
                 };
                 line.push_str(&m.kind.id);
@@ -1591,7 +1604,7 @@ impl crate::game::ServerGame<'_> {
                                 .entities
                                 .mobs
                                 .iter()
-                                .position(|o| o.id == id)
+                                .position(|o| o.core.id == id)
                                 .unwrap_or(0),
                         ),
                     ),
@@ -1652,9 +1665,9 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|m| !old_mobs.contains(&m.id))
+            .filter(|m| !old_mobs.contains(&m.core.id))
         {
-            let (p, v) = (m.position, m.velocity);
+            let (p, v) = (m.core.position, m.core.velocity);
             out.push(line(&m.kind.id, [p.x, p.y, p.z], [v.x, v.y, v.z], ""));
         }
         if let Some(d) = self.common.entities.dragon.as_ref() {

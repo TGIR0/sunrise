@@ -1793,9 +1793,9 @@ impl crate::game::ServerGame<'_> {
                     && (m.species() != sunrise_sim::mobs::Species::ZombifiedPiglin
                         || (m.extra.anger > 0 && m.ai.target.is_some()))
                     && m.alive()
-                    && (m.position.x - position.x).abs() < 8.0
-                    && (m.position.y - position.y).abs() < 5.0
-                    && (m.position.z - position.z).abs() < 8.0
+                    && (m.core.position.x - position.x).abs() < 8.0
+                    && (m.core.position.y - position.y).abs() < 5.0
+                    && (m.core.position.z - position.z).abs() < 8.0
             })
         {
             problem = Some("not_safe");

@@ -140,7 +140,7 @@ impl ServerGame<'_> {
                 (FIRE | INVULNERABLE, p.mod_fire_immune)
             }
             Target::Mob(id) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 *base = EntityBase {
                     fire_ticks: m.fire_ticks,
                     invulnerable: m.invulnerable_flag,
@@ -334,7 +334,13 @@ impl ServerGame<'_> {
                 p.health.permanently_invulnerable = new.invulnerable;
             }
             Target::Mob(id) => {
-                let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return false;
                 };
                 m.fire_ticks = new.fire_ticks;

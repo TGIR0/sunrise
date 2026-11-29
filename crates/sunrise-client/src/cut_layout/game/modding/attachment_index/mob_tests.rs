@@ -154,7 +154,7 @@ fn saved_mob_binding_tracks_serialized_transfer_and_parked_levels() {
         );
         // Serialized portals discard the source owner before destination load.
         let state = game.take_transferred_entity_state(id);
-        game.entities.mobs.retain(|m| m.id != id);
+        game.entities.mobs.retain(|m| m.core.id != id);
         game.detach_entity(id);
         assert!(source.lock().unwrap().snapshot(&key).is_empty());
         game.enter_level(Dim::Nether).unwrap();

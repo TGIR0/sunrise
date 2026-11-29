@@ -97,8 +97,8 @@ fn attributes(
 
 fn pin_pose(game: &mut sunrise_client_gameplay::game::ClientGame<'_>, id: i32) {
     let id = id as u32;
-    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.id == id) {
-        (m.position, m.previous) = (at(), at());
+    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
+        (m.core.position, m.previous) = (at(), at());
         (m.yaw, m.previous_yaw, m.head_yaw, m.previous_head_yaw) = (45.0, 45.0, 45.0, 45.0);
         (m.head_pitch, m.previous_head_pitch) = (22.5, 22.5);
     }

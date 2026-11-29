@@ -410,7 +410,7 @@ fn a_removal_then_abort_keeps_the_row_map_and_rider() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == cow.id())
+                    .find(|m| m.core.id == cow.id())
                     .unwrap()
                     .extra
                     .mount
@@ -465,7 +465,7 @@ fn a_killed_mobs_oozing_spawns_only_at_commit() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == zombie)
+            .position(|m| m.core.id == zombie)
             .unwrap();
         (game.entities.mobs[at].extra.effects).push(StoredEffect::new("minecraft:oozing", 600, 0));
         let slimes = |game: &crate::game::ServerGame<'_>| {
@@ -487,7 +487,7 @@ fn a_killed_mobs_oozing_spawns_only_at_commit() {
             game.entities
                 .mobs
                 .iter()
-                .any(|m| m.id == zombie.id() && m.removed)
+                .any(|m| m.core.id == zombie.id() && m.removed)
         );
     });
 }
@@ -919,7 +919,7 @@ fn commit_tells_the_joins_before_the_effects_of_the_removals() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == zombie)
+            .position(|m| m.core.id == zombie)
             .unwrap();
         (game.entities.mobs[at].extra.effects).push(StoredEffect::new("minecraft:oozing", 600, 0));
         let zombie = game.entity(zombie).unwrap();

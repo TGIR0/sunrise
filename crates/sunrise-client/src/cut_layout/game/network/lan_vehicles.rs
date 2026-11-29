@@ -388,7 +388,7 @@ pub(crate) mod controller_tests {
             .unwrap();
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("summon minecraft:horse 4.5 210 4.5 {NoAI:1b,Tame:1b}"));
-        let horse = game.entities.mobs[0].id;
+        let horse = game.entities.mobs[0].core.id;
         game.entities.mobs[0].extra.set_saddled(true);
         game.entities.mobs[0].rider = Some(sunrise_sim::mobs::equine::Rider {
             client: true,
@@ -464,7 +464,7 @@ pub(crate) mod controller_tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == horse)
+                .find(|mob| mob.core.id == horse)
                 .unwrap();
             assert!(mob.alive());
             assert!(mob.extra.main_hand_stack().is_none());
@@ -538,7 +538,7 @@ pub(crate) mod controller_tests {
             game.guest_move_vehicle(2, &move_to(y, false));
         }
         assert_eq!(
-            game.entities.mobs[0].position.y, 204.0,
+            game.entities.mobs[0].core.position.y, 204.0,
             "the guest moves the horse"
         );
         assert_eq!(
@@ -581,7 +581,7 @@ pub(crate) mod controller_tests {
         // the fall (a fall loaded from its save, here) before the move counts.
         game.guest_move_vehicle(2, &move_to(205.5, false));
         assert_eq!(
-            game.entities.mobs[0].position.y, 205.5,
+            game.entities.mobs[0].core.position.y, 205.5,
             "the guest lifts the horse"
         );
         game.entities.mobs[0].fall_distance = 4.0;
@@ -595,7 +595,7 @@ pub(crate) mod controller_tests {
             },
         );
         assert_eq!(
-            game.entities.mobs[0].position.x, 6.5,
+            game.entities.mobs[0].core.position.x, 6.5,
             "the guest moves the horse on"
         );
         assert_eq!(
@@ -615,7 +615,7 @@ pub(crate) mod controller_tests {
             },
         );
         assert_eq!(
-            game.entities.mobs[0].position.x, 6.5,
+            game.entities.mobs[0].core.position.x, 6.5,
             "the move is put back"
         );
         assert_eq!(

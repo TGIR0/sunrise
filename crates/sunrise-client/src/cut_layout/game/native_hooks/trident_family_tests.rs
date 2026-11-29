@@ -159,7 +159,7 @@ fn player_thrown_trident_is_refused_by_powered_wither_and_closed_shulker() {
                         game.entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == 41)
+                            .find(|m| m.core.id == 41)
                             .unwrap()
                             .health,
                         health,
@@ -196,7 +196,7 @@ fn mob_thrown_trident_is_refused_by_powered_wither_and_closed_shulker() {
                         game.entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == 41)
+                            .find(|m| m.core.id == 41)
                             .unwrap()
                             .health,
                         health,
@@ -238,7 +238,7 @@ fn accepted_player_and_mob_tridents_keep_type_entities_position_and_full_weapon(
                         game.entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == 41)
+                            .find(|m| m.core.id == 41)
                             .unwrap()
                             .health
                             <= 0.0

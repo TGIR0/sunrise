@@ -141,7 +141,7 @@ pub fn assert_mob_spawn_survives(
         .entities
         .mobs
         .iter()
-        .map(|mob| (mob.id, mob.join))
+        .map(|mob| (mob.core.id, mob.core.join))
         .collect();
     with_spawn(spawn, || action(game));
     assert!(
@@ -152,19 +152,19 @@ pub fn assert_mob_spawn_survives(
         .entities
         .mobs
         .iter()
-        .position(|m| m.id == SPAWNED)
+        .position(|m| m.core.id == SPAWNED)
         .expect("nested spawn was dropped");
     assert_eq!(
         game.entities.mobs[index].age, 0,
         "spawn ticked in the current pass"
     );
-    let join = game.entities.mobs[index].join;
+    let join = game.entities.mobs[index].core.join;
     expected.push((SPAWNED, join));
     assert_eq!(
         game.entities
             .mobs
             .iter()
-            .map(|mob| (mob.id, mob.join))
+            .map(|mob| (mob.core.id, mob.core.join))
             .collect::<Vec<_>>(),
         expected,
         "caller changed survivor identity or spawn admission order"
@@ -179,8 +179,8 @@ pub fn assert_mob_spawn_survives(
         );
     }
     game.tick_creature_entities().unwrap();
-    assert_eq!(game.entities.mobs[0].id, SPAWNED);
-    assert_eq!(game.entities.mobs[0].join, join);
+    assert_eq!(game.entities.mobs[0].core.id, SPAWNED);
+    assert_eq!(game.entities.mobs[0].core.join, join);
     assert_eq!(
         game.entities.mobs[0].age, 1,
         "spawn missed the next entity pass"

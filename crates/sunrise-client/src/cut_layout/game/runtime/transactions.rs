@@ -964,7 +964,7 @@ pub(crate) mod tests {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .extra
                 .items
@@ -972,7 +972,12 @@ pub(crate) mod tests {
         };
         // Its list is short (none kept yet): reading it as slots grows it, and the abort puts
         // that back too.
-        let mob = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        let mob = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            .unwrap();
         mob.extra.items.clear();
         let host: &mut dyn ServerHost = &mut game;
         let _ = host.transaction(|host, tx| {

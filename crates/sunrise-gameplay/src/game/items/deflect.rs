@@ -167,7 +167,7 @@ impl ServerGame<'_> {
                 (self.common.pitch, self.common.yaw)
             }
             (Who::Mob(id), _) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 (m.head_pitch, m.yaw)
             }
         };

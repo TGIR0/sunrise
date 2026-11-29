@@ -156,7 +156,7 @@ impl crate::game::ClientGame<'_> {
                     .mob_index
                     .find(&self.common.entities.mobs, hit.id)
                     .map(|i| {
-                        let feet = self.common.entities.mobs[i].position;
+                        let feet = self.common.entities.mobs[i].core.position;
                         (
                             i,
                             hit.distance_sq.sqrt(),
@@ -446,7 +446,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|mob| mob.id == entity.id())
+                .any(|mob| mob.core.id == entity.id())
                 && !self
                     .common
                     .entities
@@ -490,7 +490,7 @@ impl crate::game::ClientGame<'_> {
             None => {
                 let hit = self.crosshair_entity_hit()?;
                 let uid = u32::try_from(hit.id).ok()?;
-                if !self.common.entities.mobs.iter().any(|m| m.id == uid)
+                if !self.common.entities.mobs.iter().any(|m| m.core.id == uid)
                     && !self
                         .common
                         .entities

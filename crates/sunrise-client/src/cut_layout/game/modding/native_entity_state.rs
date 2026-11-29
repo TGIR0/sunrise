@@ -486,7 +486,7 @@ pub(crate) mod tests {
                             g.entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == 16)
+                                .find(|m| m.core.id == 16)
                                 .unwrap()
                                 .is_on_fire_with_synced(g.tracked_entity_on_fire(16)),
                             burning
@@ -529,7 +529,12 @@ pub(crate) mod tests {
                         g.entity_is_under_water(player),
                         Some(if client { old_eye } else { old_eye && contact })
                     );
-                    let m = g.entities.mobs.iter_mut().find(|m| m.id == 15).unwrap();
+                    let m = g
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == 15)
+                        .unwrap();
                     m.was_eye_in_water = old_eye;
                     m.fluids.eye_in_water = !old_eye;
                     m.fluids.in_water = contact;
@@ -677,7 +682,7 @@ pub(crate) mod tests {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == 15)
+                    .find(|m| m.core.id == 15)
                     .unwrap()
                     .fluids;
                 fluids.water = water;

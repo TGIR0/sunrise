@@ -828,7 +828,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .map(|mob| mob.id)
+                    .map(|mob| mob.core.id)
                     .collect::<Vec<_>>(),
                 [existing.id()]
             );
@@ -879,7 +879,7 @@ mod tests {
                     .parked_mobs(Dim::Overworld)
                     .unwrap()
                     .iter()
-                    .any(|mob| mob.id == pig.id())
+                    .any(|mob| mob.core.id == pig.id())
             );
 
             let stale_epoch = mod_api::WorldEpoch::new(
@@ -927,7 +927,7 @@ mod departure_order_tests {
                 game.server.natural_admission = Some(NaturalAdmission::Placed {
                     level: game.common.dim,
                     id,
-                    join: game.common.entities.mobs[0].join,
+                    join: game.common.entities.mobs[0].core.join,
                 });
                 game.common.persist.raw.insert(
                     id,

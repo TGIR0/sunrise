@@ -487,7 +487,7 @@ impl crate::game::ServerGame<'_> {
             Slot::Mob(id, key) => match SLOT_NAMES.iter().position(|n| n == key) {
                 Some(index) => (
                     index,
-                    Holder::Mob(self.common.entities.mobs.iter().find(|m| m.id == *id)),
+                    Holder::Mob(self.common.entities.mobs.iter().find(|m| m.core.id == *id)),
                 ),
                 None => return true,
             },

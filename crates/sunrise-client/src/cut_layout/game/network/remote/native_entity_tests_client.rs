@@ -279,7 +279,7 @@ fn a_client_reads_the_entities_and_menu_the_server_shows_it() {
     game.entities
         .mobs
         .iter_mut()
-        .find(|mob| mob.id == 31)
+        .find(|mob| mob.core.id == 31)
         .unwrap()
         .age = 400;
     game.handle_packet(metadata(31, vec![creepy(false), stared(false)]))

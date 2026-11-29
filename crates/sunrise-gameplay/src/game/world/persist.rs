@@ -1184,7 +1184,7 @@ impl crate::game::ServerGame<'_> {
         let mounts: Vec<_> = self
             .mob_objects()
             .filter(|m| !m.removed)
-            .map(|m| (m.id, m.extra.mount))
+            .map(|m| (m.core.id, m.extra.mount))
             .chain(
                 self.common
                     .entities
@@ -1366,7 +1366,7 @@ impl crate::game::ServerGame<'_> {
     fn saved_vehicle_position(&self, id: u32) -> Option<Vec3> {
         self.common
             .mob_object(id)
-            .map(|m| m.position)
+            .map(|m| m.core.position)
             .or_else(|| self.boat_object(id).map(|b| b.core.position))
             .or_else(|| self.cart_object(id).map(|c| c.core.position))
             .or_else(|| self.seat(id).map(|seat| seat.position))
@@ -1549,7 +1549,10 @@ impl crate::game::ServerGame<'_> {
         {
             self.detach_natural_candidate(*id, index);
         }
-        self.common.entities.mobs.retain(|m| !gone.contains(&m.id));
+        self.common
+            .entities
+            .mobs
+            .retain(|m| !gone.contains(&m.core.id));
         self.common
             .persist
             .retain_off_level_payloads(|id, _| !gone.contains(id));
@@ -1584,7 +1587,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|mob| mob.id == id && !mob.removed)
+                    .any(|mob| mob.core.id == id && !mob.removed)
                     || (self
                         .common
                         .entities
@@ -1679,7 +1682,7 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game::server_side) fn mob_tree_tag_without_id(&mut self, i: usize) -> Tag {
-        let id = self.common.entities.mobs[i].id;
+        let id = self.common.entities.mobs[i].core.id;
         let mut tag = self.mob_object_tag(MobObject::Resident(i), false);
         self.put_passengers(&mut tag, id);
         tag
@@ -1780,7 +1783,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map_or_else(
                 || {
                     self.common
@@ -2643,11 +2646,11 @@ impl crate::game::ServerGame<'_> {
             .extra
             .mount
             .is_none_or(|vehicle| self.saved_vehicle_position(vehicle).is_none())
-            && keys.contains(&chunk_of(m.position))
+            && keys.contains(&chunk_of(m.core.position))
             && !m.removed;
         saves.then(|| {
             (
-                chunk_of(self.common.entities.mobs[i].position),
+                chunk_of(self.common.entities.mobs[i].core.position),
                 self.mob_tree_nbt(i),
             )
         })
@@ -3060,7 +3063,7 @@ mod departure_order_tests {
             game.server.natural_admission = Some(NaturalAdmission::Placed {
                 level: game.common.dim,
                 id,
-                join: game.common.entities.mobs[0].join,
+                join: game.common.entities.mobs[0].core.join,
             });
             game.common.persist.raw.insert(
                 id,

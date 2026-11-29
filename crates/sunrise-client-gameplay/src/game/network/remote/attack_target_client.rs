@@ -39,7 +39,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|mob| mob.id as i32 == id)
+            .position(|mob| mob.core.id as i32 == id)
         {
             let kind = format!(
                 "minecraft:{}",

@@ -166,7 +166,7 @@ pub(crate) fn summon_projectile(
 ) -> (TrackedProj, Option<u32>) {
     if proj == "arrow_skeleton" {
         assert!(game.run_command("summon minecraft:skeleton 0.5 64.0 2.5 {NoAI:1b,Silent:1b}"));
-        let skel_id = game.entities.mobs.last().unwrap().id;
+        let skel_id = game.entities.mobs.last().unwrap().core.id;
         let skel_uuid = Some(game.mob_uuid(skel_id));
         let cmd =
             format!("summon minecraft:arrow 1.5 {y0} 4.5 {{pickup:1b,Motion:[1.0d,0.0d,0.0d]}}");
@@ -439,7 +439,7 @@ pub(crate) fn check_case(
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == pig_id)
+                        .find(|m| m.core.id == pig_id)
                         .is_some_and(|m| matches!(m.extra.leash, Some(Holder::Knot(_))));
                     if leashed != exp_leashed {
                         errors.push(format!(

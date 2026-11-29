@@ -685,7 +685,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .chain(self.common.entities.boats.iter().map(|b| b.core.id))
             .collect();
         if let Some(r) = self.client.remote.as_mut() {

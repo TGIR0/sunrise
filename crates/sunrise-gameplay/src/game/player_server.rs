@@ -113,11 +113,13 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_known_player_movement(&self) -> Vec3 {
-        if let Some(i) = self
-            .common
-            .riding
-            .and_then(|v| self.common.entities.mobs.iter().position(|m| m.id == v))
-        {
+        if let Some(i) = self.common.riding.and_then(|v| {
+            self.common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == v)
+        }) {
             return self.common.mob_speed(i).scale(1.0 / 20.0);
         }
         if self.server.lan_acting.is_some() {
@@ -252,7 +254,7 @@ impl crate::game::ServerGame<'_> {
         };
         for m in self.common.entities.mobs.iter() {
             if m.is_pickable() {
-                emit(m.id, m.bounds(), 0.0);
+                emit(m.core.id, m.bounds(), 0.0);
             }
         }
         for b in self.common.entities.boats.iter() {
@@ -502,7 +504,7 @@ impl crate::game::ServerGame<'_> {
             .mob_index
             .find_ref(&self.common.entities.mobs, hit.id)?;
         let point = v3(hit.point);
-        let feet = self.common.entities.mobs[i].position;
+        let feet = self.common.entities.mobs[i].core.position;
         Some((
             i,
             hit.distance_sq.sqrt(),

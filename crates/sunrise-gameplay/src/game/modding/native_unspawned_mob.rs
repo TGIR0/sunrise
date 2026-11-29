@@ -228,7 +228,11 @@ pub(super) fn read_mob_kind(mob: &Mob) -> Result<Identifier, UnspawnedMobError> 
 }
 
 pub(super) fn read_mob_position(mob: &Mob) -> Result<[f64; 3], UnspawnedMobError> {
-    Ok([mob.position.x, mob.position.y, mob.position.z])
+    Ok([
+        mob.core.position.x,
+        mob.core.position.y,
+        mob.core.position.z,
+    ])
 }
 
 pub(super) fn read_mob_equipment(
@@ -469,7 +473,7 @@ impl ServerGame<'_> {
                 continue;
             }
             let given = std::mem::take(&mut self.common.entities.mobs[i].extra.spawn_tags);
-            let target = super::commands::Target::Mob(self.common.entities.mobs[i].id);
+            let target = super::commands::Target::Mob(self.common.entities.mobs[i].core.id);
             let mut tags = self.tags_of(target);
             for tag in given {
                 if !tags.contains(&tag) {

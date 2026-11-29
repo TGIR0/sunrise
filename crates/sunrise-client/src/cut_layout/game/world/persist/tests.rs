@@ -517,7 +517,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             game.entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == live)
+                .find(|mob| mob.core.id == live)
                 .unwrap()
                 .ai
                 .target,
@@ -527,7 +527,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             game.entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == absent)
+                .find(|mob| mob.core.id == absent)
                 .unwrap()
                 .ai
                 .target,
@@ -538,7 +538,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == enderman)
+            .find(|mob| mob.core.id == enderman)
             .unwrap();
         assert_eq!(
             enderman_state.ai.target,
@@ -937,7 +937,7 @@ fn deferred_zombie_finalization_keeps_unknown_profession_through_save_and_cure()
             );
         }
         let id = game.load_mob(tag, None).unwrap();
-        let zombie = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+        let zombie = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
         assert_eq!(zombie.extra.profession.id(), "example:engineer");
         let saved = entity_nbt::mob_to_nbt(
             zombie,
@@ -961,7 +961,7 @@ fn deferred_zombie_finalization_keeps_unknown_profession_through_save_and_cure()
                 .get("minecraft:villager")
                 .unwrap()
                 .clone(),
-            restored.position,
+            restored.core.position,
             0.0,
         );
         sunrise_gameplay::game::server_side::zombie_villagers::convert_to_villager(
@@ -1291,7 +1291,9 @@ fn an_older_save_loads_its_entities_attachments_back_onto_them() {
         .iter()
         .find(|(_, u)| **u == zombie)
         .map(|(id, _)| *id);
-    game.entities.mobs.retain(|mob| Some(mob.id) != zombie_id);
+    game.entities
+        .mobs
+        .retain(|mob| Some(mob.core.id) != zombie_id);
     game.prune_entity_attachments();
     for (kind, uuid, _) in uuids {
         let kept = game

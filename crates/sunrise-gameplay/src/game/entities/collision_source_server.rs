@@ -120,8 +120,8 @@ impl crate::game::ServerGame<'_> {
             Mover::Boat { id, area } => {
                 self.mobs_meeting(area, |j, m, _| {
                     let c = m.solid_candidate();
-                    let target = Target::Mob(m.id);
-                    if solids.accepts(&c, || self.server_boat_collision_root(m.id, target))
+                    let target = Target::Mob(m.core.id);
+                    if solids.accepts(&c, || self.server_boat_collision_root(m.core.id, target))
                         && !self.target_removed(&target)
                     {
                         each(&c, Some(j));

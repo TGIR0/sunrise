@@ -481,7 +481,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == cow.id())
+                    .find(|m| m.core.id == cow.id())
                     .unwrap();
                 assert!(!mob.persistent);
                 assert_eq!(
@@ -581,9 +581,9 @@ mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == cow.id())
+                .find(|m| m.core.id == cow.id())
                 .unwrap();
-            assert_eq!(mob.velocity, Vec3::new(0.25, 0.5, -0.125));
+            assert_eq!(mob.core.velocity, Vec3::new(0.25, 0.5, -0.125));
             assert_eq!((mob.yaw, mob.head_pitch), (45.0, -10.0));
             // The kind resolves as `/summon`'s.
             let bare = game

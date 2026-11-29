@@ -54,7 +54,7 @@ impl crate::game::CommonGame<'_> {
                 m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, tnt_seat(pos, offset));
                 m.previous = tnt_seat(prev, offset);
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
                 m.ai.nav.stop();
@@ -75,7 +75,7 @@ impl crate::game::CommonGame<'_> {
                 let at = Vec3::new(c.position.x, c.position.y + 0.25 - offset, c.position.z);
                 m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::snap_to(m, at);
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
                 m.ai.nav.stop();
@@ -121,8 +121,11 @@ pub trait PassengersCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     let animal = is_animal(m.species());
                     // AbstractBoat's box is 1.375 wide.
                     let offset = riders::vehicle_attachment(m, 1.375);
-                    let index = order.iter().position(|&rider| rider == m.id).unwrap_or(n);
-                    let turn = match (animal && full, m.id.is_multiple_of(2)) {
+                    let index = order
+                        .iter()
+                        .position(|&rider| rider == m.core.id)
+                        .unwrap_or(n);
+                    let turn = match (animal && full, m.core.id.is_multiple_of(2)) {
                         (false, _) => 0.0,
                         (true, true) => 90.0,
                         (true, false) => 270.0,
@@ -147,7 +150,7 @@ pub trait PassengersCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, at);
                 m.previous = previous;
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
                 m.ai.nav.stop();

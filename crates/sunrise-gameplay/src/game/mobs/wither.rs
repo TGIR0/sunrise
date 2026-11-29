@@ -28,7 +28,7 @@ impl ServerGame<'_> {
             }
             _ => None,
         };
-        let position = [m.position.x, m.position.y, m.position.z];
+        let position = [m.core.position.x, m.core.position.y, m.core.position.z];
         self.create_wither_rose_at(position, wither);
     }
     /// `LivingEntity.createWitherRose` for a dying player (`ServerPlayer.die`),
@@ -47,7 +47,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|o| o.id == id && o.alive() && o.species() == Species::Wither)
+            .any(|o| o.core.id == id && o.alive() && o.species() == Species::Wither)
     }
     fn create_wither_rose_at(&mut self, position: [f64; 3], wither: Option<u32>) {
         let Some(wither) = wither else {
@@ -186,8 +186,13 @@ impl ServerGame<'_> {
             90.0
         };
         let id = self.create_triggered("minecraft:wither", at, yaw);
-        if let Some(m) = id.and_then(|id| self.common.entities.mobs.iter_mut().find(|m| m.id == id))
-        {
+        if let Some(m) = id.and_then(|id| {
+            self.common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+        }) {
             m.persistent = true;
             sunrise_sim::mobs::wither::make_invulnerable(m);
         }
@@ -290,7 +295,7 @@ impl ServerGame<'_> {
             }
             Some(Who::Mob(id)) => {
                 let owner_species = owner
-                    .and_then(|o| self.common.entities.mobs.iter().find(|m| m.id == o))
+                    .and_then(|o| self.common.entities.mobs.iter().find(|m| m.core.id == o))
                     .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species()));
                 let source = Damage {
                     kind,
@@ -335,7 +340,7 @@ impl ServerGame<'_> {
                             .entities
                             .mobs
                             .get(index)
-                            .is_some_and(|m| m.id == id && m.alive());
+                            .is_some_and(|m| m.core.id == id && m.alive());
                         survived_hit = hit && alive;
                         hit && !alive
                     }
@@ -453,7 +458,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && m.alive())
+                    .find(|m| m.core.id == id && m.alive())
                 {
                     w.heal(
                         &self.common.loop_context,

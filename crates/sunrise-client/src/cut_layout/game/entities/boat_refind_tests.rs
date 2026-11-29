@@ -10,6 +10,7 @@ fn mob_id(game: &sunrise_gameplay::game::ServerGame<'_>, kind: &str) -> u32 {
         .iter()
         .find(|m| &*m.kind.id == kind)
         .unwrap()
+        .core
         .id
 }
 

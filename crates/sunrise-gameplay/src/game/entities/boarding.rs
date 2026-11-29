@@ -103,7 +103,7 @@ where
         let mut seat_mob = |m: &Mob| {
             matches(SeatedPassenger {
                 order: m.extra.vehicle_order,
-                id: m.id,
+                id: m.core.id,
                 player: false,
             })
         };
@@ -435,7 +435,13 @@ impl ServerGame<'_> {
             if let Some(p) = self.common.player.as_mut() {
                 p.position = seat;
             }
-        } else if self.common.entities.mobs.iter().any(|m| m.id == vehicle) {
+        } else if self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .any(|m| m.core.id == vehicle)
+        {
             self.position_rider();
         }
         let Some(p) = self.common.player.as_mut() else {
@@ -449,7 +455,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == vehicle)
+            .find(|m| m.core.id == vehicle)
             .map(|m| m.extra.effects.iter().map(|e| m.active_effect(e)).collect())
             .unwrap_or_default();
         let passengers = self.passenger_order(vehicle);

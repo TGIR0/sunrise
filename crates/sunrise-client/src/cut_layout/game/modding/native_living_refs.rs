@@ -649,7 +649,7 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pig)
+                .find(|m| m.core.id == pig)
                 .unwrap()
                 .clone();
             game.in_goal_view(&mut actor, |view| {
@@ -690,7 +690,12 @@ pub(crate) mod tests {
         super::super::native_entity_refs::tests::with_game(|game| {
             let (pig, zombie) = hurt_pig(game);
             send_to_the_nether(game, zombie);
-            let i = game.entities.mobs.iter().position(|m| m.id == pig).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == pig)
+                .unwrap();
             let mut saved = |since: i32| {
                 let m = &mut game.entities.mobs[i];
                 m.age = (m.ai.last_hurt_by_time + since) as u32;
@@ -740,7 +745,7 @@ pub(crate) mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == zombie)
+                .find(|m| m.core.id == zombie)
                 .unwrap()
                 .extra
                 .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
@@ -750,7 +755,12 @@ pub(crate) mod tests {
             let plan =
                 game.prepare_knockback_credit(pig as i32, None, game.server.combat.0.attack());
             let mut credit = plan.lend(&mut game.server.last_hurt_by_player);
-            let i = game.entities.mobs.iter().position(|m| m.id == pig).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == pig)
+                .unwrap();
             let mob = &mut game.entities.mobs[i];
             mob.knockback(
                 sunrise_gameplay::game::server_side::entity_server::damage_level_of!(
@@ -1340,7 +1350,12 @@ pub(crate) mod tests {
             let wolf = game.living(game.entity(id).unwrap()).unwrap();
             assert_eq!(game.living_is_tamed(wolf), Some(false));
             assert_eq!(game.living_owner(wolf), None);
-            let m = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap();
             (m.extra.tame, m.extra.owner) = (true, Some([1, 2, 3, 4]));
             assert_eq!(game.living_is_tamed(wolf), Some(true));
             assert_eq!(
@@ -1366,13 +1381,18 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .eye_y();
             assert_eq!(thrown.core.position.y, eye - f64::from(0.3f32));
             assert_eq!((thrown.pickup_delay, thrown.thrower), (40, Some(wolf_uuid)));
             // The drop swung: one tick on, that swing goes on.
-            let m = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap();
             assert!(m.ai.swinging);
             m.ai.swing_time = 1;
             assert!(!game.living_swing(wolf, Hand::Main, true));

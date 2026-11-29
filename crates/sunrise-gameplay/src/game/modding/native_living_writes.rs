@@ -52,7 +52,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| &mut m.extra.stuck),
             _ => None,
         }
@@ -72,7 +72,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .is_some_and(|m| m.swing_hand_modified(hand == Hand::Off, SwingAnimation::DEFAULT)),
             Some(Target::Player | Target::Guest(_)) => {
                 let Some(uuid) = self.native_living_player(living) else {

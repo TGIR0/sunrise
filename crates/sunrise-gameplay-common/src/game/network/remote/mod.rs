@@ -139,7 +139,7 @@ pub struct Lerp {
 /// mob: its yaw kept continuous (the same turn as vanilla's, without the
 /// wrap that would spin it in the frame between ticks), its pitch clamped.
 pub fn place_interpolated(m: &mut Mob, at: PosRot) {
-    m.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
+    m.core.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
     m.yaw += wrap_degrees(at.yaw - m.yaw);
     m.head_pitch = (at.pitch % 360.0).clamp(-90.0, 90.0);
 }
@@ -147,7 +147,7 @@ pub fn place_interpolated(m: &mut Mob, at: PosRot) {
 /// Where a mob is, as its `SteppedInterpolationHandler` sees it.
 pub fn mob_pos_rot(m: &Mob) -> PosRot {
     PosRot {
-        position: [m.position.x, m.position.y, m.position.z],
+        position: [m.core.position.x, m.core.position.y, m.core.position.z],
         yaw: m.yaw,
         pitch: m.head_pitch,
     }
@@ -315,7 +315,10 @@ pub fn wrap_degrees(a: f32) -> f32 {
 /// the body turns toward where it walks (backwards when walking back), or to
 /// the look while the arm swings, and stays within 50 degrees of the look.
 pub fn remote_player_head_turn(m: &mut Mob) {
-    let (dx, dz) = (m.position.x - m.previous.x, m.position.z - m.previous.z);
+    let (dx, dz) = (
+        m.core.position.x - m.previous.x,
+        m.core.position.z - m.previous.z,
+    );
     let mut target = m.body_yaw;
     if (dx * dx + dz * dz) as f32 > 0.002_500_000_2 {
         let walk = (dz.atan2(dx) as f32).to_degrees() - 90.0;
@@ -653,7 +656,7 @@ pub fn client_fluid_step(
         // Entity.doWaterSplashEffect on the client copy. Particles
         // only: ClientLevel draws addParticle, and playSeededSound
         // drops Entity.playSound (the server broadcasts that).
-        if m.fluids.in_water && !was && !first && Some(m.id as i32) != own {
+        if m.fluids.in_water && !was && !first && Some(m.core.id as i32) != own {
             sunrise_sim::mobs::living::client_water_splash(m, fx);
         }
         m.first_tick = false;

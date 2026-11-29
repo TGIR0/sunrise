@@ -967,7 +967,11 @@ impl ClientGame<'_> {
             .find_ref(&self.common.entities.mobs, id)
         {
             let m = &self.common.entities.mobs[i];
-            return Some(glam::DVec3::new(m.position.x, m.position.y, m.position.z));
+            return Some(glam::DVec3::new(
+                m.core.position.x,
+                m.core.position.y,
+                m.core.position.z,
+            ));
         }
         if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
             return Some(glam::DVec3::new(

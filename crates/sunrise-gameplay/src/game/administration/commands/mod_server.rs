@@ -1341,7 +1341,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && !m.removed && m.alive()),
+                .any(|m| m.core.id == id && !m.removed && m.alive()),
             _ => self.target_position(t).is_some(),
         }
     }
@@ -1429,7 +1429,13 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Mob(id) => {
                 let mut killed = None;
-                if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     // LivingEntity.kill: a generic_kill hit of Float.MAX_VALUE,
                     // which its death message tells.
                     let alive = m.alive();
@@ -1455,7 +1461,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == id && !m.removed && (m.alive() || m.death_canceled))
+                    .any(|m| m.core.id == id && !m.removed && (m.alive() || m.death_canceled))
                 {
                     return false;
                 }
@@ -2186,7 +2192,7 @@ impl crate::game::ServerGame<'_> {
         }
         let _ = self.in_target_level(t, |g| {
             if let Target::Mob(id) = t
-                && let Some(m) = g.entities.mobs.iter_mut().find(|m| m.id == id)
+                && let Some(m) = g.entities.mobs.iter_mut().find(|m| m.core.id == id)
             {
                 m.nav_stop();
                 if m.extra.fall_flying {

@@ -835,7 +835,7 @@ impl ServerGame<'_> {
                             .entities
                             .mobs
                             .iter_mut()
-                            .find(|mob| mob.id == id && !mob.fire_immune())
+                            .find(|mob| mob.core.id == id && !mob.fire_immune())
                         {
                             mob.ignite_for_ticks(ticks);
                         }
@@ -1247,9 +1247,9 @@ impl ServerGame<'_> {
     pub fn wear_mob_piece(&mut self, id: u32, slot: usize, amount: u32) {
         use sunrise_sim::mobs::finalize as f;
         let (at, stack, is_stand) = if let Some(m) =
-            self.common.entities.mobs.iter().find(|m| m.id == id)
+            self.common.entities.mobs.iter().find(|m| m.core.id == id)
         {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             let Some(stack) = f::item_stack(m, slot).filter(|s| {
                 amount > 0 && sunrise_sim::stations::is_damageable(server_world_items!(self), s)
             }) else {
@@ -1304,7 +1304,13 @@ impl ServerGame<'_> {
             }
             a.equipment.set(slot, None);
         } else {
-            let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+            let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            else {
                 return;
             };
             if damage < max {
@@ -1715,8 +1721,8 @@ impl ServerGame<'_> {
                     .mob_index
                     .find_ref(&self.common.entities.mobs, id)?];
                 TickBody {
-                    position: mob.position,
-                    movement: mob.position.subtract(mob.previous),
+                    position: mob.core.position,
+                    movement: mob.core.position.subtract(mob.previous),
                     width: mob.kind.width,
                     tick: mob.age.wrapping_add(1),
                     grounded: mob.ground.on_ground,

@@ -409,7 +409,7 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == zombie)
+                    .find(|m| m.core.id == zombie)
                     .unwrap()
                     .removed = removed;
             };

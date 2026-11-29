@@ -350,7 +350,7 @@ fn a_harvest_reads_the_vehicle_the_player_rides() {
     let (_published, mut game) = harvest_game(&mut resources, table);
     assert!(harvest(&mut game).is_empty(), "no vehicle, no drop");
     assert!(game.run_command("summon minecraft:pig 12.5 100 2.5 {NoAI:1b}"));
-    game.riding = Some(game.entities.mobs.last().unwrap().id);
+    game.riding = Some(game.entities.mobs.last().unwrap().core.id);
     assert_eq!(harvest(&mut game), ["minecraft:apple"]);
 }
 

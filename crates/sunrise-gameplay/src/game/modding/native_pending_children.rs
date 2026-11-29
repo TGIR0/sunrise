@@ -174,8 +174,8 @@ impl PendingChildWrite for PendingMob {
         if !super::native_mobs::spawnable(position) {
             return Err(UnspawnedMobError::Invalid);
         }
-        self.mob.position = Vec3::new(position[0], position[1], position[2]);
-        self.mob.previous = self.mob.position;
+        self.mob.core.position = Vec3::new(position[0], position[1], position[2]);
+        self.mob.previous = self.mob.core.position;
         Ok(())
     }
 
@@ -464,7 +464,11 @@ fn valid_child(
     let species = mob.species();
     child.dimension == dimension
         && resources.mob_types().contains_key(&mob.kind.id)
-        && super::native_mobs::spawnable([mob.position.x, mob.position.y, mob.position.z])
+        && super::native_mobs::spawnable([
+            mob.core.position.x,
+            mob.core.position.y,
+            mob.core.position.z,
+        ])
         && [
             mob.yaw,
             mob.previous_yaw,

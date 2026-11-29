@@ -584,7 +584,7 @@ fn mixed_passengers_sit_and_unload_with_their_actual_root() {
         assert_eq!(leaf_ref.root_vehicle(game), Some(root_ref));
 
         // The leaf's and the intermediate mob's chunks do not own the tree.
-        game.mob_object_mut(pig).unwrap().position.x = 18.5;
+        game.mob_object_mut(pig).unwrap().core.position.x = 18.5;
         game.entities.general.rows[1].core.position.x = 33.5;
         // Loaded, so the moved riders stay resolvable while their own chunks are asked.
         fixture_resident_column(&mut game.world, (1, 0));
@@ -1449,7 +1449,7 @@ fn removing_a_vehicle_dismounts_general_and_mob_passengers_immediately_in_order(
                         .entities
                         .mobs
                         .iter()
-                        .position(|mob| mob.id == vehicle)
+                        .position(|mob| mob.core.id == vehicle)
                         .unwrap();
                     game.entities.mobs.update(index, |mob| {
                         mob.health = 0.0;

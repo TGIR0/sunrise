@@ -2856,7 +2856,7 @@ mod tests {
         for id in ["cow", ":cow", "minecraft:cow", "test:cow"] {
             let tag = Tag::compound([("id", string(id)), ("Pos", pos()), ("NoAI", Tag::Byte(1))]);
             let mob = mob_from_nbt(&tag, &types, 7, None).expect(id);
-            assert_eq!(mob.position, Vec3::new(4.5, 220.0, 6.5));
+            assert_eq!(mob.core.position, Vec3::new(4.5, 220.0, 6.5));
             assert!(mob.no_ai);
         }
         let unknown = Tag::compound([("id", string("other:cow")), ("Pos", pos())]);

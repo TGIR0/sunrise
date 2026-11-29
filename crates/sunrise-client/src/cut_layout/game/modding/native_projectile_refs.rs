@@ -493,8 +493,8 @@ mod tests {
 
             // MOMENTUM_DEFLECT normalizes the known speed (the last move), not the velocity.
             game.entities.mobs[0].previous = Vec3::new(0.0, 0.0, -3.0);
-            game.entities.mobs[0].position = Vec3::ZERO;
-            game.entities.mobs[0].velocity = Vec3::new(5.0, 0.0, 0.0);
+            game.entities.mobs[0].core.position = Vec3::ZERO;
+            game.entities.mobs[0].core.velocity = Vec3::new(5.0, 0.0, 0.0);
             assert!(arrow_ref.deflect(
                 game,
                 Deflection::MomentumDeflect,

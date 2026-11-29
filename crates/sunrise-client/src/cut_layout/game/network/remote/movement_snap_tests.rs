@@ -84,8 +84,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         2.0,
         65.7,
@@ -108,8 +109,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         12.0,
         68.7,
@@ -129,8 +131,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         20.0,
         71.7,
@@ -144,8 +147,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         12.0,
         68.2,
@@ -158,7 +162,7 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
             .extra
             .mount,

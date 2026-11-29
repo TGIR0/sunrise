@@ -834,15 +834,15 @@ impl crate::game::ClientGame<'_> {
         laps.lap("eg_other_creatures");
         // These billboards stay in their later pass, outside the ordered body runs.
         for m in &self.common.entities.mobs {
-            if self.hides_as_camera(m.id) {
+            if self.hides_as_camera(m.core.id) {
                 continue;
             }
             // Blaze.isOnFire: a charged blaze burns.
             let blazing = m.species() == sunrise_sim::mobs::Species::Blaze && m.extra.flag;
-            if (m.is_on_fire_with_synced(self.tracked_entity_on_fire(m.id)) || blazing)
+            if (m.is_on_fire_with_synced(self.tracked_entity_on_fire(m.core.id)) || blazing)
                 && !m.removed
             {
-                let at = m.previous.lerp(m.position, alpha);
+                let at = m.previous.lerp(m.core.position, alpha);
                 if !fire_visible([at.x, at.y, at.z], m.width(), m.height()) {
                     continue;
                 }
@@ -944,7 +944,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .filter(|m| !self.hides_as_camera(m.id)),
+                        .filter(|m| !self.hides_as_camera(m.core.id)),
                     self.client_res().client_mob_models(),
                     a,
                 )
@@ -3704,7 +3704,7 @@ impl crate::game::ClientGame<'_> {
             if !m.removed {
                 let body = m.bounds();
                 if body.intersects(bounds) {
-                    m.position.y += lift_dy(body);
+                    m.core.position.y += lift_dy(body);
                 }
             }
         }

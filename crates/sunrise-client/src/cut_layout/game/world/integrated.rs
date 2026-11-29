@@ -1085,7 +1085,7 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == victim)
+                .position(|m| m.core.id == victim)
                 .unwrap();
             let ticks_since_hurt = 17;
             assert!(game.entities.mobs[slot].ai.last_hurt_by_ref.is_none());
@@ -1093,10 +1093,10 @@ pub(crate) mod tests {
                 m.age = (m.ai.last_hurt_by_time + ticks_since_hurt) as u32;
             });
             // The victim joined first, but re-enters the bystander's section last.
-            let at = game.entities.mobs[slot].position;
+            let at = game.entities.mobs[slot].core.position;
             let outside = sunrise_core::geometry::Vec3::new(at.x, 50.0, at.z);
             for (from, to) in [(at, outside), (outside, at)] {
-                game.entities.mobs.update(slot, |m| m.position = to);
+                game.entities.mobs.update(slot, |m| m.core.position = to);
                 game.entity_section_step(victim, [from.x, from.y, from.z], [to.x, to.y, to.z]);
             }
             let living = game

@@ -583,8 +583,14 @@ impl crate::game::ServerGame<'_> {
             );
             let pulled = |v: Vec3| pull_hooked(v, hook.position, owner);
             let mut hooked_item = false;
-            if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
-                m.velocity = pulled(m.velocity);
+            if let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            {
+                m.core.velocity = pulled(m.core.velocity);
             } else if let Some(item) = self
                 .common
                 .entities
@@ -664,7 +670,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| self.mob_entity(m))
                 .or_else(|| {
                     let kind = if self
@@ -1193,11 +1199,11 @@ impl crate::game::ServerGame<'_> {
                             .mobs
                             .iter()
                             .find(|m| {
-                                m.id == id
+                                m.core.id == id
                                     && m.alive()
                                     && m.species() == sunrise_sim::mobs::Species::Breeze
                             })
-                            .map(|m| [m.position.x, m.position.y, m.position.z]);
+                            .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z]);
                         if breeze.is_none() {
                             self.redirect_projectile(
                                 id,
@@ -1262,8 +1268,8 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && m.alive())
-                    .map(|m| (m.position, f64::from(m.height())))
+                    .find(|m| m.core.id == id && m.alive())
+                    .map(|m| (m.core.position, f64::from(m.height())))
                     .or_else(|| {
                         self.server
                             .hook_targets

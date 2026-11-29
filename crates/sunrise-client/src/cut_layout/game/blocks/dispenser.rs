@@ -409,7 +409,11 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(game.entities.mobs[1].extra.from_bucket);
             assert_eq!(
-                game.entities.mobs.iter().map(|m| m.id).collect::<Vec<_>>(),
+                game.entities
+                    .mobs
+                    .iter()
+                    .map(|m| m.core.id)
+                    .collect::<Vec<_>>(),
                 [70, 71, 72]
             );
             let current = game

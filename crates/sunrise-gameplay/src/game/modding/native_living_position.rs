@@ -75,7 +75,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == id && !m.removed)
+                    .any(|m| m.core.id == id && !m.removed)
                 {
                     return false;
                 }
@@ -87,8 +87,8 @@ impl crate::game::ServerGame<'_> {
                         let w = game.mob_world_base(&[]);
                         let mut events = Vec::new();
                         let mut teleported = None;
-                        let moved = mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
-                            let from = m.position;
+                        let moved = mobs.iter_mut().find(|m| m.core.id == id).is_some_and(|m| {
+                            let from = m.core.position;
                             let moved = sunrise_sim::mobs::living::random_teleport(
                                 m,
                                 &w,
@@ -96,7 +96,7 @@ impl crate::game::ServerGame<'_> {
                                 avoid,
                                 &mut events,
                             );
-                            teleported = moved.then_some((from, m.position));
+                            teleported = moved.then_some((from, m.core.position));
                             moved
                         });
                         (moved, events, teleported)

@@ -10,7 +10,7 @@ fn tie_player_mob(
 ) -> (u32, u32) {
     game.summon_with_nbt("minecraft:pig", fence.map(f64::from), "{}")
         .unwrap();
-    let mob = game.entities.mobs.last().unwrap().id;
+    let mob = game.entities.mobs.last().unwrap().core.id;
     assert!(game.set_leash(Target::Mob(mob), Holder::Player, None));
     assert!(game.use_knot(fence, false));
     let knot = game.server.knot_state.knot_ids[&fence];

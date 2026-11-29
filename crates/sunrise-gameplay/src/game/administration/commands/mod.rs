@@ -546,9 +546,16 @@ impl crate::game::ServerGame<'_> {
                 // transition is never asPassenger). A rider moved without this
                 // is seated again by the next sync, so nothing moves.
                 self.dismount_mob(id);
-                if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     m.ai.nav.stop();
-                    m.velocity = teleport_velocity(m.velocity, relative, m.extra.fall_flying);
+                    m.core.velocity =
+                        teleport_velocity(m.core.velocity, relative, m.extra.fall_flying);
                     if !m.extra.fall_flying {
                         m.ground.on_ground = true;
                     }

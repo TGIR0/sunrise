@@ -1125,7 +1125,7 @@ pub(crate) mod wind_charge_burst_tests {
             assert!(game.run_command(
                 "summon pig 2.5 200.5 2.5 {UUID:[I;116,0,0,97],NoAI:1b,NoGravity:1b,Health:1f}"
             ));
-            let id = game.entities.mobs.last().expect("the pig").id;
+            let id = game.entities.mobs.last().expect("the pig").core.id;
             let at = Vec3::new(2.5, 200.5, 2.5);
             let mut p = Projectile::new(ProjectileKind::WindCharge, at, Some(Who::Player));
             p.previous = at;
@@ -1141,7 +1141,7 @@ pub(crate) mod wind_charge_burst_tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .expect("the pig");
             assert!(!pig.alive(), "a point of damage kills 1 health");
             let hit = pig.combat.entries.last().expect("the hit").source;

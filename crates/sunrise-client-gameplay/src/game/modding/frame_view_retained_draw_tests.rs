@@ -296,8 +296,12 @@ fn block_entity_entity_renderer_scene_and_two_view_isolation() {
                 None,
             );
             for (cam, view) in [(&cam_a, &view_a), (&cam_b, &view_b)] {
-                let state =
-                    entity_render_state(&mob, mob.id, view.partial_tick, DVec3::from(cam.position));
+                let state = entity_render_state(
+                    &mob,
+                    mob.core.id,
+                    view.partial_tick,
+                    DVec3::from(cam.position),
+                );
                 let feet = DVec3::from_array(state.position);
                 let mut out = Vec::new();
                 assert!(game.mod_entity_renderer_geometry_with_view(
@@ -433,7 +437,7 @@ fn entity_layer_and_scene_entity_receive_their_view_and_placement() {
                 game.registered_layer_geometry_with_view(
                     super::native_entity_layers::RegisteredLayerDraw {
                         mob: &mob,
-                        id: mob.id,
+                        id: mob.core.id,
                         layers: &layers,
                         model: None,
                         stock_ctx: &stock_ctx,

@@ -1012,7 +1012,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|m| !m.removed && m.id > after)
+            .filter(|m| !m.removed && m.core.id > after)
         {
             let Some(host) = self.server.lan.as_ref() else {
                 return;
@@ -1021,7 +1021,7 @@ impl crate::game::ServerGame<'_> {
             // The lead's holder: the player the mob sees, another mob or a
             // fence knot (game/network/lan_entities.rs).
             let player_entity = || {
-                (mob_players.get(&m.id))
+                (mob_players.get(&m.core.id))
                     .and_then(|conn| hub.guest(*conn))
                     .map(|g| g.entity_id)
             };
@@ -1037,21 +1037,26 @@ impl crate::game::ServerGame<'_> {
                 Holder::Mob(id) | Holder::Boat(id) => Some(id as i32),
                 Holder::Knot(p) => self.server.knot_state.knot_ids.get(&p).map(|&id| id as i32),
             });
-            let idle = idle_at(m.position);
+            let idle = idle_at(m.core.position);
             let place = super::lan_idle::Place {
-                position: [m.position.x, m.position.y, m.position.z],
+                position: [m.core.position.x, m.core.position.y, m.core.position.z],
                 rotation: (m.yaw, m.head_pitch, m.head_yaw),
                 on_ground: m.ground.on_ground,
-                velocity: [m.velocity.x, m.velocity.y, m.velocity.z],
+                velocity: [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z],
             };
             let kind = m.kind.id.as_str();
             let bare = idle
-                && (kept.as_deref_mut()).is_some_and(|k| k.bare(hub, m.id as i32, kind, &place))
+                && (kept.as_deref_mut())
+                    .is_some_and(|k| k.bare(hub, m.core.id as i32, kind, &place))
                 && !m.needs_sync
                 && !(any_sync
-                    && (self.common.persist.needs_sync_entities.contains(&m.id)
-                        || self.common.persist.sync_velocity_entities.contains(&m.id)));
-            let e = out.add(m.id as i32, entity_uuid(m.id), kind);
+                    && (self.common.persist.needs_sync_entities.contains(&m.core.id)
+                        || self
+                            .common
+                            .persist
+                            .sync_velocity_entities
+                            .contains(&m.core.id)));
+            let e = out.add(m.core.id as i32, entity_uuid(m.core.id), kind);
             e.position = place.position;
             (e.yaw, e.pitch, e.head_yaw) = place.rotation;
             e.on_ground = place.on_ground;
@@ -1182,7 +1187,7 @@ impl crate::game::ServerGame<'_> {
             }
             if let Some(update) = self.modified_effect_particles(
                 &host.hub,
-                m.id,
+                m.core.id,
                 m.extra.modified_effect_particles.as_ref(),
                 || mob_effects(m),
                 |i| mob_effect(m, &m.extra.effects[i]),
@@ -2245,8 +2250,8 @@ impl crate::game::ServerGame<'_> {
         };
         for m in &mut self.common.entities.mobs {
             if m.rider.is_some()
-                && self.common.riding != Some(m.id)
-                && !host.hub.guests.iter().any(|g| g.vehicle == Some(m.id))
+                && self.common.riding != Some(m.core.id)
+                && !host.hub.guests.iter().any(|g| g.vehicle == Some(m.core.id))
             {
                 m.rider = None;
             }
@@ -3034,9 +3039,9 @@ impl crate::game::ServerGame<'_> {
             let old = host
                 .mob_state
                 .get(&self.common.dim)
-                .and_then(|s| s.get(&m.id))
+                .and_then(|s| s.get(&m.core.id))
                 .copied();
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             // Villager hits already sent their damage in accepted-hit order.
             // Other mobs still use the restarted hurt time at the normal flush.
             if m.species() != Species::Villager
@@ -3050,17 +3055,18 @@ impl crate::game::ServerGame<'_> {
                 let cause = source.attacker.and_then(|who| match who {
                     Who::Player => host
                         .mob_players
-                        .get(&m.id)
+                        .get(&m.core.id)
                         .and_then(|conn| host.hub.guest(*conn))
                         .map(|g| g.entity_id),
                     Who::Mob(id) => Some(id as i32),
                 });
                 // A projectile is the direct entity of its hit: not tracked here.
                 let direct = cause.filter(|_| super::combat::melee(source.kind));
-                host.hub.damage_event(m.id as i32, kind, cause, direct, at);
+                host.hub
+                    .damage_event(m.core.id as i32, kind, cause, direct, at);
             }
             if dead && !old.is_some_and(|o| o.1) {
-                host.hub.entity_event(m.id as i32, 3);
+                host.hub.entity_event(m.core.id as i32, 3);
             }
             // LivingEntity.swing on a server (a melee hit, a thrown potion):
             // ClientboundSwingAnimationPacket for the players around. A swing
@@ -3071,9 +3077,9 @@ impl crate::game::ServerGame<'_> {
                 && old.and_then(|o| o.2).is_none_or(|before| time < before)
             {
                 host.hub
-                    .swing(m.id as i32, i32::from(m.swing_is_off_hand()), at, None);
+                    .swing(m.core.id as i32, i32::from(m.swing_is_off_hand()), at, None);
             }
-            seen.insert(m.id, (m.hurt_time, dead, swing));
+            seen.insert(m.core.id, (m.hurt_time, dead, swing));
         }
         if let Some(d) = self.common.entities.dragon.as_ref().filter(|d| d.id != 0) {
             let id = d.id;
@@ -4651,7 +4657,7 @@ pub(in crate::game) mod tests {
             let mob = game.entity(12).unwrap();
             let hub = meta_hub("CustomNameMetaTest");
             let meta_of = |game: &crate::game::ServerGame<'_>| {
-                let m = game.entities.mobs.iter().find(|m| m.id == 12).unwrap();
+                let m = game.entities.mobs.iter().find(|m| m.core.id == 12).unwrap();
                 let (mut meta, mut defaults) = (Vec::new(), Vec::new());
                 mob_meta(m, &hub, None, 0, &mut meta, &mut defaults);
                 (meta, defaults)
@@ -5257,7 +5263,7 @@ pub(in crate::game) mod tests {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == ZOMBIE as u32)
+                    .find(|m| m.core.id == ZOMBIE as u32)
                     .unwrap();
                 zombie.extra.effects[0].duration -= 1;
                 assert_eq!(sent(game), (zombie_swirls.clone(), guest_swirls.clone()));

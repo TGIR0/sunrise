@@ -430,7 +430,7 @@ impl crate::game::ServerGame<'_> {
     /// `Player.getVehicle().getBoundingBox()` for the local player's vehicle (`riding`).
     pub(in crate::game) fn riding_box(&self) -> Option<Aabb> {
         let id = self.common.riding?;
-        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) {
+        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
             return Some(m.bounds());
         }
         if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {

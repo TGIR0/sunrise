@@ -51,7 +51,7 @@ impl crate::game::CommonGame<'_> {
             .mobs
             .iter()
             .filter(|m| !m.removed)
-            .map(|m| [m.position.x, m.position.y, m.position.z])
+            .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z])
             .chain(
                 self.entities
                     .dropped

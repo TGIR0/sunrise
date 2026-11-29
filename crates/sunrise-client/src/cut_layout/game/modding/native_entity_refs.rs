@@ -3398,7 +3398,12 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             let mob = game.living(game.entity(id).unwrap()).unwrap();
-            let zombie = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            let zombie = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap();
             zombie.extra.drop_chances = None;
             assert_eq!(
                 mob.equipment_drop_chance(game, EquipmentSlot::Head),
@@ -3409,7 +3414,12 @@ pub(crate) mod tests {
                 Some(2.0)
             );
             // `EQUIPMENT_SLOTS` order: mainhand, offhand, feet, legs, chest, head, body, saddle.
-            let zombie = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            let zombie = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap();
             zombie.extra.drop_chances = Some(Box::new([0.1, 0.2, 0.3, 0.4, 0.5, 2.0, 0.7, 0.0]));
             for (slot, chance) in [
                 (EquipmentSlot::MainHand, 0.1),
@@ -5192,7 +5202,7 @@ pub(crate) mod tests {
             assert!(
                 [18, 19, 20]
                     .iter()
-                    .all(|id| game.entities.mobs.iter().any(|m| m.id == *id))
+                    .all(|id| game.entities.mobs.iter().any(|m| m.core.id == *id))
             );
             let level = game.level("minecraft:overworld").unwrap();
             let ids = |host: &dyn Host, level: LevelRef, min, max| {

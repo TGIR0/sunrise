@@ -33,7 +33,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .no_physics,
             ),
             Target::General(id) => Some(self.entities.general.row(id)?.no_physics),
@@ -112,7 +112,13 @@ impl crate::game::ServerGame<'_> {
         }
         match self.native_entity_target(entity) {
             Some(Target::Mob(id)) => {
-                let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(mob) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return false;
                 };
                 if mob.species() == Species::Vex {
