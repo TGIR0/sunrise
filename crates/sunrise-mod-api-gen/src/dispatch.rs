@@ -510,6 +510,15 @@ pub(super) fn emit<'a>(
                         "inert hook {name} requires a block scope routed by a BlockState key"
                     ));
                 }
+                let entity_server_scope = (table == "entity")
+                    .then(|| {
+                        args.iter().find_map(|(arg, ty)| {
+                            (ty.to_token_stream().to_string().replace("mod_api :: ", "")
+                                == "EntityServerScope < '_ >")
+                                .then_some(arg.as_str())
+                        })
+                    })
+                    .flatten();
                 let lookup = match key_type.as_str() {
                     "BlockState" if hook.inert.is_some() => format!("block_entry({key})"),
                     "BlockState" if table == "block" && observer_routed => {
@@ -527,19 +536,26 @@ pub(super) fn emit<'a>(
                             "{table}(|| super::content::registry_keys::block_id({key}.block()))"
                         )
                     }
+                    "& ItemStack" | "ItemStackView < '_ >" if table == "item" => {
+                        format!("item_key(Some({key}.item()))")
+                    }
                     "& ItemStack" | "ItemStackView < '_ >" => {
                         format!("{table}(|| super::content::registry_keys::item_id({key}.item()))")
                     }
                     "ItemKey" if table == "item" => {
-                        format!("item(|| super::content::registry_keys::item_id({key}))")
+                        format!("item_key(Some({key}))")
                     }
                     "EffectKey" if table == "effect" => {
-                        format!("effect(|| super::content::registry_keys::effect_id({key}))")
+                        format!("effect_key({key})")
                     }
-                    "BlockEntityTypeKey" if table == "block_entity" => format!(
-                        "block_entity_kind(|| super::content::registry_keys::block_entity_type_name({key}))"
-                    ),
+                    "BlockEntityTypeKey" if table == "block_entity" => {
+                        format!("block_entity_kind_key(Some({key}))")
+                    }
                     "& str" if opener_routed => format!("menu_for_opener({key}, block)"),
+                    "& str" if entity_server_scope.is_some() => {
+                        let scope = entity_server_scope.expect("checked is_some");
+                        format!("entity_key_or_name({scope}.route_kind_key(), || Some({key}))")
+                    }
                     "& str" => format!("{table}(|| Some({key}))"),
                     "EntityRef" | "MobRef" | "UnspawnedMobRef" if table == "entity" => {
                         entity_kind_param = true;
@@ -552,9 +568,7 @@ pub(super) fn emit<'a>(
                     }
                     "BlockEntityRef" if table == "block_entity" => {
                         let host = &host.as_ref().ok_or("block entity handle needs a Host")?.0;
-                        format!(
-                            "block_entity_kind(|| {key}.kind({host}).and_then(super::content::registry_keys::block_entity_type_name))"
-                        )
+                        format!("block_entity_kind_key({key}.kind({host}))")
                     }
                     // An entity's type id need not be its block's: its own table.
                     "& ModBlockEntity" | "BlockEntityDataView < '_ >" => {
@@ -563,13 +577,17 @@ pub(super) fn emit<'a>(
                     "BlockEntityClientScope < '_ >" | "BlockEntityClientReadScope < '_ >"
                         if table == "block_entity" =>
                     {
-                        format!("block_entity_kind(|| {key}.route_kind())")
+                        format!(
+                            "block_entity_kind_key_or_name({key}.route_kind_key(), || {key}.route_kind())"
+                        )
                     }
                     "EntityClientScope < '_ >" if table == "entity" => {
-                        format!("entity(|| {key}.route_kind())")
+                        format!("entity_key({key}.route_kind_key())")
                     }
                     "ItemEntityServerScope < '_ >" if table == "item" => {
-                        format!("item(|| Some({key}.route_item()))")
+                        format!(
+                            "item_key_or_name({key}.route_item_key(), || Some({key}.route_item()))"
+                        )
                     }
                     other => return Err(format!("key {key} of {name} has type {other}")),
                 };
@@ -3898,7 +3916,7 @@ fn main() {{ game::run(); }}
         assert!(dispatch.contains(
             "pubstructCanPerformActionEvent<'a>{pubstack:ItemStackView<'a>,pubability:&'astr,pubcan_perform:bool,}"
         ));
-        assert!(dispatch.contains("item_id(stack.item())"));
+        assert!(dispatch.contains("item_key(Some(stack.item()))"));
         let fire: String = render_fire(&emitted.fire)
             .chars()
             .filter(|c| !c.is_whitespace())

@@ -97,6 +97,12 @@ impl<'a> EntityServerScope<'a> {
         Self(access)
     }
 
+    // hidden: dispatch routes entity parts by registry slot when already resolved.
+    #[doc(hidden)]
+    pub fn route_kind_key(&self) -> Option<EntityTypeKey> {
+        self.0.route_kind()
+    }
+
     /// Borrows an already-open innermost transaction without opening or closing a frame.
     /// Returns `None` without calling `f` if there is no current transaction to borrow.
     pub fn current_transaction<T>(
@@ -239,6 +245,12 @@ impl<'a> EntityClientScope<'a> {
             .and_then(crate::content::registry_keys::entity_type_name)
     }
 
+    // hidden: dispatch routes entity parts by registry slot without converting to a string.
+    #[doc(hidden)]
+    pub fn route_kind_key(&self) -> Option<EntityTypeKey> {
+        self.0.route_kind()
+    }
+
     /// Lend the client entity view for `f`. Returns `None` if the entity is no longer resident.
     pub fn with_view<R>(&mut self, f: impl FnOnce(EntityClientView<'_>) -> R) -> Option<R> {
         let mut f = Some(f);
@@ -372,17 +384,40 @@ impl<'a> ItemEntitySubjectView<'a> {
 pub struct ItemEntityServerScope<'a> {
     access: &'a mut dyn ItemEntityServerAccess,
     item_id: &'a str,
+    item_key: Option<crate::ItemKey>,
 }
 
 impl<'a> ItemEntityServerScope<'a> {
     // hidden: the engine supplies the loan backend and the item ID at dispatch entry.
     #[doc(hidden)]
     pub fn new(access: &'a mut dyn ItemEntityServerAccess, item_id: &'a str) -> Self {
-        Self { access, item_id }
+        Self {
+            access,
+            item_id,
+            item_key: crate::content::registry_keys::item_key(item_id),
+        }
+    }
+
+    // hidden: the engine supplies the loan backend with an already-resolved ItemKey.
+    #[doc(hidden)]
+    pub fn with_key(
+        access: &'a mut dyn ItemEntityServerAccess,
+        item_id: &'a str,
+        item_key: Option<crate::ItemKey>,
+    ) -> Self {
+        Self {
+            access,
+            item_id,
+            item_key,
+        }
     }
 
     pub(crate) fn route_item(&self) -> &str {
         self.item_id
+    }
+
+    pub(crate) fn route_item_key(&self) -> Option<crate::ItemKey> {
+        self.item_key
     }
 
     /// Borrows an already-open innermost transaction without opening or closing a frame.
@@ -391,13 +426,16 @@ impl<'a> ItemEntityServerScope<'a> {
         &mut self,
         f: impl for<'loan> FnOnce(&'loan mut ItemEntityServerScope<'_>, &'loan TransactionContext) -> T,
     ) -> Option<T> {
-        let item_id = self.item_id;
+        let (item_id, item_key) = (self.item_id, self.item_key);
         let mut f = Some(f);
         let mut value = None;
         self.access
             .with_current_transaction_scope(&mut |access, tx| {
                 if let Some(f) = f.take() {
-                    value = Some(f(&mut ItemEntityServerScope::new(access, item_id), tx));
+                    value = Some(f(
+                        &mut ItemEntityServerScope::with_key(access, item_id, item_key),
+                        tx,
+                    ));
                 }
             })
             .ok()?;
@@ -434,12 +472,15 @@ impl<'a> ItemEntityServerScope<'a> {
             &'loan TransactionContext,
         ) -> Result<T, E>,
     ) -> Result<T, TransactionError<E>> {
-        let item_id = self.item_id;
+        let (item_id, item_key) = (self.item_id, self.item_key);
         let mut f = Some(f);
         let mut result = None;
         let settled = self.access.with_transaction_scope(&mut |access, tx| {
             let Some(f) = f.take() else { return false };
-            let outcome = f(&mut ItemEntityServerScope::new(access, item_id), tx);
+            let outcome = f(
+                &mut ItemEntityServerScope::with_key(access, item_id, item_key),
+                tx,
+            );
             let commit = outcome.is_ok();
             result = Some(outcome);
             commit
@@ -466,6 +507,9 @@ pub trait ResidentGeneralEntity {
 // hidden: the engine owns alternating view and Host loans; listeners receive EntityServerScope.
 #[doc(hidden)]
 pub trait EntityServerAccess {
+    fn route_kind(&self) -> Option<EntityTypeKey> {
+        None
+    }
     fn with_view(&mut self, f: &mut dyn FnMut(EntitySubjectView<'_>));
     fn host(&mut self) -> &mut dyn ServerHost;
     /// Lends the current scope without opening or settling a transaction.

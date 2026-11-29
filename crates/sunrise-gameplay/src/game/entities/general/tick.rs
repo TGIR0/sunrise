@@ -25,7 +25,7 @@ use sunrise_sim::join_seq::JoinSeq;
 struct GeneralTickPass<'a> {
     born: JoinSeq,
     catalog: &'a GeneralTypeCatalog,
-    subscribed: &'a [bool],
+    subscribed: &'a [(bool, Option<mod_api::EntityTypeKey>)],
     epoch: Option<mod_api::WorldEpoch>,
     round: TickRound,
 }
@@ -195,10 +195,10 @@ impl ServerGame<'_> {
             }
         }
         if ticks {
-            if pass.subscribed.get(slot).copied().unwrap_or(false)
+            if let Some(&(true, kind_key)) = pass.subscribed.get(slot)
                 && let Some(epoch) = pass.epoch
             {
-                self.dispatch_general_tick(kind, epoch, id);
+                self.dispatch_general_tick(kind, kind_key, epoch, id);
             }
             if pass.round.post() {
                 self.native_tick_post_one(&pass.round, id, kind);
@@ -296,10 +296,16 @@ impl ServerGame<'_> {
 
     /// One row's subscribed behavior, contained: the dispatch runs in a
     /// transaction. A panic aborts the row's writes without unbalancing the pass.
-    fn dispatch_general_tick(&mut self, kind: &str, epoch: mod_api::WorldEpoch, id: u32) {
+    fn dispatch_general_tick(
+        &mut self,
+        kind: &str,
+        kind_key: Option<mod_api::EntityTypeKey>,
+        epoch: mod_api::WorldEpoch,
+        id: u32,
+    ) {
         let failures = mod_api::runtime::isolated_failures();
         let _ = self.storage_transaction(|game, _| {
-            game.tick_general_row_scoped(kind, EntityRef::new(epoch, id));
+            game.tick_general_row_scoped(kind, kind_key, EntityRef::new(epoch, id));
             if mod_api::runtime::isolated_failures() == failures {
                 Ok(())
             } else {
@@ -309,20 +315,28 @@ impl ServerGame<'_> {
     }
 }
 
-/// Whether each type slot has a part subscribed to the tick hook: nothing
-/// at all when no part anywhere subscribes (the dispatch's own bit check),
-/// so a parts-free world resolves nothing.
-fn general_tick_subscribed(catalog: &GeneralTypeCatalog) -> Vec<bool> {
+/// Whether each type slot has a part subscribed to the tick hook, together
+/// with its resolved entity-type key: nothing at all when no part anywhere
+/// subscribes (the dispatch's own bit check), so a parts-free world resolves
+/// nothing.
+fn general_tick_subscribed(
+    catalog: &GeneralTypeCatalog,
+) -> Vec<(bool, Option<mod_api::EntityTypeKey>)> {
     if !mod_api::__private::has_part_hook(mod_api::HookId::GeneralEntityTick) {
         return Vec::new();
     }
     (0..catalog.len())
         .map(|slot| {
-            mod_api::__private::entity_part_hooked(
+            let id = catalog.key(slot);
+            let subscribed = mod_api::__private::entity_part_hooked(
                 mod_api::HookId::GeneralEntityTick,
                 "general_entity_tick",
-                catalog.key(slot),
-            )
+                id,
+            );
+            let key = subscribed
+                .then(|| mod_api::__private::resolved_entity_type_key(id))
+                .flatten();
+            (subscribed, key)
         })
         .collect()
 }

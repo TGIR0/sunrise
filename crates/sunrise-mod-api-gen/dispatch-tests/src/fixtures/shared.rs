@@ -36,14 +36,6 @@ mod content {
                 _ => None,
             }
         }
-        pub(in crate::tests) fn block_entity_type_name(
-            _: super::super::BlockEntityTypeKey,
-        ) -> Option<&'static str> {
-            Some("test:counter")
-        }
-        pub(in crate::tests) fn item_id(key: super::super::ItemKey) -> Option<&'static str> {
-            Some(key.0)
-        }
         pub(in crate::tests) fn effect_id(key: super::super::EffectKey) -> Option<&'static str> {
             match key.0 {
                 0 => Some("test:effect"),
@@ -509,7 +501,30 @@ impl Parts {
     ) -> &[&'static dyn BlockEntityPart] {
         &self.block_entities
     }
+    fn block_entity_kind_key(
+        &self,
+        _: Option<BlockEntityTypeKey>,
+    ) -> &[&'static dyn BlockEntityPart] {
+        &self.block_entities
+    }
+    fn block_entity_kind_key_or_name<'k>(
+        &self,
+        _: Option<BlockEntityTypeKey>,
+        _: impl FnOnce() -> Option<&'k str>,
+    ) -> &[&'static dyn BlockEntityPart] {
+        &self.block_entities
+    }
     fn item<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn ItemPart] {
+        &self.items
+    }
+    fn item_key(&self, _: Option<ItemKey>) -> &[&'static dyn ItemPart] {
+        &self.items
+    }
+    fn item_key_or_name<'k>(
+        &self,
+        _: Option<ItemKey>,
+        _: impl FnOnce() -> Option<&'k str>,
+    ) -> &[&'static dyn ItemPart] {
         &self.items
     }
     fn effect<'k>(&self, id: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn MobEffectPart] {
@@ -517,6 +532,9 @@ impl Parts {
             Some("test:effect") => &self.effects,
             _ => &[],
         }
+    }
+    fn effect_key(&self, key: EffectKey) -> &[&'static dyn MobEffectPart] {
+        self.effect(|| content::registry_keys::effect_id(key))
     }
     fn menu<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn MenuPart] {
         &self.menus
@@ -528,6 +546,16 @@ impl Parts {
         &self.fluids
     }
     fn entity<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn EntityPart] {
+        &self.entities
+    }
+    fn entity_key(&self, _: Option<u32>) -> &[&'static dyn EntityPart] {
+        &self.entities
+    }
+    fn entity_key_or_name<'k>(
+        &self,
+        _: Option<u32>,
+        _: impl FnOnce() -> Option<&'k str>,
+    ) -> &[&'static dyn EntityPart] {
         &self.entities
     }
 }

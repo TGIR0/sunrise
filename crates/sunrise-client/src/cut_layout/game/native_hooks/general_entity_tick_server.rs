@@ -72,6 +72,7 @@ pub(crate) mod tests {
                             game: &mut *game,
                             subject: EntityRef::new(epoch, id),
                             kind: "test:robot",
+                            kind_key: None,
                         };
                         let mut scope = EntityServerScope::new(&mut access);
                         let result = scope.transaction(|scope, _| {

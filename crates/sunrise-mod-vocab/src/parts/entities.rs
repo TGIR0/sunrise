@@ -25,6 +25,34 @@ impl HookParts {
     ) -> &[Attached<dyn EntityPart>] {
         attached(&self.entities, id)
     }
+    pub(crate) fn entity_key(
+        &self,
+        key: Option<crate::EntityTypeKey>,
+    ) -> &[Attached<dyn EntityPart>] {
+        if !self.entity_keys.is_empty() {
+            return key
+                .and_then(|key| self.entity_keys.get(key.0 as usize))
+                .map_or(&[], Vec::as_slice);
+        }
+        attached(&self.entities, || {
+            key.and_then(crate::content::registry_keys::entity_type_name)
+        })
+    }
+    pub(crate) fn entity_key_or_name<'k>(
+        &self,
+        key: Option<crate::EntityTypeKey>,
+        id: impl FnOnce() -> Option<&'k str>,
+    ) -> &[Attached<dyn EntityPart>] {
+        if let Some(key) = key
+            && !self.entity_keys.is_empty()
+        {
+            return self
+                .entity_keys
+                .get(key.0 as usize)
+                .map_or(&[], Vec::as_slice);
+        }
+        attached(&self.entities, id)
+    }
 }
 
 /// Whether any mod registered a provider for this typed capability, for any entity type.

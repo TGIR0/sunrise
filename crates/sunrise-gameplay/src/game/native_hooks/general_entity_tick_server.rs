@@ -21,6 +21,7 @@ pub struct GeneralTickAccess<'g, 'w, 'k> {
     pub game: &'g mut crate::game::ServerGame<'w>,
     pub subject: EntityRef,
     pub kind: &'k str,
+    pub kind_key: Option<mod_api::EntityTypeKey>,
 }
 
 /// The authoritative tick of one general entity row of type `kind`
@@ -35,6 +36,10 @@ pub(in crate::game) fn native_general_entity_tick(
 }
 
 impl EntityServerAccess for GeneralTickAccess<'_, '_, '_> {
+    fn route_kind(&self) -> Option<mod_api::EntityTypeKey> {
+        self.kind_key
+    }
+
     fn with_view(&mut self, call: &mut dyn FnMut(EntitySubjectView<'_>)) {
         if !self.game.is_logical_server()
             || self.game.native_lifecycle.epoch() != Some(self.subject.epoch())
@@ -84,13 +89,14 @@ impl EntityServerAccess for GeneralTickAccess<'_, '_, '_> {
             &'loan mod_api::TransactionContext,
         ) -> bool,
     ) -> Result<bool, mod_api::TransactionScopeError> {
-        let (subject, kind) = (self.subject, self.kind);
+        let (subject, kind, kind_key) = (self.subject, self.kind, self.kind_key);
         self.game
             .scoped_storage(|game, tx| {
                 let mut child = GeneralTickAccess {
                     game,
                     subject,
                     kind,
+                    kind_key,
                 };
                 callback(&mut child, tx).then_some(())
             })
@@ -153,11 +159,17 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
 impl crate::game::ServerGame<'_> {
     /// Dispatch the authoritative tick of one resident general entity row of type `kind`,
     /// lending its live row sequentially with `ServerHost`.
-    pub(crate) fn tick_general_row_scoped(&mut self, kind: &str, subject: mod_api::EntityRef) {
+    pub(crate) fn tick_general_row_scoped(
+        &mut self,
+        kind: &str,
+        kind_key: Option<mod_api::EntityTypeKey>,
+        subject: mod_api::EntityRef,
+    ) {
         let mut access = GeneralTickAccess {
             game: self,
             subject,
             kind,
+            kind_key,
         };
         native_general_entity_tick(mod_api::__private::GeneralEntityTickCall {
             kind,

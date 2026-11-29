@@ -165,6 +165,7 @@ impl crate::game::ServerGame<'_> {
         };
         // Hold the entry's routing identity across callbacks, even if a part changes the stack.
         let item_id = self.common.entities.dropped[index].stack.item.clone();
+        let item_key = mod_api::__private::item_key(&item_id);
         let mut canceled = false;
         let mut access = ItemEntityTickAccess {
             game: self,
@@ -172,7 +173,7 @@ impl crate::game::ServerGame<'_> {
             index,
         };
         native_on_entity_item_update(mod_api::__private::OnEntityItemUpdateCall {
-            subject: mod_api::ItemEntityServerScope::new(&mut access, &item_id),
+            subject: mod_api::ItemEntityServerScope::with_key(&mut access, &item_id, item_key),
             canceled: &mut canceled,
         });
         canceled

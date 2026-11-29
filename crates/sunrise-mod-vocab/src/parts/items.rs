@@ -156,6 +156,31 @@ impl HookParts {
     ) -> &[Attached<dyn ItemPart>] {
         attached(&self.items, id)
     }
+    pub(crate) fn item_key(&self, key: Option<crate::ItemKey>) -> &[Attached<dyn ItemPart>] {
+        if !self.item_keys.is_empty() {
+            return key
+                .and_then(|key| self.item_keys.get(key.0 as usize))
+                .map_or(&[], Vec::as_slice);
+        }
+        attached(&self.items, || {
+            key.and_then(crate::content::registry_keys::item_id)
+        })
+    }
+    pub(crate) fn item_key_or_name<'k>(
+        &self,
+        key: Option<crate::ItemKey>,
+        id: impl FnOnce() -> Option<&'k str>,
+    ) -> &[Attached<dyn ItemPart>] {
+        if let Some(key) = key
+            && !self.item_keys.is_empty()
+        {
+            return self
+                .item_keys
+                .get(key.0 as usize)
+                .map_or(&[], Vec::as_slice);
+        }
+        attached(&self.items, id)
+    }
 }
 
 impl dyn Registrar + '_ {
