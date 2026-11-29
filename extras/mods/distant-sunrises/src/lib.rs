@@ -69,7 +69,7 @@ use mod_api::{
     RegisterDebugEntriesEvent, Registrar, RegistrationContext, RenderFogEvent, ServerHost,
     ServerStartedEvent, ServerStoppedEvent, ServerStoppingEvent, SettingChangedEvent,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
