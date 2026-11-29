@@ -2716,6 +2716,7 @@ mod tests {
         let legacy = DimensionLodStore::default();
 
         // Before disk probing advances `octree_disk_cursor`, nothing is scheduled for generation.
+        let disk_limit = cache.octree_disk_cursor;
         assert!(
             crate::pick_distant_target_within(
                 &mut cache,
@@ -2723,7 +2724,7 @@ mod tests {
                 None,
                 &HashSet::new(),
                 p.stores.get(dim),
-                cache.octree_disk_cursor,
+                disk_limit,
             )
             .is_none()
         );
@@ -2742,6 +2743,7 @@ mod tests {
 
         // After `.dhoct` adoption, both detail-0 and detail-1 leaves are complete: ZERO generation
         // jobs are scheduled.
+        let disk_limit = cache.octree_disk_cursor;
         assert!(
             crate::pick_distant_target_within(
                 &mut cache,
@@ -2749,7 +2751,7 @@ mod tests {
                 None,
                 &HashSet::new(),
                 p.stores.get(dim),
-                cache.octree_disk_cursor,
+                disk_limit,
             )
             .is_none(),
             "reopened world must not schedule generation for sections already stored in .dhoct"
