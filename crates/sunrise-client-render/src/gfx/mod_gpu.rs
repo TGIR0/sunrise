@@ -332,6 +332,7 @@ forward! {
 
     pub fn create_storage_buffer(&self, owner: Option<&'static str>, desc: &StorageBufferDescriptor) -> Result<StorageBufferRef, BufferError>;
     pub fn storage_buffer_write_range(&self, owner: Option<&'static str>, buffer: StorageBufferRef, offset: u64, data: &[u8]) -> Result<(), BufferError>;
+    pub fn storage_buffer_copy_from(&self, owner: Option<&'static str>, dst: StorageBufferRef, src: StorageBufferRef, src_offset: u64, dst_offset: u64, size: u64) -> Result<(), BufferError>;
     pub fn storage_buffer_size(&self, owner: Option<&'static str>, buffer: StorageBufferRef) -> Result<u64, BufferError>;
     pub fn storage_buffer_release(&self, owner: Option<&'static str>, buffer: StorageBufferRef) -> Result<(), BufferError>;
     pub fn retire_unloaded_mod_storage(&self, unloaded: &BTreeSet<String>);

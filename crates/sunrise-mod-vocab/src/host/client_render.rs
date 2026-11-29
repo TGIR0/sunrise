@@ -367,6 +367,23 @@ pub trait ClientRenderClientBackend {
         offset: u64,
         data: &[u8],
     ) -> Result<(), BufferError>;
+    /// Queue a GPU-to-GPU copy of `size` bytes from `src` at `src_offset` into `dst` at
+    /// `dst_offset` (`CommandEncoder.copy_buffer_to_buffer`; called through
+    /// [`StorageBufferRef::copy_from`]). `src` must have been created with
+    /// [`StorageBufferDescriptor::copy_src`]; offsets and `size` are multiples of 4 and lie
+    /// inside their respective buffers. Applied in call order with `write_range` before the next
+    /// frame.
+    #[manual_handle]
+    fn storage_buffer_copy_from(
+        &self,
+        _dst: StorageBufferRef,
+        _src: StorageBufferRef,
+        _src_offset: u64,
+        _dst_offset: u64,
+        _size: u64,
+    ) -> Result<(), BufferError> {
+        Err(BufferError::Unavailable)
+    }
     /// The size in bytes the storage buffer was created with; called through
     /// [`StorageBufferRef::size`].
     #[manual_handle]

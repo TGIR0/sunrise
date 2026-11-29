@@ -458,7 +458,7 @@ fn send_status(host: &mut dyn ClientHost) {
     let (arena_sections, arena_bytes) = arena_usage();
     let (ingest_q, ingest_busy) = crate::pipeline::ingest_actor_stats();
     let ingest_label = if crate::pipeline::ingest_actor_failed() {
-        "ingest=FAILED".to_owned()
+        "ingest=FAILED(restart required)".to_owned()
     } else {
         format!("ingest_q={ingest_q} ingest_busy={ingest_busy}%")
     };

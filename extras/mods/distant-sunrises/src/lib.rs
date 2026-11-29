@@ -344,11 +344,27 @@ impl Hooks for DistantHorizonsMod {
             }
 
             let active_dim = st.active_dimension.clone();
+            let vanilla_rd = st.vanilla_render_distance_chunks.max(0) as u32;
             let kept_args = (cfg.enabled && st.has_camera).then(|| {
+                let max_dist = cfg.render_distance_blocks() as f64;
+                // Per-detail active radii matching the quadtree split rings so each detail level
+                // evicts once it leaves its own active ring (matching old LOD's plan-membership
+                // eviction in `a6b0aee30304:crates/sunrise-client-render/src/lod.rs:2147-2165`).
+                let active_radii = [
+                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(1, vanilla_rd))
+                        .min(max_dist),
+                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(2, vanilla_rd))
+                        .min(max_dist),
+                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(3, vanilla_rd))
+                        .min(max_dist),
+                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(4, vanilla_rd))
+                        .min(max_dist),
+                    max_dist,
+                ];
                 (
                     active_dim.clone(),
                     st.camera_pos,
-                    cfg.render_distance_blocks() as f64,
+                    active_radii,
                     cfg.render_distance_chunks,
                 )
             });
@@ -805,7 +821,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         }
     }
     if let Some(ref dir) = save_root {
-        pipeline::flush_saves(&rt.io, dir, SAVES_PER_TICK);
+        let _ = pipeline::flush_saves(&rt.io, dir, SAVES_PER_TICK);
     }
     if dim == "minecraft:overworld" && host.server_is_published() {
         network::octree_sync::server_tick(host);
@@ -1594,7 +1610,20 @@ fn clear_closed_world_state() {
 fn flush_dirty_sections(world_dir: Option<std::path::PathBuf>) {
     let rt = runtime();
     if let Some(dir) = world_dir.or_else(|| rt.inner.lock().unwrap().world_dir.clone()) {
-        while pipeline::flush_saves(&rt.io, &dir, usize::MAX) > 0 {}
+        loop {
+            match pipeline::flush_saves(&rt.io, &dir, usize::MAX) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(pipeline::ActorFailed) => {
+                    log::warn!(
+                        "distantsunrises: ds-ingest actor previously failed; unsaved octree \
+                         sections in memory could not be flushed on world close (restart required \
+                         to re-enable ingest)"
+                    );
+                    break;
+                }
+            }
+        }
     }
     rt.io.flush();
 }

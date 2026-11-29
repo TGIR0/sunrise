@@ -301,15 +301,103 @@ pub struct RleSection {
     pub runs: Vec<Run>,
 }
 
+/// Power-of-two bit-packed palette indices (`1`, `2`, `4`, `8`, or `16` bits per entry) over
+/// `SECTION_VOLUME` (32,768) voxels. Entries never straddle a `u64` word boundary, so indexing is
+/// pure bit-shifts and masks.
+#[derive(Clone, Debug)]
+struct PackedIndices {
+    /// `log2(bits_per_entry)` in `0..=4` (1, 2, 4, 8, or 16 bits per entry).
+    log2_bits: u8,
+    words: Vec<u64>,
+}
+
+impl PackedIndices {
+    /// Smallest `log2_bits` (`0..=4`) that can represent every index in `0..palette_len`.
+    #[inline]
+    fn log2_bits_for_palette(palette_len: usize) -> u8 {
+        match palette_len {
+            0..=2 => 0,    // 1 bit  ->  4 KiB
+            3..=4 => 1,    // 2 bits ->  8 KiB
+            5..=16 => 2,   // 4 bits -> 16 KiB
+            17..=256 => 3, // 8 bits -> 32 KiB
+            _ => 4,        // 16 bits -> 64 KiB
+        }
+    }
+
+    #[inline]
+    fn word_count(log2_bits: u8) -> usize {
+        SECTION_VOLUME >> (6 - log2_bits)
+    }
+
+    fn zeros(log2_bits: u8) -> Self {
+        Self {
+            log2_bits,
+            words: vec![0u64; Self::word_count(log2_bits)],
+        }
+    }
+
+    #[inline]
+    fn max_index(&self) -> u16 {
+        let bits = 1u32 << self.log2_bits;
+        ((1u32 << bits) - 1) as u16
+    }
+
+    #[inline]
+    fn get(&self, idx: usize) -> u16 {
+        let per_word_shift = 6 - self.log2_bits;
+        let word = self.words[idx >> per_word_shift];
+        let slot = idx & ((1usize << per_word_shift) - 1);
+        let shift = slot << self.log2_bits;
+        let mask = (1u64 << (1u32 << self.log2_bits)) - 1;
+        ((word >> shift) & mask) as u16
+    }
+
+    #[inline]
+    fn set(&mut self, idx: usize, val: u16) {
+        if val > self.max_index() {
+            let needed = Self::log2_bits_for_palette(val as usize + 1);
+            self.widen_to(needed);
+        }
+        let per_word_shift = 6 - self.log2_bits;
+        let slot = idx & ((1usize << per_word_shift) - 1);
+        let shift = slot << self.log2_bits;
+        let mask = (1u64 << (1u32 << self.log2_bits)) - 1;
+        let w = &mut self.words[idx >> per_word_shift];
+        *w = (*w & !(mask << shift)) | ((val as u64 & mask) << shift);
+    }
+
+    fn widen_to(&mut self, new_log2_bits: u8) {
+        debug_assert!(new_log2_bits > self.log2_bits && new_log2_bits <= 4);
+        let mut next = Self::zeros(new_log2_bits);
+        for i in 0..SECTION_VOLUME {
+            let v = self.get(i);
+            if v != 0 {
+                next.set(i, v);
+            }
+        }
+        *self = next;
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.words.capacity() * std::mem::size_of::<u64>()
+    }
+}
+
+/// Palette size threshold above which `OctreeSection` switches from linear palette scan to a
+/// `HashMap` lookup. Keeping `lookup` empty for small palettes saves ~1 KiB per section.
+const LOOKUP_HASH_THRESHOLD: usize = 16;
+
 /// A 32×32×32 paletted voxel section. Storage is `Uniform` (one palette entry, no index array)
-/// until a second distinct voxel is written, then a dense `u16` palette-index array.
+/// until a second distinct voxel is written, then a power-of-two bit-packed `u64` array
+/// (4/8/16/32/64 KiB depending on palette size).
 #[derive(Clone, Debug)]
 pub struct OctreeSection {
     pub pos: OctreeSectionPos,
     palette: Vec<Voxel>,
+    /// Empty while `palette.len() <= LOOKUP_HASH_THRESHOLD` (linear scan over `palette`).
     lookup: HashMap<Voxel, u16>,
     /// `None` = every voxel is `palette[0]`.
-    indices: Option<Vec<u16>>,
+    indices: Option<PackedIndices>,
     pub revision: u64,
 }
 
@@ -321,12 +409,10 @@ impl OctreeSection {
 
     /// A section where every voxel is `voxel`.
     pub fn filled(pos: OctreeSectionPos, voxel: Voxel) -> Self {
-        let mut lookup = HashMap::new();
-        lookup.insert(voxel, 0);
         Self {
             pos,
             palette: vec![voxel],
-            lookup,
+            lookup: HashMap::new(),
             indices: None,
             revision: 0,
         }
@@ -349,8 +435,43 @@ impl OctreeSection {
     fn get_linear(&self, idx: usize) -> Voxel {
         match &self.indices {
             None => self.palette[0],
-            Some(ix) => self.palette[ix[idx] as usize],
+            Some(ix) => self.palette[ix.get(idx) as usize],
         }
+    }
+
+    fn intern_voxel(&mut self, voxel: Voxel) -> u16 {
+        if self.lookup.is_empty() {
+            if let Some(pos) = self.palette.iter().position(|&v| v == voxel) {
+                return pos as u16;
+            }
+        } else if let Some(&p) = self.lookup.get(&voxel) {
+            return p;
+        }
+        // Overwrites leave unused entries behind; compacting at one section's volume
+        // keeps the palette within the u16 index (at most 32768 live entries).
+        if self.palette.len() > SECTION_VOLUME {
+            self.compact();
+            if self.lookup.is_empty() {
+                if let Some(pos) = self.palette.iter().position(|&v| v == voxel) {
+                    return pos as u16;
+                }
+            } else if let Some(&p) = self.lookup.get(&voxel) {
+                return p;
+            }
+        }
+        let p = self.palette.len() as u16;
+        self.palette.push(voxel);
+        if !self.lookup.is_empty() {
+            self.lookup.insert(voxel, p);
+        } else if self.palette.len() > LOOKUP_HASH_THRESHOLD {
+            self.lookup = self
+                .palette
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| (v, i as u16))
+                .collect();
+        }
+        p
     }
 
     /// Write a voxel. Returns `false` (and changes nothing) for out-of-range coordinates or an
@@ -363,24 +484,12 @@ impl OctreeSection {
         if self.get_linear(idx) == voxel {
             return false;
         }
-        let pi = match self.lookup.get(&voxel) {
-            Some(&p) => p,
-            None => {
-                // Overwrites leave unused entries behind; compacting at one section's volume
-                // keeps the palette within the u16 index (at most 32768 live entries).
-                if self.palette.len() > SECTION_VOLUME {
-                    self.compact();
-                }
-                let p = self.palette.len() as u16;
-                self.palette.push(voxel);
-                self.lookup.insert(voxel, p);
-                p
-            }
-        };
+        let pi = self.intern_voxel(voxel);
+        let init_log2 = PackedIndices::log2_bits_for_palette(self.palette.len());
         let ix = self
             .indices
-            .get_or_insert_with(|| vec![0u16; SECTION_VOLUME]);
-        ix[idx] = pi;
+            .get_or_insert_with(|| PackedIndices::zeros(init_log2));
+        ix.set(idx, pi);
         self.revision += 1;
         true
     }
@@ -395,26 +504,16 @@ impl OctreeSection {
         if self.indices.is_none() && self.palette[0] == voxel {
             return;
         }
-        let pi = match self.lookup.get(&voxel) {
-            Some(&p) => p,
-            None => {
-                if self.palette.len() > SECTION_VOLUME {
-                    self.compact();
-                }
-                let p = self.palette.len() as u16;
-                self.palette.push(voxel);
-                self.lookup.insert(voxel, p);
-                p
-            }
-        };
+        let pi = self.intern_voxel(voxel);
+        let init_log2 = PackedIndices::log2_bits_for_palette(self.palette.len());
         let ix = self
             .indices
-            .get_or_insert_with(|| vec![0u16; SECTION_VOLUME]);
+            .get_or_insert_with(|| PackedIndices::zeros(init_log2));
         let mut changed = false;
         for y in y0..end {
             let idx = voxel_index(x, y, z);
-            if ix[idx] != pi {
-                ix[idx] = pi;
+            if ix.get(idx) != pi {
+                ix.set(idx, pi);
                 changed = true;
             }
         }
@@ -423,11 +522,18 @@ impl OctreeSection {
         }
     }
 
+    /// Approximate heap bytes owned by this section's voxel index array (0 for uniform sections).
+    pub fn index_heap_bytes(&self) -> usize {
+        self.indices.as_ref().map_or(0, PackedIndices::heap_bytes)
+    }
+
     /// All 32,768 voxels in linear (`voxel_index`) order.
     pub fn to_dense(&self) -> Vec<Voxel> {
         match &self.indices {
             None => vec![self.palette[0]; SECTION_VOLUME],
-            Some(ix) => ix.iter().map(|&i| self.palette[i as usize]).collect(),
+            Some(ix) => (0..SECTION_VOLUME)
+                .map(|i| self.palette[ix.get(i) as usize])
+                .collect(),
         }
     }
 
@@ -454,9 +560,8 @@ impl OctreeSection {
                     SECTION_VOLUME
                 }
             }
-            Some(ix) => ix
-                .iter()
-                .filter(|&&i| !self.palette[i as usize].is_air())
+            Some(ix) => (0..SECTION_VOLUME)
+                .filter(|&i| !self.palette[ix.get(i) as usize].is_air())
                 .count(),
         }
     }
@@ -470,24 +575,36 @@ impl OctreeSection {
         self.palette.len()
     }
 
-    /// Drop unused palette entries and collapse to uniform storage when possible.
+    /// Drop unused palette entries and collapse to uniform or narrower packed storage when
+    /// possible.
     pub fn compact(&mut self) {
         let dense = self.to_dense();
         let mut palette: Vec<Voxel> = Vec::new();
         let mut lookup: HashMap<Voxel, u16> = HashMap::new();
-        let mut indices = Vec::with_capacity(SECTION_VOLUME);
+        let mut raw = Vec::with_capacity(SECTION_VOLUME);
         for v in dense {
             let p = *lookup.entry(v).or_insert_with(|| {
                 palette.push(v);
                 (palette.len() - 1) as u16
             });
-            indices.push(p);
+            raw.push(p);
         }
         self.indices = if palette.len() == 1 {
             None
         } else {
-            Some(indices)
+            let mut packed =
+                PackedIndices::zeros(PackedIndices::log2_bits_for_palette(palette.len()));
+            for (i, &p) in raw.iter().enumerate() {
+                if p != 0 {
+                    packed.set(i, p);
+                }
+            }
+            Some(packed)
         };
+        if palette.len() <= LOOKUP_HASH_THRESHOLD {
+            lookup.clear();
+            lookup.shrink_to_fit();
+        }
         self.palette = palette;
         self.lookup = lookup;
     }
@@ -503,9 +620,10 @@ impl OctreeSection {
                 length: SECTION_VOLUME as u16,
             }),
             Some(ix) => {
-                let mut cur = ix[0];
-                let mut len: u32 = 0;
-                for &i in ix {
+                let mut cur = ix.get(0);
+                let mut len: u32 = 1;
+                for idx in 1..SECTION_VOLUME {
+                    let i = ix.get(idx);
                     if i == cur {
                         len += 1;
                     } else {
@@ -546,15 +664,24 @@ impl OctreeSection {
         {
             return Err(OctreeError::PaletteIndexOutOfRange);
         }
-        let mut indices = Vec::with_capacity(SECTION_VOLUME);
+        let mut packed =
+            PackedIndices::zeros(PackedIndices::log2_bits_for_palette(rle.palette.len()));
+        let mut cursor = 0usize;
         for r in &rle.runs {
-            indices.extend(std::iter::repeat_n(r.palette_index, r.length as usize));
+            let pi = r.palette_index;
+            let end = cursor + r.length as usize;
+            if pi != 0 {
+                for i in cursor..end {
+                    packed.set(i, pi);
+                }
+            }
+            cursor = end;
         }
         let mut s = Self {
             pos: rle.pos,
             palette: rle.palette.clone(),
             lookup: HashMap::new(),
-            indices: Some(indices),
+            indices: Some(packed),
             revision: 0,
         };
         s.compact();
@@ -1153,5 +1280,84 @@ mod tests {
         assert!(!find(2).get(3, 4, 4).is_air() && find(2).get(3, 4, 4).block_id() != WATER); // y = 68
         assert_eq!(find(2).get(3, 6, 4).block_id(), WATER); // y = 70
         assert!(find(2).get(3, 10, 4).is_air()); // y = 74 exclusive
+    }
+
+    #[test]
+    fn packed_indices_shrink_memory_and_widen_across_bit_widths() {
+        let mut s = OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0));
+        // Uniform section allocates no index array.
+        assert_eq!(s.index_heap_bytes(), 0);
+
+        // Cover every bit-width boundary: palette sizes 2, 3, 4, 5, 16, 17, 256, and 257.
+        // 2 distinct voxels (AIR + 1) -> 1 bit/entry = 4 KiB.
+        s.set(0, 0, 0, Voxel::new(1, 0, 15, 0));
+        assert_eq!(s.palette_len(), 2);
+        assert_eq!(s.index_heap_bytes(), 4096);
+
+        // 3 distinct voxels -> 2 bits/entry = 8 KiB.
+        s.set(1, 0, 0, Voxel::new(2, 0, 15, 0));
+        assert_eq!(s.palette_len(), 3);
+        assert_eq!(s.index_heap_bytes(), 8192);
+
+        // 4 distinct voxels -> still 2 bits/entry = 8 KiB.
+        s.set(2, 0, 0, Voxel::new(3, 0, 15, 0));
+        assert_eq!(s.palette_len(), 4);
+        assert_eq!(s.index_heap_bytes(), 8192);
+
+        // 5 distinct voxels -> 4 bits/entry = 16 KiB.
+        s.set(3, 0, 0, Voxel::new(4, 0, 15, 0));
+        assert_eq!(s.palette_len(), 5);
+        assert_eq!(s.index_heap_bytes(), 16384);
+
+        // 16 distinct voxels (AIR + 1..=15) -> still 4 bits/entry = 16 KiB.
+        for i in 5..=15u32 {
+            s.set((i - 1) as usize, 0, 0, Voxel::new(i, 0, 15, 0));
+        }
+        assert_eq!(s.palette_len(), 16);
+        assert_eq!(s.index_heap_bytes(), 16384);
+
+        // 17 distinct voxels (AIR + 1..=16) -> 8 bits/entry = 32 KiB.
+        s.set(15, 0, 0, Voxel::new(16, 0, 15, 0));
+        assert_eq!(s.palette_len(), 17);
+        assert_eq!(s.index_heap_bytes(), 32768);
+
+        // 256 distinct voxels (AIR + 1..=255) -> still 8 bits/entry = 32 KiB.
+        for i in 17..=255u32 {
+            let x = (i as usize) & 31;
+            let z = ((i as usize) >> 5) & 31;
+            s.set(x, 1, z, Voxel::new(i, 0, 15, 0));
+        }
+        assert_eq!(s.palette_len(), 256);
+        assert_eq!(s.index_heap_bytes(), 32768);
+
+        // 257 distinct voxels (AIR + 1..=256) -> 16 bits/entry = 64 KiB.
+        s.set(0, 2, 0, Voxel::new(256, 0, 15, 0));
+        assert_eq!(s.palette_len(), 257);
+        assert_eq!(s.index_heap_bytes(), 65536);
+
+        // Every voxel written before widening must survive intact.
+        for i in 1..=16u32 {
+            assert_eq!(s.get((i - 1) as usize, 0, 0), Voxel::new(i, 0, 15, 0));
+        }
+        for i in 17..=255u32 {
+            let x = (i as usize) & 31;
+            let z = ((i as usize) >> 5) & 31;
+            assert_eq!(s.get(x, 1, z), Voxel::new(i, 0, 15, 0));
+        }
+        assert_eq!(s.get(0, 2, 0), Voxel::new(256, 0, 15, 0));
+
+        // Overwriting back to 2 distinct voxels and compacting shrinks back to 4 KiB.
+        for i in 2..=16u32 {
+            s.set((i - 1) as usize, 0, 0, Voxel::AIR);
+        }
+        for i in 17..=255u32 {
+            let x = (i as usize) & 31;
+            let z = ((i as usize) >> 5) & 31;
+            s.set(x, 1, z, Voxel::AIR);
+        }
+        s.set(0, 2, 0, Voxel::AIR);
+        s.compact();
+        assert_eq!(s.index_heap_bytes(), 4096);
+        assert_eq!(s.get(0, 0, 0), Voxel::new(1, 0, 15, 0));
     }
 }

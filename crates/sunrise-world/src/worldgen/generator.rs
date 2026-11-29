@@ -4025,11 +4025,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(exact_matches + aquifer_exceptions, 256);
-        assert!(
-            exact_matches >= 240,
-            "expected most columns to match ProtoStage::Surface exactly (got {exact_matches}/256, aquifer_exceptions={aquifer_exceptions})"
-        );
+        // Pinned counts for seed 1234, chunk (0, 0): 254 exact column matches and 2 local
+        // aquifer-fluid pockets where `DisabledAquifer` omits the underground fluid pocket.
+        assert_eq!(exact_matches, 254);
+        assert_eq!(aquifer_exceptions, 2);
     }
 
     /// Exercises the superflat early return in `lod_grid` (reusing `FlatGenerator`'s cached biome

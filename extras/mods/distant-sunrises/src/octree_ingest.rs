@@ -137,7 +137,9 @@ pub struct OctreeIngestStore {
     /// `invalidate_coarse_target` and by dimension clear/unload.
     terminal_coarse_targets: HashSet<SectionPos>,
     /// Section Ys holding G4 voxels per block column, so a re-sample can clear its old column.
-    distant_column_ys: HashMap<(i32, i32), BTreeSet<i32>>,
+    /// Inclusive `[min_sy, max_sy]` section-Y span last written by distant detail-0 sampling per
+    /// world `(bx, bz)` column, stored inline without per-column heap allocation.
+    distant_column_ys: HashMap<(i32, i32), (i16, i16)>,
     dirty: HashSet<OctreeSectionPos>,
 }
 
@@ -383,21 +385,26 @@ impl OctreeIngestStore {
         self.sections.insert(pos, section);
     }
 
-    /// Remove up to `limit` clean (already saved / non-dirty) sections that lie strictly beyond
-    /// `evict_dist_blocks` from `(cam_x, cam_z)` and are not excluded by `skip`, so the caller
-    /// can move them into the bounded `KeptSections` cache and free their GPU arena slots.
+    /// Remove up to `limit` clean (already saved / non-dirty) sections whose horizontal distance
+    /// from `(cam_x, cam_z)` exceeds their detail level's eviction radius `evict_dists[detail]`
+    /// and that are not excluded by `skip`, so the caller can move them into `KeptSections` and
+    /// free their GPU arena slots.
+    ///
+    /// For evicted detail-0 sections, shrinks or removes `distant_column_ys` ONLY for columns
+    /// inside the actually evicted sections (never touching straddling, dirty/unsaved, or
+    /// still-resident sections).
     pub fn take_evictable_out_of_range(
         &mut self,
         cam_x: f64,
         cam_z: f64,
-        evict_dist_blocks: f64,
+        evict_dists: [f64; 5],
         limit: usize,
         mut skip: impl FnMut(OctreeSectionPos) -> bool,
     ) -> Vec<(OctreeSection, bool)> {
         if limit == 0 || self.sections.is_empty() {
             return Vec::new();
         }
-        let max_sq = evict_dist_blocks * evict_dist_blocks;
+        let max_sq = evict_dists.map(|d| d * d);
         let candidates: Vec<OctreeSectionPos> = self
             .sections
             .keys()
@@ -405,20 +412,48 @@ impl OctreeIngestStore {
             .filter(|&pos| {
                 !self.dirty.contains(&pos)
                     && !skip(pos)
-                    && crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z) > max_sq
+                    && crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z)
+                        > max_sq[(pos.detail as usize).min(4)]
             })
             .take(limit)
             .collect();
+        let mut evicted_d0: Vec<OctreeSectionPos> = Vec::new();
         let mut out = Vec::with_capacity(candidates.len());
         for pos in candidates {
             let complete = self.complete_sections.remove(&pos).is_some();
             self.covered_subchunks.remove(&pos);
-            if pos.detail >= 1 {
+            if pos.detail == 0 {
+                evicted_d0.push(pos);
+            } else {
                 self.partial_column_stacks
                     .remove(&(pos.detail, pos.x, pos.z));
             }
             if let Some(section) = self.sections.remove(&pos) {
                 out.push((section, complete));
+            }
+        }
+        if !evicted_d0.is_empty() && !self.distant_column_ys.is_empty() {
+            let edge = SECTION_EDGE as i32;
+            for pos in evicted_d0 {
+                let sy = pos.y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                let x0 = pos.x * edge;
+                let z0 = pos.z * edge;
+                for bz in z0..z0 + edge {
+                    for bx in x0..x0 + edge {
+                        if let std::collections::hash_map::Entry::Occupied(mut e) =
+                            self.distant_column_ys.entry((bx, bz))
+                        {
+                            let (lo, hi) = *e.get();
+                            if sy <= lo && sy >= hi {
+                                e.remove();
+                            } else if sy == lo {
+                                e.insert((lo + 1, hi));
+                            } else if sy == hi {
+                                e.insert((lo, hi - 1));
+                            }
+                        }
+                    }
+                }
             }
         }
         out
@@ -527,8 +562,8 @@ impl OctreeIngestStore {
                 let spans = grid.column_spans(dx, dz);
                 let (sx, sz) = (bx.div_euclid(edge), bz.div_euclid(edge));
                 let (lx, lz) = (bx.rem_euclid(edge) as usize, bz.rem_euclid(edge) as usize);
-                if let Some(ys) = self.distant_column_ys.remove(&(bx, bz)) {
-                    for sy in ys {
+                if let Some((lo_sy, hi_sy)) = self.distant_column_ys.remove(&(bx, bz)) {
+                    for sy in i32::from(lo_sy)..=i32::from(hi_sy) {
                         self.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
                             s.fill_column(lx, lz, 0, SECTION_EDGE, Voxel::AIR);
                         });
@@ -593,10 +628,15 @@ impl OctreeIngestStore {
                 }
                 let sky_top = max_y + edge;
                 fill_d0(max_y, sky_top, Voxel::air_with_light(15, 0));
-                let ys = self.distant_column_ys.entry((bx, bz)).or_default();
-                for sy in min_y.div_euclid(edge)..=(sky_top - 1).div_euclid(edge) {
-                    ys.insert(sy);
-                }
+                let lo_sy = min_y
+                    .div_euclid(edge)
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
+                let hi_sy = (sky_top - 1)
+                    .div_euclid(edge)
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
+                self.distant_column_ys.insert((bx, bz), (lo_sy, hi_sy));
                 written += 1;
             }
             return written;
@@ -1798,5 +1838,74 @@ mod tests {
             .section(OctreeSectionPos::new(MAX_OCTREE_DETAIL, 0, 0, 0))
             .expect("top-level parent");
         assert!(!top.is_empty());
+    }
+
+    #[test]
+    fn evict_prunes_only_actually_evicted_detail0_columns_and_preserves_skipped() {
+        let mut store = OctreeIngestStore::new();
+        // Place two distant detail-0 columns far from origin: one in section (0, 20, 0, 0)
+        // (evictable) and one in section (0, 21, 0, 0) (skipped/unsaved).
+        let grid = mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+            origin: [0, 0],
+            step: 1,
+            side: 1,
+            blocks: vec![
+                mod_api::testing::FakeHost::new()
+                    .registries
+                    .block_state("minecraft:air"),
+            ],
+            biomes: vec![],
+            spans: vec![mod_api::ColumnSpan {
+                y0: 0,
+                y1: 16,
+                block: 0,
+            }],
+            span_offsets: vec![0, 1],
+            column_biomes: vec![None],
+            column_surface_y: vec![Some(16)],
+            column_water_y: vec![None],
+        })
+        .expect("valid test grid");
+
+        // Section (0, 10, 0) covers blocks x = [640, 704): cell (0,0) -> (640, 0) in sec (0, 20, 0, 0),
+        // cell (32,0) -> (672, 0) in sec (0, 21, 0, 0).
+        let leaf = SectionPos::new(0, 10, 0);
+        store.ingest_column_grid(
+            leaf,
+            &[(0, 0)],
+            &grid,
+            (0, 0),
+            &[STONE],
+            &[],
+            WATER,
+            &|_| 15,
+        );
+        store.ingest_column_grid(
+            leaf,
+            &[(32, 0)],
+            &grid,
+            (32, 0),
+            &[STONE],
+            &[],
+            WATER,
+            &|_| 15,
+        );
+        let _ = store.propagate_dirty(&|_| 15);
+        assert!(store.distant_column_ys.contains_key(&(640, 0)));
+        assert!(store.distant_column_ys.contains_key(&(672, 0)));
+
+        // Evict sections beyond 500 blocks, but skip section (0, 21, *, 0) as unsaved.
+        let evicted = store.take_evictable_out_of_range(0.0, 0.0, [500.0; 5], 64, |pos| {
+            pos.detail == 0 && pos.x == 21
+        });
+        assert!(!evicted.is_empty());
+        assert!(
+            !store.distant_column_ys.contains_key(&(640, 0)),
+            "evicted detail-0 section must prune its distant_column_ys"
+        );
+        assert!(
+            store.distant_column_ys.contains_key(&(672, 0)),
+            "skipped/unsaved detail-0 section must keep its distant_column_ys intact"
+        );
     }
 }

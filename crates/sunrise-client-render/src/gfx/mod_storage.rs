@@ -17,13 +17,68 @@ struct ModStorageBuffer {
     owner: Option<&'static str>,
     buffer: wgpu::Buffer,
     byte_len: u64,
+    copy_src: bool,
 }
 
-struct PendingWrite {
-    slot: usize,
-    generation: u64,
-    offset: u64,
-    data: Vec<u8>,
+enum PendingOp {
+    Write {
+        generation: u64,
+        buffer: wgpu::Buffer,
+        offset: u64,
+        data: Vec<u8>,
+    },
+    Copy {
+        src_generation: u64,
+        dst_generation: u64,
+        src: wgpu::Buffer,
+        dst: wgpu::Buffer,
+        src_offset: u64,
+        dst_offset: u64,
+        size: u64,
+    },
+}
+
+impl PendingOp {
+    fn dst_generation(&self) -> u64 {
+        match self {
+            Self::Write { generation, .. } => *generation,
+            Self::Copy { dst_generation, .. } => *dst_generation,
+        }
+    }
+}
+
+/// Validate a `copy_from` range against wgpu's `copy_buffer_to_buffer` rules:
+/// `src` must have `COPY_SRC`, offsets and `size` must be 4-byte aligned, both ranges must fit
+/// without overflow, and `src` and `dst` must be distinct buffers (WebGPU forbids same-buffer
+/// `copy_buffer_to_buffer`).
+fn validate_copy_from(
+    src_len: u64,
+    src_copy_src: bool,
+    dst_len: u64,
+    same_buffer: bool,
+    src_offset: u64,
+    dst_offset: u64,
+    size: u64,
+) -> Result<(), BufferError> {
+    if !src_copy_src {
+        return Err(BufferError::NotReadable);
+    }
+    if !src_offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        || !dst_offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        || !size.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+    {
+        return Err(BufferError::InvalidAlignment);
+    }
+    let src_end = src_offset
+        .checked_add(size)
+        .ok_or(BufferError::OutOfRange)?;
+    let dst_end = dst_offset
+        .checked_add(size)
+        .ok_or(BufferError::OutOfRange)?;
+    if src_end > src_len || dst_end > dst_len || same_buffer {
+        return Err(BufferError::OutOfRange);
+    }
+    Ok(())
 }
 
 /// A bound range of a retained buffer, resolved for a draw.
@@ -40,7 +95,7 @@ pub struct ResolvedStorageRange {
 pub struct ModStorageBuffers {
     pub(super) next_generation: u64,
     slots: Vec<Option<ModStorageBuffer>>,
-    pending: Vec<PendingWrite>,
+    pending: Vec<PendingOp>,
     /// Generations freed since the pipelines last dropped their cached bind groups.
     released: Vec<u64>,
 }
@@ -98,6 +153,7 @@ impl ModStorageBuffers {
             owner,
             buffer,
             byte_len: desc.size,
+            copy_src: desc.copy_src,
         };
         let slot = self
             .slots
@@ -136,10 +192,9 @@ impl ModStorageBuffers {
             return Err(BufferError::OutOfRange);
         }
         if !data.is_empty() {
-            let fields = handle.fields();
-            self.pending.push(PendingWrite {
-                slot: fields.slot as usize,
-                generation: fields.generation,
+            self.pending.push(PendingOp::Write {
+                generation: buf.generation,
+                buffer: buf.buffer.clone(),
                 offset,
                 data: data.to_vec(),
             });
@@ -147,21 +202,88 @@ impl ModStorageBuffers {
         Ok(())
     }
 
-    /// Apply the queued writes in call order, skipping those of buffers released since.
+    /// Queue a GPU-to-GPU copy of `size` bytes from `src` at `src_offset` into `dst` at
+    /// `dst_offset`, applied in call order with `write_range` by [`Self::flush`].
+    pub fn copy_from(
+        &mut self,
+        owner: Option<&'static str>,
+        dst: StorageBufferRef,
+        src: StorageBufferRef,
+        src_offset: u64,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), BufferError> {
+        let src_buf = self.get_owned(owner, src)?;
+        let dst_buf = self.get_owned(owner, dst)?;
+        validate_copy_from(
+            src_buf.byte_len,
+            src_buf.copy_src,
+            dst_buf.byte_len,
+            src == dst,
+            src_offset,
+            dst_offset,
+            size,
+        )?;
+        if size > 0 {
+            self.pending.push(PendingOp::Copy {
+                src_generation: src_buf.generation,
+                dst_generation: dst_buf.generation,
+                src: src_buf.buffer.clone(),
+                dst: dst_buf.buffer.clone(),
+                src_offset,
+                dst_offset,
+                size,
+            });
+        }
+        Ok(())
+    }
+
+    /// Apply queued writes and GPU-to-GPU copies in call order before the frame draws.
     pub fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self.pending.is_empty() {
             return;
         }
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        for write in self.pending.drain(..) {
-            if let Some(Some(buf)) = self.slots.get(write.slot)
-                && buf.generation == write.generation
-            {
-                queue.write_buffer(&buf.buffer, write.offset, &write.data);
+        let mut encoder: Option<wgpu::CommandEncoder> = None;
+        for op in self.pending.drain(..) {
+            match op {
+                PendingOp::Write {
+                    buffer,
+                    offset,
+                    data,
+                    ..
+                } => {
+                    // Flush any preceding GPU copies before subsequent CPU writes so call order
+                    // is preserved across interleaved write -> copy -> write sequences.
+                    if let Some(enc) = encoder.take() {
+                        queue.submit(Some(enc.finish()));
+                    }
+                    queue.write_buffer(&buffer, offset, &data);
+                }
+                PendingOp::Copy {
+                    src,
+                    dst,
+                    src_offset,
+                    dst_offset,
+                    size,
+                    ..
+                } => {
+                    let enc = encoder.get_or_insert_with(|| {
+                        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Mod storage buffer copy"),
+                        })
+                    });
+                    enc.copy_buffer_to_buffer(&src, src_offset, &dst, dst_offset, size);
+                }
             }
         }
+        if let Some(enc) = encoder {
+            queue.submit(Some(enc.finish()));
+        }
         if let Some(error) = pollster::block_on(validation.pop()) {
-            log::warn!("Sunrise: a mod storage buffer write was refused by the device: {error}");
+            log::warn!(
+                "Sunrise: a mod storage buffer write/copy was refused by the device: {error}"
+            );
         }
     }
 
@@ -175,7 +297,8 @@ impl ModStorageBuffers {
     }
 
     /// Free `handle`'s buffer and retire it (`BufferError::Stale` thereafter), dropping its
-    /// queued writes. A draw already recorded keeps the buffer alive until the frame is done.
+    /// queued writes unless a queued GPU copy still reads from it. A draw already recorded keeps
+    /// the buffer alive until the frame is done.
     pub fn release(
         &mut self,
         owner: Option<&'static str>,
@@ -183,7 +306,16 @@ impl ModStorageBuffers {
     ) -> Result<(), BufferError> {
         let generation = self.get_owned(owner, handle)?.generation;
         self.slots[handle.fields().slot as usize] = None;
-        self.pending.retain(|w| w.generation != generation);
+        let needed_by_copy = self.pending.iter().any(|op| {
+            matches!(op, PendingOp::Copy { src_generation, .. } if *src_generation == generation)
+        });
+        if needed_by_copy {
+            self.pending.retain(|op| {
+                !matches!(op, PendingOp::Copy { dst_generation, .. } if *dst_generation == generation)
+            });
+        } else {
+            self.pending.retain(|op| op.dst_generation() != generation);
+        }
         self.released.push(generation);
         Ok(())
     }
@@ -196,7 +328,8 @@ impl ModStorageBuffers {
                 .is_some_and(|buf| buf.owner.is_some_and(|id| unloaded.contains(id)))
                 && let Some(buf) = slot.take()
             {
-                self.pending.retain(|w| w.generation != buf.generation);
+                self.pending
+                    .retain(|op| op.dst_generation() != buf.generation);
                 self.released.push(buf.generation);
             }
         }
@@ -302,6 +435,22 @@ impl super::mod_gpu::ModGpuResources {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .write_range(owner, buffer, offset, data)
+    }
+
+    /// Queue a GPU-to-GPU copy between two retained storage buffers.
+    pub fn storage_buffer_copy_from(
+        &self,
+        owner: Option<&'static str>,
+        dst: StorageBufferRef,
+        src: StorageBufferRef,
+        src_offset: u64,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), BufferError> {
+        self.storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .copy_from(owner, dst, src, src_offset, dst_offset, size)
     }
 
     /// The size a retained storage buffer was created with.
@@ -492,5 +641,112 @@ mod tests {
             Err(BufferError::Stale)
         );
         assert_eq!(store.release(None, handle), Err(BufferError::Stale));
+    }
+
+    #[test]
+    fn copy_from_rejects_bad_ranges_alignment_same_buffer_and_non_copy_src() {
+        // Valid slice copy between distinct buffers with copy_src.
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, 16, 32, 64),
+            Ok(())
+        );
+        assert_eq!(validate_copy_from(256, true, 512, false, 0, 0, 0), Ok(()));
+
+        // Source without COPY_SRC -> NotReadable.
+        assert_eq!(
+            validate_copy_from(256, false, 512, false, 0, 0, 64),
+            Err(BufferError::NotReadable)
+        );
+        // Unaligned src_offset, dst_offset, or size -> InvalidAlignment.
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, 2, 0, 64),
+            Err(BufferError::InvalidAlignment)
+        );
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, 0, 6, 64),
+            Err(BufferError::InvalidAlignment)
+        );
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, 0, 0, 10),
+            Err(BufferError::InvalidAlignment)
+        );
+        // Out of bounds on src, dst, or u64 overflow -> OutOfRange.
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, 200, 0, 64),
+            Err(BufferError::OutOfRange)
+        );
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, 0, 460, 64),
+            Err(BufferError::OutOfRange)
+        );
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, u64::MAX - 3, 0, 8),
+            Err(BufferError::OutOfRange)
+        );
+        assert_eq!(
+            validate_copy_from(256, true, 512, false, 0, u64::MAX - 3, 8),
+            Err(BufferError::OutOfRange)
+        );
+        // Same-buffer copy is forbidden by WebGPU copy_buffer_to_buffer -> OutOfRange.
+        assert_eq!(
+            validate_copy_from(256, true, 256, true, 0, 64, 64),
+            Err(BufferError::OutOfRange)
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn copy_from_copies_bytes_in_order_across_write_copy_write_and_release() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let mut store = ModStorageBuffers::default();
+        let src = store
+            .create(&device, None, &StorageBufferDescriptor::new(64).copy_src())
+            .unwrap();
+        let dst = store
+            .create(&device, None, &StorageBufferDescriptor::new(64).copy_src())
+            .unwrap();
+
+        // 1. Write 16 bytes into src[0..16], 2. copy src[0..16] -> dst[8..24],
+        // 3. release src immediately (queued write + copy must still execute cleanly),
+        // 4. overwrite dst[12..16] after the copy (ordering: write -> copy -> write).
+        let src_bytes: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let tail_override: [u8; 4] = [0xAA, 0xBB, 0xCC, 0xDD];
+        store.write_range(None, src, 0, &src_bytes).unwrap();
+        store.copy_from(None, dst, src, 0, 8, 16).unwrap();
+        store.release(None, src).unwrap();
+        store.write_range(None, dst, 12, &tail_override).unwrap();
+        store.flush(&device, &queue);
+
+        let dst_buf = store.resolve_buffer(None, dst).unwrap();
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("copy_from test readback"),
+            size: 64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy_from test readback"),
+        });
+        encoder.copy_buffer_to_buffer(&dst_buf, 0, &staging, 0, 64);
+        queue.submit(Some(encoder.finish()));
+
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let mapped = slice.get_mapped_range().unwrap();
+        // dst[8..12] = src[0..4], dst[12..16] = tail_override, dst[16..24] = src[8..16].
+        assert_eq!(&mapped[8..12], &[1, 2, 3, 4]);
+        assert_eq!(&mapped[12..16], &tail_override);
+        assert_eq!(&mapped[16..24], &[9, 10, 11, 12, 13, 14, 15, 16]);
+        drop(mapped);
+        staging.unmap();
+        store.release(None, dst).unwrap();
     }
 }

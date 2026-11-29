@@ -53,14 +53,79 @@ pub const BIOME_COUNT: u64 = 1 << 9;
 /// checks `max_buffer_size` and the game reports no limits to mods, so this stays at the default.
 pub const VOXY_GEOMETRY_BYTES: u64 = 128 << 20;
 
-/// Smallest geometry arena worth running with.
-const MIN_GEOMETRY_BYTES: u64 = 64 << 20;
+/// Starting capacities sized for typical render distances (~20.5 MiB GPU total instead of
+/// pre-allocating Voxy's 524,288-section / 128 MiB / 64 MiB-model ceiling at boot). Each capacity
+/// doubles on demand up to `VOXY_MAX_SECTIONS`, `VOXY_GEOMETRY_BYTES`, and `MODEL_COUNT`.
+pub const INITIAL_MAX_SECTIONS: u32 = 1 << 14;
+pub const INITIAL_GEOMETRY_BYTES: u64 = 16 << 20;
+pub const INITIAL_MAX_MODELS: u64 = 1 << 12;
 
-/// Requested arena capacities; halved at creation until the device accepts them.
-#[derive(Clone, Copy, Debug)]
+/// Smallest geometry arena worth running with.
+const MIN_GEOMETRY_BYTES: u64 = 16 << 20;
+
+/// Requested arena capacities; halved at creation until the device accepts them, and doubled on
+/// demand when a world grows past the initial budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArenaConfig {
     pub max_sections: u32,
     pub geometry_bytes: u64,
+    pub max_models: u64,
+}
+
+impl Default for ArenaConfig {
+    fn default() -> Self {
+        Self {
+            max_sections: INITIAL_MAX_SECTIONS,
+            geometry_bytes: INITIAL_GEOMETRY_BYTES,
+            max_models: INITIAL_MAX_MODELS,
+        }
+    }
+}
+
+impl ArenaConfig {
+    /// Derived GPU node table capacity (2× `max_sections`, clamped to `[16384, GPU_MAX_NODES]`).
+    pub fn max_nodes(self) -> u64 {
+        (u64::from(self.max_sections) * 2).clamp(1 << 14, GPU_MAX_NODES)
+    }
+
+    /// Derived traversal queue capacity (`max_nodes / 2`, clamped to `GPU_TRAV_QUEUE_CAP`).
+    pub fn trav_queue_cap(self) -> u32 {
+        (self.max_nodes() / 2).min(u64::from(GPU_TRAV_QUEUE_CAP)) as u32
+    }
+
+    /// Double the capacity that hit its ceiling, returning `true` if the config grew.
+    pub fn grow_for_error(&mut self, err: &ArenaError) -> bool {
+        match err {
+            ArenaError::GeometryFull if self.geometry_bytes < VOXY_GEOMETRY_BYTES => {
+                self.geometry_bytes = (self.geometry_bytes * 2).min(VOXY_GEOMETRY_BYTES);
+                true
+            }
+            ArenaError::SectionsFull | ArenaError::NodesFull
+                if self.max_sections < VOXY_MAX_SECTIONS =>
+            {
+                self.max_sections = (self.max_sections * 2).min(VOXY_MAX_SECTIONS);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Grow `max_models` by powers of two to fit `needed_models` (capped at `MODEL_COUNT`).
+    pub fn grow_models_for(&mut self, needed_models: u64) -> bool {
+        if needed_models <= self.max_models || self.max_models >= MODEL_COUNT {
+            return false;
+        }
+        let mut next = self.max_models.max(INITIAL_MAX_MODELS);
+        while next < needed_models && next < MODEL_COUNT {
+            next = (next * 2).min(MODEL_COUNT);
+        }
+        if next > self.max_models {
+            self.max_models = next;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -298,6 +363,25 @@ impl FreeList {
         self.insert_free(new_start, new_len);
         Some(len)
     }
+
+    /// Extend the arena's capacity in place, keeping every live allocation's start offset
+    /// unchanged and coalescing the new tail with any trailing free run.
+    pub fn extend_capacity(&mut self, new_capacity: u64) {
+        if new_capacity <= self.capacity {
+            return;
+        }
+        let added_start = self.capacity;
+        let added_len = new_capacity - self.capacity;
+        self.capacity = new_capacity;
+        if let Some((&prev, &prev_len)) = self.free.range(..added_start).next_back()
+            && prev + prev_len == added_start
+        {
+            self.remove_free(prev, prev_len);
+            self.insert_free(prev, prev_len + added_len);
+        } else {
+            self.insert_free(added_start, added_len);
+        }
+    }
 }
 
 /// Section id allocator: lowest free id first, bounded by `max`.
@@ -341,6 +425,13 @@ impl IdAllocator {
     pub fn high_water(&self) -> u32 {
         self.next
     }
+
+    /// Extend the id cap in place without moving any existing section id.
+    pub fn extend_capacity(&mut self, new_max: u32) {
+        if new_max > self.max {
+            self.max = new_max;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -377,8 +468,6 @@ pub const GPU_NODE_BYTES: u64 = 32;
 pub const GPU_MAX_NODES: u64 = 1 << 18;
 /// Maximum node indices in each ping-pong traversal queue (`512 KiB`).
 pub const GPU_TRAV_QUEUE_CAP: u32 = 1 << 17;
-/// Byte size shared by the flat root and ping-pong queues of node indices.
-const GPU_TRAV_QUEUE_BYTES: u64 = GPU_TRAV_QUEUE_CAP as u64 * 4;
 /// One traversal dispatch per octree level, from the detail-4 roots to detail-0 leaves.
 pub const TRAVERSAL_ITERATIONS: usize = MAX_OCTREE_DETAIL as usize + 1;
 /// Layout: `[wg_x, wg_y, wg_z, count]`, also usable as indirect dispatch arguments.
@@ -639,6 +728,9 @@ pub struct GpuArena {
     /// Whole-buffer slices for set-1 bindings.
     pub slices: ArenaSlices,
     max_sections: u32,
+    max_nodes: u64,
+    trav_queue_cap: u32,
+    max_models: u64,
     residency: ArenaResidency,
 }
 
@@ -669,30 +761,34 @@ impl GpuArena {
     pub fn new(host: &mut dyn ClientHost, config: ArenaConfig) -> Result<Self, ArenaError> {
         let initial_sections = config.max_sections.max(1);
         let min_sections = initial_sections.min(1 << 14);
-        let mut sections = initial_sections;
-        let mut geometry = config.geometry_bytes.max(MIN_GEOMETRY_BYTES);
+        let mut cur = ArenaConfig {
+            max_sections: initial_sections,
+            geometry_bytes: config.geometry_bytes.max(MIN_GEOMETRY_BYTES),
+            max_models: config.max_models.clamp(INITIAL_MAX_MODELS, MODEL_COUNT),
+        };
         loop {
-            match Self::try_new(host, sections, geometry) {
+            match Self::try_new(host, cur) {
                 Ok(arena) => return Ok(arena),
                 // No renderer: smaller buffers cannot help.
                 Err(e @ ArenaError::Buffer(BufferError::Unavailable)) => return Err(e),
                 Err(ArenaError::Buffer(_))
-                    if geometry > MIN_GEOMETRY_BYTES || sections > min_sections =>
+                    if cur.geometry_bytes > MIN_GEOMETRY_BYTES
+                        || cur.max_sections > min_sections =>
                 {
-                    geometry = (geometry / 2).max(MIN_GEOMETRY_BYTES);
-                    sections = (sections / 2).max(min_sections);
+                    cur.geometry_bytes = (cur.geometry_bytes / 2).max(MIN_GEOMETRY_BYTES);
+                    cur.max_sections = (cur.max_sections / 2).max(min_sections);
                 }
                 Err(e) => return Err(e),
             }
         }
     }
 
-    fn try_new(
-        host: &mut dyn ClientHost,
-        max_sections: u32,
-        geometry_bytes: u64,
-    ) -> Result<Self, ArenaError> {
-        let geometry_bytes = geometry_bytes / QUAD_BYTES * QUAD_BYTES;
+    fn try_new(host: &mut dyn ClientHost, config: ArenaConfig) -> Result<Self, ArenaError> {
+        let max_sections = config.max_sections;
+        let max_nodes = config.max_nodes();
+        let trav_queue_cap = config.trav_queue_cap();
+        let max_models = config.max_models;
+        let geometry_bytes = config.geometry_bytes / QUAD_BYTES * QUAD_BYTES;
         let n = max_sections as u64;
         let mut made: Vec<StorageBufferRef> = Vec::new();
         let mut make = |host: &mut dyn ClientHost, desc: StorageBufferDescriptor| match host
@@ -709,10 +805,13 @@ impl GpuArena {
                 Err(ArenaError::from(e))
             }
         };
-        let quads = make(host, StorageBufferDescriptor::new(geometry_bytes))?;
+        let quads = make(
+            host,
+            StorageBufferDescriptor::new(geometry_bytes).copy_src(),
+        )?;
         let sections = make(
             host,
-            StorageBufferDescriptor::new(n * SECTION_METADATA_BYTES),
+            StorageBufferDescriptor::new(n * SECTION_METADATA_BYTES).copy_src(),
         )?;
         let cmd_bytes = n * OPAQUE_SLOTS_PER_SECTION * DRAW_INDEXED_INDIRECT_BYTES;
         let tcmd_bytes = n * TRANSLUCENT_SLOTS_PER_SECTION * DRAW_INDEXED_INDIRECT_BYTES;
@@ -724,21 +823,22 @@ impl GpuArena {
         )?;
         let trans_sort_meta = make(host, StorageBufferDescriptor::new(TRANS_SORT_META_BYTES))?;
         let trans_sort_entries = make(host, StorageBufferDescriptor::new(tsort_entry_bytes))?;
-        let node_bytes = GPU_MAX_NODES * GPU_NODE_BYTES;
+        let node_bytes = max_nodes * GPU_NODE_BYTES;
+        let trav_queue_bytes = u64::from(trav_queue_cap) * 4;
         let render_queue_bytes = RENDER_QUEUE_HEADER_BYTES as u64 + n * 4;
         let nodes = make(host, StorageBufferDescriptor::new(node_bytes))?;
-        let roots = make(host, StorageBufferDescriptor::new(GPU_TRAV_QUEUE_BYTES))?;
+        let roots = make(host, StorageBufferDescriptor::new(trav_queue_bytes))?;
         let render_queue = make(host, StorageBufferDescriptor::new(render_queue_bytes))?;
-        let queue_a = make(host, StorageBufferDescriptor::new(GPU_TRAV_QUEUE_BYTES))?;
-        let queue_b = make(host, StorageBufferDescriptor::new(GPU_TRAV_QUEUE_BYTES))?;
+        let queue_a = make(host, StorageBufferDescriptor::new(trav_queue_bytes))?;
+        let queue_b = make(host, StorageBufferDescriptor::new(trav_queue_bytes))?;
         let queue_meta_desc = || StorageBufferDescriptor::new(QUEUE_META_BYTES).indirect(true);
         let mut queue_meta = [make(host, queue_meta_desc())?; TRAVERSAL_ITERATIONS];
         for meta in &mut queue_meta[1..] {
             *meta = make(host, queue_meta_desc())?;
         }
-        let model_bytes = MODEL_COUNT * MODEL_WORDS * 4;
+        let model_bytes = max_models * MODEL_WORDS * 4;
         let biome_bytes = BIOME_COUNT * 3 * 4;
-        let models = make(host, StorageBufferDescriptor::new(model_bytes))?;
+        let models = make(host, StorageBufferDescriptor::new(model_bytes).copy_src())?;
         let biome_tints = make(host, StorageBufferDescriptor::new(biome_bytes))?;
         let slices = ArenaSlices {
             quads: quads.slice(0, geometry_bytes),
@@ -748,10 +848,10 @@ impl GpuArena {
             trans_sort_meta: trans_sort_meta.slice(0, TRANS_SORT_META_BYTES),
             trans_sort_entries: trans_sort_entries.slice(0, tsort_entry_bytes),
             nodes: nodes.slice(0, node_bytes),
-            roots: roots.slice(0, GPU_TRAV_QUEUE_BYTES),
+            roots: roots.slice(0, trav_queue_bytes),
             render_queue: render_queue.slice(0, render_queue_bytes),
-            queue_a: queue_a.slice(0, GPU_TRAV_QUEUE_BYTES),
-            queue_b: queue_b.slice(0, GPU_TRAV_QUEUE_BYTES),
+            queue_a: queue_a.slice(0, trav_queue_bytes),
+            queue_b: queue_b.slice(0, trav_queue_bytes),
             queue_meta: queue_meta.map(|meta| meta.slice(0, QUEUE_META_BYTES)),
             models: models.slice(0, model_bytes),
             biome_tints: biome_tints.slice(0, biome_bytes),
@@ -773,12 +873,222 @@ impl GpuArena {
             queue_b,
             queue_meta,
             max_sections,
+            max_nodes,
+            trav_queue_cap,
+            max_models,
             residency: ArenaResidency::new(max_sections, geometry_bytes / QUAD_BYTES),
         })
     }
 
     pub fn max_sections(&self) -> u32 {
         self.max_sections
+    }
+
+    pub fn trav_queue_cap(&self) -> u32 {
+        self.trav_queue_cap
+    }
+
+    pub fn max_models(&self) -> u64 {
+        self.max_models
+    }
+
+    pub fn config(&self) -> ArenaConfig {
+        ArenaConfig {
+            max_sections: self.max_sections,
+            geometry_bytes: self.residency.quad_alloc.capacity() * QUAD_BYTES,
+            max_models: self.max_models,
+        }
+    }
+
+    /// Grow the arena in place to `target` via GPU-to-GPU `copy_buffer_to_buffer`, preserving
+    /// every live section's id and quad offset and updating `self.slices` in the same frame.
+    /// If any allocation hits a device limit, every newly created buffer is released and the
+    /// existing arena stays intact (`Err(ArenaError::Buffer(_))`, never panics).
+    pub fn grow(
+        &mut self,
+        host: &mut dyn ClientHost,
+        target: ArenaConfig,
+    ) -> Result<(), ArenaError> {
+        let old = self.config();
+        let new_geom = (target.geometry_bytes.max(old.geometry_bytes)) / QUAD_BYTES * QUAD_BYTES;
+        let new_sections = target.max_sections.max(old.max_sections);
+        let new_models = target.max_models.max(old.max_models);
+        let grow_geom = new_geom > old.geometry_bytes;
+        let grow_sections = new_sections > old.max_sections;
+        let grow_models = new_models > old.max_models;
+        if !grow_geom && !grow_sections && !grow_models {
+            return Ok(());
+        }
+
+        let new_cfg = ArenaConfig {
+            max_sections: new_sections,
+            geometry_bytes: new_geom,
+            max_models: new_models,
+        };
+        let new_max_nodes = new_cfg.max_nodes();
+        let new_trav_cap = new_cfg.trav_queue_cap();
+
+        let mut made: Vec<StorageBufferRef> = Vec::new();
+        let mut make = |host: &mut dyn ClientHost, desc: StorageBufferDescriptor| match host
+            .create_storage_buffer(&desc)
+        {
+            Ok(b) => {
+                made.push(b);
+                Ok(b)
+            }
+            Err(e) => {
+                for b in made.drain(..) {
+                    let _ = b.release(&*host);
+                }
+                Err(ArenaError::from(e))
+            }
+        };
+
+        let new_quads_buf = if grow_geom {
+            Some(make(
+                host,
+                StorageBufferDescriptor::new(new_geom).copy_src(),
+            )?)
+        } else {
+            None
+        };
+
+        let new_sec_bufs = if grow_sections {
+            let n = u64::from(new_sections);
+            let cmd_bytes = n * OPAQUE_SLOTS_PER_SECTION * DRAW_INDEXED_INDIRECT_BYTES;
+            let tcmd_bytes = n * TRANSLUCENT_SLOTS_PER_SECTION * DRAW_INDEXED_INDIRECT_BYTES;
+            let tsort_entry_bytes = n * TRANS_SORT_ENTRY_BYTES;
+            let node_bytes = new_max_nodes * GPU_NODE_BYTES;
+            let trav_queue_bytes = u64::from(new_trav_cap) * 4;
+            let render_queue_bytes = RENDER_QUEUE_HEADER_BYTES as u64 + n * 4;
+            Some((
+                make(
+                    host,
+                    StorageBufferDescriptor::new(n * SECTION_METADATA_BYTES).copy_src(),
+                )?,
+                make(host, StorageBufferDescriptor::new(cmd_bytes).indirect(true))?,
+                make(
+                    host,
+                    StorageBufferDescriptor::new(tcmd_bytes).indirect(true),
+                )?,
+                make(host, StorageBufferDescriptor::new(tsort_entry_bytes))?,
+                make(host, StorageBufferDescriptor::new(node_bytes))?,
+                make(host, StorageBufferDescriptor::new(trav_queue_bytes))?,
+                make(host, StorageBufferDescriptor::new(render_queue_bytes))?,
+                make(host, StorageBufferDescriptor::new(trav_queue_bytes))?,
+                make(host, StorageBufferDescriptor::new(trav_queue_bytes))?,
+            ))
+        } else {
+            None
+        };
+
+        let new_models_buf = if grow_models {
+            let model_bytes = new_models * MODEL_WORDS * 4;
+            Some(make(
+                host,
+                StorageBufferDescriptor::new(model_bytes).copy_src(),
+            )?)
+        } else {
+            None
+        };
+
+        // Queue GPU-to-GPU copies before swapping or releasing any old buffer; roll back on error.
+        let copy_res: Result<(), BufferError> = (|| {
+            if let Some(dst) = new_quads_buf {
+                dst.copy_from(&*host, self.quads, 0, 0, old.geometry_bytes)?;
+            }
+            if let Some((dst_sections, ..)) = new_sec_bufs {
+                let old_sec_bytes = u64::from(old.max_sections) * SECTION_METADATA_BYTES;
+                dst_sections.copy_from(&*host, self.sections, 0, 0, old_sec_bytes)?;
+            }
+            if let Some(dst_models) = new_models_buf {
+                let old_model_bytes = old.max_models * MODEL_WORDS * 4;
+                dst_models.copy_from(&*host, self.models, 0, 0, old_model_bytes)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = copy_res {
+            for b in made.drain(..) {
+                let _ = b.release(&*host);
+            }
+            return Err(ArenaError::from(e));
+        }
+
+        // Commit: release old buffers (kept alive by the queued copies until flush) and swap in
+        // the new buffers + slices in the same frame.
+        if let Some(new_quads) = new_quads_buf {
+            let old_quads = std::mem::replace(&mut self.quads, new_quads);
+            let _ = old_quads.release(&*host);
+            self.slices.quads = new_quads.slice(0, new_geom);
+            self.residency
+                .quad_alloc
+                .extend_capacity(new_geom / QUAD_BYTES);
+        }
+        if let Some((
+            sections,
+            opaque_commands,
+            translucent_commands,
+            trans_sort_entries,
+            nodes,
+            roots,
+            render_queue,
+            queue_a,
+            queue_b,
+        )) = new_sec_bufs
+        {
+            let n = u64::from(new_sections);
+            let cmd_bytes = n * OPAQUE_SLOTS_PER_SECTION * DRAW_INDEXED_INDIRECT_BYTES;
+            let tcmd_bytes = n * TRANSLUCENT_SLOTS_PER_SECTION * DRAW_INDEXED_INDIRECT_BYTES;
+            let tsort_entry_bytes = n * TRANS_SORT_ENTRY_BYTES;
+            let node_bytes = new_max_nodes * GPU_NODE_BYTES;
+            let trav_queue_bytes = u64::from(new_trav_cap) * 4;
+            let render_queue_bytes = RENDER_QUEUE_HEADER_BYTES as u64 + n * 4;
+
+            for old_buf in [
+                std::mem::replace(&mut self.sections, sections),
+                std::mem::replace(&mut self.opaque_commands, opaque_commands),
+                std::mem::replace(&mut self.translucent_commands, translucent_commands),
+                std::mem::replace(&mut self.trans_sort_entries, trans_sort_entries),
+                std::mem::replace(&mut self.nodes, nodes),
+                std::mem::replace(&mut self.roots, roots),
+                std::mem::replace(&mut self.render_queue, render_queue),
+                std::mem::replace(&mut self.queue_a, queue_a),
+                std::mem::replace(&mut self.queue_b, queue_b),
+            ] {
+                let _ = old_buf.release(&*host);
+            }
+            self.slices.sections = sections.slice(0, n * SECTION_METADATA_BYTES);
+            self.slices.opaque_commands = opaque_commands.slice(0, cmd_bytes);
+            self.slices.translucent_commands = translucent_commands.slice(0, tcmd_bytes);
+            self.slices.trans_sort_entries = trans_sort_entries.slice(0, tsort_entry_bytes);
+            self.slices.nodes = nodes.slice(0, node_bytes);
+            self.slices.roots = roots.slice(0, trav_queue_bytes);
+            self.slices.render_queue = render_queue.slice(0, render_queue_bytes);
+            self.slices.queue_a = queue_a.slice(0, trav_queue_bytes);
+            self.slices.queue_b = queue_b.slice(0, trav_queue_bytes);
+            self.max_sections = new_sections;
+            self.max_nodes = new_max_nodes;
+            self.trav_queue_cap = new_trav_cap;
+            self.residency.ids.extend_capacity(new_sections);
+            // Rewrite the node tree into the fresh `nodes`/`roots` buffers on this frame's flush.
+            self.residency.nodes_dirty = true;
+        }
+        if let Some(new_models_ref) = new_models_buf {
+            let old_models = std::mem::replace(&mut self.models, new_models_ref);
+            let _ = old_models.release(&*host);
+            self.slices.models = new_models_ref.slice(0, new_models * MODEL_WORDS * 4);
+            self.max_models = new_models;
+        }
+        log::info!(
+            "distantsunrises: grew GpuArena in place: sections {} -> {}, geometry {} -> {} MiB, models {} -> {}",
+            old.max_sections,
+            new_sections,
+            old.geometry_bytes >> 20,
+            new_geom >> 20,
+            old.max_models,
+            new_models,
+        );
+        Ok(())
     }
 
     /// Number of command slots per bucket; bounds the number of resident sections.
@@ -901,9 +1211,12 @@ impl GpuArena {
         dimension: Option<&str>,
         y_bounds: Option<(i32, i32)>,
     ) -> Result<(), ArenaError> {
-        let Some(pending) = self
-            .residency
-            .prepare_flush(dimension, y_bounds, GPU_MAX_NODES)?
+        let Some(pending) = self.residency.prepare_flush(
+            dimension,
+            y_bounds,
+            self.max_nodes,
+            self.trav_queue_cap,
+        )?
         else {
             return Ok(());
         };
@@ -1011,6 +1324,7 @@ impl ArenaResidency {
         dimension: Option<&str>,
         y_bounds: Option<(i32, i32)>,
         max_nodes: u64,
+        trav_queue_cap: u32,
     ) -> Result<Option<PendingFlush>, ArenaError> {
         self.nodes_dirty |= self.last_flushed_y_bounds != y_bounds;
         if self.is_published() {
@@ -1028,7 +1342,7 @@ impl ArenaResidency {
             if nodes.len() as u64 > max_nodes {
                 return Err(ArenaError::NodesFull);
             }
-            roots.truncate(GPU_TRAV_QUEUE_CAP as usize);
+            roots.truncate(trav_queue_cap as usize);
             pending.root_count = roots.len() as u32;
             pending
                 .nodes_bytes
@@ -1382,7 +1696,7 @@ mod tests {
             .insert(dim.to_owned(), kids[2..].iter().copied().collect());
         arena.nodes_dirty = true;
         let initial = arena
-            .prepare_flush(Some(dim), None, GPU_MAX_NODES)
+            .prepare_flush(Some(dim), None, GPU_MAX_NODES, GPU_TRAV_QUEUE_CAP)
             .unwrap()
             .unwrap();
         assert_eq!(&initial.nodes_bytes[16..20], &0b11u32.to_le_bytes());
@@ -1394,7 +1708,7 @@ mod tests {
         arena.remove(1).unwrap();
         assert!(!arena.is_published());
         assert!(matches!(
-            arena.prepare_flush(Some(dim), None, 1),
+            arena.prepare_flush(Some(dim), None, 1, GPU_TRAV_QUEUE_CAP),
             Err(ArenaError::NodesFull)
         ));
         assert!(arena.nodes_dirty);
@@ -1402,14 +1716,14 @@ mod tests {
         assert_eq!(arena.dirty.get(&1), Some(&SectionMeta::default()));
 
         let failed_write = arena
-            .prepare_flush(Some(dim), None, GPU_MAX_NODES)
+            .prepare_flush(Some(dim), None, GPU_MAX_NODES, GPU_TRAV_QUEUE_CAP)
             .unwrap()
             .unwrap();
         // The caller discards this batch if a buffer write fails, without committing.
         assert!(!arena.is_published());
         assert_eq!(arena.root_count, 1);
         let retry = arena
-            .prepare_flush(Some(dim), None, GPU_MAX_NODES)
+            .prepare_flush(Some(dim), None, GPU_MAX_NODES, GPU_TRAV_QUEUE_CAP)
             .unwrap()
             .unwrap();
         assert_eq!(failed_write.nodes_bytes, retry.nodes_bytes);
@@ -1429,17 +1743,46 @@ mod tests {
         assert!(arena.is_published());
         assert!(
             arena
-                .prepare_flush(Some(dim), None, GPU_MAX_NODES)
+                .prepare_flush(Some(dim), None, GPU_MAX_NODES, GPU_TRAV_QUEUE_CAP)
                 .unwrap()
                 .is_none()
         );
         assert!(
             arena
-                .prepare_flush(Some(dim), Some((0, 64)), GPU_MAX_NODES)
+                .prepare_flush(Some(dim), Some((0, 64)), GPU_MAX_NODES, GPU_TRAV_QUEUE_CAP)
                 .unwrap()
                 .is_some()
         );
         // A bounds-only rebuild also invalidates the published snapshot until committed.
         assert!(!arena.is_published());
+    }
+
+    #[test]
+    fn arena_config_starts_compact_and_grows_on_demand() {
+        let mut cfg = ArenaConfig::default();
+        assert_eq!(cfg.max_sections, INITIAL_MAX_SECTIONS);
+        assert_eq!(cfg.geometry_bytes, INITIAL_GEOMETRY_BYTES);
+        assert_eq!(cfg.max_models, INITIAL_MAX_MODELS);
+        assert_eq!(cfg.max_nodes(), 32_768);
+        assert_eq!(cfg.trav_queue_cap(), 16_384);
+
+        assert!(cfg.grow_for_error(&ArenaError::GeometryFull));
+        assert_eq!(cfg.geometry_bytes, 32 << 20);
+        assert!(cfg.grow_for_error(&ArenaError::SectionsFull));
+        assert_eq!(cfg.max_sections, 1 << 15);
+        assert!(cfg.grow_for_error(&ArenaError::NodesFull));
+        assert_eq!(cfg.max_sections, 1 << 16);
+
+        assert!(!cfg.grow_models_for(INITIAL_MAX_MODELS));
+        assert!(cfg.grow_models_for(INITIAL_MAX_MODELS + 1));
+        assert_eq!(cfg.max_models, INITIAL_MAX_MODELS * 2);
+
+        // Caps at Voxy ceilings.
+        cfg.geometry_bytes = VOXY_GEOMETRY_BYTES;
+        cfg.max_sections = VOXY_MAX_SECTIONS;
+        cfg.max_models = MODEL_COUNT;
+        assert!(!cfg.grow_for_error(&ArenaError::GeometryFull));
+        assert!(!cfg.grow_for_error(&ArenaError::SectionsFull));
+        assert!(!cfg.grow_models_for(MODEL_COUNT + 1));
     }
 }

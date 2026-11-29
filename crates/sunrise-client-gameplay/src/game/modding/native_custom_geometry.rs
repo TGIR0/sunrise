@@ -592,6 +592,25 @@ impl ClientGame<'_> {
             data,
         )
     }
+    /// Queue a GPU-to-GPU copy from `src` into `dst` applied before the next frame.
+    pub(in crate::game) fn storage_buffer_copy_from(
+        &self,
+        dst: mod_api::StorageBufferRef,
+        src: mod_api::StorageBufferRef,
+        src_offset: u64,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), mod_api::BufferError> {
+        let gpu = self.mod_gpu().ok_or(mod_api::BufferError::Unavailable)?;
+        gpu.storage_buffer_copy_from(
+            mod_api::content::crash::current_native_mod(),
+            dst,
+            src,
+            src_offset,
+            dst_offset,
+            size,
+        )
+    }
     /// The size retained storage `buffer` was created with.
     pub(in crate::game) fn storage_buffer_size(
         &self,

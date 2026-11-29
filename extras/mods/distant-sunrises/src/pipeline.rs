@@ -562,7 +562,14 @@ pub fn ingest_actor_stats() -> (usize, u8) {
     )
 }
 
-/// Returns `true` if the background ingest actor panicked and stopped accepting work.
+/// Error returned by [`barrier`] and [`flush_saves`] when the background `ds-ingest` actor has
+/// panicked. Once panicked, ingest stays off for the remainder of the process (restart required)
+/// so the bug surfaces clearly rather than silently respawning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActorFailed;
+
+/// Returns `true` if the background ingest actor panicked and stopped accepting work for the
+/// remainder of this process (a game/server restart is required to re-enable ingest).
 pub fn ingest_actor_failed() -> bool {
     INGEST_ACTOR.is_dead()
 }
@@ -632,8 +639,14 @@ struct QueuedDistant {
 struct EvictReq {
     epoch: (u64, u64),
     cam: [f64; 3],
-    max_dist_blocks: f64,
+    /// Per-detail active radii `[d0..=d4]` (blocks) matching the quadtree split rings.
+    active_radii: [f64; 5],
     rd_chunks: u32,
+}
+
+fn evict_radii_from_active(active_radii: [f64; 5]) -> [f64; 5] {
+    let hyst = crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN;
+    active_radii.map(|r| r * hyst + 128.0)
 }
 
 struct MeshDispatchReq {
@@ -676,11 +689,17 @@ enum ControlCmd {
     TestPanic,
 }
 
-/// Commands that must run only after all queued chunk, distant, and evict work ahead of them
-/// has been processed (so `flush_saves(usize::MAX)` and `barrier()` truly drain everything).
+/// Commands that must run only after queued work ahead of them has been processed.
+/// `DrainSavesAll` and `Barrier` are stamped with `up_to_seq` so they complete as soon as all
+/// items with `seq <= up_to_seq` finish, even if another thread keeps pushing newer work.
 enum DrainCmd {
-    DrainSavesAll,
-    Barrier(Arc<(Mutex<bool>, Condvar)>),
+    DrainSavesAll {
+        up_to_seq: u64,
+    },
+    Barrier {
+        up_to_seq: u64,
+        done: Arc<(Mutex<bool>, Condvar)>,
+    },
     Shutdown,
 }
 
@@ -692,27 +711,38 @@ fn source_rank(source: SnapshotSource) -> u8 {
     }
 }
 
-/// Coalescing queue shared between server/client ticks (microsecond push) and the single-owner
+/// Coalescing queue shared between server/client ticks (microsecond O(1) push) and the single-owner
 /// background ingest actor. Newer writes for the same chunk or section replace earlier queued
-/// ones in O(1); `Evict` cancels queued out-of-range work; `ClearDim` drops queued work for that
-/// dimension. `drain_control` (`DrainSavesAll`, `Barrier`, `Shutdown`) runs only after all queued
-/// work ahead of it finishes.
+/// ones in O(1); `Evict` records per-detail bounds in O(1) and filters lazily on pop; `ClearDim`
+/// drops queued work for that dimension. `drain_control` (`DrainSavesAll`, `Barrier`, `Shutdown`)
+/// is sequence-stamped so barriers are bounded to work queued before them.
 #[derive(Default)]
 struct IngestQueue {
-    control: VecDeque<ControlCmd>,
+    next_seq: u64,
+    control: VecDeque<(u64, ControlCmd)>,
     drain_control: VecDeque<DrainCmd>,
     chunk_order: VecDeque<(String, [i32; 2])>,
-    chunk_map: HashMap<(String, [i32; 2]), QueuedChunk>,
+    chunk_map: HashMap<(String, [i32; 2]), (u64, QueuedChunk)>,
     distant_order: VecDeque<(String, SectionPos)>,
-    distant_map: HashMap<(String, SectionPos), QueuedDistant>,
-    evicts: HashMap<String, EvictReq>,
-    /// Active `(cam_x, cam_z, max_sq)` eviction bounds per dim for O(1) lazy filtering of queued
-    /// chunks on pop (avoids scanning `chunk_map` under the queue lock).
-    chunk_evict_bounds: HashMap<String, (f64, f64, f64)>,
+    distant_map: HashMap<(String, SectionPos), (u64, QueuedDistant)>,
+    evicts: HashMap<String, (u64, EvictReq)>,
+    /// Active `(cam_x, cam_z, max_sq_by_detail)` eviction bounds per dim for O(1) lazy filtering
+    /// of queued chunks and distant grids on pop (zero O(n) scans under the queue lock).
+    evict_bounds: HashMap<String, (f64, f64, [f64; 5])>,
     mesh_dispatches: HashMap<String, MeshDispatchReq>,
 }
 
 impl IngestQueue {
+    fn alloc_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
+    fn push_control(&mut self, cmd: ControlCmd) {
+        let seq = self.alloc_seq();
+        self.control.push_back((seq, cmd));
+    }
+
     fn len(&self) -> usize {
         self.control.len()
             + self.drain_control.len()
@@ -733,39 +763,49 @@ impl IngestQueue {
             || !self.evicts.is_empty()
     }
 
+    /// True if any control, chunk, distant, or evict item with `seq <= up_to_seq` is still queued.
+    fn has_work_up_to(&self, up_to_seq: u64) -> bool {
+        self.control.iter().any(|(s, _)| *s <= up_to_seq)
+            || self.chunk_map.values().any(|(s, _)| *s <= up_to_seq)
+            || self.distant_map.values().any(|(s, _)| *s <= up_to_seq)
+            || self.evicts.values().any(|(s, _)| *s <= up_to_seq)
+    }
+
     fn push_chunk(&mut self, item: QueuedChunk) {
+        let seq = self.alloc_seq();
         let key = (item.dim.clone(), item.chunk);
         match self.chunk_map.entry(key.clone()) {
             std::collections::hash_map::Entry::Occupied(mut e) => {
-                if item.epoch != e.get().epoch
-                    || source_rank(item.source) >= source_rank(e.get().source)
+                if item.epoch != e.get().1.epoch
+                    || source_rank(item.source) >= source_rank(e.get().1.source)
                 {
-                    e.insert(item);
+                    e.insert((seq, item));
                 }
             }
             std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(item);
+                e.insert((seq, item));
                 self.chunk_order.push_back(key);
             }
         }
     }
 
     fn push_distant(&mut self, item: QueuedDistant) {
+        let seq = self.alloc_seq();
         let key = (item.dim.clone(), item.pos);
-        if self.distant_map.insert(key.clone(), item).is_none() {
+        if self.distant_map.insert(key.clone(), (seq, item)).is_none() {
             self.distant_order.push_back(key);
         }
     }
 
     fn pop_chunk(&mut self) -> Option<QueuedChunk> {
         while let Some(key) = self.chunk_order.pop_front() {
-            if let Some(item) = self.chunk_map.remove(&key) {
-                if let Some(&(cx, cz, max_sq)) = self.chunk_evict_bounds.get(&item.dim) {
+            if let Some((_, item)) = self.chunk_map.remove(&key) {
+                if let Some(&(cx, cz, max_sq)) = self.evict_bounds.get(&item.dim) {
                     let bx = (item.chunk[0] * 16 + 8) as f64;
                     let bz = (item.chunk[1] * 16 + 8) as f64;
                     let dx = bx - cx;
                     let dz = bz - cz;
-                    if dx * dx + dz * dz > max_sq {
+                    if dx * dx + dz * dz > max_sq[0] {
                         continue;
                     }
                 }
@@ -775,53 +815,45 @@ impl IngestQueue {
         None
     }
 
-    fn pop_distant(&mut self) -> Option<QueuedDistant> {
+    /// Pop the next in-range distant grid, collecting any out-of-range items lazily dropped by
+    /// `evict_bounds` into `dropped` so the caller clears `PENDING_DISTANT`.
+    fn pop_distant(&mut self, dropped: &mut Vec<(String, SectionPos)>) -> Option<QueuedDistant> {
         while let Some(key) = self.distant_order.pop_front() {
-            if let Some(item) = self.distant_map.remove(&key) {
+            if let Some((_, item)) = self.distant_map.remove(&key) {
+                if let Some(&(cx, cz, max_sq)) = self.evict_bounds.get(&item.dim) {
+                    let (bx, bz) = item.pos.block_center();
+                    let dx = bx - cx;
+                    let dz = bz - cz;
+                    if dx * dx + dz * dz > max_sq[(item.pos.detail as usize).min(4)] {
+                        dropped.push((item.dim, item.pos));
+                        continue;
+                    }
+                }
                 return Some(item);
             }
         }
         None
     }
 
-    /// Coalesce an eviction request for `dim`, dropping out-of-range queued distant items in one
-    /// pass and returning their `SectionPos`es so the caller clears `PENDING_DISTANT`. Out-of-range
-    /// queued chunks are lazily dropped on pop via `chunk_evict_bounds` without scanning under the
-    /// queue lock.
-    fn push_evict(&mut self, dim: String, req: EvictReq) -> Vec<SectionPos> {
-        let evict_dist = req.max_dist_blocks
-            * (crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN)
-            + 128.0;
-        let max_sq = evict_dist * evict_dist;
+    /// Coalesce an eviction request for `dim` in O(1) under the queue lock. Out-of-range queued
+    /// chunks and distant grids are lazily dropped on pop via `evict_bounds` (and dropped distant
+    /// positions clear `PENDING_DISTANT` when popped by the actor).
+    fn push_evict(&mut self, dim: String, req: EvictReq) {
+        let seq = self.alloc_seq();
+        let evict_dists = evict_radii_from_active(req.active_radii);
+        let max_sq = evict_dists.map(|d| d * d);
         let (cx, cz) = (req.cam[0], req.cam[2]);
-        let mut dropped_distant = Vec::new();
-        self.distant_map.retain(|(d, pos), _| {
-            if d != &dim {
-                return true;
-            }
-            let (bx, bz) = pos.block_center();
-            let dx = bx - cx;
-            let dz = bz - cz;
-            if dx * dx + dz * dz <= max_sq {
-                true
-            } else {
-                dropped_distant.push(*pos);
-                false
-            }
-        });
-        self.chunk_evict_bounds
-            .insert(dim.clone(), (cx, cz, max_sq));
-        self.evicts.insert(dim, req);
-        dropped_distant
+        self.evict_bounds.insert(dim.clone(), (cx, cz, max_sq));
+        self.evicts.insert(dim, (seq, req));
     }
 
     fn push_clear_dim(&mut self, dim: String) {
         self.chunk_map.retain(|(d, _), _| d != &dim);
         self.distant_map.retain(|(d, _), _| d != &dim);
         self.evicts.remove(&dim);
-        self.chunk_evict_bounds.remove(&dim);
+        self.evict_bounds.remove(&dim);
         self.mesh_dispatches.remove(&dim);
-        self.control.push_back(ControlCmd::ClearDim(dim));
+        self.push_control(ControlCmd::ClearDim(dim));
     }
 
     fn push_clear_all(&mut self) {
@@ -830,15 +862,15 @@ impl IngestQueue {
         self.distant_order.clear();
         self.distant_map.clear();
         self.evicts.clear();
-        self.chunk_evict_bounds.clear();
+        self.evict_bounds.clear();
         self.mesh_dispatches.clear();
-        self.control.push_back(ControlCmd::ClearAll);
+        self.push_control(ControlCmd::ClearAll);
     }
 
     /// Wake every waiter (`Barrier`, `QueryTimestamp`, `QueryDto`) when the actor exits
     /// unexpectedly so callers never hang on a dead thread.
     fn wake_all_waiters(&mut self) {
-        for cmd in self.control.drain(..) {
+        for (_, cmd) in self.control.drain(..) {
             match cmd {
                 ControlCmd::QueryTimestamp(_, _, reply) => {
                     let (lock, cv) = &*reply;
@@ -854,7 +886,7 @@ impl IngestQueue {
             }
         }
         for cmd in self.drain_control.drain(..) {
-            if let DrainCmd::Barrier(done) = cmd {
+            if let DrainCmd::Barrier { done, .. } = cmd {
                 let (lock, cv) = &*done;
                 *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 cv.notify_all();
@@ -921,16 +953,24 @@ impl IngestActor {
         res
     }
 
-    /// Wait until all queued chunk, distant, and evict work ahead of this barrier has completed.
-    /// Returns immediately if the actor thread is not running or has panicked (never hangs).
-    fn barrier(&self) {
+    /// Wait until all queued chunk, distant, and evict work with `seq <= barrier_seq` has
+    /// completed, even if another thread continues pushing newer work. Returns `Err(ActorFailed)`
+    /// if the actor thread has panicked (never hangs or reports false success).
+    fn barrier(&self) -> Result<(), ActorFailed> {
+        if self.is_dead() {
+            return Err(ActorFailed);
+        }
         {
             let guard = self.handle.lock().unwrap_or_else(|e| e.into_inner());
             let Some(h) = guard.as_ref() else {
-                return;
+                return Ok(());
             };
-            if h.is_finished() || self.is_dead() {
-                return;
+            if h.is_finished() {
+                return if self.is_dead() {
+                    Err(ActorFailed)
+                } else {
+                    Ok(())
+                };
             }
         }
         let done = Arc::new((Mutex::new(false), Condvar::new()));
@@ -938,10 +978,13 @@ impl IngestActor {
             let (lock, cv) = &*self.queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             if self.is_dead() {
-                return;
+                return Err(ActorFailed);
             }
-            q.drain_control
-                .push_back(DrainCmd::Barrier(Arc::clone(&done)));
+            let up_to_seq = q.next_seq;
+            q.drain_control.push_back(DrainCmd::Barrier {
+                up_to_seq,
+                done: Arc::clone(&done),
+            });
             INGEST_QUEUE_DEPTH.store(q.len(), Ordering::Relaxed);
             cv.notify_one();
         }
@@ -952,6 +995,11 @@ impl IngestActor {
                 .wait_timeout(finished, Duration::from_millis(25))
                 .unwrap_or_else(|e| e.into_inner());
             finished = next;
+        }
+        if self.is_dead() {
+            Err(ActorFailed)
+        } else {
+            Ok(())
         }
     }
 
@@ -979,9 +1027,10 @@ impl IngestActor {
 
 static INGEST_ACTOR: LazyLock<IngestActor> = LazyLock::new(IngestActor::new);
 
-/// Drain all pending ingest work synchronously (used by world close / shutdown and tests).
-pub fn barrier() {
-    INGEST_ACTOR.barrier();
+/// Drain all pending ingest work queued before this call (used by world close / shutdown and
+/// tests). Returns `Err(ActorFailed)` if the ingest actor panicked.
+pub fn barrier() -> Result<(), ActorFailed> {
+    INGEST_ACTOR.barrier()
 }
 
 /// Drain all pending ingest work and join the background ingest actor with no timeout.
@@ -989,13 +1038,15 @@ pub fn shutdown_and_join() {
     INGEST_ACTOR.shutdown_and_join();
 }
 
-/// Incrementally update `STATUS[dim]` for `added` and `removed` positions instead of rebuilding
-/// the entire `HashSet` on every batch.
+/// Incrementally update `STATUS[dim]` for `added` and `removed` positions. Rebuilds
+/// `CoverageSnapshot` only when `refresh_coverage` is `true` (throttled per batch, always flushed
+/// before a barrier) so bursts do not copy the coverage table on every batch.
 fn publish_dim_status_delta(
     p: &Pipeline,
     dim: &str,
     added: &[OctreeSectionPos],
     removed: &[OctreeSectionPos],
+    refresh_coverage: bool,
 ) {
     let Some(store) = p.stores.get(dim) else {
         STATUS.lock().unwrap_or_else(|e| e.into_inner()).remove(dim);
@@ -1003,13 +1054,15 @@ fn publish_dim_status_delta(
     };
     let kept = p.kept.get(dim).map_or(0, crate::kept::KeptSections::len);
     let y_bounds = store.y_bounds();
-    let coverage = Arc::new(store.coverage_snapshot());
+    let coverage = refresh_coverage.then(|| Arc::new(store.coverage_snapshot()));
 
     let mut map = STATUS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = map.entry(dim.to_owned()).or_default();
     entry.kept = kept;
     entry.y_bounds = y_bounds;
-    entry.coverage = coverage;
+    if let Some(cov) = coverage {
+        entry.coverage = cov;
+    }
 
     if !added.is_empty() || !removed.is_empty() {
         let mut need_mut = false;
@@ -1143,13 +1196,16 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
     let mut p = Pipeline::default();
     let mut window_start = Instant::now();
     let mut busy_ns: u128 = 0;
+    let mut coverage_dirty: HashSet<String> = HashSet::new();
+    let mut last_coverage_publish = Instant::now();
+    const COVERAGE_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
 
     loop {
         // Pop one fair round-robin slice: immediate control first; then up to 1 evict, a burst of
         // chunks, a burst of distant grids, and 1 mesh dispatch (so evict/mesh never starve
-        // ingest); and `drain_control` (`DrainSavesAll`, `Barrier`, `Shutdown`) only once all
-        // queued work ahead of it is empty.
-        let (ctrl, evict, chunk_batch, distant_batch, mesh_req, drain_cmd) = {
+        // ingest). `DrainCmd::Barrier` / `DrainSavesAll` fire as soon as all items with
+        // `seq <= up_to_seq` have been processed, even while another thread keeps pushing.
+        let (ctrl, evict, chunk_batch, distant_batch, dropped_distant, mesh_req, drain_cmd) = {
             let (lock, cv) = &*queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             while q.is_empty() {
@@ -1163,13 +1219,13 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 }
                 q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
             }
-            let ctrl = q.control.pop_front();
+            let ctrl = q.control.pop_front().map(|(_, c)| c);
             let evict = if ctrl.is_none() {
                 q.evicts
                     .keys()
                     .next()
                     .cloned()
-                    .and_then(|k| q.evicts.remove(&k).map(|v| (k, v)))
+                    .and_then(|k| q.evicts.remove(&k).map(|(_, v)| (k, v)))
             } else {
                 None
             };
@@ -1181,9 +1237,12 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 }
             }
             let mut distant = Vec::new();
+            let mut dropped_distant = Vec::new();
             if ctrl.is_none() {
                 while distant.len() < DISTANT_BURST {
-                    let Some(d) = q.pop_distant() else { break };
+                    let Some(d) = q.pop_distant(&mut dropped_distant) else {
+                        break;
+                    };
                     distant.push(d);
                 }
             }
@@ -1196,27 +1255,51 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             } else {
                 None
             };
-            let drain_cmd = if ctrl.is_none()
-                && evict.is_none()
-                && chunks.is_empty()
-                && distant.is_empty()
-                && !q.has_pending_work()
-            {
+            let drain_ready = match q.drain_control.front() {
+                Some(DrainCmd::DrainSavesAll { up_to_seq })
+                | Some(DrainCmd::Barrier { up_to_seq, .. }) => !q.has_work_up_to(*up_to_seq),
+                Some(DrainCmd::Shutdown) => {
+                    ctrl.is_none()
+                        && evict.is_none()
+                        && chunks.is_empty()
+                        && distant.is_empty()
+                        && !q.has_pending_work()
+                }
+                None => false,
+            };
+            let drain_cmd = if drain_ready {
                 q.drain_control.pop_front()
             } else {
                 None
             };
             INGEST_QUEUE_DEPTH.store(q.len(), Ordering::Relaxed);
-            (ctrl, evict, chunks, distant, mesh_req, drain_cmd)
+            (
+                ctrl,
+                evict,
+                chunks,
+                distant,
+                dropped_distant,
+                mesh_req,
+                drain_cmd,
+            )
         };
 
         let work_start = Instant::now();
+        if !dropped_distant.is_empty() {
+            let mut pending = PENDING_DISTANT.lock().unwrap_or_else(|e| e.into_inner());
+            for (dim, pos) in dropped_distant {
+                if let Some(set) = pending.get_mut(&dim) {
+                    set.remove(&pos);
+                }
+            }
+        }
 
         if let Some(cmd) = ctrl {
             match cmd {
                 ControlCmd::ClearDim(dim) => {
                     p.clear_dimension(&dim);
                     MESH_WORKER.clear_dim(&dim);
+                    coverage_dirty.remove(&dim);
                     STATUS
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1237,6 +1320,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 ControlCmd::ClearAll => {
                     p.clear_all();
                     MESH_WORKER.clear_all();
+                    coverage_dirty.clear();
                     STATUS.lock().unwrap_or_else(|e| e.into_inner()).clear();
                     REQUESTED_DISK
                         .lock()
@@ -1260,13 +1344,14 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                             .unwrap_or_else(|e| e.into_inner())
                             .opacities_snapshot();
                         let touched = propagate_with_opacities(&mut p, &dim, &opacities);
-                        publish_dim_status_delta(&p, &dim, &touched, &[]);
+                        publish_dim_status_delta(&p, &dim, &touched, &[], false);
+                        coverage_dirty.insert(dim);
                     }
                 }
                 ControlCmd::InvalidateCoarse(dim, pos) => {
                     if let Some(store) = p.stores.get_mut(&dim) {
                         store.invalidate_coarse_target(pos);
-                        publish_dim_status_delta(&p, &dim, &[], &[]);
+                        publish_dim_status_delta(&p, &dim, &[], &[], true);
                     }
                 }
                 ControlCmd::RequeueDim(dim) => {
@@ -1296,7 +1381,8 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                         }
                     }
                     for (dim, added) in added_by_dim {
-                        publish_dim_status_delta(&p, &dim, &added, &[]);
+                        publish_dim_status_delta(&p, &dim, &added, &[], false);
+                        coverage_dirty.insert(dim);
                     }
                 }
                 ControlCmd::SyncSection(SyncSectionReq {
@@ -1311,7 +1397,8 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                             .or_default()
                             .replace_section(section);
                         p.queue(&dim, [pos]);
-                        publish_dim_status_delta(&p, &dim, &[pos], &[]);
+                        publish_dim_status_delta(&p, &dim, &[pos], &[], false);
+                        coverage_dirty.insert(dim);
                     }
                 }
                 ControlCmd::SyncLost(dim, pos) => {
@@ -1368,9 +1455,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
         if let Some((dim, req)) = evict
             && is_epoch_current(&dim, req.epoch)
         {
-            let evict_dist = req.max_dist_blocks
-                * (crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN)
-                + 128.0;
+            let evict_dists = evict_radii_from_active(req.active_radii);
             let mut retire_gpu = Vec::new();
             let mut added_back = Vec::new();
             let evicted = if let Some(store) = p.stores.get_mut(&dim) {
@@ -1378,7 +1463,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 store.take_evictable_out_of_range(
                     req.cam[0],
                     req.cam[2],
-                    evict_dist,
+                    evict_dists,
                     EVICT_PER_TICK,
                     |pos| unsaved.is_some_and(|u| u.contains(&pos)),
                 )
@@ -1419,7 +1504,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 let returning = kept.take_coarsest_in_range(
                     req.cam[0],
                     req.cam[2],
-                    req.max_dist_blocks,
+                    req.active_radii,
                     BRING_BACK_PER_TICK,
                 );
                 if !returning.is_empty() {
@@ -1441,7 +1526,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     empty_section(pos, false),
                 );
             }
-            publish_dim_status_delta(&p, &dim, &added_back, &retire_gpu);
+            publish_dim_status_delta(&p, &dim, &added_back, &retire_gpu, false);
+            if !added_back.is_empty() || !retire_gpu.is_empty() {
+                coverage_dirty.insert(dim);
+            }
         }
 
         if !chunk_batch.is_empty() {
@@ -1489,7 +1577,8 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
             for dim in touched_dims {
                 let touched = propagate_with_opacities(&mut p, &dim, &opacities);
-                publish_dim_status_delta(&p, &dim, &touched, &[]);
+                publish_dim_status_delta(&p, &dim, &touched, &[], false);
+                coverage_dirty.insert(dim);
             }
         }
 
@@ -1527,7 +1616,8 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
             for dim in touched_dims {
                 let touched = propagate_with_opacities(&mut p, &dim, &opacities);
-                publish_dim_status_delta(&p, &dim, &touched, &[]);
+                publish_dim_status_delta(&p, &dim, &touched, &[], false);
+                coverage_dirty.insert(dim);
             }
             if !completed_positions.is_empty() {
                 let mut pending = PENDING_DISTANT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1554,12 +1644,22 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
         }
 
+        let flush_coverage = !coverage_dirty.is_empty()
+            && (drain_cmd.is_some()
+                || last_coverage_publish.elapsed() >= COVERAGE_PUBLISH_INTERVAL);
+        if flush_coverage {
+            for dim in coverage_dirty.drain() {
+                publish_dim_status_delta(&p, &dim, &[], &[], true);
+            }
+            last_coverage_publish = Instant::now();
+        }
+
         if let Some(cmd) = drain_cmd {
             match cmd {
-                DrainCmd::DrainSavesAll => {
+                DrainCmd::DrainSavesAll { .. } => {
                     drain_actor_saves(&mut p, usize::MAX);
                 }
-                DrainCmd::Barrier(done) => {
+                DrainCmd::Barrier { done, .. } => {
                     let (lock, cv) = &*done;
                     *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
                     cv.notify_all();
@@ -2049,8 +2149,7 @@ pub fn clear_dimension(dim: &str) {
 pub fn forget_gpu_residency(dim: &str) {
     INGEST_ACTOR.with_queue(|q| {
         q.mesh_dispatches.remove(dim);
-        q.control
-            .push_back(ControlCmd::ForgetGpuResidency(dim.to_owned()));
+        q.push_control(ControlCmd::ForgetGpuResidency(dim.to_owned()));
     });
     MESH_WORKER.clear_dim(dim);
 }
@@ -2058,7 +2157,7 @@ pub fn forget_gpu_residency(dim: &str) {
 /// Queues the entering dimension's retained sections for upload; returns the known section count
 /// from the last published status snapshot.
 pub fn requeue_dimension(dim: &str) -> usize {
-    INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::RequeueDim(dim.to_owned())));
+    INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::RequeueDim(dim.to_owned())));
     STATUS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -2071,7 +2170,7 @@ pub fn requeue_dimension(dim: &str) -> usize {
 pub fn clear_all() {
     bump_world_epoch();
     INGEST_ACTOR.with_queue(IngestQueue::push_clear_all);
-    INGEST_ACTOR.barrier();
+    let _ = INGEST_ACTOR.barrier();
     MESH_WORKER.clear_all();
     CLIENT_MODELS
         .lock()
@@ -2090,7 +2189,7 @@ pub fn invalidate_models() -> usize {
         cm.baked = 0;
         cm.models_dirty = true;
     }
-    INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::QueueAll));
+    INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::QueueAll));
     STATUS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -2107,7 +2206,7 @@ pub(crate) fn reset_arena_state() -> usize {
         cm.models_dirty = true;
         cm.uploaded_biomes = None;
     }
-    INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::ResetArenaState));
+    INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::ResetArenaState));
     STATUS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -2314,8 +2413,7 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
         let bounds = (min_y, min_y + height);
         y_bounds = Some(bounds);
         INGEST_ACTOR.with_queue(|q| {
-            q.control
-                .push_back(ControlCmd::SetYBounds(dim.to_owned(), bounds));
+            q.push_control(ControlCmd::SetYBounds(dim.to_owned(), bounds));
         });
     }
 
@@ -2423,36 +2521,28 @@ pub fn detail_section_counts(dim: &str) -> Option<([usize; 5], usize)> {
     Some((by_detail, kept))
 }
 
-/// Ask the background ingest actor to evict clean out-of-range sections beyond
-/// `max_dist_blocks * 20/19 + 128` into `KeptSections` and restore in-range kept sections
-/// coarsest-first. Also cancels queued out-of-range chunks and distant grids and clears their
-/// `PENDING_DISTANT` entries so leaves can be rescheduled if the camera returns.
+/// Ask the background ingest actor to evict clean out-of-range sections beyond each detail
+/// level's active ring (`active_radii[detail] * 20/19 + 128`) into `KeptSections` and restore
+/// in-range kept sections coarsest-first. Out-of-range queued chunks and distant grids are lazily
+/// dropped on pop in O(1) (clearing `PENDING_DISTANT` for dropped distant items).
 pub fn maintain_kept_and_bring_back(
     dim: &str,
     cam: [f64; 3],
-    max_dist_blocks: f64,
+    active_radii: [f64; 5],
     rd_chunks: u32,
 ) {
     let epoch = current_epoch(dim);
-    let dropped_distant = INGEST_ACTOR.with_queue(|q| {
+    INGEST_ACTOR.with_queue(|q| {
         q.push_evict(
             dim.to_owned(),
             EvictReq {
                 epoch,
                 cam,
-                max_dist_blocks,
+                active_radii,
                 rd_chunks,
             },
-        )
+        );
     });
-    if !dropped_distant.is_empty() {
-        let mut pending = PENDING_DISTANT.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(set) = pending.get_mut(dim) {
-            for pos in dropped_distant {
-                set.remove(&pos);
-            }
-        }
-    }
 }
 
 fn empty_section(pos: OctreeSectionPos, complete: bool) -> BuiltSection {
@@ -2510,15 +2600,13 @@ pub(crate) fn pick_distant_target(
 
 pub(crate) fn invalidate_coarse_target(dim: &str, pos: SectionPos) {
     INGEST_ACTOR.with_queue(|q| {
-        q.control
-            .push_back(ControlCmd::InvalidateCoarse(dim.to_owned(), pos));
+        q.push_control(ControlCmd::InvalidateCoarse(dim.to_owned(), pos));
     });
 }
 
 pub(crate) fn set_y_bounds(dim: &str, bounds: (i32, i32)) {
     INGEST_ACTOR.with_queue(|q| {
-        q.control
-            .push_back(ControlCmd::SetYBounds(dim.to_owned(), bounds));
+        q.push_control(ControlCmd::SetYBounds(dim.to_owned(), bounds));
     });
 }
 
@@ -2639,18 +2727,34 @@ pub(crate) fn ingest_distant(
 
 /// Hand up to `limit` changed sections of every dimension to the I/O worker (it coalesces newer
 /// saves of one section). During ticks (`limit < usize::MAX`) this never blocks on the ingest
-/// actor; at shutdown (`limit == usize::MAX`) it queues `DrainSavesAll` behind all pending chunk
-/// and distant work and waits on a barrier so every dirty section is written. Returns how many
-/// were queued.
-pub fn flush_saves(io: &LodIoWorker, world_dir: &Path, limit: usize) -> usize {
+/// actor; at shutdown (`limit == usize::MAX`) it queues `DrainSavesAll` behind all pending work
+/// and waits on a sequence-stamped barrier so every dirty section is written. Returns
+/// `Err(ActorFailed)` if the ingest actor panicked so world close can log what could not be saved.
+pub fn flush_saves(io: &LodIoWorker, world_dir: &Path, limit: usize) -> Result<usize, ActorFailed> {
+    flush_saves_on(&INGEST_ACTOR, io, world_dir, limit)
+}
+
+fn flush_saves_on(
+    actor: &IngestActor,
+    io: &LodIoWorker,
+    world_dir: &Path,
+    limit: usize,
+) -> Result<usize, ActorFailed> {
+    if actor.is_dead() {
+        return Err(ActorFailed);
+    }
     if limit == 0 {
-        return 0;
+        return Ok(0);
     }
     if limit == usize::MAX {
-        INGEST_ACTOR.with_queue(|q| q.drain_control.push_back(DrainCmd::DrainSavesAll));
-        INGEST_ACTOR.barrier();
+        actor.with_queue(|q| {
+            let up_to_seq = q.next_seq;
+            q.drain_control
+                .push_back(DrainCmd::DrainSavesAll { up_to_seq });
+        });
+        actor.barrier()?;
     } else {
-        INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::DrainSavesBudget(limit)));
+        actor.with_queue(|q| q.push_control(ControlCmd::DrainSavesBudget(limit)));
     }
     let batch: Vec<ReadySave> = {
         let mut ready = READY_SAVES.lock().unwrap_or_else(|e| e.into_inner());
@@ -2667,7 +2771,7 @@ pub fn flush_saves(io: &LodIoWorker, world_dir: &Path, limit: usize) -> usize {
             item.complete,
         );
     }
-    queued
+    Ok(queued)
 }
 
 /// Ask disk for stored octree sections covering the desired leaves across the full configured
@@ -2765,7 +2869,7 @@ pub fn adopt_loaded(host: &dyn ServerHost, io: &LodIoWorker) {
         entries.push((epoch, l.dimension, section, l.complete));
     }
     if !entries.is_empty() {
-        INGEST_ACTOR.with_queue(|q| q.control.push_back(ControlCmd::AdoptLoaded(entries)));
+        INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::AdoptLoaded(entries)));
     }
 }
 
@@ -2817,7 +2921,11 @@ pub fn client_sync(
         }));
     }
     if !cmds.is_empty() {
-        INGEST_ACTOR.with_queue(|q| q.control.extend(cmds));
+        INGEST_ACTOR.with_queue(|q| {
+            for cmd in cmds {
+                q.push_control(cmd);
+            }
+        });
     }
 
     let present = STATUS
@@ -2870,7 +2978,7 @@ impl ServerSource<PlayerRef> for PipelineSource {
     fn section_timestamp(&self, level: &str, pos: OctreeSectionPos) -> Option<i64> {
         let reply = Arc::new((Mutex::new(None), Condvar::new()));
         INGEST_ACTOR.with_queue(|q| {
-            q.control.push_back(ControlCmd::QueryTimestamp(
+            q.push_control(ControlCmd::QueryTimestamp(
                 level.to_owned(),
                 pos,
                 Arc::clone(&reply),
@@ -2890,7 +2998,7 @@ impl ServerSource<PlayerRef> for PipelineSource {
     fn section_dto(&self, level: &str, pos: OctreeSectionPos) -> Option<OctreeSectionDto> {
         let reply = Arc::new((Mutex::new(None), Condvar::new()));
         INGEST_ACTOR.with_queue(|q| {
-            q.control.push_back(ControlCmd::QueryDto(
+            q.push_control(ControlCmd::QueryDto(
                 level.to_owned(),
                 pos,
                 Arc::clone(&reply),
@@ -4415,34 +4523,36 @@ mod tests {
         // Coalesced the two `near` entries into one with the newer outcome.
         assert_eq!(q.distant_map.len(), 3);
         assert_eq!(
-            q.distant_map[&("minecraft:overworld".to_owned(), near)].outcome,
+            q.distant_map[&("minecraft:overworld".to_owned(), near)]
+                .1
+                .outcome,
             GenOutcome::Complete
         );
 
-        // Evict overworld beyond 512 blocks: drops `far` in overworld, returns it so the caller
-        // clears `PENDING_DISTANT`, and keeps `near` and nether.
-        let dropped = q.push_evict(
+        // Evict overworld beyond 512 blocks: O(1) under lock, lazily drops `far` in overworld on
+        // pop (collecting it in `dropped` so the actor clears `PENDING_DISTANT`) and keeps `near`
+        // and nether.
+        q.push_evict(
             "minecraft:overworld".into(),
             EvictReq {
                 epoch: current_epoch("minecraft:overworld"),
                 cam: [0.0, 64.0, 0.0],
-                max_dist_blocks: 512.0,
+                active_radii: [512.0; 5],
                 rd_chunks: 32,
             },
         );
-        assert_eq!(dropped, vec![far]);
-        assert_eq!(q.distant_map.len(), 2);
-        assert!(
-            q.distant_map
-                .contains_key(&("minecraft:overworld".into(), near))
-        );
-        assert!(
-            q.distant_map
-                .contains_key(&("minecraft:the_nether".into(), far))
-        );
-        assert!(
-            !q.distant_map
-                .contains_key(&("minecraft:overworld".into(), far))
+        let mut dropped = Vec::new();
+        let mut kept = Vec::new();
+        while let Some(item) = q.pop_distant(&mut dropped) {
+            kept.push((item.dim, item.pos));
+        }
+        assert_eq!(dropped, vec![("minecraft:overworld".to_owned(), far)]);
+        assert_eq!(
+            kept,
+            vec![
+                ("minecraft:overworld".to_owned(), near),
+                ("minecraft:the_nether".to_owned(), far),
+            ]
         );
     }
 
@@ -4464,7 +4574,7 @@ mod tests {
             EvictReq {
                 epoch: current_epoch("minecraft:overworld"),
                 cam: [0.0, 64.0, 0.0],
-                max_dist_blocks: 512.0,
+                active_radii: [512.0; 5],
                 rd_chunks: 32,
             },
         );
@@ -4475,9 +4585,10 @@ mod tests {
                 .contains_key(&("minecraft:the_nether".into(), SectionPos::new(1, 0, 0)))
         );
         assert!(!q.evicts.contains_key("minecraft:overworld"));
+        assert!(!q.evict_bounds.contains_key("minecraft:overworld"));
         assert!(matches!(
             q.control.back(),
-            Some(ControlCmd::ClearDim(d)) if d == "minecraft:overworld"
+            Some((_, ControlCmd::ClearDim(d))) if d == "minecraft:overworld"
         ));
     }
 
@@ -4490,19 +4601,19 @@ mod tests {
         let mut section = OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0));
         section.set(0, 0, 0, Voxel::new(1, 0, 15, 0));
         INGEST_ACTOR.with_queue(|q| {
-            q.control.push_back(ControlCmd::AdoptLoaded(vec![(
+            q.push_control(ControlCmd::AdoptLoaded(vec![(
                 epoch,
                 dim.to_owned(),
                 section,
                 true,
             )]));
         });
-        barrier();
+        barrier().expect("actor healthy");
         let (by_detail, kept) = detail_section_counts(dim).expect("status available");
         assert_eq!(by_detail[0], 1);
         assert_eq!(kept, 0);
         clear_dimension(dim);
-        barrier();
+        barrier().expect("actor healthy");
         let (by_detail_after, _) = detail_section_counts(dim).expect("status available");
         assert_eq!(by_detail_after[0], 0);
     }
@@ -4510,17 +4621,17 @@ mod tests {
     #[test]
     fn ingest_actor_panic_unblocks_barrier_and_stays_failed() {
         let actor = IngestActor::new();
-        actor.with_queue(|q| q.control.push_back(ControlCmd::TestPanic));
-        // Barrier must return promptly even if the actor panics before reaching it.
-        actor.barrier();
-        for _ in 0..40 {
-            if actor.is_dead() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        actor.with_queue(|q| q.push_control(ControlCmd::TestPanic));
+        // Barrier must return Err(ActorFailed) promptly if the actor panics before reaching it.
+        assert!(
+            actor.barrier().is_err(),
+            "barrier must report Err(ActorFailed) after actor panic"
+        );
         assert!(actor.is_dead(), "panic must mark the actor failed");
-        actor.barrier();
+        assert!(
+            actor.barrier().is_err(),
+            "subsequent barriers on failed actor must return Err"
+        );
         // A failed actor must not silently respawn; subsequent sends are no-ops.
         assert!(!actor.ensure_started(), "failed actor must not respawn");
         actor.shutdown_and_join();
@@ -4531,10 +4642,103 @@ mod tests {
     }
 
     #[test]
+    fn flush_saves_reports_err_when_actor_failed() {
+        let actor = IngestActor::new();
+        let io = LodIoWorker::spawn();
+        actor.with_queue(|q| q.push_control(ControlCmd::TestPanic));
+        assert!(actor.barrier().is_err());
+        let res = flush_saves_on(&actor, &io, Path::new("."), usize::MAX);
+        assert!(
+            res.is_err(),
+            "flush_saves must report Err(ActorFailed) so world close logs lost dirty sections"
+        );
+        actor.shutdown_and_join();
+    }
+
+    #[test]
+    fn ingest_actor_shutdown_drains_queued_work_before_joining() {
+        let dim = "test:actor-shutdown-drain";
+        clear_dimension(dim);
+        barrier().expect("global actor healthy");
+        let actor = IngestActor::new();
+        let epoch = current_epoch(dim);
+        let mut section = OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0));
+        section.set(0, 0, 0, Voxel::new(1, 0, 15, 0));
+        actor.with_queue(|q| {
+            q.push_control(ControlCmd::AdoptLoaded(vec![(
+                epoch,
+                dim.to_owned(),
+                section,
+                true,
+            )]));
+        });
+        actor.shutdown_and_join();
+        assert!(!actor.is_dead(), "clean shutdown must not mark actor dead");
+        let (by_detail, _) = detail_section_counts(dim).expect("status published");
+        assert_eq!(
+            by_detail[0], 1,
+            "shutdown_and_join must drain queued work before exiting"
+        );
+        clear_dimension(dim);
+        barrier().expect("global actor healthy");
+    }
+
+    #[test]
+    fn ingest_barrier_completes_while_producer_keeps_pushing() {
+        use std::sync::atomic::AtomicBool;
+        let actor = IngestActor::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        // Warm up the actor so `barrier()` actually enqueues a `DrainCmd::Barrier`.
+        actor.with_queue(|q| {
+            q.push_evict(
+                "test:barrier-bounded".into(),
+                EvictReq {
+                    epoch: (0, 0),
+                    cam: [0.0, 64.0, 0.0],
+                    active_radii: [128.0; 5],
+                    rd_chunks: 8,
+                },
+            );
+        });
+        let producer = std::thread::spawn({
+            // Keep pushing newer evict requests on another thread while `barrier()` waits.
+            let queue = Arc::clone(&actor.queue);
+            move || {
+                while !stop_bg.load(Ordering::Relaxed) {
+                    {
+                        let (lock, cv) = &*queue;
+                        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        q.push_evict(
+                            "test:barrier-bounded".into(),
+                            EvictReq {
+                                epoch: (0, 0),
+                                cam: [0.0, 64.0, 0.0],
+                                active_radii: [128.0; 5],
+                                rd_chunks: 8,
+                            },
+                        );
+                        cv.notify_one();
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let res = actor.barrier();
+        stop.store(true, Ordering::Relaxed);
+        producer.join().unwrap();
+        assert!(
+            res.is_ok(),
+            "sequence-stamped barrier must complete even while another thread keeps pushing"
+        );
+        actor.shutdown_and_join();
+    }
+
+    #[test]
     fn ingest_evict_clears_pending_distant_so_leaf_can_reschedule() {
         let dim = "test:evict-pending-distant";
         clear_dimension(dim);
-        barrier();
+        barrier().expect("actor healthy");
         let far = SectionPos::new(1, 80, 0);
         let mut q = IngestQueue::default();
         q.push_distant(dummy_distant(dim, far, GenOutcome::Complete));
@@ -4545,19 +4749,21 @@ mod tests {
             .or_default()
             .insert(far);
 
-        let dropped = q.push_evict(
+        q.push_evict(
             dim.to_owned(),
             EvictReq {
                 epoch: current_epoch(dim),
                 cam: [0.0, 64.0, 0.0],
-                max_dist_blocks: 512.0,
+                active_radii: [512.0; 5],
                 rd_chunks: 32,
             },
         );
+        let mut dropped = Vec::new();
+        assert!(q.pop_distant(&mut dropped).is_none());
         {
             let mut pending = PENDING_DISTANT.lock().unwrap();
-            if let Some(set) = pending.get_mut(dim) {
-                for pos in dropped {
+            for (d, pos) in dropped {
+                if let Some(set) = pending.get_mut(&d) {
                     set.remove(&pos);
                 }
             }
@@ -4582,7 +4788,7 @@ mod tests {
     fn ingest_barrier_drains_queued_work_before_drain_saves() {
         let dim = "test:barrier-drain-order";
         clear_dimension(dim);
-        barrier();
+        barrier().expect("actor healthy");
         let epoch = current_epoch(dim);
         let target = SectionPos::new(1, 0, 0);
         let grid = Arc::new(coarse_job_grid(target));
@@ -4601,9 +4807,11 @@ mod tests {
                 water_block: 0,
                 outcome: GenOutcome::Complete,
             });
-            q.drain_control.push_back(DrainCmd::DrainSavesAll);
+            let up_to_seq = q.next_seq;
+            q.drain_control
+                .push_back(DrainCmd::DrainSavesAll { up_to_seq });
         });
-        barrier();
+        barrier().expect("actor healthy");
         let saved_for_dim: usize = {
             let mut ready = READY_SAVES.lock().unwrap();
             let mut count = 0;
@@ -4622,7 +4830,7 @@ mod tests {
             "DrainSavesAll + barrier must process queued distant work before draining saves"
         );
         clear_dimension(dim);
-        barrier();
+        barrier().expect("actor healthy");
     }
 
     #[test]
@@ -4631,7 +4839,7 @@ mod tests {
         let dim_b = "test:clear-dim-b";
         clear_dimension(dim_a);
         clear_dimension(dim_b);
-        barrier();
+        barrier().expect("actor healthy");
 
         let stale_epoch = current_epoch(dim_a);
         {
@@ -4651,7 +4859,7 @@ mod tests {
         }
 
         clear_dimension(dim_a);
-        barrier();
+        barrier().expect("actor healthy");
         {
             let ready = READY_SAVES.lock().unwrap();
             assert!(
@@ -4668,20 +4876,20 @@ mod tests {
         let mut section = OctreeSection::new(OctreeSectionPos::new(0, 0, 0, 0));
         section.set(0, 0, 0, Voxel::new(1, 0, 15, 0));
         INGEST_ACTOR.with_queue(|q| {
-            q.control.push_back(ControlCmd::AdoptLoaded(vec![(
+            q.push_control(ControlCmd::AdoptLoaded(vec![(
                 stale_epoch,
                 dim_a.to_owned(),
                 section,
                 true,
             )]));
         });
-        barrier();
+        barrier().expect("actor healthy");
         let (by_detail, _) = detail_section_counts(dim_a).expect("status available");
         assert_eq!(
             by_detail[0], 0,
             "stale epoch work must be dropped after ClearDim"
         );
         clear_dimension(dim_b);
-        barrier();
+        barrier().expect("actor healthy");
     }
 }

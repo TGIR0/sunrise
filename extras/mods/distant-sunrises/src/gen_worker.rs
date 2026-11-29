@@ -873,4 +873,82 @@ mod tests {
         assert!(in_flight.contains_key(&(ow.to_owned(), queued_p2)));
         assert!(in_flight.contains_key(&(nether.to_owned(), queued_nether_p1)));
     }
+
+    #[test]
+    fn result_produced_before_reset_dimension_is_dropped_on_drain() {
+        let pool = GenWorkerPool::new();
+        let dim = "minecraft:overworld";
+        let other = "minecraft:the_nether";
+        let pos = SectionPos::new(1, 2, 3);
+        let global_epoch = pool.shared.global_epoch.load(Ordering::Acquire);
+        let old_dim_epoch = 0u64;
+
+        // Simulate a worker finishing a job for `dim` and `other` before `reset_dimension(dim)`.
+        {
+            let mut in_flight = pool.shared.in_flight.lock().unwrap();
+            in_flight.insert((dim.to_owned(), pos), 10);
+            in_flight.insert((other.to_owned(), pos), 11);
+        }
+        {
+            let mut done = pool.shared.done.lock().unwrap();
+            done.push(GenResult {
+                job_id: 10,
+                global_epoch,
+                dim_epoch: old_dim_epoch,
+                dimension: dim.to_owned(),
+                pos,
+                cells: vec![(0, 0)],
+                grid: None,
+                grid_cell_origin: (0, 0),
+                saved_chunks: Vec::new(),
+                generated_chunks: Vec::new(),
+                outcome: GenOutcome::Complete,
+            });
+            done.push(GenResult {
+                job_id: 11,
+                global_epoch,
+                dim_epoch: 0,
+                dimension: other.to_owned(),
+                pos,
+                cells: vec![(0, 0)],
+                grid: None,
+                grid_cell_origin: (0, 0),
+                saved_chunks: Vec::new(),
+                generated_chunks: Vec::new(),
+                outcome: GenOutcome::Complete,
+            });
+        }
+
+        // Dimension unload bumps `dim`'s epoch; stale `dim` result must be dropped on drain
+        // even if a worker pushed it into `done` right after `reset_dimension`.
+        pool.reset_dimension(dim);
+        {
+            let mut done = pool.shared.done.lock().unwrap();
+            done.push(GenResult {
+                job_id: 10,
+                global_epoch,
+                dim_epoch: old_dim_epoch,
+                dimension: dim.to_owned(),
+                pos,
+                cells: vec![(0, 0)],
+                grid: None,
+                grid_cell_origin: (0, 0),
+                saved_chunks: Vec::new(),
+                generated_chunks: Vec::new(),
+                outcome: GenOutcome::Complete,
+            });
+        }
+
+        assert!(
+            pool.drain_for_dim(dim).is_empty(),
+            "results from before reset_dimension must be dropped on drain"
+        );
+        let other_res = pool.drain_for_dim(other);
+        assert_eq!(
+            other_res.len(),
+            1,
+            "reset_dimension must not drop another dimension's results"
+        );
+        assert_eq!(other_res[0].job_id, 11);
+    }
 }

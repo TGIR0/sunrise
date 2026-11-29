@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 /// Retention window for sections that leave the active view.
 pub const KEPT_FOR: Duration = Duration::from_secs(600);
 
-/// Upper memory budget for kept RLE sections at maximum render distance (256 MiB).
-pub const KEPT_BYTES: usize = 256 << 20;
+/// Upper memory budget for kept RLE sections at maximum render distance (512 MiB, matching the
+/// old engine LOD's `KEPT_BYTES` in `a6b0aee30304:crates/sunrise-client-render/src/lod/kept.rs:21`).
+pub const KEPT_BYTES: usize = 512 << 20;
 
 /// Reference render distance (chunks) at which the full `KEPT_BYTES` budget applies.
 const FULL_BUDGET_RD_CHUNKS: usize = 512;
@@ -57,13 +58,16 @@ impl KeptSections {
         }
     }
 
-    /// Scale the memory budget to the configured render distance (quadratic in radius, clamped
-    /// to `MIN_BUDGET_BYTES..=KEPT_BYTES`).
+    /// Scale the memory budget linearly with the configured render distance (clamped to
+    /// `MIN_BUDGET_BYTES..=KEPT_BYTES`). At far 128 this yields 128 MiB of RLE-compressed octree
+    /// sections — 40% of the old LOD's formula budget (`(512 MiB / 4,700) * 2,937 = 319.9 MiB` in
+    /// `a6b0aee30304:crates/sunrise-client-render/src/lod/kept.rs:21,25,57`, which measured
+    /// 297.7 MB at +1000). Whether 128 MiB covers the full 1,000-block out-and-back is verified by
+    /// the kept size at +1000 in the benchmark.
     pub fn fit_to_render_distance(&mut self, rd_chunks: u32) {
         let rd = (rd_chunks as usize).clamp(16, FULL_BUDGET_RD_CHUNKS);
-        let scaled = (KEPT_BYTES as u128).saturating_mul((rd * rd) as u128)
-            / ((FULL_BUDGET_RD_CHUNKS * FULL_BUDGET_RD_CHUNKS) as u128);
-        self.budget = (scaled as usize).clamp(MIN_BUDGET_BYTES, KEPT_BYTES);
+        let scaled = KEPT_BYTES.saturating_mul(rd) / FULL_BUDGET_RD_CHUNKS;
+        self.budget = scaled.clamp(MIN_BUDGET_BYTES, KEPT_BYTES);
     }
 
     pub fn len(&self) -> usize {
@@ -151,9 +155,9 @@ impl KeptSections {
         }
     }
 
-    /// Take up to `limit` kept sections that are back within `max_dist_blocks` of `(cam_x, cam_z)`,
-    /// ordered **coarsest detail level first** (`MAX_OCTREE_DETAIL` down to `0`) and nearest first
-    /// within each level.
+    /// Take up to `limit` kept sections that are back within their detail level's active radius
+    /// `max_dist_blocks[detail]` of `(cam_x, cam_z)`, ordered **coarsest detail level first**
+    /// (`MAX_OCTREE_DETAIL` down to `0`) and nearest first within each level.
     ///
     /// Intentionally returns one detail level per call so the coarsest horizon level meshes and
     /// uploads before finer levels return (matching the old engine LOD's `Lod::bring_back`).
@@ -161,22 +165,22 @@ impl KeptSections {
         &mut self,
         cam_x: f64,
         cam_z: f64,
-        max_dist_blocks: f64,
+        max_dist_blocks: [f64; 5],
         limit: usize,
     ) -> Vec<(OctreeSection, bool)> {
         if self.entries.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let max_sq = max_dist_blocks * max_dist_blocks;
+        let max_sq = max_dist_blocks.map(|d| d * d);
         // Find the coarsest detail level that currently has at least one in-range kept section.
         let mut best_detail: Option<u8> = None;
         let mut candidates: Vec<(OctreeSectionPos, f64)> = Vec::new();
         for &pos in self.entries.keys() {
+            let detail = pos.detail.min(MAX_OCTREE_DETAIL);
             let d_sq = horizontal_min_dist_sq(pos, cam_x, cam_z);
-            if d_sq > max_sq {
+            if d_sq > max_sq[detail as usize] {
                 continue;
             }
-            let detail = pos.detail.min(MAX_OCTREE_DETAIL);
             match best_detail {
                 Some(best) if detail < best => continue,
                 Some(best) if detail > best => {
@@ -277,20 +281,23 @@ mod tests {
         kept.keep(&d4, true);
         kept.keep(&far, true);
 
-        let batch1 = kept.take_coarsest_in_range(0.0, 0.0, 1024.0, 8);
+        let batch1 = kept.take_coarsest_in_range(0.0, 0.0, [1024.0; 5], 8);
         assert_eq!(batch1.len(), 1);
         assert_eq!(batch1[0].0.pos, d4.pos);
 
-        let batch2 = kept.take_coarsest_in_range(0.0, 0.0, 1024.0, 8);
+        let batch2 = kept.take_coarsest_in_range(0.0, 0.0, [1024.0; 5], 8);
         assert_eq!(batch2.len(), 1);
         assert_eq!(batch2[0].0.pos, d2.pos);
 
-        let batch3 = kept.take_coarsest_in_range(0.0, 0.0, 1024.0, 8);
+        let batch3 = kept.take_coarsest_in_range(0.0, 0.0, [1024.0; 5], 8);
         assert_eq!(batch3.len(), 1);
         assert_eq!(batch3[0].0.pos, d0.pos);
 
         // The out-of-range section stays in `kept`.
-        assert!(kept.take_coarsest_in_range(0.0, 0.0, 1024.0, 8).is_empty());
+        assert!(
+            kept.take_coarsest_in_range(0.0, 0.0, [1024.0; 5], 8)
+                .is_empty()
+        );
         assert!(kept.contains(&far.pos));
     }
 }

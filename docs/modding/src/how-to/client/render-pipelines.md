@@ -266,8 +266,11 @@ A pipeline reads large, sparsely updated data (compact geometry records, per-ins
 a std430 storage buffer. Create it once with `host.create_storage_buffer(&StorageBufferDescriptor::new(size))`
 (a multiple of 4 bytes, up to the device's `max_buffer_size`), update ranges with
 `buffer.write_range(host, offset, bytes)` (queued and applied in call order before the next frame),
-and free it with `buffer.release(host)`. See `StorageBufferRef` for when a mod must recreate a
-buffer instead of reusing its handle.
+copy GPU-to-GPU from a buffer created with `.copy_src()` via
+`dst.copy_from(host, src, src_offset, dst_offset, size)` (`com.mojang.renderpearl`
+`CommandEncoder.copyToBuffer`, applied in call order with `write_range`; releasing `src` afterwards
+keeps it alive until the copy runs), and free it with `buffer.release(host)`. See
+`StorageBufferRef` for when a mod must recreate a buffer instead of reusing its handle.
 
 Declare it in the layout with `BindEntry::new("Tints", BindingKind::StorageBuffer { read_only: true, min_size: 16 })`
 (`min_size` is the smallest range the block accepts, 16 for a `vec4[]` block; it must be non-zero and

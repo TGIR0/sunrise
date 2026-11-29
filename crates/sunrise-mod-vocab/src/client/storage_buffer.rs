@@ -67,6 +67,31 @@ impl StorageBufferRef {
             .storage_buffer_write_range(self, offset, data)
     }
 
+    /// Queue a GPU-to-GPU copy of `size` bytes from `src` at `src_offset` into `self` at
+    /// `dst_offset` (`com.mojang.renderpearl` `CommandEncoder.copyToBuffer`, backed by wgpu
+    /// `CommandEncoder::copy_buffer_to_buffer`).
+    ///
+    /// Returns [`BufferError::NotReadable`] if `src` was created without
+    /// [`StorageBufferDescriptor::copy_src`], [`BufferError::InvalidAlignment`] if any offset or
+    /// `size` is not a multiple of 4 (`wgpu::COPY_BUFFER_ALIGNMENT`), and
+    /// [`BufferError::OutOfRange`] if either slice exceeds its buffer, overflows, or `src == self`
+    /// (WebGPU forbids same-buffer `copy_buffer_to_buffer`). Applied in call order with
+    /// [`Self::write_range`] before the next frame; releasing `src` afterwards keeps it alive until
+    /// the copy completes.
+    pub fn copy_from(
+        self,
+        host: &(impl StorageBufferContext + ?Sized),
+        src: StorageBufferRef,
+        src_offset: u64,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), BufferError> {
+        host.storage_buffer_backend()
+            .ok_or(BufferError::Unavailable)?
+            .0
+            .storage_buffer_copy_from(self, src, src_offset, dst_offset, size)
+    }
+
     /// The size in bytes this buffer was created with.
     pub fn size(self, host: &(impl StorageBufferContext + ?Sized)) -> Result<u64, BufferError> {
         host.storage_buffer_backend()
@@ -308,6 +333,16 @@ mod tests {
                 data: &[u8],
             ) -> Result<(), BufferError> {
                 *self.written.borrow_mut() = Some((offset, data.to_vec()));
+                Ok(())
+            }
+            fn storage_buffer_copy_from(
+                &self,
+                _: StorageBufferRef,
+                _: StorageBufferRef,
+                _: u64,
+                _: u64,
+                _: u64,
+            ) -> Result<(), BufferError> {
                 Ok(())
             }
             fn storage_buffer_size(&self, _: StorageBufferRef) -> Result<u64, BufferError> {

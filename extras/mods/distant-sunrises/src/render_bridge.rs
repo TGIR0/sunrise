@@ -32,7 +32,7 @@ use std::time::Instant;
 // ---------------------------------------------------------------------------------------------
 
 use crate::gpu_arena::{
-    ArenaConfig, ArenaError, BuiltSection, GPU_TRAV_QUEUE_CAP, GpuArena, RENDER_QUEUE_HEADER_BYTES,
+    ArenaConfig, ArenaError, BuiltSection, GpuArena, MODEL_WORDS, RENDER_QUEUE_HEADER_BYTES,
     TRAVERSAL_ITERATIONS,
 };
 
@@ -762,6 +762,10 @@ fn write_atlas(host: &mut dyn mod_api::ClientHost, atlas: &[u8]) -> bool {
 }
 
 // Lock order: `ARENA` -> `PENDING_TABLES` -> `PENDING_SECTIONS` when nested.
+/// Current GPU arena capacities, starting compact (~20.5 MiB) and doubling on demand when a world
+/// exceeds the initial section, geometry, node, or model budget.
+static ARENA_CONFIG: LazyLock<Mutex<ArenaConfig>> = LazyLock::new(Default::default);
+
 // `ARENA` is never held across a call into `crate::pipeline`.
 fn try_upload_pending(
     host: &mut dyn mod_api::ClientHost,
@@ -771,17 +775,29 @@ fn try_upload_pending(
     let mut guard = ARENA.lock().unwrap();
     let created = guard.is_none();
     if created {
-        *guard = Some(create_state(
-            host,
-            ArenaConfig {
-                max_sections: crate::gpu_arena::VOXY_MAX_SECTIONS,
-                geometry_bytes: crate::gpu_arena::VOXY_GEOMETRY_BYTES,
-            },
-        )?);
+        let cfg = *ARENA_CONFIG.lock().unwrap();
+        *guard = Some(create_state(host, cfg)?);
     }
     let tables = PENDING_TABLES.lock().unwrap().take();
     if let Some(queued) = tables {
-        let state = guard.as_ref().unwrap();
+        let state = guard.as_mut().unwrap();
+        let needed_models = match &queued {
+            PendingTables::Full((words, _, _)) => (words.len() as u64).div_ceil(MODEL_WORDS),
+            PendingTables::TintsOnly(_) => 0,
+        };
+        if needed_models > state.arena.max_models() {
+            let mut next_cfg = state.arena.config();
+            if next_cfg.grow_models_for(needed_models) {
+                match state.arena.grow(host, next_cfg) {
+                    Ok(()) => {
+                        *ARENA_CONFIG.lock().unwrap() = state.arena.config();
+                    }
+                    Err(e) => {
+                        report_arena::<()>("grow model buffer", Err(e));
+                    }
+                }
+            }
+        }
         // Each writer needs the host mutably, but only one runs at a time.
         let host_cell = std::cell::RefCell::new(&mut *host);
         let published = publish_tables_with(
@@ -845,16 +861,49 @@ fn try_upload_pending(
             continue;
         }
         state.arena.forget_empty(&key.0, pos);
-        // `upload_replace` keeps the old section live when the new one cannot be stored.
-        if let Some(new) = report_arena(
-            "upload section",
-            state.arena.upload_replace(host, old, &section),
-        ) {
+        // `upload_replace` keeps the old section live when the new one cannot be stored. On
+        // `GeometryFull` or `SectionsFull`, grow the GPU arena in place via `copy_buffer_to_buffer`
+        // (keeping every live section's id and quad offset) and retry in the same frame.
+        let mut res = state.arena.upload_replace(host, old, &section);
+        while let Err(err @ (ArenaError::GeometryFull | ArenaError::SectionsFull)) = &res {
+            let mut next_cfg = state.arena.config();
+            if !next_cfg.grow_for_error(err) {
+                break;
+            }
+            match state.arena.grow(host, next_cfg) {
+                Ok(()) => {
+                    *ARENA_CONFIG.lock().unwrap() = state.arena.config();
+                    res = state.arena.upload_replace(host, old, &section);
+                }
+                Err(grow_err) => {
+                    report_arena::<()>("grow arena", Err(grow_err));
+                    break;
+                }
+            }
+        }
+        if let Some(new) = report_arena("upload section", res) {
             state.ids.insert(key, new);
         }
     }
-    // Only the active dimension owns arena section slots.
-    let flushed = state.arena.flush(host, active_dim, y_bounds);
+    // Only the active dimension owns arena section slots. Grow on `NodesFull` in place and retry
+    // in the same frame.
+    let mut flushed = state.arena.flush(host, active_dim, y_bounds);
+    while let Err(err @ ArenaError::NodesFull) = &flushed {
+        let mut next_cfg = state.arena.config();
+        if !next_cfg.grow_for_error(err) {
+            break;
+        }
+        match state.arena.grow(host, next_cfg) {
+            Ok(()) => {
+                *ARENA_CONFIG.lock().unwrap() = state.arena.config();
+                flushed = state.arena.flush(host, active_dim, y_bounds);
+            }
+            Err(grow_err) => {
+                report_arena::<()>("grow arena nodes", Err(grow_err));
+                break;
+            }
+        }
+    }
     drop(guard);
     if created {
         crate::pipeline::mark_models_dirty();
@@ -1095,7 +1144,7 @@ pub fn setup_compute(
             let next = (iter + 1) % TRAVERSAL_ITERATIONS;
             let trav_params = Std140(Vec::with_capacity(112))
                 .f32s(&view_proj)
-                .i32s(&[base[0], base[1], base[2], GPU_TRAV_QUEUE_CAP as i32])
+                .i32s(&[base[0], base[1], base[2], arena.trav_queue_cap() as i32])
                 .f32s(&[sub[0], sub[1], sub[2], 0.0])
                 .f32s(&[min_sss, render_distance])
                 .u32s(&[u32::from(next == 0), arena.max_sections()])
