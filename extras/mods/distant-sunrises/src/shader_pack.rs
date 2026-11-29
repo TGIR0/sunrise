@@ -252,6 +252,9 @@ layout(set = 1, binding = 3, std430) readonly buffer ModelBuffer { uint ds_model
 layout(set = 1, binding = 4, std430) readonly buffer BiomeTintBuffer { uint ds_biome_tints[]; };
 layout(set = 1, binding = 7) uniform sampler2D ds_block_atlas;
 
+uniform mat4 dhProjection;
+uniform mat4 dhProjectionInverse;
+
 int dhMaterialId;
 
 const vec3 DS_FACE_NORMALS[6] = vec3[6](
@@ -361,6 +364,11 @@ void sunrise_pack_vertex_init() {
         1.0
     );
     dhMaterialId = int((ds_mflags >> 8) & 0xFu);
+    if (!DS_SHADOW) {
+        gl_ProjectionMatrix = dhProjection;
+        gl_ProjectionMatrixInverse = dhProjectionInverse;
+        gl_ModelViewProjectionMatrix = dhProjection * gl_ModelViewMatrix;
+    }
 }
 "#;
 
@@ -404,7 +412,10 @@ impl DhPackSlot {
     /// vertex stage (`sunrise#6477`/`#6654`).
     pub fn vertex_prelude(self) -> String {
         let translucent = matches!(self, DhPackSlot::Water);
-        format!("const bool DS_TRANSLUCENT = {translucent};\n{VOXY_PACK_VERTEX_PRELUDE_BODY}")
+        let shadow = matches!(self, DhPackSlot::Shadow);
+        format!(
+            "const bool DS_TRANSLUCENT = {translucent};\nconst bool DS_SHADOW = {shadow};\n{VOXY_PACK_VERTEX_PRELUDE_BODY}"
+        )
     }
 
     /// Whether the slot draws into the separate auxiliary DH depth plane (`Aux`).
@@ -687,6 +698,9 @@ mod tests {
             let prelude = b.vertex_prelude.as_deref().expect("vertex prelude");
             assert!(prelude.contains("void sunrise_pack_vertex_init()"));
             assert!(prelude.contains("int dhMaterialId;"));
+            assert!(prelude.contains("gl_ProjectionMatrix = dhProjection;"));
+            let expect_shadow = matches!(slot, DhPackSlot::Shadow);
+            assert!(prelude.contains(&format!("const bool DS_SHADOW = {expect_shadow};")));
             assert_eq!(b.fragment_prelude, None);
         }
         let t = DhPackSlot::Terrain.pack_binding();
