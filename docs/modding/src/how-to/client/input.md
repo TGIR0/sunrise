@@ -95,7 +95,11 @@ than a mapping name.
 
 ## Registered key mappings
 
-Declare each Controls binding once with `Registrar::register_key_mapping` in `Hooks::register`. In
+Declare each Controls binding once with `Registrar::register_key_mapping` in `Hooks::register`. The
+mapping is listed in Options > Controls under your mod's title and, in the Mods screen, as a Key Binds
+row on your mod's generated Config page. Both places rebind and reset the same saved binding. If your mod
+registers its own config screen (`register_config_screen`), Config opens that screen instead and the
+mapping stays in Controls only. In
 `client_setup`, resolve it with `host.mod_key_mapping(owner, id)` and retain the `ModKeyMappingRef`
 for later callbacks. `mapping.binding(host)` returns the current key name and modifiers as
 `(&str, ClientModifiers)`. The name is borrowed from the host; finish using it before a mutable

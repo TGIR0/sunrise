@@ -6206,57 +6206,42 @@ mod tests {
     }
 
     #[test]
-    fn native_mod_key_presentation_marks_conflicts_and_capture_consistently() {
+    fn native_mod_config_keybind_shows_conflicts_and_captures_keys_and_mouse_chords() {
         use crate::mod_list::{Installed, KeyConflictContext, KeyMapping, NativePage};
-        let mut settings = Settings::default();
-        settings.mods.installed.push(Installed {
-            id: "sample".into(),
-            title: "Sample".into(),
-            description: String::new(),
-            problem: None,
-            dev: false,
-            native: Some(NativePage {
-                mappings: vec![KeyMapping {
-                    id: "zoom".into(),
-                    label: "key.zoom".into(),
-                    key: "key.keyboard.x".into(),
-                    context: KeyConflictContext::Universal,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
-        });
-        let mapping = settings.mods.installed[0].native.as_ref().unwrap().mappings[0].clone();
-        let (_, _, _, conflict) = mod_key_presentation(&settings, "sample", &mapping, false);
-        assert!(
-            !conflict.plain().starts_with("[ "),
-            "default pairs do not conflict"
-        );
-        settings
-            .mods
-            .set_binding("sample", "zoom", "key.keyboard.w", 0);
-        let (_, _, _, conflict) = mod_key_presentation(&settings, "sample", &mapping, false);
-        assert!(conflict.plain().starts_with("[ "));
-        let (_, _, _, capturing) = mod_key_presentation(&settings, "sample", &mapping, true);
-        assert!(capturing.plain().starts_with("> "));
+        use winit::{event::MouseButton, keyboard::KeyCode};
 
-        settings
-            .mods
-            .set_binding("sample", "zoom", "key.keyboard.f24", 0);
-        let (_, _, _, clear) = mod_key_presentation(&settings, "sample", &mapping, false);
-        assert!(!clear.plain().starts_with("[ "));
-    }
-
-    #[test]
-    fn native_mod_config_keybind_can_rebind_reset_and_unbind_with_conflict_tooltip() {
-        use crate::mod_list::{Installed, KeyConflictContext, KeyMapping, NativePage};
-        use winit::keyboard::KeyCode;
+        /// The bind button of mod 0's only mapping as Config draws it: its label, its tooltip and
+        /// its centre.
+        fn config_bind(ui: &mut OptionsUi, s: &Settings) -> (Text, Option<String>, f32, f32) {
+            let (widgets, ..) = ui.layout(s, 480.0, 270.0);
+            let bind = widgets
+                .iter()
+                .find(|widget| {
+                    matches!(
+                        widget.kind,
+                        WKind::Button {
+                            act: Act::ModKey(0, 0),
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            let WKind::Button { label, .. } = &bind.kind else {
+                unreachable!()
+            };
+            (
+                label.clone(),
+                tooltip_text(s, bind).map(|tip| tip.plain()),
+                bind.x + bind.w / 2.0,
+                bind.y + bind.h / 2.0,
+            )
+        }
 
         let atlas = atlas();
         let mut settings = Settings::default();
-        for (id, context) in [
-            ("sample", KeyConflictContext::Universal),
-            ("other", KeyConflictContext::Universal),
+        for (id, label, key) in [
+            ("sample", "key.zoom", "key.keyboard.z"),
+            ("other", "key.other", "key.keyboard.x"),
         ] {
             settings.mods.installed.push(Installed {
                 id: id.into(),
@@ -6267,164 +6252,111 @@ mod tests {
                 native: Some(NativePage {
                     mappings: vec![KeyMapping {
                         id: "zoom".into(),
-                        label: "key.zoom".into(),
-                        key: if id == "sample" {
-                            "key.keyboard.z".into()
-                        } else {
-                            "key.keyboard.x".into()
-                        },
-                        context,
+                        label: label.into(),
+                        key: key.into(),
+                        context: KeyConflictContext::Universal,
                         ..Default::default()
                     }],
                     ..Default::default()
                 }),
             });
         }
+        let language = lang::Language::of(
+            "en_us",
+            [
+                ("key.zoom", "Zoom"),
+                ("key.other", "Other Zoom"),
+                ("key.forward", "Walk Forward"),
+                ("key.mouse.left", "Left Button"),
+                ("key.keyboard.left.shift", "Left Shift"),
+                ("key.keyboard.f24", "F24"),
+                ("controls.keybinds.duplicateKeybinds", "Also bound to %s"),
+            ]
+            .map(|(key, text)| (key.to_owned(), text.to_owned())),
+        );
         let mut ui = OptionsUi::default();
         ui.show(Page::NativeMod(0));
-        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
-        let bind = widgets
-            .iter()
-            .find(|widget| {
-                matches!(
-                    widget.kind,
-                    WKind::Button {
-                        act: Act::ModKey(0, 0),
-                        ..
-                    }
-                )
-            })
-            .unwrap();
-        assert!(
-            tooltip_text(&settings, bind).is_none(),
-            "default key has no conflict"
-        );
+        let click = |ui: &mut OptionsUi, settings: &mut Settings, x: f32, y: f32| {
+            ui.click(
+                settings,
+                &atlas,
+                x,
+                y,
+                (480.0, 270.0),
+                [960, 540],
+                false,
+                false,
+            )
+        };
+        lang::scoped(language, || {
+            // No conflict: the default key, plain, with no tooltip.
+            let (label, tip, ..) = config_bind(&mut ui, &settings);
+            assert_eq!(label.plain(), "Z");
+            assert_ne!(label.chars().next().unwrap().1.color, Some(text::YELLOW));
+            assert_eq!(tip, None);
 
-        // The vanilla forward key conflicts with the universal native mapping.
-        settings
-            .mods
-            .set_binding("sample", "zoom", "key.keyboard.w", 0);
-        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
-        let bind = widgets
-            .iter()
-            .find(|widget| {
-                matches!(
-                    widget.kind,
-                    WKind::Button {
-                        act: Act::ModKey(0, 0),
-                        ..
-                    }
-                )
-            })
-            .unwrap();
-        assert!(tooltip_text(&settings, bind).is_some());
-
-        // A second mod's binding also appears as a conflict tooltip.
-        settings
-            .mods
-            .set_binding("sample", "zoom", "key.keyboard.f24", 0);
-        settings
-            .mods
-            .set_binding("other", "zoom", "key.keyboard.f24", 0);
-        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
-        let bind = widgets
-            .iter()
-            .find(|widget| {
-                matches!(
-                    widget.kind,
-                    WKind::Button {
-                        act: Act::ModKey(0, 0),
-                        ..
-                    }
-                )
-            })
-            .unwrap();
-        assert!(tooltip_text(&settings, bind).is_some());
-
-        let x = bind.x + bind.w / 2.0;
-        let y = bind.y + bind.h / 2.0;
-        ui.click(
-            &mut settings,
-            &atlas,
-            x,
-            y,
-            (480.0, 270.0),
-            [960, 540],
-            false,
-            false,
-        );
-        ui.key(&mut settings, &atlas, KeyCode::KeyQ, None);
-        assert_eq!(
+            // The vanilla forward key: the label is bracketed in yellow and the tooltip names it.
             settings
                 .mods
-                .binding("sample", "zoom", ("key.keyboard.z", 0))
-                .0,
-            "key.keyboard.q"
-        );
+                .set_binding("sample", "zoom", "key.keyboard.w", 0);
+            let (label, tip, ..) = config_bind(&mut ui, &settings);
+            assert_eq!(label.plain(), "[ W ]");
+            assert_eq!(label.chars().next().unwrap().1.color, Some(text::YELLOW));
+            assert_eq!(tip.as_deref(), Some("Also bound to Walk Forward"));
 
-        // Reset restores the registered default from its own hit target.
-        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
-        let reset = widgets
-            .iter()
-            .find(|widget| {
-                matches!(
-                    widget.kind,
-                    WKind::Button {
-                        act: Act::ResetModKey(0, 0),
-                        ..
-                    }
-                )
-            })
-            .unwrap();
-        ui.click(
-            &mut settings,
-            &atlas,
-            reset.x + reset.w / 2.0,
-            reset.y + reset.h / 2.0,
-            (480.0, 270.0),
-            [960, 540],
-            false,
-            false,
-        );
-        assert_eq!(
+            // Another mod's mapping on the same key: its label names it.
             settings
                 .mods
-                .binding("sample", "zoom", ("key.keyboard.z", 0))
-                .0,
-            "key.keyboard.z"
-        );
-
-        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
-        let bind = widgets
-            .iter()
-            .find(|widget| {
-                matches!(
-                    widget.kind,
-                    WKind::Button {
-                        act: Act::ModKey(0, 0),
-                        ..
-                    }
-                )
-            })
-            .unwrap();
-        ui.click(
-            &mut settings,
-            &atlas,
-            bind.x + bind.w / 2.0,
-            bind.y + bind.h / 2.0,
-            (480.0, 270.0),
-            [960, 540],
-            false,
-            false,
-        );
-        ui.key(&mut settings, &atlas, KeyCode::Escape, None);
-        assert_eq!(
+                .set_binding("sample", "zoom", "key.keyboard.f24", 0);
             settings
                 .mods
-                .binding("sample", "zoom", ("key.keyboard.z", 0))
-                .0,
-            "key.keyboard.unknown"
-        );
+                .set_binding("other", "zoom", "key.keyboard.f24", 0);
+            let (label, tip, x, y) = config_bind(&mut ui, &settings);
+            assert_eq!(label.plain(), "[ F24 ]");
+            assert_eq!(label.chars().next().unwrap().1.color, Some(text::YELLOW));
+            assert_eq!(tip.as_deref(), Some("Also bound to Other Zoom"));
+
+            // A key captured from Config: the button waits (`> ... <`), then takes the key.
+            click(&mut ui, &mut settings, x, y);
+            let (label, ..) = config_bind(&mut ui, &settings);
+            assert_eq!(label.plain(), "> [ F24 ] <");
+            ui.key(&mut settings, &atlas, KeyCode::KeyQ, None);
+            let (label, tip, x, y) = config_bind(&mut ui, &settings);
+            assert_eq!(label.plain(), "Q");
+            assert_eq!(tip, None);
+            assert_eq!(
+                settings
+                    .mods
+                    .binding("sample", "zoom", ("key.keyboard.z", 0)),
+                ("key.keyboard.q".into(), 0)
+            );
+
+            // A mouse button captured with Shift held is a chord, shown and kept as one.
+            click(&mut ui, &mut settings, x, y);
+            ui.modifiers = crate::mod_list::SHIFT;
+            ui.bind_mouse(&mut settings, MouseButton::Left);
+            ui.modifiers = 0;
+            let (label, tip, x, y) = config_bind(&mut ui, &settings);
+            assert_eq!(label.plain(), "Left Shift + Left Button");
+            assert_eq!(tip, None);
+            assert_eq!(
+                settings
+                    .mods
+                    .binding("sample", "zoom", ("key.keyboard.z", 0)),
+                ("key.mouse.left".into(), crate::mod_list::SHIFT)
+            );
+
+            // Escape while waiting unbinds.
+            click(&mut ui, &mut settings, x, y);
+            ui.key(&mut settings, &atlas, KeyCode::Escape, None);
+            assert_eq!(
+                settings
+                    .mods
+                    .binding("sample", "zoom", ("key.keyboard.z", 0))
+                    .0,
+                "key.keyboard.unknown"
+            );
+        });
     }
 
     #[test]

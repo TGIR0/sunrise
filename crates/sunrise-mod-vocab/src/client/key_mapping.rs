@@ -62,6 +62,11 @@ mod context_tests {
 /// A key a mod registers through `Registrar::register_key_mapping`: it is listed under the mod's name on
 /// Options > Controls, and the player's binding and reset are kept by mod id in `sunrise-mods.txt`.
 /// Its default is `key` with `modifiers` held; shift, control and alt are bound, super is not.
+/// A key a native mod registers (`Registrar::register_key_mapping`). It appears in Options >
+/// Controls under the mod's title and also as a Key Binds row on the mod's generated Config page,
+/// both using the same player-chosen binding. A mod that registers its own config screen
+/// (`register_config_screen`) keeps precedence: Config opens that screen, and the mapping stays in
+/// Controls only.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 // no wire: local client key-mapping registration.
