@@ -54,10 +54,18 @@ impl Mapper {
             return id;
         }
         let name = state.block().id(host).unwrap_or("minecraft:stone");
+        // Match DH `EDhApiBlocksToAvoid.NON_COLLIDING`: skip non-colliding plants/decorations
+        // (short_grass, tall_grass, flowers, torches, etc.) so they do not bake into opaque 1m
+        // cubes in `dh_terrain`. Underwater plants map to water so ocean floors stay submerged.
         let id = if matches!(
             name,
-            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+            "minecraft:seagrass"
+                | "minecraft:tall_seagrass"
+                | "minecraft:kelp"
+                | "minecraft:kelp_plant"
         ) {
+            self.block_named(host, "minecraft:water")
+        } else if crate::colors::is_skippable_for_lod(name) {
             0
         } else {
             self.states.push(state);
@@ -2609,5 +2617,23 @@ mod tests {
         let queued = &p.queued[dim];
         assert!(queued.contains(&child_pos) && queued.contains(&parent_pos));
         assert_eq!(p.dirty[dim].len(), 2);
+    }
+
+    #[test]
+    fn mapper_skips_non_colliding_plants_and_maps_underwater_plants_to_water() {
+        let mut host = mod_api::testing::FakeHost::new();
+        let grass_block = host.registries.block_state("minecraft:grass_block");
+        let short_grass = host.registries.block_state("minecraft:short_grass");
+        let tall_grass = host.registries.block_state("minecraft:tall_grass");
+        let water = host.registries.block_state("minecraft:water");
+        let seagrass = host.registries.block_state("minecraft:seagrass");
+
+        let mut mapper = Mapper::default();
+        assert_ne!(mapper.block(&host, grass_block), 0);
+        assert_eq!(mapper.block(&host, short_grass), 0);
+        assert_eq!(mapper.block(&host, tall_grass), 0);
+        let water_id = mapper.block(&host, water);
+        assert_ne!(water_id, 0);
+        assert_eq!(mapper.block(&host, seagrass), water_id);
     }
 }
