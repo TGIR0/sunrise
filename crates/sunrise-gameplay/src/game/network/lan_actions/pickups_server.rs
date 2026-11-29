@@ -213,7 +213,8 @@ impl crate::game::ServerGame<'_> {
     /// it from any callback on the way (`pickup_xp`, `player_exp_cooldown_change`,
     /// `player_item_mend`, `player_xp_change`), for any player, is refused (`player_touch_orb`):
     /// one count gives its value once. A callback that discards the orb leaves its row until
-    /// removals flush; the check after Mending sees the discard and leaves the count alone.
+    /// removals flush, and one that kills it takes the row out at once; the checks after the
+    /// callbacks and after Mending see either and leave the take and the count alone.
     ///
     /// The take goes to every guest tracking the orb (`LivingEntity.take` through
     /// `ServerChunkCache.sendToTrackingPlayers`), wherever the collector stands, the collector's
@@ -251,9 +252,11 @@ impl crate::game::ServerGame<'_> {
                 return false;
             }
         }
-        // A callback may have committed a discard: the row stays until removals flush.
+        // `Entity.isRemoved` of the orb after a callback: a discard marks the row and it stays
+        // until removals flush, while a kill takes the row out at once with no mark.
         let live = |game: &Self| {
-            !game.server.held_out.contains(&orb_id)
+            game.common.entities.orbs.locate(join).is_some()
+                && !game.server.held_out.contains(&orb_id)
                 && game.resident_source_target_visible(
                     game.common.dim.key(),
                     crate::game::commands::Target::Orb(orb_id),
