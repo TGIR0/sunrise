@@ -433,6 +433,13 @@ fn project_provider_to_tag<'providers>(
     sunrise_core::json_nbt::json_to_tag(&inlined).map_err(|e| format!("block_state_provider: {e}"))
 }
 
+/// Remove every `null` member of an object and every `null` item of a list, at any depth.
+///
+/// This keeps the behaviour block transformers had before they used `json_nbt`: a provider
+/// with `null` fields still loads, with those fields left out. `JsonOps` itself does not
+/// do this: it refuses a nested `null` as an error, and so does
+/// `sunrise_core::json_nbt::json_to_tag`, which is why the nulls are removed before the
+/// conversion rather than by it.
 fn strip_json_nulls(root: &mut Value) {
     let mut stack = vec![root];
     while let Some(value) = stack.pop() {
