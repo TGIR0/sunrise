@@ -121,10 +121,6 @@ pub fn validate_effect_part_owners<'a>(
     let mut refused = Vec::new();
     let mut ticks = EffectParts::new();
     let mut added = EffectParts::new();
-    let subscribed_ticks = installed
-        .keys
-        .for_hook(HookId::ShouldApplyEffectTickThisTick);
-    let subscribed_added = installed.keys.for_hook(HookId::OnEffectAdded);
     for id in ids {
         let lost = |mod_id: &str| {
             optional_provider_lost(&installed.dependencies, &provider_admitted, mod_id, id)
@@ -148,23 +144,33 @@ pub fn validate_effect_part_owners<'a>(
             }
         }
         if let Some(key) = crate::content::registry_keys::effect_key(id) {
-            if let Some(parts) = subscribed_ticks.and_then(|table| table.effects.get(id)) {
-                let mut parts: Vec<_> = parts
-                    .iter()
-                    .filter(|part| !lost(part.mod_id))
-                    .cloned()
-                    .collect();
-                parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
-                put_effect_parts(&mut ticks, key, parts);
+            let mut tick_parts: Vec<_> = parts
+                .iter()
+                .filter(|part| {
+                    part.part.effect_subscribed().iter().flatten().any(|hook| {
+                        *hook as usize == HookId::ShouldApplyEffectTickThisTick as usize
+                    })
+                })
+                .map(|part| (*part).clone())
+                .collect();
+            if !tick_parts.is_empty() {
+                tick_parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
+                put_effect_parts(&mut ticks, key, tick_parts);
             }
-            if let Some(parts) = subscribed_added.and_then(|table| table.effects.get(id)) {
-                let mut parts: Vec<_> = parts
-                    .iter()
-                    .filter(|part| !lost(part.mod_id))
-                    .cloned()
-                    .collect();
-                parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
-                put_effect_parts(&mut added, key, parts);
+            let mut added_parts: Vec<_> = parts
+                .iter()
+                .filter(|part| {
+                    part.part
+                        .effect_subscribed()
+                        .iter()
+                        .flatten()
+                        .any(|hook| *hook as usize == HookId::OnEffectAdded as usize)
+                })
+                .map(|part| (*part).clone())
+                .collect();
+            if !added_parts.is_empty() {
+                added_parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
+                put_effect_parts(&mut added, key, added_parts);
             }
         }
     }

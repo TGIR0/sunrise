@@ -154,32 +154,21 @@ impl HookParts {
         &self,
         id: impl FnOnce() -> Option<&'k str>,
     ) -> &[Attached<dyn ItemPart>] {
-        attached(&self.items, id)
+        if self.item_keys.is_empty() {
+            return &[];
+        }
+        let Some(id) = id() else {
+            return &[];
+        };
+        let names = crate::content::registry_keys::resolved_items()
+            .get()
+            .unwrap_or(&requested_keys().items);
+        let key = names.slots.get(id).copied().map(crate::ItemKey);
+        self.item_key(key)
     }
     pub(crate) fn item_key(&self, key: Option<crate::ItemKey>) -> &[Attached<dyn ItemPart>] {
-        if !self.item_keys.is_empty() {
-            return key
-                .and_then(|key| self.item_keys.get(key.0 as usize))
-                .map_or(&[], Vec::as_slice);
-        }
-        attached(&self.items, || {
-            key.and_then(crate::content::registry_keys::item_id)
-        })
-    }
-    pub(crate) fn item_key_or_name<'k>(
-        &self,
-        key: Option<crate::ItemKey>,
-        id: impl FnOnce() -> Option<&'k str>,
-    ) -> &[Attached<dyn ItemPart>] {
-        if let Some(key) = key
-            && !self.item_keys.is_empty()
-        {
-            return self
-                .item_keys
-                .get(key.0 as usize)
-                .map_or(&[], Vec::as_slice);
-        }
-        attached(&self.items, id)
+        key.and_then(|key| self.item_keys.get(key.0 as usize))
+            .map_or(&[], Vec::as_slice)
     }
 }
 

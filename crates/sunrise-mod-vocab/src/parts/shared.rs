@@ -148,18 +148,13 @@ pub struct Parts {
 /// The Parts attached to blocks for one hook, with which hooks have a subscriber.
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct HookParts {
-    pub(crate) blocks: HashMap<Box<str>, Vec<Attached<dyn BlockPart>>>,
     pub(crate) block_keys: Vec<Option<BlockHookParts>>,
     pub(crate) block_entities: HashMap<Box<str>, Vec<Attached<dyn BlockEntityPart>>>,
-    pub(crate) block_entity_kinds: HashMap<Box<str>, Vec<Attached<dyn BlockEntityPart>>>,
     pub(crate) block_entity_kind_keys: Vec<Vec<Attached<dyn BlockEntityPart>>>,
-    pub(crate) items: HashMap<Box<str>, Vec<Attached<dyn ItemPart>>>,
     pub(crate) item_keys: Vec<Vec<Attached<dyn ItemPart>>>,
     pub(crate) menus: HashMap<Box<str>, Vec<Attached<dyn MenuPart>>>,
     pub(crate) menu_owners: HashMap<Box<str>, HashMap<usize, Attached<dyn MenuPart>>>,
-    pub(crate) effects: HashMap<Box<str>, Vec<Attached<dyn MobEffectPart>>>,
     pub(crate) fluids: HashMap<Box<str>, Vec<Attached<dyn FluidPart>>>,
-    pub(crate) entities: HashMap<Box<str>, Vec<Attached<dyn EntityPart>>>,
     pub(crate) entity_keys: Vec<Vec<Attached<dyn EntityPart>>>,
 }
 
@@ -472,25 +467,34 @@ pub fn prepare_parts(
     );
     add_tagged(&mut parts.items, &installed.tags.items, item_tags, "item");
     parts.index_hooks(&installed.registry_keys);
-    for table in parts.hooks.iter_mut().flatten() {
-        if table.blocks.is_empty() {
+    for (name, attached) in &parts.blocks {
+        let mut by_hook: Vec<(HookId, Vec<Attached<dyn BlockPart>>)> = Vec::new();
+        for part in attached {
+            for hook in part.part.block_subscribed().iter().flatten() {
+                if let Some((_, list)) = by_hook
+                    .iter_mut()
+                    .find(|(id, _)| *id as usize == *hook as usize)
+                {
+                    list.push(part.clone());
+                } else {
+                    by_hook.push((*hook, vec![part.clone()]));
+                }
+            }
+        }
+        if by_hook.is_empty() {
             continue;
         }
-        let mut entries = Vec::with_capacity(table.blocks.len());
-        let mut max_slot = 0usize;
-        for (name, attached) in &table.blocks {
-            let key = crate::content::registry_keys::block_key(name).ok_or_else(|| {
-                ResolvePartsError::Parts(vec![format!("block metadata unavailable for {name}")])
-            })?;
-            let slot = key.0 as usize;
-            max_slot = max_slot.max(slot);
-            entries.push((slot, BlockHookParts::new(name, attached)));
+        let key = crate::content::registry_keys::block_key(name).ok_or_else(|| {
+            ResolvePartsError::Parts(vec![format!("block metadata unavailable for {name}")])
+        })?;
+        let slot = key.0 as usize;
+        for (hook, list) in by_hook {
+            let table = parts.hooks[hook as usize].get_or_insert_with(Box::default);
+            if table.block_keys.len() <= slot {
+                table.block_keys.resize(slot + 1, None);
+            }
+            table.block_keys[slot] = Some(BlockHookParts::new(name, &list));
         }
-        let mut block_keys = vec![None; max_slot + 1];
-        for (slot, entry) in entries {
-            block_keys[slot] = Some(entry);
-        }
-        table.block_keys = block_keys;
     }
     parts.listens = Arc::new(ListenIndex::of(&parts.hooks));
     Ok(Some(parts))
@@ -585,7 +589,7 @@ impl Parts {
     }
     pub(super) fn index_hooks(&mut self, keys: &sunrise_mod_runtime::registry_keys::Requests) {
         self.hooks = vec![None; HOOK_COUNT];
-        macro_rules! index {
+        macro_rules! index_str {
             ($field:ident, $method:ident) => {
                 for (key, parts) in &self.$field {
                     for part in parts {
@@ -601,33 +605,77 @@ impl Parts {
                 }
             };
         }
-        index!(blocks, block_subscribed);
-        index!(block_entities, block_entity_subscribed);
-        index!(block_entity_kinds, block_entity_subscribed);
-        index!(items, item_subscribed);
-        index!(menus, menu_subscribed);
-        index!(effects, effect_subscribed);
-        index!(fluids, fluid_subscribed);
-        index!(entities, entity_subscribed);
+        macro_rules! index_slot {
+            ($src:ident, $dst:ident, $method:ident, $slots:expr) => {
+                let slots = $slots;
+                for (key, parts) in &self.$src {
+                    let Some(&slot) = slots.get(&**key) else {
+                        continue;
+                    };
+                    let slot = slot as usize;
+                    for part in parts {
+                        for hook in part.part.$method().iter().flatten() {
+                            let table = self.hooks[*hook as usize].get_or_insert_with(Box::default);
+                            if table.$dst.len() <= slot {
+                                table.$dst.resize(slot + 1, Vec::new());
+                            }
+                            table.$dst[slot].push(part.clone());
+                        }
+                    }
+                }
+            };
+        }
+        // Mark hook slots subscribed by blocks or effects so `installed.hook_bits` sees them
+        // before `prepare_parts` / `validate_effect_part_owners` fill the dense tables.
+        for parts in self.blocks.values() {
+            for part in parts {
+                for hook in part.part.block_subscribed().iter().flatten() {
+                    self.hooks[*hook as usize].get_or_insert_with(Box::default);
+                }
+            }
+        }
+        for parts in self.effects.values() {
+            for part in parts {
+                for hook in part.part.effect_subscribed().iter().flatten() {
+                    self.hooks[*hook as usize].get_or_insert_with(Box::default);
+                }
+            }
+        }
+        index_str!(block_entities, block_entity_subscribed);
+        index_str!(menus, menu_subscribed);
+        index_str!(fluids, fluid_subscribed);
         let be_names = crate::parts::block_entities::resolved_block_entity_types()
             .get()
             .unwrap_or(&keys.block_entity_types);
+        index_slot!(
+            block_entity_kinds,
+            block_entity_kind_keys,
+            block_entity_subscribed,
+            &be_names.slots
+        );
         let item_names = crate::content::registry_keys::resolved_items()
             .get()
             .unwrap_or(&keys.items);
-        let entity_names = crate::content::registry_keys::resolved_entity_types()
-            .get()
-            .map(|types| types.names());
-        for table in self.hooks.iter_mut().flatten() {
-            table.block_entity_kind_keys = index_slots(&table.block_entity_kinds, true, |id| {
-                be_names.slots.get(id).copied()
-            });
-            table.item_keys =
-                index_slots(&table.items, true, |id| item_names.slots.get(id).copied());
-            if let Some(names) = entity_names {
-                table.entity_keys =
-                    index_slots(&table.entities, false, |id| names.slots.get(id).copied());
+        index_slot!(items, item_keys, item_subscribed, &item_names.slots);
+        if let Some(entity_types) = crate::content::registry_keys::resolved_entity_types().get() {
+            index_slot!(
+                entities,
+                entity_keys,
+                entity_subscribed,
+                &entity_types.names().slots
+            );
+        } else {
+            // Mark hook slots subscribed by entities so `installed.hook_bits` sees them
+            // before `resolve_entity_types` + `prepare_parts` fill `entity_keys`.
+            for parts in self.entities.values() {
+                for part in parts {
+                    for hook in part.part.entity_subscribed().iter().flatten() {
+                        self.hooks[*hook as usize].get_or_insert_with(Box::default);
+                    }
+                }
             }
+        }
+        for table in self.hooks.iter_mut().flatten() {
             for (menu, parts) in &table.menus {
                 let owners = table.menu_owners.entry(menu.clone()).or_default();
                 for part in parts {
@@ -636,40 +684,6 @@ impl Parts {
             }
         }
     }
-}
-
-/// Build a dense slot-indexed table from a string-keyed map. When `require_all` is true, any
-/// unresolved id returns an empty table so partial test fixtures fall back to the string map;
-/// when false, unknown ids are skipped (for scopes like `entity_part` that allow unknown ids).
-fn index_slots<P: ?Sized>(
-    source: &HashMap<Box<str>, Vec<Attached<P>>>,
-    require_all: bool,
-    mut slot_of: impl FnMut(&str) -> Option<u32>,
-) -> Vec<Vec<Attached<P>>> {
-    if source.is_empty() {
-        return Vec::new();
-    }
-    let mut entries = Vec::with_capacity(source.len());
-    let mut max_slot = 0usize;
-    for (name, parts) in source {
-        let Some(slot) = slot_of(name) else {
-            if require_all {
-                return Vec::new();
-            }
-            continue;
-        };
-        let slot = slot as usize;
-        max_slot = max_slot.max(slot);
-        entries.push((slot, parts));
-    }
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    let mut table = vec![Vec::new(); max_slot + 1];
-    for (slot, parts) in entries {
-        table[slot] = parts.clone();
-    }
-    table
 }
 
 pub(crate) fn attached<'a, 'k, P: ?Sized>(
@@ -767,7 +781,7 @@ mod lookup_context_tests {
     }
 
     #[test]
-    fn slot_indexed_tables_match_string_tables_and_fall_back_when_empty() {
+    fn slot_indexed_tables_resolve_by_registry_slot_only() {
         struct ProbeBlockEntity;
         #[mod_api::sunrise_part]
         impl BlockPart for ProbeBlockEntity {}
@@ -861,20 +875,10 @@ mod lookup_context_tests {
                 .is_empty()
         );
 
-        // Before entity types are resolved, entity_keys is empty and falls back to the string map.
+        // Unresolved entity types keep an empty slot table (no string fallback).
         let entity_table = parts.for_hook(HookId::GeneralEntityTick).unwrap();
         assert!(entity_table.entity_keys.is_empty());
-        assert_eq!(
-            entity_table
-                .entity_key_or_name(None, || Some("probe:robot"))
-                .len(),
-            1
-        );
-        assert!(
-            entity_table
-                .entity_key_or_name(None, || Some("probe:other"))
-                .is_empty()
-        );
+        assert!(entity_table.entity(|| Some("probe:robot")).is_empty());
     }
 }
 

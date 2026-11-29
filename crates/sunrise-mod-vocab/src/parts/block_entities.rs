@@ -116,35 +116,24 @@ impl HookParts {
         &self,
         id: impl FnOnce() -> Option<&'k str>,
     ) -> &[Attached<dyn BlockEntityPart>] {
-        attached(&self.block_entity_kinds, id)
+        if self.block_entity_kind_keys.is_empty() {
+            return &[];
+        }
+        let Some(id) = id() else {
+            return &[];
+        };
+        let names = resolved_block_entity_types()
+            .get()
+            .unwrap_or(&requested_keys().block_entity_types);
+        let key = names.slots.get(id).copied().map(crate::BlockEntityTypeKey);
+        self.block_entity_kind_key(key)
     }
     pub(crate) fn block_entity_kind_key(
         &self,
         key: Option<crate::BlockEntityTypeKey>,
     ) -> &[Attached<dyn BlockEntityPart>] {
-        if !self.block_entity_kind_keys.is_empty() {
-            return key
-                .and_then(|key| self.block_entity_kind_keys.get(key.0 as usize))
-                .map_or(&[], Vec::as_slice);
-        }
-        attached(&self.block_entity_kinds, || {
-            key.and_then(crate::content::registry_keys::block_entity_type_name)
-        })
-    }
-    pub(crate) fn block_entity_kind_key_or_name<'k>(
-        &self,
-        key: Option<crate::BlockEntityTypeKey>,
-        id: impl FnOnce() -> Option<&'k str>,
-    ) -> &[Attached<dyn BlockEntityPart>] {
-        if let Some(key) = key
-            && !self.block_entity_kind_keys.is_empty()
-        {
-            return self
-                .block_entity_kind_keys
-                .get(key.0 as usize)
-                .map_or(&[], Vec::as_slice);
-        }
-        attached(&self.block_entity_kinds, id)
+        key.and_then(|key| self.block_entity_kind_keys.get(key.0 as usize))
+            .map_or(&[], Vec::as_slice)
     }
 }
 

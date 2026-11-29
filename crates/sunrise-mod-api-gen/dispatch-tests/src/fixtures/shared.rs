@@ -507,24 +507,10 @@ impl Parts {
     ) -> &[&'static dyn BlockEntityPart] {
         &self.block_entities
     }
-    fn block_entity_kind_key_or_name<'k>(
-        &self,
-        _: Option<BlockEntityTypeKey>,
-        _: impl FnOnce() -> Option<&'k str>,
-    ) -> &[&'static dyn BlockEntityPart] {
-        &self.block_entities
-    }
     fn item<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn ItemPart] {
         &self.items
     }
     fn item_key(&self, _: Option<ItemKey>) -> &[&'static dyn ItemPart] {
-        &self.items
-    }
-    fn item_key_or_name<'k>(
-        &self,
-        _: Option<ItemKey>,
-        _: impl FnOnce() -> Option<&'k str>,
-    ) -> &[&'static dyn ItemPart] {
         &self.items
     }
     fn effect<'k>(&self, id: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn MobEffectPart] {
@@ -549,13 +535,6 @@ impl Parts {
         &self.entities
     }
     fn entity_key(&self, _: Option<u32>) -> &[&'static dyn EntityPart] {
-        &self.entities
-    }
-    fn entity_key_or_name<'k>(
-        &self,
-        _: Option<u32>,
-        _: impl FnOnce() -> Option<&'k str>,
-    ) -> &[&'static dyn EntityPart] {
         &self.entities
     }
 }

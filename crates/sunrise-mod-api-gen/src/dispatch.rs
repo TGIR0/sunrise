@@ -554,7 +554,7 @@ pub(super) fn emit<'a>(
                     "& str" if opener_routed => format!("menu_for_opener({key}, block)"),
                     "& str" if entity_server_scope.is_some() => {
                         let scope = entity_server_scope.expect("checked is_some");
-                        format!("entity_key_or_name({scope}.route_kind_key(), || Some({key}))")
+                        format!("entity_key({scope}.route_kind_key())")
                     }
                     "& str" => format!("{table}(|| Some({key}))"),
                     "EntityRef" | "MobRef" | "UnspawnedMobRef" if table == "entity" => {
@@ -577,17 +577,13 @@ pub(super) fn emit<'a>(
                     "BlockEntityClientScope < '_ >" | "BlockEntityClientReadScope < '_ >"
                         if table == "block_entity" =>
                     {
-                        format!(
-                            "block_entity_kind_key_or_name({key}.route_kind_key(), || {key}.route_kind())"
-                        )
+                        format!("block_entity_kind_key({key}.route_kind_key())")
                     }
                     "EntityClientScope < '_ >" if table == "entity" => {
                         format!("entity_key({key}.route_kind_key())")
                     }
                     "ItemEntityServerScope < '_ >" if table == "item" => {
-                        format!(
-                            "item_key_or_name({key}.route_item_key(), || Some({key}.route_item()))"
-                        )
+                        format!("item_key({key}.route_item_key())")
                     }
                     other => return Err(format!("key {key} of {name} has type {other}")),
                 };

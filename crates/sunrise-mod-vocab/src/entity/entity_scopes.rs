@@ -412,10 +412,6 @@ impl<'a> ItemEntityServerScope<'a> {
         }
     }
 
-    pub(crate) fn route_item(&self) -> &str {
-        self.item_id
-    }
-
     pub(crate) fn route_item_key(&self) -> Option<crate::ItemKey> {
         self.item_key
     }
