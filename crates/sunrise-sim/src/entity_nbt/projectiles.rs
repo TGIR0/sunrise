@@ -26,8 +26,8 @@ pub fn arrow_to_nbt(
             "minecraft:arrow"
         },
         uuid,
-        position: p.position,
-        motion: p.velocity,
+        position: p.core.position,
+        motion: p.core.velocity,
         rotation: [p.yaw, p.pitch],
         on_ground: p.ground.on_ground,
         fall_distance: a.fall_distance,
@@ -112,7 +112,7 @@ pub fn arrow_from_nbt(
         effect: effect(&item),
     };
     let mut p = Projectile::new(kind, position, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.core.velocity = motion(tag);
     [p.yaw, p.pitch] = loaded_rotation(tag);
     p.set_old_pos_and_rot();
     p.left_owner = flag(tag, "LeftOwner");
@@ -172,8 +172,8 @@ pub fn fireball_to_nbt(
     let base = Base {
         id: p.kind.id(),
         uuid,
-        position: p.position,
-        motion: p.velocity,
+        position: p.core.position,
+        motion: p.core.velocity,
         rotation: [p.yaw, p.pitch],
         on_ground: p.ground.on_ground,
         fall_distance: p.fall_distance,
@@ -398,8 +398,8 @@ pub fn throwable_to_nbt(
     let base = Base {
         id: p.kind.id(),
         uuid,
-        position: p.position,
-        motion: p.velocity,
+        position: p.core.position,
+        motion: p.core.velocity,
         rotation: [p.yaw, p.pitch],
         on_ground: p.ground.on_ground,
         fall_distance: p.fall_distance,
@@ -449,7 +449,7 @@ pub fn throwable_from_nbt_with_items(
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, position(tag)?, from_player.then_some(Who::Player));
     p.set_thrown_item(decode_throwable_item_field(tag, items));
-    p.velocity = motion(tag);
+    p.core.velocity = motion(tag);
     [p.yaw, p.pitch] = loaded_rotation(tag);
     p.set_old_pos_and_rot();
     p.left_owner = flag(tag, "LeftOwner");
@@ -502,7 +502,7 @@ pub fn spit_or_bullet_from_nbt(
     let owner = owner_uuid(tag);
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, at, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.core.velocity = motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.owner_uuid = owner;
     projectile_fields::load_projectile_flags_and_entity_fields(&mut p, tag);
@@ -528,8 +528,8 @@ pub fn spit_or_bullet_to_nbt(
     let base = Base {
         id: p.kind.id(),
         uuid,
-        position: p.position,
-        motion: p.velocity,
+        position: p.core.position,
+        motion: p.core.velocity,
         rotation: [p.yaw, p.pitch],
         on_ground: p.ground.on_ground,
         fall_distance: p.fall_distance,
@@ -595,7 +595,7 @@ pub fn fireball_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Projecti
     let owner = uuid_from_tag(tag.get("Owner"));
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, position(tag)?, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.core.velocity = motion(tag);
     [p.yaw, p.pitch] = loaded_rotation(tag);
     p.set_old_pos_and_rot();
     p.left_owner = flag(tag, "LeftOwner");

@@ -452,6 +452,9 @@ impl ServerPerf {
                 )
             })
             .flatten();
+        // Samples asked for that no sampler can take (no backend on this platform, or a thread it
+        // cannot sample): the capture says so instead of leaving the side silently without them.
+        let sampler_unavailable = options.samples && sampling.is_none();
         self.health.advance(t);
         let (_, pushed) = self.health.samples_since(u64::MAX, t);
         let partial = (t - self.base).fract() > 1e-9;
@@ -541,6 +544,14 @@ impl ServerPerf {
         session.entries();
         for window in self.health.history(origin) {
             session.tx.send(Field::History(window));
+        }
+        if sampler_unavailable {
+            session.tx.send(Field::Warning(Warning {
+                side: self.role.side as i32,
+                t: 0.0,
+                code: WarningCode::SamplerUnavailable as i32,
+                args: Vec::new(),
+            }));
         }
         self.session = Some(session);
     }

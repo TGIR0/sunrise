@@ -82,13 +82,13 @@ pub(in crate::game) fn mob_render_bounds(
 
 impl RenderEntity for ArmorStand {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for ArmorStand {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         let scale = if self.small { 0.5 } else { 1.0 };
         let equipped = self.equipment.iter().any(Option::is_some);
         let horizontal = if equipped { 2.0 } else { 1.5 * scale };
@@ -108,13 +108,13 @@ impl RenderEntityBounds for ArmorStand {
 
 impl RenderEntity for ItemEntity {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for ItemEntity {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         Aabb::new(
             at.subtract(Vec3::new(0.75, 0.1, 0.75)),
             at.add_vector(Vec3::new(0.75, 1.0, 0.75)),
@@ -124,13 +124,13 @@ impl RenderEntityBounds for ItemEntity {
 
 impl RenderEntity for Boat {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for Boat {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         Aabb::new(
             at.subtract(Vec3::new(1.75, 0.75, 1.75)),
             at.add_vector(Vec3::new(1.75, 1.5, 1.75)),
@@ -140,13 +140,13 @@ impl RenderEntityBounds for Boat {
 
 impl RenderEntity for Minecart {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for Minecart {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         let offset = self.custom_offset.map_or_else(
             || {
                 if self.kind == super::minecarts::CartKind::Hopper {
@@ -304,10 +304,10 @@ impl ClientGame<'_> {
         _sources: sunrise_gameplay_common::game::entity_common::InsideSources<'_>,
     ) -> bool {
         let _ = self.client_body_step_on(
-            (item.id, "minecraft:item"),
-            (item.position, item.bounds()),
+            (item.core.id, "minecraft:item"),
+            (item.core.position, item.bounds()),
             &item.ground,
-            &mut item.velocity,
+            &mut item.core.velocity,
         );
         true
     }
@@ -337,7 +337,7 @@ impl ClientGame<'_> {
                         .entities
                         .carts
                         .iter()
-                        .filter(|o| o.id != c.id)
+                        .filter(|o| o.core.id != c.core.id)
                         .map(|c| cart(|id, p, bounds| self.client_copy_box(id, p, bounds), c))
                         .chain(
                             self.common.entities.boats.iter().map(|b| {
@@ -358,7 +358,7 @@ impl ClientGame<'_> {
                         }
                     }
                 }
-                if self.common.riding != Some(c.id)
+                if self.common.riding != Some(c.core.id)
                     && let Some(p) = self.common.player.as_ref()
                     && !self.common.spectator()
                 {
@@ -387,13 +387,13 @@ impl ClientGame<'_> {
                     .map(|b| {
                         (
                             boat(|id, p, bounds| self.client_copy_box(id, p, bounds), b),
-                            Target::Boat(b.id),
+                            Target::Boat(b.core.id),
                         )
                     })
                     .chain(self.common.entities.carts.iter().map(|c| {
                         (
                             cart(|id, p, bounds| self.client_copy_box(id, p, bounds), c),
-                            Target::Cart(c.id),
+                            Target::Cart(c.core.id),
                         )
                     }))
                 {

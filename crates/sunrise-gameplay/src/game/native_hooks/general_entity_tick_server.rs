@@ -104,16 +104,16 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
     }
     fn position(&self) -> [f64; 3] {
         [
-            self.row.position.x,
-            self.row.position.y,
-            self.row.position.z,
+            self.row.core.position.x,
+            self.row.core.position.y,
+            self.row.core.position.z,
         ]
     }
     fn delta_movement(&self) -> [f64; 3] {
         [
-            self.row.velocity.x,
-            self.row.velocity.y,
-            self.row.velocity.z,
+            self.row.core.velocity.x,
+            self.row.core.velocity.y,
+            self.row.core.velocity.z,
         ]
     }
     fn rotation(&self) -> [f32; 2] {
@@ -126,24 +126,24 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }
-        if let Some(kept) = self.journal.journal_general_entity(self.row.join) {
-            kept.velocity.get_or_insert(self.row.velocity);
+        if let Some(kept) = self.journal.journal_general_entity(self.row.core.join) {
+            kept.velocity.get_or_insert(self.row.core.velocity);
         }
-        self.row.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        self.row.core.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
         true
     }
     fn set_rotation(&mut self, yaw: f32, pitch: f32) -> bool {
         if !yaw.is_finite() || !pitch.is_finite() {
             return false;
         }
-        if let Some(kept) = self.journal.journal_general_entity(self.row.join) {
+        if let Some(kept) = self.journal.journal_general_entity(self.row.core.join) {
             kept.rotation.get_or_insert(self.row.rotation);
         }
         self.row.rotation = [yaw, entity_pitch(pitch)];
         true
     }
     fn reset_fall_distance(&mut self) {
-        if let Some(kept) = self.journal.journal_general_entity(self.row.join) {
+        if let Some(kept) = self.journal.journal_general_entity(self.row.core.join) {
             kept.fall_distance.get_or_insert(self.row.fall_distance);
         }
         self.row.fall_distance = 0.0;

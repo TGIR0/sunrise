@@ -61,7 +61,7 @@ impl ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             let (height, width) = if a.marker {
                 (0.0, 0.0)
@@ -71,7 +71,7 @@ impl ClientGame<'_> {
                 (f64::from(1.975_f32), 0.5)
             };
             return Some(sunrise_gameplay_common::game::seats_common::Seat {
-                position: a.position,
+                position: a.core.position,
                 height,
                 width,
                 attachment: [0.0, height, 0.0],
@@ -135,22 +135,34 @@ impl ClientGame<'_> {
                     .unwrap_or_else(|| seat.passenger_position(0.0)),
             );
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == vehicle) {
+        if let Some(b) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|b| b.core.id == vehicle)
+        {
             let (index, count) = self.client_passenger_place(vehicle, rider);
             return Some(b.seat(index, count, false, 0.0, false));
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == vehicle) {
-            return Some(super::minecarts::cart_general_seat(c.position));
+        if let Some(c) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .find(|c| c.core.id == vehicle)
+        {
+            return Some(super::minecarts::cart_general_seat(c.core.position));
         }
         if let Some(t) = self
             .common
             .entities
             .tnts
             .iter()
-            .find(|t| t.id == vehicle && t.id != 0)
+            .find(|t| t.core.id == vehicle && t.core.id != 0)
         {
             return Some(sunrise_gameplay_common::game::tnt_common::tnt_general_seat(
-                t.position,
+                t.core.position,
             ));
         }
         if let Some(v) = self
@@ -230,13 +242,25 @@ impl ClientGame<'_> {
             let at = i.position;
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == vehicle) {
+        if let Some(b) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|b| b.core.id == vehicle)
+        {
             let count = self.client_passenger_order(vehicle).len().max(1);
             let at = b.seat(0, count, false, 0.0, false);
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == vehicle) {
-            let at = sunrise_gameplay_common::game::minecarts::player_cart_seat(c.position);
+        if let Some(c) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .find(|c| c.core.id == vehicle)
+        {
+            let at = sunrise_gameplay_common::game::minecarts::player_cart_seat(c.core.position);
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
         if let Some(a) = self
@@ -244,7 +268,7 @@ impl ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == vehicle)
+            .find(|a| a.core.id == vehicle)
         {
             let height = if a.marker {
                 0.0
@@ -256,7 +280,7 @@ impl ClientGame<'_> {
             let at = if let Some(parent) = a.vehicle {
                 self.client_passenger_riding_position_inner(parent, me, own_seat, index, path)?
             } else {
-                glam::DVec3::new(a.position.x, a.position.y, a.position.z)
+                glam::DVec3::new(a.core.position.x, a.core.position.y, a.core.position.z)
             };
             return Some(at + glam::DVec3::Y * height);
         }
@@ -480,9 +504,9 @@ impl ClientGame<'_> {
                 .unwrap_or(self.common.entities.armor_stands[i].previous);
             let at = Vec3::new(at.x, at.y, at.z);
             let stand = &mut self.common.entities.armor_stands[i];
-            stand.position = at;
+            stand.core.position = at;
             stand.previous = before;
-            stand.velocity = Vec3::ZERO;
+            stand.core.velocity = Vec3::ZERO;
         }
         self.sync_seated_pick_sections();
     }
@@ -507,9 +531,9 @@ impl ClientGame<'_> {
             .iter_mut()
             .filter(|a| a.vehicle == Some(me))
         {
-            stand.position = at;
+            stand.core.position = at;
             stand.previous = before;
-            stand.velocity = Vec3::ZERO;
+            stand.core.velocity = Vec3::ZERO;
         }
     }
 }

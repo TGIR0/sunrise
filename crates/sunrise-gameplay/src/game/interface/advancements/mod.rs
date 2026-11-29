@@ -635,7 +635,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
+                        .find(|b| b.core.id == id)
                         .map(|b| Box::new(self.boat_entity(b)))
                 })
         });
@@ -704,16 +704,16 @@ impl crate::game::ServerGame<'_> {
     ) -> EntityView {
         EntityView {
             kind: b.entity_type(),
-            position: [b.position.x, b.position.y, b.position.z],
+            position: [b.core.position.x, b.core.position.y, b.core.position.z],
             on_ground: b.ground.on_ground,
             passengers: self
                 .common
                 .entities
                 .mobs
                 .iter()
-                .filter(|m| m.extra.mount == Some(b.id))
+                .filter(|m| m.extra.mount == Some(b.core.id))
                 .map(|m| self.mob_entity(m))
-                .chain(self.rider_entity(b.id))
+                .chain(self.rider_entity(b.core.id))
                 .collect(),
             ..Default::default()
         }
@@ -725,7 +725,7 @@ impl crate::game::ServerGame<'_> {
     ) -> EntityView {
         EntityView {
             kind: "minecraft:item".into(),
-            position: [e.position.x, e.position.y, e.position.z],
+            position: [e.core.position.x, e.core.position.y, e.core.position.z],
             on_ground: e.ground.on_ground,
             on_fire: e.fire_ticks > 0,
             ..Default::default()
@@ -1226,6 +1226,30 @@ impl crate::game::ServerGame<'_> {
         }
         self.recipe_unlocked(&rewards);
     }
+    /// `AdvancementRewards.loot` is a `HolderSet<LootTable>`: the tables a grant rolls, in order,
+    /// with a `#tag` entry resolved to its members in their order (a tag that is not bound
+    /// refused the advancement when the tree loaded). The grant and `ServerHost::advancement`
+    /// read the same list.
+    pub(in crate::game::server_side) fn reward_loot_tables(
+        &self,
+        rewards: &adv::Rewards,
+    ) -> Vec<String> {
+        let loot = self.server.server_loot.0.get();
+        rewards
+            .loot
+            .iter()
+            .flat_map(|entry| match entry.strip_prefix('#') {
+                Some(tag) => loot
+                    .as_ref()
+                    .and_then(|loot| loot.registry_tags("loot_table")?.get(&*adv::full(tag)))
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<String>>(),
+                None => vec![entry.clone()],
+            })
+            .collect()
+    }
     /// `AdvancementRewards.grant`: the experience, recipes, loot and function of
     /// a finished advancement, and the recipes it unlocked for the
     /// `recipe_unlocked` trigger, which the caller runs after its toast and
@@ -1249,24 +1273,7 @@ impl crate::game::ServerGame<'_> {
             .level
             .recipe_book
             .add_recipes(&server_world_stations!(self).recipe_index, &rewards);
-        // `AdvancementRewards.loot` is a `HolderSet<LootTable>`: ids, or a tag's members in order
-        // (a tag that is not bound refused the advancement when the tree loaded).
-        let loot = self.server.server_loot.0.get();
-        let tables: Vec<String> = a
-            .rewards
-            .loot
-            .iter()
-            .flat_map(|entry| match entry.strip_prefix('#') {
-                Some(tag) => loot
-                    .as_ref()
-                    .and_then(|loot| loot.registry_tags("loot_table")?.get(&*adv::full(tag)))
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect::<Vec<String>>(),
-                None => vec![entry.clone()],
-            })
-            .collect();
+        let tables = self.reward_loot_tables(&a.rewards);
         for table in &tables {
             // `LootContextParamSets.ADVANCEMENT_REWARD`: the rewarded player is
             // THIS_ENTITY and their position the ORIGIN.
@@ -1909,9 +1916,13 @@ impl crate::game::ServerGame<'_> {
             Target::Mob(id) => {
                 self.mob_entity(self.common.entities.mobs.iter().find(|m| m.id == id)?)
             }
-            Target::Boat(id) => {
-                self.boat_entity(self.common.entities.boats.iter().find(|b| b.id == id)?)
-            }
+            Target::Boat(id) => self.boat_entity(
+                self.common
+                    .entities
+                    .boats
+                    .iter()
+                    .find(|b| b.core.id == id)?,
+            ),
             other => self.entity_view_of(other),
         })
     }

@@ -119,8 +119,8 @@ impl crate::game::ServerGame<'_> {
                         f64::from((r.next_float() - r.next_float()) * 0.1),
                     ];
                     if let Some(item) = self.just_spawned_item() {
-                        let v = item.velocity;
-                        item.velocity = Vec3::new(v.x + push[0], v.y + push[1], v.z + push[2]);
+                        let v = item.core.velocity;
+                        item.core.velocity = Vec3::new(v.x + push[0], v.y + push[1], v.z + push[2]);
                     }
                 }
             }

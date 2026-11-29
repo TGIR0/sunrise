@@ -413,10 +413,6 @@ pub(crate) mod item_draw;
 #[path = "interface/gui_entity.rs"]
 pub(crate) mod gui_entity;
 
-#[cfg(feature = "client")]
-#[path = "interface/extras.rs"]
-pub(crate) mod extras;
-
 #[path = "interface/dialogs.rs"]
 pub(crate) mod dialogs;
 

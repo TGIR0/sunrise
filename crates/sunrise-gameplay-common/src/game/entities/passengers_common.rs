@@ -24,22 +24,22 @@ impl crate::game::CommonGame<'_> {
 
     /// A vehicle whose `seat_*_mobs` pass places its mob riders itself.
     pub fn seats_own_riders(&self, vehicle: u32) -> bool {
-        self.entities.boats.iter().any(|b| b.id == vehicle)
-            || self.entities.carts.iter().any(|c| c.id == vehicle)
+        self.entities.boats.iter().any(|b| b.core.id == vehicle)
+            || self.entities.carts.iter().any(|c| c.core.id == vehicle)
             || self.entities.cushions.iter().any(|c| c.id == vehicle)
             || self
                 .entities
                 .tnts
                 .iter()
-                .any(|t| t.id == vehicle && t.id != 0)
+                .any(|t| t.core.id == vehicle && t.core.id != 0)
     }
 
     /// `Entity.positionRider` for mobs riding primed TNT.
     pub fn seat_tnt_mobs(&mut self, riders: &Riders) {
         for i in 0..self.entities.tnts.len() {
             let (id, pos, prev) = (
-                self.entities.tnts[i].id,
-                self.entities.tnts[i].position,
+                self.entities.tnts[i].core.id,
+                self.entities.tnts[i].core.position,
                 self.entities.tnts[i].previous,
             );
             let Some(js) = riders.get(&id).filter(|_| id != 0) else {
@@ -92,7 +92,7 @@ pub trait PassengersCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         order_of: impl Fn(&Self, u32) -> Vec<u32>,
     ) {
         for i in 0..self.entities.boats.len() {
-            let id = self.entities.boats[i].id;
+            let id = self.entities.boats[i].core.id;
             let mobs: Vec<usize> = riding
                 .get(&id)
                 .into_iter()

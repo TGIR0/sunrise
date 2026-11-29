@@ -764,7 +764,12 @@ pub(in crate::game) fn run_camera_entity_hidden_in_first_person_for_all_kinds_an
                         ],
                     }))
                     .unwrap();
-                    if let Some(i) = game.entities.dropped.iter().position(|d| d.id == id as u32) {
+                    if let Some(i) = game
+                        .entities
+                        .dropped
+                        .iter()
+                        .position(|d| d.core.id == id as u32)
+                    {
                         game.entities.dropped.update(i, |d| d.fire_ticks = 40);
                     }
                 }
@@ -1641,7 +1646,7 @@ pub(in crate::game) fn run_review_followup_camera_parity_26_3() {
         game.entities
             .orbs
             .iter_mut()
-            .find(|o| o.id == 401)
+            .find(|o| o.core.id == 401)
             .unwrap()
             .no_gravity = true;
         game.handle_packet(C::SetCamera(play::SetCamera { camera_id: 401 }))
@@ -1854,7 +1859,12 @@ pub(in crate::game) fn run_review_followup_camera_parity_26_3() {
         );
         game.handle_packet(C::SetCamera(play::SetCamera { camera_id: 410 }))
             .unwrap();
-        if let Some(a) = game.entities.armor_stands.iter_mut().find(|a| a.id == 410) {
+        if let Some(a) = game
+            .entities
+            .armor_stands
+            .iter_mut()
+            .find(|a| a.core.id == 410)
+        {
             a.previous_pitch = 0.0;
             a.pitch = 30.0;
         }

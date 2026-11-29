@@ -107,7 +107,7 @@ impl ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)?;
+                    .find(|s| s.core.id == id)?;
                 (20.0, stand.health)
             };
         let max_health = self

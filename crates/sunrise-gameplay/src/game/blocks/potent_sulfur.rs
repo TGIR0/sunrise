@@ -269,8 +269,8 @@ impl ServerGame<'_> {
             .iter_mut()
             .filter(|i| i.bounds().intersects(area))
         {
-            if item.velocity.y < limit {
-                item.velocity.y += push;
+            if item.core.velocity.y < limit {
+                item.core.velocity.y += push;
             }
         }
         for tnt in self
@@ -280,26 +280,26 @@ impl ServerGame<'_> {
             .iter_mut()
             .filter(|t| t.bounds().intersects(area))
         {
-            if tnt.velocity.y < limit {
-                tnt.velocity.y += push;
+            if tnt.core.velocity.y < limit {
+                tnt.core.velocity.y += push;
             }
         }
         // Every entity in the column is launched (`getEntitiesOfClass(Entity.class)`):
         // a projectile in flight or at rest, a boat and a minecart too.
         self.common.entities.projectiles.for_each_mut(|p| {
-            if p.bounds().intersects(area) && p.velocity.y < limit {
-                p.velocity.y += push;
+            if p.bounds().intersects(area) && p.core.velocity.y < limit {
+                p.core.velocity.y += push;
                 p.needs_sync = true;
             }
         });
         self.common.entities.boats.for_each_mut(|boat| {
-            if boat.bounds().intersects(area) && boat.velocity.y < limit {
-                boat.velocity.y += push;
+            if boat.bounds().intersects(area) && boat.core.velocity.y < limit {
+                boat.core.velocity.y += push;
             }
         });
         self.common.entities.carts.for_each_mut(|cart| {
-            if cart.bounds().intersects(area) && cart.velocity.y < limit {
-                cart.velocity.y += push;
+            if cart.bounds().intersects(area) && cart.core.velocity.y < limit {
+                cart.core.velocity.y += push;
             }
         });
     }

@@ -360,7 +360,7 @@ mod boat_callback_review_tests {
                 child.extra.mount = Some(72);
                 game.entities.mobs.push(child);
                 let mut boat = game.entities.boats[0].clone();
-                boat.position = Vec3::new(40.0, 70.0, 40.0);
+                boat.core.position = Vec3::new(40.0, 70.0, 40.0);
                 game.entities.boats.store_back(0, boat);
                 assert!(game.kill_vehicle_object(
                     sunrise_gameplay_common::game::commands_common::Target::Boat(71)

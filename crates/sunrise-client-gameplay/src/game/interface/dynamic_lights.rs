@@ -109,7 +109,7 @@ impl ClientGame<'_> {
                     if level == 0 {
                         return None;
                     }
-                    let at = dropped.previous.lerp(dropped.position, alpha);
+                    let at = dropped.previous.lerp(dropped.core.position, alpha);
                     Some((
                         Source {
                             at: DVec3::new(at.x, at.y + 0.25, at.z),

@@ -50,8 +50,12 @@ pub(crate) mod honey_overflow_tests {
                 .collect();
             assert_eq!(honey.len(), 1);
             let e = honey[0];
-            assert!((e.position.y - (eye[1] - f64::from(0.3f32))).abs() < 1e-9);
-            assert!(e.velocity.z > 0.2, "thrown ahead: {:?}", e.velocity);
+            assert!((e.core.position.y - (eye[1] - f64::from(0.3f32))).abs() < 1e-9);
+            assert!(
+                e.core.velocity.z > 0.2,
+                "thrown ahead: {:?}",
+                e.core.velocity
+            );
             assert_eq!(e.thrower, None);
             assert_eq!(e.pickup_delay, 40);
         });

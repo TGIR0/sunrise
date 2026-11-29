@@ -747,6 +747,38 @@ pub struct Seen {
     pub golem_detected: bool,
 }
 impl Seen {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn assert_same_projection(&self, expected: &Self) {
+        let Self {
+            invisible,
+            crouching,
+            armor,
+            gossips,
+            last_gossip_time,
+            food_points,
+            interaction_target,
+            path_nodes,
+            last_slept,
+            golem_detected,
+        } = self;
+        assert_eq!(invisible, &expected.invisible, "invisible");
+        assert_eq!(crouching, &expected.crouching, "crouching");
+        assert_eq!(armor, &expected.armor, "armor");
+        assert_eq!(gossips, &expected.gossips, "gossips");
+        assert_eq!(
+            last_gossip_time, &expected.last_gossip_time,
+            "last gossip time"
+        );
+        assert_eq!(food_points, &expected.food_points, "food points");
+        assert_eq!(
+            interaction_target, &expected.interaction_target,
+            "interaction target"
+        );
+        assert_eq!(path_nodes, &expected.path_nodes, "path nodes");
+        assert_eq!(last_slept, &expected.last_slept, "last slept");
+        assert_eq!(golem_detected, &expected.golem_detected, "golem detected");
+    }
+
     /// `LivingEntity.getVisibilityPercent`, for a targeting villager.
     pub fn visibility(&self, items: Option<&Items>) -> f64 {
         let mut value = if self.crouching { 0.8 } else { 1.0 };

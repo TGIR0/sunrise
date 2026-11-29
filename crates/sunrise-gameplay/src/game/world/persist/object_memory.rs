@@ -52,7 +52,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .find(|boat| boat.id == id)
+            .find(|boat| boat.core.id == id)
             .or_else(|| {
                 self.common
                     .persist
@@ -72,7 +72,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .find(|cart| cart.id == id)
+            .find(|cart| cart.core.id == id)
             .or_else(|| {
                 self.common
                     .persist
@@ -109,10 +109,10 @@ impl crate::game::ServerGame<'_> {
         if let Some(mut e) = entity_nbt::item_entity_from_nbt(&tag, self.server.next_entity, bob) {
             e.random = own;
             if let Some(state) = transferred {
-                self.adopt_transferred_entity_state(e.id, state);
+                self.adopt_transferred_entity_state(e.core.id, state);
             }
             self.remember_loaded_entity_before_bound_install(
-                e.id,
+                e.core.id,
                 Some(uuid.unwrap_or(fresh)),
                 tag,
                 &mut e.attachment_lifetime,
@@ -129,8 +129,8 @@ impl crate::game::ServerGame<'_> {
     ) {
         for (i, mut orb) in entity_nbt::orbs_from_nbt(&tag).into_iter().enumerate() {
             advance_entity_id_counter(&mut self.server.next_entity);
-            orb.id = self.server.next_entity;
-            let id = orb.id;
+            orb.core.id = self.server.next_entity;
+            let id = orb.core.id;
             // Sunrise splits a saved `count` into orbs: the first is the saved one.
             if i == 0 {
                 if let Some(state) = transferred.take() {
@@ -156,11 +156,11 @@ impl crate::game::ServerGame<'_> {
         transferred: Option<crate::game::entity_initialization::TransferredEntityState>,
     ) {
         if let Some(state) = transferred {
-            self.adopt_transferred_entity_state(p.id, state);
+            self.adopt_transferred_entity_state(p.core.id, state);
         }
         let own_uuid = p.own_uuid(uuid);
-        self.remember_uuid(p.id, Some(own_uuid), tag);
-        self.bind_saved_entity_attachments(p.id, &mut p.attachment_lifetime);
+        self.remember_uuid(p.core.id, Some(own_uuid), tag);
+        self.bind_saved_entity_attachments(p.core.id, &mut p.attachment_lifetime);
     }
 
     pub(in crate::game::server_side) fn load_arrow_transferred(
@@ -180,9 +180,9 @@ impl crate::game::ServerGame<'_> {
             // An arrow that came through a portal keeps its
             // cooldown: it does not go straight back through.
             advance_entity_id_counter(&mut self.server.next_entity);
-            p.id = self.server.next_entity;
-            self.restore_portal_cooldown(p.id, &tag);
-            self.remember_tags(p.id, &tag);
+            p.core.id = self.server.next_entity;
+            self.restore_portal_cooldown(p.core.id, &tag);
+            self.remember_tags(p.core.id, &tag);
             self.prepare_loaded_projectile_before_install(&mut p, &tag, uuid, transferred);
             self.add_projectile(p);
         }
@@ -199,8 +199,8 @@ impl crate::game::ServerGame<'_> {
         if let Some(mut p) = entity_nbt::spit_or_bullet_from_nbt(&tag, player_uuid, target) {
             self.claim_owner(&mut p);
             advance_entity_id_counter(&mut self.server.next_entity);
-            p.id = self.server.next_entity;
-            self.restore_portal_cooldown(p.id, &tag);
+            p.core.id = self.server.next_entity;
+            self.restore_portal_cooldown(p.core.id, &tag);
             self.prepare_loaded_projectile_before_install(&mut p, &tag, uuid, transferred);
             self.add_projectile(p);
             self.remember_last_projectile_tags(&tag);
@@ -218,8 +218,8 @@ impl crate::game::ServerGame<'_> {
             self.claim_owner(&mut p);
             // A projectile that came through a portal keeps its cooldown.
             advance_entity_id_counter(&mut self.server.next_entity);
-            p.id = self.server.next_entity;
-            self.restore_portal_cooldown(p.id, &tag);
+            p.core.id = self.server.next_entity;
+            self.restore_portal_cooldown(p.core.id, &tag);
             self.prepare_loaded_projectile_before_install(&mut p, &tag, uuid, transferred);
             self.add_projectile(p);
             self.remember_last_projectile_tags(&tag);
@@ -239,8 +239,8 @@ impl crate::game::ServerGame<'_> {
             self.claim_owner(&mut p);
             // A projectile that came through a portal keeps its cooldown.
             advance_entity_id_counter(&mut self.server.next_entity);
-            p.id = self.server.next_entity;
-            self.restore_portal_cooldown(p.id, &tag);
+            p.core.id = self.server.next_entity;
+            self.restore_portal_cooldown(p.core.id, &tag);
             self.prepare_loaded_projectile_before_install(&mut p, &tag, uuid, transferred);
             self.add_projectile(p);
             self.remember_last_projectile_tags(&tag);
@@ -284,15 +284,16 @@ impl crate::game::ServerGame<'_> {
                 attachment_lifetime: Default::default(),
                 // Entity.load's rotation, which nothing turns afterwards.
                 rotation: entity_nbt::loaded_rotation(&tag),
-                join: Default::default(),
-                id: self.server.next_entity,
+                core: sunrise_sim::entity_core::EntityCore::new(
+                    self.server.next_entity,
+                    position,
+                    velocity,
+                ),
                 state,
                 blocks_building: false,
                 // DATA_START_POS is not persisted by vanilla.
                 start_pos: sunrise_core::position::BlockPos::default(),
-                position,
                 previous: position,
-                velocity,
                 age,
                 no_gravity,
                 portal: sunrise_sim::nether_portal::PortalState {
@@ -343,10 +344,10 @@ impl crate::game::ServerGame<'_> {
                 &tag,
                 self.common.pack.assets.registry,
             );
-            t.id = self.take_entity_id();
+            t.core.id = self.take_entity_id();
             self.resolve_trident_loyalty(&mut t);
             // One that came through a portal keeps its cooldown.
-            let id = t.id;
+            let id = t.core.id;
             self.common.entities.tridents.push(t);
             self.remember_loaded_entity_after_install(id, uuid, tag, transferred);
         }
@@ -362,7 +363,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(r) = entity_nbt::firework_rocket_from_nbt(&tag, player_uuid) {
             let id = self.take_entity_id();
             let mut rocket = sunrise_gameplay_common::game::fireworks::Rocket::from_nbt(r);
-            rocket.id = id;
+            rocket.core.id = id;
             // One that came through a portal keeps its cooldown.
             self.restore_portal_cooldown(id, &tag);
             self.common.entities.rockets.push(rocket);
@@ -413,12 +414,13 @@ impl crate::game::ServerGame<'_> {
                     used_portal,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
                     no_gravity: entity_nbt::flag(&tag, "NoGravity"),
-                    id,
-                    position,
+                    core: sunrise_sim::entity_core::EntityCore::new(
+                        id,
+                        position,
+                        entity_nbt::motion(&tag),
+                    ),
                     previous: position,
-                    velocity: entity_nbt::motion(&tag),
                     fuse,
                     ticks: 0,
                     ground: sunrise_world::ground_support::GroundState::from_ground_flag(
@@ -489,7 +491,7 @@ impl crate::game::ServerGame<'_> {
                     sunrise_gameplay_common::game::boats_common::CHEST_SLOTS,
                 );
             }
-            b.velocity = velocity;
+            b.core.velocity = velocity;
             // AbstractBoat.readAdditionalSaveData: the lead's holder.
             b.leash_pending = sunrise_sim::mobs::leash::pending_from_nbt(tag.get("leash"));
             if let Some(state) = transferred {
@@ -799,7 +801,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .any(|stand| stand.id == root)
+            .any(|stand| stand.core.id == root)
         {
             (VehicleTreeKind::Stand, "minecraft:armor_stand".to_owned())
         } else {
@@ -940,7 +942,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .any(|stand| stand.id == id)
+                    .any(|stand| stand.core.id == id)
                     .then_some(id)
             }
             VehicleTreeKind::Other => self.load_other_transferred(tag, name, Some(state)),
@@ -1093,7 +1095,9 @@ impl crate::game::ServerGame<'_> {
         id: u32,
         object: OffLevel,
     ) {
-        self.common.persist.off_level.insert(id, object);
+        self.common
+            .persist
+            .insert_refused_object(self.common.dim.key(), id, object);
     }
 
     /// Trace only edges touching off-level objects. A rejected leaf is owned
@@ -1172,13 +1176,13 @@ impl crate::game::ServerGame<'_> {
 
     #[inline(always)]
     fn retire_unreferenced_refused_object(&mut self, id: u32) {
-        self.common.persist.off_level.remove(&id);
+        self.common.persist.take_refused_object(id);
         self.forget_entity(id);
     }
 
     #[inline(always)]
     pub(in crate::game::server_side) fn retire_unreferenced_vehicle(&mut self, id: u32) {
-        self.common.persist.removed_vehicles.remove(&id);
+        self.common.persist.remove_retained_vehicle(id);
         self.forget_entity(id);
     }
 }

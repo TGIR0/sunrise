@@ -22,15 +22,15 @@ impl ServerGame<'_> {
         self.common
             .entities
             .dropped
-            .retain(|i| !intersects(standing(at(i.position), 0.25, 0.25), bounds));
+            .retain(|i| !intersects(standing(at(i.core.position), 0.25, 0.25), bounds));
         self.common
             .entities
             .orbs
-            .retain(|o| !intersects(standing(at(o.position), 0.5, 0.5), bounds));
+            .retain(|o| !intersects(standing(at(o.core.position), 0.5, 0.5), bounds));
         self.common
             .entities
             .projectiles
-            .retain(|p| !intersects(standing(at(p.position), 0.5, 0.5), bounds));
+            .retain(|p| !intersects(standing(at(p.core.position), 0.5, 0.5), bounds));
         self.common.entities.armor_stands.retain(|a| {
             // ArmorStand.getDimensions: a marker has none, a small one is
             // half scale.
@@ -39,7 +39,7 @@ impl ServerGame<'_> {
                 (_, true) => (0.25, 0.9875),
                 _ => (0.5, 1.975),
             };
-            !intersects(standing(at(a.position), w, h), bounds)
+            !intersects(standing(at(a.core.position), w, h), bounds)
         });
         self.common
             .entities
@@ -58,11 +58,17 @@ impl ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .filter(|b| intersects(standing(at(b.position), boat_w, boat_h), bounds))
-            .map(|b| b.id)
+            .filter(|b| intersects(standing(at(b.core.position), boat_w, boat_h), bounds))
+            .map(|b| b.core.id)
             .collect();
         for id in gone {
-            if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+            if let Some(i) = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == id)
+            {
                 let b = self.common.entities.boats.remove(i);
                 self.boat_removed(&b);
             }
@@ -71,7 +77,7 @@ impl ServerGame<'_> {
         self.common
             .entities
             .carts
-            .retain(|c| !intersects(standing(at(c.position), cart_w, cart_h), bounds));
+            .retain(|c| !intersects(standing(at(c.core.position), cart_w, cart_h), bounds));
         // EntityType.END_CRYSTAL is 2 by 2.
         self.common
             .entities

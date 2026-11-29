@@ -26,11 +26,11 @@ pub(in crate::game::server_side) fn transfer_general_tree(
 ) {
     let mut work = vec![(root, transition)];
     while let Some((vehicle, transition)) = work.pop() {
-        let Some(at) = rows.iter().position(|row| row.id == vehicle) else {
+        let Some(at) = rows.iter().position(|row| row.core.id == vehicle) else {
             continue;
         };
         let from = Pose {
-            position: rows[at].position,
+            position: rows[at].core.position,
             rotation: rows[at].rotation,
         };
         let riders: Vec<_> = rows
@@ -38,18 +38,18 @@ pub(in crate::game::server_side) fn transfer_general_tree(
             .filter(|row| row.mount == Some(vehicle))
             .map(|row| {
                 let pose = Pose {
-                    position: row.position,
+                    position: row.core.position,
                     rotation: row.rotation,
                 };
                 let mut next = transition.for_passenger(from, pose);
                 next.rotation = next.rotation.filter(|_| turn_riders);
-                (row.id, next)
+                (row.core.id, next)
             })
             .collect();
         let row = &mut rows[at];
-        row.position = transition.position_for(row.position);
-        row.previous = row.position;
-        row.velocity = transition.velocity_for(row.velocity);
+        row.core.position = transition.position_for(row.core.position);
+        row.previous = row.core.position;
+        row.core.velocity = transition.velocity_for(row.core.velocity);
         if let Some(rotation) = transition.rotation_for(row.rotation) {
             row.rotation = rotation;
         }
@@ -110,8 +110,12 @@ impl ServerGame<'_> {
             (-fx, -fz),
             (fx, fz),
         ];
-        let [bx, by, bz] =
-            [cart.position.x, cart.position.y, cart.position.z].map(|v| v.floor() as i32);
+        let [bx, by, bz] = [
+            cart.core.position.x,
+            cart.core.position.y,
+            cart.core.position.z,
+        ]
+        .map(|v| v.floor() as i32);
         let half = f64::from(rider.width().min(1.0) / 2.0);
         for dy in [0, 1, -1] {
             for (dx, dz) in offsets {
@@ -136,9 +140,9 @@ impl ServerGame<'_> {
             }
         }
         Some(Vec3::new(
-            cart.position.x,
-            cart.position.y + super::minecarts::HEIGHT,
-            cart.position.z,
+            cart.core.position.x,
+            cart.core.position.y + super::minecarts::HEIGHT,
+            cart.core.position.z,
         ))
     }
 
@@ -524,10 +528,10 @@ impl ServerGame<'_> {
                     .general
                     .rows
                     .iter_mut()
-                    .find(|row| row.id == id)
+                    .find(|row| row.core.id == id)
                     .ok_or("missing general vehicle")?;
-                let before = row.position;
-                row.position = to;
+                let before = row.core.position;
+                row.core.position = to;
                 row.previous = to;
                 if let Some([yaw, pitch]) = rotation {
                     if yaw.is_finite() {
@@ -538,7 +542,7 @@ impl ServerGame<'_> {
                     }
                 }
                 if kept.is_none() {
-                    row.velocity = Vec3::ZERO;
+                    row.core.velocity = Vec3::ZERO;
                 }
                 Some([before.x, before.y, before.z])
             } else {
@@ -755,9 +759,9 @@ impl ServerGame<'_> {
             .general
             .rows
             .iter()
-            .find(|r| r.id == id)?;
+            .find(|r| r.core.id == id)?;
         Some(Pose {
-            position: row.position,
+            position: row.core.position,
             rotation: row.rotation,
         })
     }
@@ -784,17 +788,17 @@ impl ServerGame<'_> {
             .general
             .rows
             .iter_mut()
-            .find(|row| row.id == id)
+            .find(|row| row.core.id == id)
         {
-            let from = row.position;
-            row.position = transition.position_for(from);
-            row.previous = row.position;
-            row.velocity = transition.velocity_for(row.velocity);
+            let from = row.core.position;
+            row.core.position = transition.position_for(from);
+            row.previous = row.core.position;
+            row.core.velocity = transition.velocity_for(row.core.velocity);
             if let Some(rotation) = transition.rotation_for(row.rotation) {
                 row.rotation = rotation;
             }
             row.previous_rotation = row.rotation;
-            carried = Some((from, row.position));
+            carried = Some((from, row.core.position));
         }
         if let Some((from, to)) = carried {
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
@@ -979,13 +983,19 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
                 {
                     a.set_rotation([yaw, pitch.unwrap_or(a.pitch)]);
                 }
             }
             Target::Boat(id) if yaw.is_finite() => {
-                if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                {
                     self.common.entities.boats.update(i, |b| {
                         b.yaw = yaw;
                         if let Some(pitch) = pitch {
@@ -997,7 +1007,13 @@ impl ServerGame<'_> {
                 }
             }
             Target::Cart(id) if yaw.is_finite() => {
-                if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .position(|c| c.core.id == id)
+                {
                     self.common.entities.carts.update(i, |c| {
                         c.yaw = yaw;
                         if let Some(pitch) = pitch {

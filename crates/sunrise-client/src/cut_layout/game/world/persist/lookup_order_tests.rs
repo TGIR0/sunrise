@@ -159,18 +159,18 @@ pub(crate) fn run_chunk_loaded_families_keep_vanilla_lookup_and_save_order() {
         let projectiles = &mut game.common.entities.projectiles;
         let next = &mut game.server.next_entity;
         for index in 0..projectiles.len() {
-            if projectiles[index].id == 0 {
+            if projectiles[index].core.id == 0 {
                 projectiles.update(index, |p| {
                     sunrise_gameplay::game::entity_server::assign_stored_id(
                         next,
-                        &mut p.id,
+                        &mut p.core.id,
                         Some(&p.attachment_lifetime),
                     )
                 });
                 projectiles.id_assigned(index);
             }
         }
-        let arrow = game.entities.projectiles.last().unwrap().id;
+        let arrow = game.entities.projectiles.last().unwrap().core.id;
         game.persist.uuids.insert(arrow, [2703, 0, 0, 14]);
         lookup.push(snapshot(game));
         // The TNT falls from section 4 into section -2, behind the armor stand.
@@ -181,11 +181,11 @@ pub(crate) fn run_chunk_loaded_families_keep_vanilla_lookup_and_save_order() {
             .entities
             .tnts
             .iter_mut()
-            .find(|t| uuids.get(&t.id) == Some(&[2703, 0, 0, 1]));
+            .find(|t| uuids.get(&t.core.id) == Some(&[2703, 0, 0, 1]));
         let tnt = tnt.unwrap();
-        tnt.position.y = -20.0;
+        tnt.core.position.y = -20.0;
         // Its movement boundary reports the crossing as it happens.
-        let (tnt, at) = (tnt.id, tnt.position.components());
+        let (tnt, at) = (tnt.core.id, tnt.core.position.components());
         game.resident_entities
             .table
             .get_mut()

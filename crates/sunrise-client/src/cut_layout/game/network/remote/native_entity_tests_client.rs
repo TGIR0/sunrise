@@ -160,7 +160,7 @@ fn a_client_reads_the_entities_and_menu_the_server_shows_it() {
         .entities
         .armor_stands
         .iter()
-        .find(|a| a.id == 20)
+        .find(|a| a.core.id == 20)
         .unwrap()
         .equipment[EquipmentSlot::Head as usize];
     assert_eq!(

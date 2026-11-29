@@ -1054,7 +1054,7 @@ impl crate::game::ServerGame<'_> {
                     && e.stack.data().is_some_and(|d| d.ominous_banner)
                     && e.pickup_delay == 0
             })
-            .map(|(i, e)| (i, e.id, e.position))
+            .map(|(i, e)| (i, e.core.id, e.core.position))
             .collect();
         let mut taken: Vec<usize> = Vec::new();
         let mut collectors: Vec<(usize, u32)> = Vec::new();

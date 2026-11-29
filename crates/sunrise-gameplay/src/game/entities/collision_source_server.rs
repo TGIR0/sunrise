@@ -75,7 +75,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .carts
                         .iter()
-                        .filter(|o| o.id != c.id)
+                        .filter(|o| o.core.id != c.core.id)
                         .map(|c| cart(|id, p, bounds| self.client_copy_box(id, p, bounds), c))
                         .chain(
                             self.common.entities.boats.iter().map(|b| {
@@ -93,7 +93,7 @@ impl crate::game::ServerGame<'_> {
                         each(&c, Some(j));
                     }
                 });
-                if self.common.riding != Some(c.id)
+                if self.common.riding != Some(c.core.id)
                     && let Some(p) = self.common.player.as_ref()
                     && !self.common.spectator()
                 {
@@ -108,7 +108,7 @@ impl crate::game::ServerGame<'_> {
                             && g.loaded
                             && !g.dead
                             && !g.spectator()
-                            && g.vehicle != Some(c.id)
+                            && g.vehicle != Some(c.core.id)
                     }) {
                         let p = player(g.bounds());
                         if solids.accepts(&p, || None) {
@@ -135,13 +135,13 @@ impl crate::game::ServerGame<'_> {
                     .map(|b| {
                         (
                             boat(|id, p, bounds| self.client_copy_box(id, p, bounds), b),
-                            Target::Boat(b.id),
+                            Target::Boat(b.core.id),
                         )
                     })
                     .chain(self.common.entities.carts.iter().map(|c| {
                         (
                             cart(|id, p, bounds| self.client_copy_box(id, p, bounds), c),
-                            Target::Cart(c.id),
+                            Target::Cart(c.core.id),
                         )
                     }))
                     .chain(

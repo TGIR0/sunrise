@@ -75,7 +75,7 @@ fn a_withers_nether_star_lives_12000_ticks() {
                 .dropped
                 .iter()
                 .find(|i| &*i.stack.item == "minecraft:nether_star")
-                .map(|i| (i.age, i.position))
+                .map(|i| (i.age, i.core.position))
         };
         let (age, position) = star(game).expect("the wither drops its nether star");
         assert_eq!(age, -6000, "ItemEntity.setExtendedLifetime");

@@ -967,7 +967,7 @@ impl crate::game::ServerGame<'_> {
         // `Projectile.getEffectSource`: owner when present, otherwise the projectile itself.
         let effect_source = self
             .potion_owner_entity(p.owner, None)
-            .or_else(|| self.entity(p.id));
+            .or_else(|| self.entity(p.core.id));
         match who {
             Who::Player => {
                 for (id, duration, amp) in effects {

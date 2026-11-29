@@ -61,7 +61,7 @@ fn armor_stands_in_a_nether_portal_go_through_and_cool_down() {
         game.entities
             .armor_stands
             .iter()
-            .map(|a| a.id)
+            .map(|a| a.core.id)
             .collect::<Vec<_>>(),
         vec![2, 3],
         "the stand in the portal crossed, the marker and the NoGravity stand did not"

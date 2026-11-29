@@ -849,7 +849,7 @@ fn projectile_killing_hit_posts_before_its_follow_up() {
             game.entities.mobs.push(bystander);
             let mut shot =
                 Projectile::new(ProjectileKind::LargeFireball { power: 1 }, center, None);
-            shot.id = 225036;
+            shot.core.id = 225036;
             game.projectile_hit(
                 &shot,
                 Hit::Entity {
@@ -1113,8 +1113,7 @@ fn a_falling_block_finishes_each_hit_before_the_next_victim() {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
-                join: Default::default(),
-                id: 225050,
+                core: sunrise_sim::entity_core::EntityCore::new(225050, at, Vec3::ZERO),
                 blocks_building: true,
                 state: game
                     .pack
@@ -1123,9 +1122,7 @@ fn a_falling_block_finishes_each_hit_before_the_next_victim() {
                     .default_state("minecraft:anvil")
                     .unwrap(),
                 start_pos: BlockPos::containing(at),
-                position: at,
                 previous: at,
-                velocity: Vec3::ZERO,
                 age: 1,
                 no_gravity: false,
                 portal: Default::default(),
@@ -2090,8 +2087,8 @@ fn a_dolphin_goal_move_posts_before_the_next_goal() {
                     at,
                     0.0,
                 );
-                boat.velocity.x = 0.2;
-                game.riding = Some(boat.id);
+                boat.core.velocity.x = 0.2;
+                game.riding = Some(boat.core.id);
                 game.entities.boats.push(boat);
                 game.player = Some(PlayerMotion::new(game.motion, at));
             }
@@ -2550,10 +2547,10 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
                 Vec3::new(0.0, 1.0, 0.5),
                 owner,
             );
-            arrow.id = 912;
+            arrow.core.id = 912;
             arrow.arrow.as_mut().unwrap().fired_from_weapon =
                 Some(ItemStack::new("minecraft:crossbow", 1));
-            arrow.velocity = Vec3::new(0.0, 0.0, -2.0);
+            arrow.core.velocity = Vec3::new(0.0, 0.0, -2.0);
             // Equipment changes after launch: only the saved crossbow belongs to the arrow.
             *game.held_mut() = Some(ItemStack::new("minecraft:iron_sword", 1));
             game.entities.mobs[0]
@@ -2676,11 +2673,11 @@ fn guest_projectile_uses_current_main_hand_or_none_after_departure() {
                     Vec3::new(0.0, 1.0, 0.5),
                     Some(Who::Player),
                 );
-                arrow.id = 912;
+                arrow.core.id = 912;
                 arrow.guest = Some(12);
                 arrow.arrow.as_mut().unwrap().fired_from_weapon =
                     Some(ItemStack::new("minecraft:crossbow", 1));
-                arrow.velocity = Vec3::new(0.0, 0.0, -2.0);
+                arrow.core.velocity = Vec3::new(0.0, 0.0, -2.0);
                 game.server
                     .lan
                     .as_mut()
@@ -3061,7 +3058,7 @@ fn an_ownerless_wither_skull_has_no_causing_entity() {
             Vec3::ZERO,
             Some(Who::Mob(50)),
         );
-        skull.id = 913;
+        skull.core.id = 913;
         game.projectile_hit(
             &skull,
             Hit::Entity {

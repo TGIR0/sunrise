@@ -79,7 +79,7 @@ impl ServerGame<'_> {
                 .dropped
                 .iter()
                 .find(|e| wants(self, e) && wide.intersects(e.bounds()))
-                .map(|e| [e.position.x, e.position.y, e.position.z]);
+                .map(|e| [e.core.position.x, e.core.position.y, e.core.position.z]);
             panda::set_food(&mut self.common.entities.mobs[i], food_near, food_at);
         }
     }

@@ -30,10 +30,10 @@ pub(in crate::game) fn tick_items(
                 &mut |splash| entered.push(splash),
             );
             let from = items[i].previous;
-            let to = items[i].position;
+            let to = items[i].core.position;
             if !discarded {
                 let live = game.entity_section_step_visible(
-                    items[i].id,
+                    items[i].core.id,
                     [from.x, from.y, from.z],
                     [to.x, to.y, to.z],
                 );
@@ -88,25 +88,25 @@ impl ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id as u32)
+            .find(|a| a.core.id == id as u32)
         {
-            [a.position.x, a.position.z]
+            [a.core.position.x, a.core.position.z]
         } else if let Some(b) = self
             .common
             .entities
             .boats
             .iter()
-            .find(|b| b.id == id as u32)
+            .find(|b| b.core.id == id as u32)
         {
-            [b.position.x, b.position.z]
+            [b.core.position.x, b.core.position.z]
         } else if let Some(c) = self
             .common
             .entities
             .carts
             .iter()
-            .find(|c| c.id == id as u32)
+            .find(|c| c.core.id == id as u32)
         {
-            [c.position.x, c.position.z]
+            [c.core.position.x, c.core.position.z]
         } else if let Some(t) = r.entities.get(&id) {
             [t.position[0], t.position[2]]
         } else {

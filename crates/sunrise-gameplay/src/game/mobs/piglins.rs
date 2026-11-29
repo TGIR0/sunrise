@@ -256,15 +256,9 @@ impl ServerGame<'_> {
     /// `#minecraft:piglin_safe_armor`, once the parts of its item answered
     /// (`ItemPart::makes_piglins_neutral`). An item with no part for it costs one
     /// table lookup.
+    #[inline(always)]
     pub(in crate::game::server_side) fn wearing_gold(&self) -> bool {
-        let tag = self
-            .common
-            .res
-            .items()
-            .item_tags
-            .get("minecraft:piglin_safe_armor");
-        self.common.armor.iter().rev().flatten().any(|s| {
-            let mut neutral = tag.is_some_and(|t| t.contains(&*s.item));
+        self.piglin_safe_armor(&self.common.armor, |s, mut neutral| {
             if mod_api::__private::item_listens(mod_api::HookId::MakesPiglinsNeutral, &s.item)
                 && let Some(epoch) = self.common.native_lifecycle.epoch()
                 && let Some(p) = self.common.player.as_ref()
@@ -275,6 +269,24 @@ impl ServerGame<'_> {
             }
             neutral
         })
+    }
+
+    pub(in crate::game::server_side) fn piglin_safe_armor(
+        &self,
+        armor: &[Option<ItemStack>; 4],
+        mut answer: impl FnMut(&ItemStack, bool) -> bool,
+    ) -> bool {
+        let tag = self
+            .common
+            .res
+            .items()
+            .item_tags
+            .get("minecraft:piglin_safe_armor");
+        armor
+            .iter()
+            .rev()
+            .flatten()
+            .any(|stack| answer(stack, tag.is_some_and(|t| t.contains(&*stack.item))))
     }
     /// Piglins notice wanted items on the ground within 9 blocks (`PiglinAi.wantsToPickup`:
     /// gold and other loved items, nuggets, food, gear), walk to them and
@@ -311,13 +323,17 @@ impl ServerGame<'_> {
                 .dropped
                 .iter()
                 .enumerate()
-                .map(|(j, e)| (j, e.position.distance_squared(pos)))
+                .map(|(j, e)| (j, e.core.position.distance_squared(pos)))
                 .filter(|(_, d)| *d < 32.0 * 32.0)
                 .filter(|&(j, _)| self.piglin_wants(m, &self.common.entities.dropped[j].stack))
                 .filter(|&(j, _)| {
                     // ItemEntity's eye height is 0.2125.
                     let e = &self.common.entities.dropped[j];
-                    let at = Vec3::new(e.position.x, e.position.y + 0.2125, e.position.z);
+                    let at = Vec3::new(
+                        e.core.position.x,
+                        e.core.position.y + 0.2125,
+                        e.core.position.z,
+                    );
                     w.line_of_sight(eye, at)
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -331,12 +347,12 @@ impl ServerGame<'_> {
                 continue;
             };
             let e = &self.common.entities.dropped[j];
-            let close = (e.position.x - pos.x).abs() <= 1.3
-                && (e.position.z - pos.z).abs() <= 1.3
-                && (e.position.y - pos.y).abs() <= 1.0;
+            let close = (e.core.position.x - pos.x).abs() <= 1.3
+                && (e.core.position.z - pos.z).abs() <= 1.3
+                && (e.core.position.y - pos.y).abs() <= 1.0;
             if !close || e.pickup_delay > 0 {
                 self.common.entities.mobs[i].extra.point =
-                    Some([e.position.x, e.position.y, e.position.z]);
+                    Some([e.core.position.x, e.core.position.y, e.core.position.z]);
                 continue;
             }
             // Nuggets come whole, anything else one at a time.

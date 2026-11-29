@@ -219,7 +219,7 @@ pub(crate) fn lethal_landing(totem: bool) {
             .find(|item| item.stack.item.as_ref() == "minecraft:diamond")
             .unwrap();
         assert_eq!(
-            drop.position.y,
+            drop.core.position.y,
             100.0 + guest.eye_height() - f64::from(0.3_f32)
         );
         assert_eq!(fall(&*g), (0.0, None, [false; 3]));

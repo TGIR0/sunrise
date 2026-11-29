@@ -361,7 +361,7 @@ pub(crate) mod mob_pickup_sync_tests {
         let sent = takes(&rx);
         assert!(
             sent.iter()
-                .any(|p| p.item == item.id as i32 && p.player == mob as i32 && p.amount == 3),
+                .any(|p| p.item == item.core.id as i32 && p.player == mob as i32 && p.amount == 3),
             "the take: {sent:?}"
         );
     }

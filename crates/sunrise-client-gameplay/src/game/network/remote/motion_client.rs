@@ -121,61 +121,70 @@ impl crate::game::ClientGame<'_> {
             .entities
             .dropped
             .iter_mut()
-            .find(|d| d.id == id as u32)
+            .find(|d| d.core.id == id as u32)
         {
-            d.velocity = v;
+            d.core.velocity = v;
         } else if let Some(i) = self
             .common
             .entities
             .falling
             .iter()
-            .rposition(|f| f.id == id as u32)
+            .rposition(|f| f.core.id == id as u32)
         {
-            self.common.entities.falling.update(i, |f| f.velocity = v);
+            self.common
+                .entities
+                .falling
+                .update(i, |f| f.core.velocity = v);
         } else if let Some(t) = self
             .common
             .entities
             .tnts
             .iter_mut()
             .rev()
-            .find(|t| t.id == id as u32)
+            .find(|t| t.core.id == id as u32)
         {
-            t.velocity = v;
+            t.core.velocity = v;
         } else if let Some(o) = self
             .common
             .entities
             .orbs
             .iter_mut()
-            .find(|o| o.id == id as u32)
+            .find(|o| o.core.id == id as u32)
         {
-            o.velocity = v;
+            o.core.velocity = v;
         } else if let Some(i) = self
             .common
             .entities
             .carts
             .iter()
-            .position(|c| c.id == id as u32)
+            .position(|c| c.core.id == id as u32)
         {
-            self.common.entities.carts.update(i, |c| c.velocity = v);
+            self.common
+                .entities
+                .carts
+                .update(i, |c| c.core.velocity = v);
         } else if let Some(i) = self
             .common
             .entities
             .boats
             .iter()
-            .position(|b| b.id == id as u32)
+            .position(|b| b.core.id == id as u32)
         {
             // Entity.lerpMotion: the boat the player drives floats on from the server's motion
             // (`tick_remote_boat_bubbles` drops it again on a boat nobody here drives).
-            self.common.entities.boats.update(i, |b| b.velocity = v);
+            self.common
+                .entities
+                .boats
+                .update(i, |b| b.core.velocity = v);
         } else if let Some(i) = self
             .common
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == id as u32)
+            .position(|p| p.core.id == id as u32)
         {
             self.common.entities.projectiles.update(i, |p| {
-                p.velocity = v;
+                p.core.velocity = v;
                 // AbstractArrow.lerpMotion: the stuck timer restarts, and an
                 // arrow the server set moving leaves the block it was stuck in.
                 if let Some(st) = p.arrow.as_mut() {
@@ -191,9 +200,9 @@ impl crate::game::ClientGame<'_> {
             .entities
             .tridents
             .iter_mut()
-            .find(|t| t.id == id as u32)
+            .find(|t| t.core.id == id as u32)
         {
-            t.velocity = v;
+            t.core.velocity = v;
             // AbstractArrow.lerpMotion (ThrownTrident keeps it): `life`
             // restarts, and a trident set moving leaves its block.
             t.in_ground_time = 0;
@@ -205,9 +214,9 @@ impl crate::game::ClientGame<'_> {
             .entities
             .rockets
             .iter_mut()
-            .find(|r| r.id == id as u32)
+            .find(|r| r.core.id == id as u32)
         {
-            r.velocity = v;
+            r.core.velocity = v;
         } else if self.remote_hook_motion(id as u32, v) {
         } else if let Some(p) = self
             .client
@@ -377,10 +386,10 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id as u32)
+                    .find(|a| a.core.id == id as u32)
                 {
                     let entity = PosRot {
-                        position: [a.position.x, a.position.y, a.position.z],
+                        position: [a.core.position.x, a.core.position.y, a.core.position.z],
                         yaw: a.yaw,
                         pitch: a.pitch,
                     };
@@ -435,11 +444,11 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .position(|p| p.id == id as u32)
+                .position(|p| p.core.id == id as u32)
             {
                 self.common.entities.projectiles.update(i, |p| {
                     if path.is_some() {
-                        p.position = Vec3::new(position[0], position[1], position[2]);
+                        p.core.position = Vec3::new(position[0], position[1], position[2]);
                     }
                     if let Some((yaw, pitch)) = rotation {
                         p.yaw = yaw;
@@ -474,10 +483,10 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter_mut()
-                .find(|t| t.id == id as u32)
+                .find(|t| t.core.id == id as u32)
             {
                 if path.is_some() {
-                    t.position = Vec3::new(position[0], position[1], position[2]);
+                    t.core.position = Vec3::new(position[0], position[1], position[2]);
                 }
                 if let Some((yaw, pitch)) = rotation {
                     t.yaw = yaw;
@@ -492,9 +501,9 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .rockets
                     .iter_mut()
-                    .find(|f| f.id == id as u32)
+                    .find(|f| f.core.id == id as u32)
             {
-                f.position = Vec3::new(position[0], position[1], position[2]);
+                f.core.position = Vec3::new(position[0], position[1], position[2]);
                 return;
             }
             if let Some(p) = self
@@ -515,9 +524,9 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|d| d.id == id as u32)
+                .find(|d| d.core.id == id as u32)
             {
-                d.position = at;
+                d.core.position = at;
                 d.ground.on_ground = on_ground;
                 return;
             }
@@ -526,9 +535,12 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .falling
                 .iter()
-                .rposition(|f| f.id == id as u32)
+                .rposition(|f| f.core.id == id as u32)
             {
-                self.common.entities.falling.update(i, |f| f.position = at);
+                self.common
+                    .entities
+                    .falling
+                    .update(i, |f| f.core.position = at);
                 return;
             }
             if let Some(t) = self
@@ -537,9 +549,9 @@ impl crate::game::ClientGame<'_> {
                 .tnts
                 .iter_mut()
                 .rev()
-                .find(|t| t.id == id as u32)
+                .find(|t| t.core.id == id as u32)
             {
-                t.position = at;
+                t.core.position = at;
                 t.ground.on_ground = on_ground;
                 return;
             }
@@ -552,7 +564,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .orbs
                 .iter_mut()
-                .find(|o| o.id == id as u32)
+                .find(|o| o.core.id == id as u32)
             {
                 o.ground.on_ground = on_ground;
                 if let Some(r) = self.client.remote.as_mut() {
@@ -580,11 +592,11 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .position(|c| c.id == id as u32)
+                    .position(|c| c.core.id == id as u32)
                 {
                     self.common.entities.carts.update(i, |c| {
                         if path.is_some() {
-                            c.position = at;
+                            c.core.position = at;
                         }
                         if let Some((yaw, pitch)) = rotation {
                             c.yaw = yaw;
@@ -638,34 +650,44 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .any(|d| d.id == entity_id)
+                .any(|d| d.core.id == entity_id)
             || remote.pending_items.contains_key(&id)
-            || self.common.entities.tnts.iter().any(|t| t.id == entity_id)
+            || self
+                .common
+                .entities
+                .tnts
+                .iter()
+                .any(|t| t.core.id == entity_id)
             || self
                 .common
                 .entities
                 .falling
                 .iter()
-                .any(|f| f.id == entity_id)
-            || self.common.entities.orbs.iter().any(|o| o.id == entity_id)
+                .any(|f| f.core.id == entity_id)
+            || self
+                .common
+                .entities
+                .orbs
+                .iter()
+                .any(|o| o.core.id == entity_id)
             || self
                 .common
                 .entities
                 .projectiles
                 .iter()
-                .any(|p| p.id == entity_id)
+                .any(|p| p.core.id == entity_id)
             || self
                 .common
                 .entities
                 .tridents
                 .iter()
-                .any(|t| t.id == entity_id)
+                .any(|t| t.core.id == entity_id)
             || self
                 .common
                 .entities
                 .rockets
                 .iter()
-                .any(|f| f.id == entity_id)
+                .any(|f| f.core.id == entity_id)
             || self
                 .common
                 .hook

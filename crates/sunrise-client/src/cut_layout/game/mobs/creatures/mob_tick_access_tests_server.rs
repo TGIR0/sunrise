@@ -40,7 +40,7 @@ fn a_mob_moved_in_one_arrows_post_is_hit_by_the_next_arrow() {
             ] {
                 assert!(game.run_command(command), "{command}");
             }
-            first.store(game.entities.projectiles[0].id, Ordering::Relaxed);
+            first.store(game.entities.projectiles[0].core.id, Ordering::Relaxed);
             let health = game
                 .entities
                 .mobs
@@ -136,7 +136,7 @@ fn item_lifetime_edit_in_the_item_tick_still_lands() {
                 0,
                 None,
             );
-            let id = game.entities.dropped.last().unwrap().id;
+            let id = game.entities.dropped.last().unwrap().core.id;
             named.store(id, Ordering::Relaxed);
             game.server.ticked_entities_through = id;
             game.entities.dropped.last_mut().unwrap().age = 6000;
@@ -146,7 +146,7 @@ fn item_lifetime_edit_in_the_item_tick_still_lands() {
                 .entities
                 .dropped
                 .iter()
-                .find(|item| item.id == id)
+                .find(|item| item.core.id == id)
                 .expect("the extended item stayed");
             assert_eq!(
                 item.lifespan, 6100,
@@ -185,7 +185,12 @@ fn named_projectiles_hear_each_their_own_pre_and_post() {
                     "summon minecraft:arrow 1.5 80.5 {z} {{NoGravity:1b,Motion:[0.5d,0.0d,0.0d]}}"
                 )));
             }
-            ids = game.entities.projectiles.iter().map(|p| p.id).collect();
+            ids = game
+                .entities
+                .projectiles
+                .iter()
+                .map(|p| p.core.id)
+                .collect();
             game.server.ticked_entities_through = u32::MAX;
             game.tick_projectiles().unwrap();
         });

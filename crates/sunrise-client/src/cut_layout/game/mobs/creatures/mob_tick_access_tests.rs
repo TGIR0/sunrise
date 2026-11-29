@@ -703,7 +703,7 @@ fn named_mobs_and_projectiles_yield_only_for_subscribed_phase() {
                 assert!(game.run_command(
                     "summon minecraft:arrow 1.5 80.5 5.5 {NoGravity:1b,Motion:[1.0d,0.0d,0.0d]}"
                 ));
-                arrow_id = game.common.entities.projectiles[0].id;
+                arrow_id = game.common.entities.projectiles[0].core.id;
                 game.server.ticked_entities_through = u32::MAX;
                 BORROWED_MOB_YIELDS.with(|count| count.set(0));
                 PROJECTILE_HANDBACKS.with(|count| count.set(0));

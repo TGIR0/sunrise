@@ -506,13 +506,25 @@ impl VoxelShape {
         axis: Axis,
         aabb: Aabb,
         shapes: impl IntoIterator<Item = &'a Self>,
-        mut amount: f64,
+        amount: f64,
     ) -> f64 {
-        for shape in shapes {
+        Self::collide_each(shapes, amount, |shape, amount| {
+            shape.collide(axis, aabb, amount)
+        })
+    }
+    /// `collide_all`'s loop for any collider: `collide` narrows the amount shape by shape, and
+    /// an amount under the collision epsilon is zero before the next one is asked.
+    #[inline]
+    pub fn collide_each<T>(
+        colliders: impl IntoIterator<Item = T>,
+        mut amount: f64,
+        mut collide: impl FnMut(T, f64) -> f64,
+    ) -> f64 {
+        for collider in colliders {
             if amount.abs() < COLLISION_EPSILON {
                 return 0.0;
             }
-            amount = shape.collide(axis, aabb, amount);
+            amount = collide(collider, amount);
         }
         amount
     }
@@ -520,8 +532,6 @@ impl VoxelShape {
     /// `VoxelShape::block().moved(Vec3::from_block(block)).collide(axis, aabb, amount)`
     /// without allocating or cloning a translated [`VoxelShape`].
     #[inline]
-    // Negated `<` matches `find_index`'s `value < coords[middle]` ordering on NaN.
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     pub fn collide_unit_cube(axis: Axis, aabb: Aabb, block: BlockPos, amount: f64) -> f64 {
         if amount.abs() < COLLISION_EPSILON {
             return 0.0;
@@ -532,16 +542,21 @@ impl VoxelShape {
         let q = Axis::ALL[(i + 2) % 3];
         let p0 = coords[p as usize];
         let p1 = p0 + 1.0;
-        if !(aabb.min(p) + COLLISION_EPSILON < p1) || aabb.max(p) - COLLISION_EPSILON < p0 {
+        // The `<` results are negated as booleans so a NaN follows `find_index`'s
+        // `value < coords[middle]` ordering.
+        let below_p1 = aabb.min(p) + COLLISION_EPSILON < p1;
+        if !below_p1 || aabb.max(p) - COLLISION_EPSILON < p0 {
             return amount;
         }
         let q0 = coords[q as usize];
         let q1 = q0 + 1.0;
-        if !(aabb.min(q) + COLLISION_EPSILON < q1) || aabb.max(q) - COLLISION_EPSILON < q0 {
+        let below_q1 = aabb.min(q) + COLLISION_EPSILON < q1;
+        if !below_q1 || aabb.max(q) - COLLISION_EPSILON < q0 {
             return amount;
         }
         let c0 = coords[i];
         let c1 = c0 + 1.0;
+        let below_c1 = aabb.min(axis) + COLLISION_EPSILON < c1;
         if amount > 0.0 {
             if aabb.max(axis) - COLLISION_EPSILON < c0 {
                 let distance = c0 - aabb.max(axis);
@@ -549,7 +564,7 @@ impl VoxelShape {
                     return java_min(amount, distance);
                 }
             }
-        } else if amount < 0.0 && !(aabb.min(axis) + COLLISION_EPSILON < c1) {
+        } else if amount < 0.0 && !below_c1 {
             let distance = c1 - aabb.min(axis);
             if distance <= COLLISION_EPSILON {
                 return java_max(amount, distance);

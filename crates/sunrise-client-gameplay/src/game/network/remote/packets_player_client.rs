@@ -686,7 +686,7 @@ impl crate::game::ClientGame<'_> {
             .mobs
             .iter()
             .map(|m| m.id)
-            .chain(self.common.entities.boats.iter().map(|b| b.id))
+            .chain(self.common.entities.boats.iter().map(|b| b.core.id))
             .collect();
         if let Some(r) = self.client.remote.as_mut() {
             r.ticked_before_player = before;

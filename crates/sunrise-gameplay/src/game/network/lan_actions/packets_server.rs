@@ -649,17 +649,18 @@ impl crate::game::ServerGame<'_> {
                     // attacks the block at once, so a tap released in the same tick
                     // still plays a note. The dig is marked begun for tick_mining.
                     let pos = a.pos;
-                    // The dig this START replaces, for an instant START to leave as it was. Its
-                    // mining record is taken out: a START that begins a dig replaces it anyway.
-                    let previous = self.server.lan.as_mut().and_then(|host| {
-                        let play = host.play.get_mut(&conn)?;
-                        Some((play.digging, play.mining.take(), play.destroy_pos))
+                    // The dig this START replaces, for an instant START to leave as it was. A
+                    // creative or restricted START leaves it alone, its mining record included.
+                    let previous = self.server.lan.as_ref().and_then(|host| {
+                        let play = host.play.get(&conn)?;
+                        Some((play.digging, play.destroy_pos))
                     });
                     enum StartDig {
                         Creative,
                         Restricted,
                         Air,
-                        Accepted,
+                        /// With the mining record of the dig it replaces.
+                        Accepted(Option<Mining>),
                     }
                     let start = self.as_guest(conn, |g| {
                         if g.creative {
@@ -678,6 +679,7 @@ impl crate::game::ServerGame<'_> {
                             });
                             return StartDig::Air;
                         }
+                        let earlier = g.mining.take();
                         let _ = g.attack_block(pos);
                         g.mining = Some(Mining {
                             pos,
@@ -685,9 +687,9 @@ impl crate::game::ServerGame<'_> {
                             per_tick: 0.0,
                             ticks: 0,
                         });
-                        StartDig::Accepted
+                        StartDig::Accepted(earlier)
                     });
-                    if matches!(start, Some(StartDig::Accepted | StartDig::Air)) {
+                    if matches!(start, Some(StartDig::Accepted(_) | StartDig::Air)) {
                         let Some(host) = self.server.lan.as_mut() else {
                             return;
                         };
@@ -704,7 +706,7 @@ impl crate::game::ServerGame<'_> {
                     // ServerPlayerGameMode.handleBlockBreakAction writes `destroyPos`
                     // only for a dig that takes more than one hit: a creative START
                     // and an instant one leave no block behind for a later STOP.
-                    if matches!(start, Some(StartDig::Accepted)) {
+                    if let Some(StartDig::Accepted(earlier)) = start {
                         let one_hit = self
                             .as_guest(conn, |g| {
                                 let per_tick = g.destroy_progress(pos);
@@ -725,14 +727,14 @@ impl crate::game::ServerGame<'_> {
                             let _ = self.as_guest_at(gi, conn, |g| {
                                 let _ = g.break_block(pos);
                             });
-                            let (digging, mining, destroy_pos) = previous.unwrap_or_default();
+                            let (digging, destroy_pos) = previous.unwrap_or_default();
                             // Outside the turn the guest's mining is `play.mining` (a turn
                             // swaps it into `common.mining` and back).
                             if let Some(host) = self.server.lan.as_mut()
                                 && let Some(play) = host.play.get_mut(&conn)
                             {
                                 (play.digging, play.mining, play.destroy_pos) =
-                                    (digging, mining, destroy_pos);
+                                    (digging, earlier, destroy_pos);
                             }
                         } else {
                             if let Some(host) = self.server.lan.as_mut()

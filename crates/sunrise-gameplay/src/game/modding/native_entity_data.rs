@@ -118,7 +118,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             a.custom_name = name;
         } else if let Some(f) = self
@@ -160,7 +160,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .any(|a| a.id == id && a.name_visible),
+                .any(|a| a.core.id == id && a.name_visible),
             Target::General(_) => self
                 .common
                 .entities
@@ -191,7 +191,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             a.name_visible = visible;
         } else if let Some(row) = self.entities.general.row_mut(id) {

@@ -382,9 +382,9 @@ pub(crate) mod tests {
             let [explicit, default] = &game.entities.dropped[start..] else {
                 panic!("expected two items, in submission order");
             };
-            assert_eq!(explicit.position, Vec3::new(1.25, 65.75, 2.5));
-            assert_eq!(explicit.velocity, Vec3::new(0.375, -0.25, 0.125));
-            assert_eq!(default.position, Vec3::new(2.25, 65.75, 2.5));
+            assert_eq!(explicit.core.position, Vec3::new(1.25, 65.75, 2.5));
+            assert_eq!(explicit.core.velocity, Vec3::new(0.375, -0.25, 0.125));
+            assert_eq!(default.core.position, Vec3::new(2.25, 65.75, 2.5));
             for (item, seed, has_default_motion) in
                 [(explicit, seeds[0], false), (default, seeds[1], true)]
             {
@@ -402,7 +402,7 @@ pub(crate) mod tests {
                 if has_default_motion {
                     let x = random.next_double() * 0.2 - 0.1;
                     let z = random.next_double() * 0.2 - 0.1;
-                    assert_eq!(item.velocity, Vec3::new(x, 0.2, z));
+                    assert_eq!(item.core.velocity, Vec3::new(x, 0.2, z));
                 }
                 assert_eq!(item.random.state(), random.state());
             }

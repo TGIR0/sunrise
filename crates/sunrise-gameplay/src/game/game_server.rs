@@ -977,14 +977,11 @@ impl crate::game::ServerGame<'_> {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id,
+            core: sunrise_sim::entity_core::EntityCore::new(id, position, velocity),
             state,
             blocks_building: true,
             start_pos: BlockPos::containing(position),
-            position,
             previous: position,
-            velocity,
             age: 0,
             no_gravity: false,
             ground: Default::default(),
@@ -2388,7 +2385,7 @@ impl crate::game::ServerGame<'_> {
                 .carts
                 .iter()
                 .map(|c| {
-                    let p = c.position;
+                    let p = c.core.position;
                     (
                         [p.x - 0.49, p.y, p.z - 0.49],
                         [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -2401,8 +2398,14 @@ impl crate::game::ServerGame<'_> {
                 .projectiles
                 .iter()
                 .filter(|p| p.arrow.is_some())
-                .map(|p| p.position)
-                .chain(self.common.entities.tridents.iter().map(|t| t.position))
+                .map(|p| p.core.position)
+                .chain(
+                    self.common
+                        .entities
+                        .tridents
+                        .iter()
+                        .map(|t| t.core.position),
+                )
                 .map(|at| {
                     let b = sunrise_sim::entities::arrows::arrow_bounds(at);
                     (b.min_position().components(), b.max_position().components())

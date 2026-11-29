@@ -30,6 +30,7 @@ Manifest {
     builtin: false,
     library: false,
     default_enabled: true,
+    legacy_enabled_from: [],
     runtime: None,
     internals: [],
     properties: {},

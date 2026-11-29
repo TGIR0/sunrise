@@ -10,7 +10,9 @@ use crate::{InstanceGroupContext, TextFormError};
 /// built with the shadow, the outline's eight ringing copies and the backdrop its options ask
 /// for. Keep it between frames and draw it with [`GuiCanvas::draw_text_mesh`](crate::GuiCanvas::draw_text_mesh)
 /// or [`WorldDrawContext::draw_text_mesh`](crate::WorldDrawContext::draw_text_mesh); prepare a
-/// new one when the text changes and [`Self::destroy`] the old one.
+/// new one when the text changes and [`Self::destroy`] the old one. A mesh never destroyed is kept
+/// until it goes stale, so a mod that prepares a mesh for each changing line and drops the old
+/// handles without destroying them keeps every one of them until then.
 ///
 /// It goes stale after a resource reload, when the language changes, when
 /// the font's glyphs move in the atlas (a font option such as "Force Unicode Font" changed, or

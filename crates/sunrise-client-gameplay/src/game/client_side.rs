@@ -1299,8 +1299,6 @@ pub struct ClientState {
     pub physical_presses: u64,
     /// `AbstractContainerScreen`'s quick craft and skip-release state.
     pub(in crate::game::client_side) inv_clicks: sunrise_client::container_screen::Clicks,
-    /// The Mouse Tweaks extra's drag and wheel (`tweaks`).
-    pub tweaks: extras::mouse_tweaks::Tweaks,
     /// The wheel and hovered slot of `BundleMouseActions`.
     pub(in crate::game::client_side) bundle_mouse: bundles::BundleMouse,
     /// The last inventory click, for the double click that gathers a stack.
@@ -2063,7 +2061,6 @@ impl ClientState {
             container_buttons: HashSet::new(),
             container_owned_up: false,
             physical_presses: 0,
-            tweaks: Default::default(),
             bundle_mouse: Default::default(),
             inv_clicks: Default::default(),
             last_inv_click: None,

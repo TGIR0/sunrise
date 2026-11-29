@@ -44,14 +44,14 @@ impl crate::game::ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .find(|c| c.id as i32 == id)
+            .find(|c| c.core.id as i32 == id)
             .map(|c| c.bounds())
             .or_else(|| {
                 self.common
                     .entities
                     .boats
                     .iter()
-                    .find(|b| b.id as i32 == id)
+                    .find(|b| b.core.id as i32 == id)
                     .map(|b| b.bounds())
             });
         bounds.is_some_and(|b| guest_within_entity_range(&self.live_guest_view(g), &b, 4.0))

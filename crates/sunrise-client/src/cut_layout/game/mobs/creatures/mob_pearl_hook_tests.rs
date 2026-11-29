@@ -130,13 +130,13 @@ pub(crate) fn run_mob_pearls_use_the_hook_and_recheck_listener_writes_without_pl
                     Vec3::new(6.0, 75.0, 6.0),
                     Some(Who::Mob(id)),
                 );
-                pearl.id = 100 + id;
+                pearl.core.id = 100 + id;
                 let mut expected_random = game.world.random.clone();
                 game.projectile_hit(
                     &pearl,
                     Hit::Block {
                         pos: [6, 75, 6],
-                        at: pearl.position,
+                        at: pearl.core.position,
                         face: [0; 3],
                     },
                 )

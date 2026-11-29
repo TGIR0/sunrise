@@ -17,13 +17,14 @@ pub(crate) mod general_handle_tests {
 
     fn row(id: u32, uuid: [i32; 4], fall: f64) -> GeneralRow {
         GeneralRow {
-            id,
+            core: sunrise_sim::entity_core::EntityCore::new(
+                id,
+                Vec3::new(0.5, 64.0, 0.5),
+                Vec3::ZERO,
+            ),
             uuid,
-            join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
             type_slot: 0,
-            position: Vec3::new(0.5, 64.0, 0.5),
             previous: Vec3::new(0.5, 64.0, 0.5),
-            velocity: Vec3::ZERO,
             rotation: [0.0, 0.0],
             previous_rotation: [0.0, 0.0],
             owner: None,
@@ -70,7 +71,7 @@ pub(crate) mod general_handle_tests {
             assert!(game.native_entity_target(handle).is_some());
 
             // The row leaves; the handle refuses.
-            game.entities.general.rows.retain(|row| row.id != 42);
+            game.entities.general.rows.retain(|row| row.core.id != 42);
             assert!(game.entity(42).is_none());
             assert!(game.native_entity_target(handle).is_none());
 
@@ -92,7 +93,7 @@ pub(crate) mod general_handle_tests {
                 .general
                 .rows
                 .iter()
-                .find(|row| row.id == 43)
+                .find(|row| row.core.id == 43)
                 .expect("the next row is in its list");
             assert_eq!(next.fall_distance, 7.0);
         });

@@ -288,7 +288,7 @@ pub fn pickable_projectile_hitboxes_into(
 pub fn bounced_place(projectiles: &[Projectile], followers: &[u32]) -> usize {
     followers
         .iter()
-        .find_map(|id| projectiles.iter().position(|q| q.id == *id))
+        .find_map(|id| projectiles.iter().position(|q| q.core.id == *id))
         .unwrap_or(projectiles.len())
 }
 
@@ -304,9 +304,11 @@ pub fn pickable_projectile_hitboxes(
     out
 }
 
+#[inline(always)]
 pub fn seen(m: &Mob, player: Option<[i32; 4]>, items: &Items) -> Seen {
     m.seen(player, items)
 }
+
 /// Whether a mob a packet named may take the click: `mob_hit` skips a mob in
 /// its death animation, the one the player rides (it shares the player's root
 /// vehicle) and the camera entity the pick starts from, so a packet that names
@@ -342,7 +344,7 @@ impl ProjectileHitter {
             guest: p.guest,
             arrow: p.arrow.is_some(),
             kind: p.entity_type(),
-            position: p.position,
+            position: p.core.position,
         }
     }
 }
@@ -573,11 +575,11 @@ impl crate::game::CommonGame<'_> {
             .creatures
             .bounced_followers
             .iter()
-            .position(|(id, _)| *id == projectile.id)
+            .position(|(id, _)| *id == projectile.core.id)
             .map(|k| self.creatures.bounced_followers.swap_remove(k).1)
             .unwrap_or_default();
         let projectiles = &mut self.entities.projectiles;
-        if let Some(existing) = projectiles.locate(projectile.join) {
+        if let Some(existing) = projectiles.locate(projectile.core.join) {
             projectiles.store_back(existing, projectile);
             return;
         }

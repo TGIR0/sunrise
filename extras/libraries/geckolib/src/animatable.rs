@@ -118,13 +118,13 @@ impl GeoRenderState {
 
     /// Attach the animatable instance to this frame's render state so controller state handlers
     /// and keyframe handlers can inspect it (`AnimationTest::animatable`).
-    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+    pub fn with_animatable(mut self, animatable: Arc<dyn Any + Send + Sync>) -> Self {
         self.animatable = Some(animatable);
         self
     }
 
     /// Set or replace the animatable instance attached to this render state.
-    pub fn set_animatable<A: Send + Sync + 'static>(&mut self, animatable: Arc<A>) {
+    pub fn set_animatable(&mut self, animatable: Arc<dyn Any + Send + Sync>) {
         self.animatable = Some(animatable);
     }
 

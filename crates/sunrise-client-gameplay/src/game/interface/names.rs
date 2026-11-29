@@ -401,7 +401,7 @@ impl crate::game::ClientGame<'_> {
         // Armor stands name themselves: an invisible one with a visible name
         // is a hologram (its model is skipped, its name tag is not).
         for a in &self.common.entities.armor_stands {
-            if self.hides_as_camera(a.id) {
+            if self.hides_as_camera(a.core.id) {
                 continue;
             }
             if !hooks {
@@ -418,7 +418,8 @@ impl crate::game::ClientGame<'_> {
                 (false, false) => 1.975,
             };
             let distance_sqr =
-                glam::DVec3::new(a.position.x, a.position.y, a.position.z).distance_squared(camera);
+                glam::DVec3::new(a.core.position.x, a.core.position.y, a.core.position.z)
+                    .distance_squared(camera);
             let position = a.render_position(alpha);
             // Same dimensions and dragon-head growth as armor_stand_geometry.
             let width = if a.marker {
@@ -443,7 +444,7 @@ impl crate::game::ClientGame<'_> {
             ) {
                 continue;
             }
-            let team = self.client_mob_team(a.id);
+            let team = self.client_mob_team(a.core.id);
             // `ArmorStandRenderer.shouldShowName` overrides the living
             // entity's rule with `isCustomNameVisible` alone: no team
             // visibility, no F1, no invisibility.
@@ -452,7 +453,7 @@ impl crate::game::ClientGame<'_> {
             let mut text = None;
             if hooks {
                 self.native_render_name_tag_can_render(
-                    a.id,
+                    a.core.id,
                     "minecraft:armor_stand",
                     name_shown,
                     &mut visible,
@@ -473,7 +474,12 @@ impl crate::game::ClientGame<'_> {
                 .unwrap_or(shown);
             let mut lines = Vec::new();
             let mut lift = 0.0;
-            let holder = self.common.persist.uuids.get(&a.id).map(|u| uuid_text(*u));
+            let holder = self
+                .common
+                .persist
+                .uuids
+                .get(&a.core.id)
+                .map(|u| uuid_text(*u));
             if distance_sqr < a.below_name_distance().powi(2)
                 && let Some(score) = holder.and_then(|h| self.below_name_text(&h))
             {
@@ -494,7 +500,7 @@ impl crate::game::ClientGame<'_> {
                 lines,
                 light: l,
                 discrete: false,
-                entity_id: a.id,
+                entity_id: a.core.id,
                 kind: TagKind::Fixed("minecraft:armor_stand"),
                 origin: glam::DVec3::new(at.x, at.y, at.z),
                 score,

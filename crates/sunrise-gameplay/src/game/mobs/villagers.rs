@@ -355,7 +355,7 @@ impl ServerGame<'_> {
                     break;
                 };
                 j += 1;
-                let d = e.position.distance_squared(m.position);
+                let d = e.core.position.distance_squared(m.position);
                 if best.is_some_and(|(b, _)| d >= b)
                     || !e.bounds().intersects(area)
                     || d >= 32.0 * 32.0
@@ -372,9 +372,13 @@ impl ServerGame<'_> {
                 let fits =
                     villager::ext(m).is_none_or(|x| x.can_add(&e.stack, self.item_max_stack(item)));
                 // ItemEntity's eye height is 0.2125.
-                let at = Vec3::new(e.position.x, e.position.y + 0.2125, e.position.z);
+                let at = Vec3::new(
+                    e.core.position.x,
+                    e.core.position.y + 0.2125,
+                    e.core.position.z,
+                );
                 if wants && fits && w.line_of_sight(eye, at) {
-                    best = Some((d, e.position));
+                    best = Some((d, e.core.position));
                 }
             }
             found.push((i, best.map(|(_, p)| [p.x, p.y, p.z])));
@@ -437,10 +441,10 @@ impl ServerGame<'_> {
                 let Some(e) = self.common.entities.dropped.get(j) else {
                     break;
                 };
-                let near = (e.position.x - pos.x).abs() <= half
-                    && (e.position.z - pos.z).abs() <= half
-                    && e.position.y >= pos.y - 0.25
-                    && e.position.y <= pos.y + top;
+                let near = (e.core.position.x - pos.x).abs() <= half
+                    && (e.core.position.z - pos.z).abs() <= half
+                    && e.core.position.y >= pos.y - 0.25
+                    && e.core.position.y <= pos.y + top;
                 if !near || e.pickup_delay > 0 {
                     j += 1;
                     continue;

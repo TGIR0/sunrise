@@ -728,8 +728,7 @@ impl<'a> Context<'a> {
                         },
                         meta,
                     );
-                    let local_expr =
-                        self.add_expression(Expression::LocalVariable(local), meta)?;
+                    let local_expr = self.add_expression(Expression::LocalVariable(local), meta)?;
 
                     self.body.push(
                         Statement::Store {

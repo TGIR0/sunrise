@@ -89,7 +89,7 @@ impl ServerGame<'_> {
         foreign.clear();
         for index in 0..total {
             let row = &self.common.entities.general.rows[index];
-            if row.join >= born {
+            if row.core.join >= born {
                 continue;
             }
             if let Some(vehicle) = row.mount {
@@ -105,7 +105,10 @@ impl ServerGame<'_> {
                     }
                     foreign.push((depth, row.vehicle_order, index));
                 }
-            } else if entity_ticking(row.position.x.floor() as i32, row.position.z.floor() as i32) {
+            } else if entity_ticking(
+                row.core.position.x.floor() as i32,
+                row.core.position.z.floor() as i32,
+            ) {
                 self.tick_general_branch(index, None, &mut pass);
             }
         }
@@ -116,10 +119,10 @@ impl ServerGame<'_> {
             if self.common.general_row(vehicle).is_some() {
                 continue;
             }
-            let root = self.native_root_vehicle_id(row.id, Target::General(row.id));
+            let root = self.native_root_vehicle_id(row.core.id, Target::General(row.core.id));
             if self.entity(vehicle).is_none() {
                 if !self.common.persist.off_level.contains_key(&vehicle) {
-                    self.dismount_general(row.id, vehicle);
+                    self.dismount_general(row.core.id, vehicle);
                 }
                 continue;
             }
@@ -169,13 +172,13 @@ impl ServerGame<'_> {
         pass: &mut GeneralTickPass<'_>,
     ) -> Option<u32> {
         let row = &self.common.entities.general.rows[index];
-        if row.join >= pass.born
+        if row.core.join >= pass.born
             || self.common.entities.general.riders.ticked[index]
             || !general_row_live(self, index, mount)
         {
             return None;
         }
-        let (id, slot) = (row.id, row.type_slot);
+        let (id, slot) = (row.core.id, row.type_slot);
         // A callback can dismount a passenger, but cannot make it tick again
         // if its new root/seat is reached later in this pass.
         self.common.entities.general.riders.ticked[index] = true;
@@ -251,7 +254,7 @@ impl ServerGame<'_> {
     ) {
         let min_y = self.common.world.layout().min_y();
         let row = &mut self.common.entities.general.rows[index];
-        let id = row.id;
+        let id = row.core.id;
         let bounds = sunrise_gameplay_common::game::entity::Entity::bounds(row);
         let (_, height) = general_type_catalog().dimensions(row.type_slot);
         let alive = row.base_tick(
@@ -306,11 +309,11 @@ impl ServerGame<'_> {
     fn position_general_row(&mut self, index: usize) {
         let row = &self.common.entities.general.rows[index];
         let Some(vehicle) = row.mount else { return };
-        let at = self.general_passenger_position(vehicle, row.id);
+        let at = self.general_passenger_position(vehicle, row.core.id);
         if let Some(at) = at {
             let row = &mut self.common.entities.general.rows[index];
-            let (id, before) = (row.id, row.position);
-            row.position = at;
+            let (id, before) = (row.core.id, row.core.position);
+            row.core.position = at;
             row.fall_distance = 0.0;
             self.entity_section_step(id, [before.x, before.y, before.z], [at.x, at.y, at.z]);
         }
@@ -356,7 +359,11 @@ fn general_tick_subscribed(catalog: &GeneralTypeCatalog) -> Vec<bool> {
 /// reorders the storage, so an index read now is the row it names.
 fn general_row_live(game: &crate::game::ServerGame<'_>, index: usize, mount: Option<u32>) -> bool {
     game.entities.general.rows.get(index).is_some_and(|row| {
-        row.mount == mount && !game.persist.removals.contains(&Target::General(row.id))
+        row.mount == mount
+            && !game
+                .persist
+                .removals
+                .contains(&Target::General(row.core.id))
     })
 }
 

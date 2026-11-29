@@ -497,13 +497,7 @@ impl ClientGame<'_> {
         let resource_generation = self.client.standalone_geometry.generation();
         let storage = self.client.prepared_items.borrow();
         let entry = prepared_item(&storage, handle, resource_generation)?;
-        let pose = draw.pose();
-        if draw.unlit {
-            let full = sunrise_client::mobs::render::FULL_BRIGHT;
-            self.submit_item_unlit(&entry.state, pose, full, &mut draw.vertices);
-        } else {
-            self.submit_item_world(&entry.state, pose, draw.light(), &mut draw.vertices);
-        }
+        self.submit_draw_item(draw, &entry.state, true);
         Ok(())
     }
 }

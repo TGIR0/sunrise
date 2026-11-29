@@ -431,7 +431,7 @@ impl crate::game::ServerGame<'_> {
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .head_yaw,
             ),
             _ => Some(0.0),
@@ -452,7 +452,7 @@ impl crate::game::ServerGame<'_> {
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .body_yaw,
             ),
             Target::Dragon(_) => Some(self.common.entities.dragon.as_ref()?.body_yaw),
@@ -484,7 +484,12 @@ impl crate::game::ServerGame<'_> {
                 true
             }
             Some(Target::Stand(id)) => {
-                let Some(a) = self.entities.armor_stands.iter_mut().find(|a| a.id == id) else {
+                let Some(a) = self
+                    .entities
+                    .armor_stands
+                    .iter_mut()
+                    .find(|a| a.core.id == id)
+                else {
                     return Ok(false);
                 };
                 a.previous_yaw = yaw;

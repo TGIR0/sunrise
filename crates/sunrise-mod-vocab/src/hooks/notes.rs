@@ -741,9 +741,8 @@ handle, an entity the client doesn't track and a level it doesn't show:
   the item a player uses: at 1 the use completes on the next tick, at 0 or less it lasts until the player lets go, as in
   vanilla. It moves the deadline the use-item Tick hook moves, so shield, bow, trident, spear, instrument and bundle uses,
   which don't count it, ignore it, and a call inside that Tick hook is overwritten by the hook's result. Nothing in use reads 0 and refuses a write. A mob's use never runs out: its read is the item's use duration less the ticks its use counter has run, and a write moves that counter to where `ticks` are left, which the stabs of a spear and the draw of a bow follow. A piglin admiring gold and a drinking witch use no item, so they read 0 and refuse a write.
-- `living.set_riptiding(host, ticks, damage)` (`startAutoSpinAttack`) starts a player's Riptide spin: for `ticks` ticks
-  the player turns, the first mob its box touches takes `damage` and ends the spin, and the players around see it
-  (living flag 4). It adds no velocity (a Riptide launch does that itself), and a `ticks` of 0 or less ends the spin.
+- `living.set_riptiding(host, ticks, damage, stack)` (`startAutoSpinAttack`) starts a player's Riptide spin: for `ticks` ticks the player turns, the first mob its box touches takes `damage` and ends the spin, and the players around see it (living flag 4).
+  It adds no velocity (a Riptide launch does that itself), and a `ticks` of 0 or less ends the spin and clears its stack. `Some(stack)` records a copy as the item that started it, so death loot names it as the weapon of a kill made during the spin, as for a trident; `None` records nothing, and death loot reads the main hand.
   Mobs, armor stands and the dragon return false: Sunrise runs no spin for them.
 - `living.set_waypoint_style(host, &style)` and `set_waypoint_color(host, rgb)` (`Waypoint.Icon.style`, `.color`) change
   the locator bar icon of a living entity as `/waypoint modify` does, untracking and tracking its waypoint again, so the

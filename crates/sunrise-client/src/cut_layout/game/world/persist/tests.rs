@@ -1554,7 +1554,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
             .0,
             Some([9, 0, 0, 1]),
         );
-        let id = game.entities.orbs[0].id;
+        let id = game.entities.orbs[0].core.id;
         // One tick: the orb's own (ordered) tick, then Entity.handlePortal's
         // pass over the entities.
         game.server.ordered.announced = sunrise_sim::join_seq::JoinSeq::MAX;
@@ -1596,7 +1596,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
         assert_eq!(game.entities.orbs[0].air, 299, "and the air");
         let read = game
             .command_target_nbt(sunrise_gameplay_common::game::commands_common::Target::Orb(
-                game.entities.orbs[0].id,
+                game.entities.orbs[0].core.id,
             ))
             .unwrap();
         assert_eq!(read.get("PortalCooldown"), Some(&Tag::Int(19)));
@@ -1629,7 +1629,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
         );
         let read = game
             .command_target_nbt(sunrise_gameplay_common::game::commands_common::Target::Orb(
-                game.entities.orbs[0].id,
+                game.entities.orbs[0].core.id,
             ))
             .unwrap();
         assert_eq!(read.get("Invulnerable"), Some(&Tag::Byte(1)));

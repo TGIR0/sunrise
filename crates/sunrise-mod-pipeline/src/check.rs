@@ -41,7 +41,9 @@ pub fn problem(file: &str, stage: Option<ShaderStage>, message: impl Into<String
 
 /// The SPIR-V version the engine's Vulkan backend writes: 1.3, the first with subgroup operations
 /// in its core. The check translates for exactly the targets the engine ships (#7202), so it
-/// neither accepts a shader they would refuse nor refuses one they take.
+/// neither accepts a shader they would refuse nor refuses one they take. The three values
+/// are the writer options `sunrise-shaders` checks its translated shaders against
+/// (`check_shipped_writers` in `crates/sunrise-shaders/src/translate/mod.rs`).
 pub const SPIRV_VERSION: (u8, u8) = (1, 3);
 /// The Metal Shading Language version the engine's Metal backend writes: 2.4.
 pub const MSL_VERSION: (u8, u8) = (2, 4);

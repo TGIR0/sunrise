@@ -179,8 +179,9 @@ pub(crate) mod stand_lodestone_inventory_tick_tests {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| game.persist.uuid_of(a.id) == Some([42321, 0, 0, n]))
+                .find(|a| game.persist.uuid_of(a.core.id) == Some([42321, 0, 0, n]))
                 .unwrap()
+                .core
                 .id;
             let tracker = format!(
                 "{}tracked:{tracked}",
@@ -197,9 +198,9 @@ pub(crate) mod stand_lodestone_inventory_tick_tests {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .unwrap();
-            assert_eq!(a.position, Vec3::new(x, 200.0, 4.5));
+            assert_eq!(a.core.position, Vec3::new(x, 200.0, 4.5));
             assert!(a.no_gravity);
             assert!(a.first_tick, "fresh actual stand has not ticked yet");
             assert_eq!(a.health, 20.0);
@@ -254,9 +255,12 @@ pub(crate) mod stand_lodestone_inventory_tick_tests {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .unwrap();
-            assert_eq!(a.position, Vec3::new(f64::from(n * 2) + 0.5, 200.0, 4.5));
+            assert_eq!(
+                a.core.position,
+                Vec3::new(f64::from(n * 2) + 0.5, 200.0, 4.5)
+            );
             assert_eq!(a.health, 20.0);
             assert!(a.no_gravity);
             for (slot, stack) in a.equipment.iter().take(2).enumerate() {
@@ -340,7 +344,7 @@ pub(crate) mod postbaseline_lodestone_controls {
         game.entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
             .unwrap()
             .equipment[slot]
             .as_ref()
@@ -414,8 +418,9 @@ pub(crate) mod postbaseline_lodestone_controls {
             game.entities
                 .armor_stands
                 .iter()
-                .find(|a| game.persist.uuid_of(a.id) == Some([42321, 0, 0, n]))
+                .find(|a| game.persist.uuid_of(a.core.id) == Some([42321, 0, 0, n]))
                 .unwrap()
+                .core
                 .id
         };
         let (all, mixed, inactive) = (id(100), id(101), id(102));
@@ -436,7 +441,7 @@ pub(crate) mod postbaseline_lodestone_controls {
                 game.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == mixed)
+                    .find(|a| a.core.id == mixed)
                     .unwrap()
                     .equipment[slot]
                     .as_ref()
@@ -461,7 +466,7 @@ pub(crate) mod postbaseline_lodestone_controls {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == all)
+                .find(|a| a.core.id == all)
                 .unwrap()
                 .first_tick,
             "active stand really ticked"
@@ -470,7 +475,7 @@ pub(crate) mod postbaseline_lodestone_controls {
             game.entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == inactive)
+                .find(|a| a.core.id == inactive)
                 .unwrap()
                 .first_tick,
             "non-ticking guard unchanged"
@@ -493,7 +498,7 @@ pub(crate) mod postbaseline_lodestone_controls {
                 game.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == mixed)
+                    .find(|a| a.core.id == mixed)
                     .unwrap()
                     .equipment[slot]
                     .as_ref()

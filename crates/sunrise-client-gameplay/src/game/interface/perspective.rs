@@ -413,12 +413,12 @@ impl crate::game::ClientGame<'_> {
         let ride_turn = self
             .common
             .riding
-            .and_then(|id| self.common.entities.boats.iter().find(|b| b.id == id))
+            .and_then(|id| self.common.entities.boats.iter().find(|b| b.core.id == id))
             .map_or_else(
                 || {
                     self.common
                         .riding
-                        .and_then(|id| self.common.entities.carts.iter().find(|c| c.id == id))
+                        .and_then(|id| self.common.entities.carts.iter().find(|c| c.core.id == id))
                         .map_or(0.0, |c| c.passenger_yaw_delta)
                 },
                 |b| b.delta_rotation,
@@ -554,7 +554,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map(|b| b.yaw)
         });
         let blocking = boat_yaw.is_none()
@@ -752,7 +752,7 @@ impl crate::game::ClientGame<'_> {
         if let Some(b) = self
             .common
             .riding
-            .and_then(|id| self.common.entities.boats.iter().find(|b| b.id == id))
+            .and_then(|id| self.common.entities.boats.iter().find(|b| b.core.id == id))
         {
             let (yaw, clamped) =
                 sunrise_level::camera_math::clamp_boat_rotation(self.common.yaw, b.yaw);
@@ -832,7 +832,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|stand| stand.id == id)?;
+                .find(|stand| stand.core.id == id)?;
             Some((id, stand.previous_body_yaw, stand.body_yaw))
         });
         if let Some(model) = self.client.player_model.as_mut() {

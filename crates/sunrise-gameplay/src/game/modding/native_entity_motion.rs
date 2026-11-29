@@ -842,7 +842,7 @@ pub(in crate::game) mod tests {
             let position = Vec3::new(0.9, 65.0, 0.5);
             let velocity = Vec3::new(0.25, -0.125, 0.5);
             let mut stand = ArmorStand::new(40, position, 25.0);
-            stand.velocity = velocity;
+            stand.core.velocity = velocity;
             stand.enchantment_fall_distance = 1.5;
             stand.ground.horizontal_collision = true;
             game.entities.armor_stands.push(stand);
@@ -872,7 +872,7 @@ pub(in crate::game) mod tests {
             assert!(stand.ground.horizontal_collision);
             assert_eq!(stand.enchantment_fall_distance, 1.5);
             assert_eq!(
-                (stand.position, stand.velocity, stand.yaw),
+                (stand.core.position, stand.core.velocity, stand.yaw),
                 (position, velocity, 25.0)
             );
             let stale = EntityRef::new(mod_api::WorldEpoch::new(entity.epoch().get() + 1), 40);
@@ -883,7 +883,7 @@ pub(in crate::game) mod tests {
             assert_eq!(entity.on_ground(game), Some(false));
 
             // A scan with invalid bounds fails, but vanilla sets the flag before the query.
-            game.entities.armor_stands[0].position.y = f64::INFINITY;
+            game.entities.armor_stands[0].core.position.y = f64::INFINITY;
             assert_eq!(
                 entity.set_on_ground(game, true),
                 Err(mod_api::MoveWriteError::Unavailable)
@@ -902,7 +902,7 @@ pub(in crate::game) mod tests {
                 feet,
                 None,
             );
-            shot.id = 41;
+            shot.core.id = 41;
             shot.arrow.as_mut().unwrap().fall_distance = 3.0;
             game.entities.projectiles.push(shot);
             let projectile = game.entity(41).unwrap();

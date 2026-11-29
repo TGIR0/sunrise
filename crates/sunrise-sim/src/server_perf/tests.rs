@@ -1381,3 +1381,37 @@ fn integrated_capture_separates_waited_and_unmeasured_cpu_time() {
             .any(|span| span.cpu_unmeasured)
     );
 }
+
+/// #7287: a capture that asks for stack samples on a platform with no sampler backend (every one
+/// but Linux) records why in the file, instead of leaving the side silently without samples. One
+/// that asks for none says nothing. Not on Linux: there a test thread is one the sampler takes, so
+/// the capture would start a real process-wide sampler instead of reaching the warning.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn samples_no_sampler_can_take_are_named_in_the_capture() {
+    use sunrise_perf_format::v1::WarningCode;
+    let scratch = Scratch::new("sampler-unavailable");
+    let warned = |samples: bool| {
+        let mut perf = ServerPerf::new(0.0, 250.0);
+        run(&mut perf, 0, 1, 20, &[]);
+        let mut asked = options(1.0);
+        asked.samples = samples;
+        asked.sampler.all_threads = true;
+        perf.start_capture(1.0, &scratch.0, asked).unwrap();
+        run(&mut perf, 1, 2, 20, &[]);
+        let saved = stop(&mut perf, 2.0, R::Normal).unwrap().unwrap();
+        let c = read(&saved.path);
+        assert!(c.samples.is_empty(), "no sampler took samples here");
+        c.warnings
+            .iter()
+            .filter(|w| w.code() == WarningCode::SamplerUnavailable)
+            .map(|w| (w.side(), w.t))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warned(true),
+        [(S::Server, 0.0)],
+        "asked for, none could start"
+    );
+    assert!(warned(false).is_empty(), "not asked for");
+}

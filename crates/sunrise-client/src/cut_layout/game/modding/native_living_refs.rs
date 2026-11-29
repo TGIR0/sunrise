@@ -1266,7 +1266,7 @@ pub(crate) mod tests {
             // The dragon and an armor stand store all eight slots, full
             // stacks included, and save them through the real codecs.
             let mut stand = sunrise_sim::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
-            stand.id = 16;
+            stand.core.id = 16;
             game.entities.armor_stands.push(stand);
             let stand = game.living(game.entity(16).unwrap()).unwrap();
             for living in [dragon, stand] {
@@ -1369,7 +1369,7 @@ pub(crate) mod tests {
                 .find(|m| m.id == id)
                 .unwrap()
                 .eye_y();
-            assert_eq!(thrown.position.y, eye - f64::from(0.3f32));
+            assert_eq!(thrown.core.position.y, eye - f64::from(0.3f32));
             assert_eq!((thrown.pickup_delay, thrown.thrower), (40, Some(wolf_uuid)));
             // The drop swung: one tick on, that swing goes on.
             let m = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
@@ -1379,7 +1379,7 @@ pub(crate) mod tests {
             let scattered = game.living_drop(wolf, bone, true, false).unwrap();
             assert_ne!(scattered, item);
             assert_eq!(
-                game.entities.dropped.last().unwrap().velocity.y,
+                game.entities.dropped.last().unwrap().core.velocity.y,
                 f64::from(0.2f32)
             );
             assert_eq!(game.entities.dropped.last().unwrap().thrower, None);
@@ -1413,7 +1413,7 @@ pub(crate) mod tests {
             let player_random = game.player.as_ref().unwrap().random.clone();
             let (_, seeds) =
                 sunrise_level::random_source::record_seeds(|| game.drop_held_item(true));
-            let key_velocity = game.entities.dropped.last().unwrap().velocity;
+            let key_velocity = game.entities.dropped.last().unwrap().core.velocity;
             *game.world.random = sunrise_core::random::LegacyRandom::new(12345);
             sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 42, 123);
             let player = game.living(game.entity(42).unwrap()).unwrap();
@@ -1429,8 +1429,9 @@ pub(crate) mod tests {
                 .entities
                 .dropped
                 .iter()
-                .find(|entity| entity.id == id)
+                .find(|entity| entity.core.id == id)
                 .unwrap()
+                .core
                 .velocity;
             assert_eq!(key_velocity, mod_velocity);
         });
@@ -1508,10 +1509,14 @@ pub(crate) mod tests {
                             .entities
                             .dropped
                             .iter()
-                            .find(|d| Some(d.id) == id)
+                            .find(|d| Some(d.core.id) == id)
                             .unwrap();
                         assert_eq!(
-                            [drop.velocity.x, drop.velocity.y, drop.velocity.z],
+                            [
+                                drop.core.velocity.x,
+                                drop.core.velocity.y,
+                                drop.core.velocity.z
+                            ],
                             velocity
                         );
                     }
@@ -1955,7 +1960,7 @@ pub(crate) mod tests {
                 std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
             );
             let mut stand = sunrise_sim::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
-            stand.id = 16;
+            stand.core.id = 16;
             game.entities.armor_stands.push(stand);
             let mut dragon =
                 sunrise_gameplay_common::game::dragon_common::Dragon::new(Vec3::ZERO, 0.0, 0);

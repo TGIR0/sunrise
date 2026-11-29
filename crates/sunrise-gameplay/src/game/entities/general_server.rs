@@ -6,15 +6,19 @@ use std::collections::HashSet;
 use sunrise_core::{geometry::Vec3, nbt::Tag};
 use sunrise_gameplay_common::game::{
     commands_common::Target,
+    entity_memory::{ExceptionalMembership, exceptional_location},
     general::{
         GeneralEntityRecord, GeneralRecordCheck, GeneralRow, GeneralTypeCatalog,
         GeneralTypeEnvelope, check_general_record, check_record_fields, format,
         general_type_catalog, limits, nbt_size, quarantined_kind, read_general_record,
     },
 };
-use sunrise_sim::join_seq::JoinSeq;
+use sunrise_sim::join_seq::{
+    JoinSeq,
+    residency::{IdentityDetails, Kind, table::MembershipRecord},
+};
 
-type ExtractedGeneralTree = Vec<(usize, GeneralRow, bool)>;
+type ExtractedGeneralTree = Vec<(usize, GeneralRow, bool, ExceptionalMembership)>;
 
 impl crate::game::ServerGame<'_> {
     /// Change a general row's seat. The caller owns mount notifications.
@@ -27,7 +31,7 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let store = &mut self.common.entities.general;
-        let Some(row) = store.rows.iter_mut().find(|row| row.id == id) else {
+        let Some(row) = store.rows.iter_mut().find(|row| row.core.id == id) else {
             return false;
         };
         let (vehicle, order) = mount.map_or((None, 0), |(v, place)| (Some(v), place));
@@ -50,8 +54,16 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         Some(GeneralEntityRecord {
-            position: [row.position.x, row.position.y, row.position.z],
-            velocity: [row.velocity.x, row.velocity.y, row.velocity.z],
+            position: [
+                row.core.position.x,
+                row.core.position.y,
+                row.core.position.z,
+            ],
+            velocity: [
+                row.core.velocity.x,
+                row.core.velocity.y,
+                row.core.velocity.z,
+            ],
             rotation: row.rotation,
             uuid: row.uuid,
             owner: row.owner,
@@ -208,14 +220,14 @@ impl crate::game::ServerGame<'_> {
         let rows = &self.common.entities.general.rows;
         let Some(root) = rows
             .iter()
-            .position(|row| row.id == root_id && row.mount.is_none())
+            .position(|row| row.core.id == root_id && row.mount.is_none())
         else {
             return Ok(false);
         };
         let mut tree = vec![root];
         let mut cursor = 0;
         while cursor < tree.len() {
-            let vehicle = rows[tree[cursor]].id;
+            let vehicle = rows[tree[cursor]].core.id;
             for (index, row) in rows.iter().enumerate() {
                 if row.mount == Some(vehicle) && !tree.contains(&index) {
                     tree.push(index);
@@ -237,7 +249,7 @@ impl crate::game::ServerGame<'_> {
                 destination.id()
             ));
         }
-        let extracted = self.extract_general_tree_for_transfer(&mut tree);
+        let extracted = self.extract_general_tree_for_transfer(&mut tree, destination);
         // The removals are leaves of the source level
         // (`PersistentEntitySectionManager.stopTracking`): flush them there.
         self.native_leaves_flush();
@@ -251,10 +263,10 @@ impl crate::game::ServerGame<'_> {
         }
         #[cfg(feature = "state-digest")]
         if crate::game::state_transcript::is_recording() {
-            for (_, row, _) in &extracted {
+            for (_, row, _, _) in &extracted {
                 crate::game::state_transcript::record_departure(
                     source_dim,
-                    row.id,
+                    row.core.id,
                     sunrise_gameplay_common::game::entity::Entity::native_type(row).as_ref(),
                     Some("changed_dimension"),
                 );
@@ -264,7 +276,7 @@ impl crate::game::ServerGame<'_> {
         // identity new (a fresh admission — no source handle reaches it).
         let (mut arrivals, transients): (Vec<_>, Vec<_>) = extracted
             .into_iter()
-            .map(|(_, row, transient)| (row, transient))
+            .map(|(_, row, transient, membership)| (row, (transient, membership)))
             .unzip();
         super::vehicle_teleport::transfer_general_tree(
             &mut arrivals,
@@ -276,10 +288,11 @@ impl crate::game::ServerGame<'_> {
             ),
             turn_riders,
         );
-        for (row, transient) in arrivals.into_iter().zip(transients) {
+        for (row, (transient, membership)) in arrivals.into_iter().zip(transients) {
             if transient {
-                self.common.persist.transient.insert(row.id);
+                self.common.persist.transient.insert(row.core.id);
             }
+            drop(membership);
             self.join_general_row_in_destination(row);
         }
         if let Err(error) = self.enter_level(source) {
@@ -289,13 +302,34 @@ impl crate::game::ServerGame<'_> {
     }
 
     #[inline(always)]
-    fn extract_general_tree_for_transfer(&mut self, tree: &mut [usize]) -> ExtractedGeneralTree {
+    fn extract_general_tree_for_transfer(
+        &mut self,
+        tree: &mut [usize],
+        destination: sunrise_gameplay_common::game::Dim,
+    ) -> ExtractedGeneralTree {
         tree.sort_unstable();
         let mut extracted = Vec::new();
         for &index in tree.iter().rev() {
             let row = self.common.entities.general.rows.remove(index);
-            let transient = self.common.persist.transient.remove(&row.id);
-            extracted.push((index, row, transient));
+            let transient = self.common.persist.transient.remove(&row.core.id);
+            let record = std::num::NonZeroU32::new(row.core.id).map(|id| {
+                MembershipRecord::transferred(
+                    exceptional_location(self.common.dim.key(), Kind::General, row.core.join),
+                    id,
+                    IdentityDetails {
+                        known_uuid: Some(row.uuid),
+                        ..IdentityDetails::default()
+                    },
+                    Some(exceptional_location(
+                        destination.key(),
+                        Kind::General,
+                        JoinSeq::UNJOINED,
+                    )),
+                )
+            });
+            let membership =
+                ExceptionalMembership::publish(self.common.persist.membership_journal(), record);
+            extracted.push((index, row, transient, membership));
         }
         extracted.reverse();
         extracted
@@ -303,10 +337,11 @@ impl crate::game::ServerGame<'_> {
 
     #[inline(always)]
     fn restore_general_tree_after_failed_transfer(&mut self, extracted: ExtractedGeneralTree) {
-        for (index, row, transient) in extracted {
+        for (index, row, transient, membership) in extracted {
             if transient {
-                self.common.persist.transient.insert(row.id);
+                self.common.persist.transient.insert(row.core.id);
             }
+            drop(membership);
             self.common.entities.general.rows.insert(index, row);
         }
     }
@@ -502,7 +537,7 @@ impl crate::game::ServerGame<'_> {
 
     #[inline(always)]
     fn join_general_row_in_destination(&mut self, mut row: GeneralRow) {
-        row.join = JoinSeq::UNJOINED;
+        row.core.join = JoinSeq::UNJOINED;
         self.common.entities.general.rows.push(row);
     }
 
@@ -524,13 +559,14 @@ impl crate::game::ServerGame<'_> {
         self.remember_uuid(id, Some(record.uuid), tag);
         let position = Vec3::new(record.position[0], record.position[1], record.position[2]);
         let mut row = GeneralRow {
-            id,
+            core: sunrise_sim::entity_core::EntityCore::new(
+                id,
+                position,
+                Vec3::new(record.velocity[0], record.velocity[1], record.velocity[2]),
+            ),
             uuid: record.uuid,
-            join: JoinSeq::UNJOINED,
             type_slot: slot,
             previous: position,
-            position,
-            velocity: Vec3::new(record.velocity[0], record.velocity[1], record.velocity[2]),
             rotation: record.rotation,
             previous_rotation: record.rotation,
             owner: record.owner,
@@ -598,11 +634,11 @@ impl ServerEntity for GeneralRow {
         if row.mount.is_some() {
             return None;
         }
-        let key = chunk_of(row.position);
+        let key = chunk_of(row.core.position);
         if !keys.contains(&key) {
             return None;
         }
-        Some((key, game.general_tree_nbt(row.id, false)?))
+        Some((key, game.general_tree_nbt(row.core.id, false)?))
     }
     fn load_nbt(
         game: &mut crate::game::ServerGame<'_>,
@@ -687,7 +723,7 @@ mod tests {
                     .general
                     .rows
                     .iter()
-                    .map(|row| (row.id, row.join, row.uuid, row.mount))
+                    .map(|row| (row.core.id, row.core.join, row.uuid, row.mount))
                     .collect::<Vec<_>>()
             };
             let before = rows(game);

@@ -246,3 +246,55 @@ fn issue_7119_an_instant_start_arms_no_dig() {
     }
     assert_eq!(game.common.world.block(pos[0], pos[1], pos[2]), torch);
 }
+
+/// #7119: an instant START resets only the dig clock, so an earlier begun dig stays as it was: its
+/// dig, its `destroyPos` and its mining record, not the instant block's.
+#[test]
+#[ignore = "daily"]
+fn issue_7119_an_instant_start_keeps_an_earlier_dig() {
+    const TEST: &str = "game::server_side::lan_actions_server::packets::stop_out_of_range_dig_tests::issue_7119_an_instant_start_keeps_an_earlier_dig";
+    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(TEST, CASE, &["earlier"]) {
+        return;
+    }
+    let mut resources = None;
+    let mut fixture = dig_game(&mut resources);
+    let game = fixture.game_mut();
+    let stone = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap();
+    let torch = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:torch")
+        .unwrap();
+    let (dug, instant) = ([2, 64, 0], [2, 65, 0]);
+    game.world.set(dug[0], dug[1], dug[2], stone).unwrap();
+    game.world
+        .set(instant[0], instant[1], instant[2], torch)
+        .unwrap();
+    action(game, 0, dug, 1);
+    action(game, 0, instant, 2);
+    assert!(
+        game.common
+            .res
+            .facts()
+            .is_air(game.common.world.block(instant[0], instant[1], instant[2])),
+        "the instant START destroyed the torch"
+    );
+    let play = &game.server.lan.as_ref().unwrap().play[&1];
+    assert_eq!(
+        play.digging.map(|(at, _)| at),
+        Some(dug),
+        "the begun dig stays"
+    );
+    assert_eq!(play.destroy_pos, Some(dug), "its destroyPos stays");
+    assert_eq!(
+        play.mining.as_ref().map(|m| m.pos),
+        Some(dug),
+        "its mining record stays"
+    );
+}

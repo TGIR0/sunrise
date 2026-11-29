@@ -705,7 +705,7 @@ impl crate::game::ServerGame<'_> {
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| overlaps(s.bounds(), block))
-                .map(|(i, s)| (key(s.position, s.id), Target::Stand(i))),
+                .map(|(i, s)| (key(s.core.position, s.core.id), Target::Stand(i))),
         );
         // `ServerLevel.getEntities`: every player placed in this level, the
         // integrated owner included (a server has no player of its own), its
@@ -1045,7 +1045,7 @@ impl crate::game::ServerGame<'_> {
             self.launch_angled_rocket(at, &one, None, |own| {
                 let mut shot = Projectile::new(ProjectileKind::Snowball, at, None);
                 shot.shoot(own, dir, power, uncertainty);
-                shot.velocity
+                shot.core.velocity
             });
             return;
         }
@@ -1235,7 +1235,7 @@ impl crate::game::ServerGame<'_> {
             .world
             .modified
             .insert((front.0 >> 4, front.2 >> 4));
-        let (id, kind, yaw) = (boat.id, boat.entity_type(), boat.yaw);
+        let (id, kind, yaw) = (boat.core.id, boat.entity_type(), boat.yaw);
         self.common.entities.boats.push(boat);
         // BoatDispenseItemBehavior: createDefaultStackConfig with no user,
         // then setYRot(direction.toYRot()).
@@ -1245,7 +1245,11 @@ impl crate::game::ServerGame<'_> {
             let boat = self.common.entities.boats.last().unwrap();
             self.native_vehicle_create(
                 boat.entity_type().as_str(),
-                [boat.position.x, boat.position.y, boat.position.z],
+                [
+                    boat.core.position.x,
+                    boat.core.position.y,
+                    boat.core.position.z,
+                ],
             );
         }
         (shrink(stack), CLICK)
@@ -1302,7 +1306,11 @@ impl crate::game::ServerGame<'_> {
             let cart = self.common.entities.carts.last().unwrap();
             self.native_vehicle_create(
                 cart.kind.id(),
-                [cart.position.x, cart.position.y, cart.position.z],
+                [
+                    cart.core.position.x,
+                    cart.core.position.y,
+                    cart.core.position.z,
+                ],
             );
         }
         (shrink(stack), CLICK)
@@ -1854,7 +1862,7 @@ pub mod tests {
             .entities
             .armor_stands
             .iter()
-            .find(|s| s.id == 20 + row)
+            .find(|s| s.core.id == 20 + row)
             .unwrap();
         (
             done,
@@ -1955,9 +1963,12 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             let at = self.common.entities.mobs[i].position;
-            let drops = self.sequence_loot(
+            let mob_id = self.common.entities.mobs[i].id;
+            let target = self.target_loot_entity(crate::game::commands::Target::Mob(mob_id));
+            let drops = self.entity_interact_loot_at(
                 "minecraft:brush/armadillo",
-                "minecraft:brush/armadillo",
+                target,
+                None,
                 Some(&stack),
             );
             for d in drops {
@@ -2040,7 +2051,7 @@ impl crate::game::ServerGame<'_> {
             // ArmorStand.canUseSlot: not a locked slot, and a hand needs arms.
             Target::Stand(i) => slot.stand_index().is_some_and(|s| {
                 let stand = &self.common.entities.armor_stands[i];
-                allows(stand.id, "minecraft:armor_stand")
+                allows(stand.core.id, "minecraft:armor_stand")
                     && !stand.is_disabled(s)
                     && stand.equipment[s].is_none()
             }),
@@ -2094,7 +2105,7 @@ impl crate::game::ServerGame<'_> {
                 if let Some(s) = slot.stand_index() {
                     stand.equipment[s] = Some(one);
                 }
-                (Some(stand.position), sound)
+                (Some(stand.core.position), sound)
             }
             Target::Mob(i) => {
                 let m = &mut self.common.entities.mobs[i];
@@ -2405,10 +2416,10 @@ impl crate::game::ServerGame<'_> {
                                 f64::from((r.next_float() - r.next_float()) * 0.1),
                             ];
                             if let Some(item) = self.just_spawned_item() {
-                                item.velocity = Vec3::new(
-                                    item.velocity.x + push[0],
-                                    item.velocity.y + push[1],
-                                    item.velocity.z + push[2],
+                                item.core.velocity = Vec3::new(
+                                    item.core.velocity.x + push[0],
+                                    item.core.velocity.y + push[1],
+                                    item.core.velocity.z + push[2],
                                 );
                             }
                         }

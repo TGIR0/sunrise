@@ -366,7 +366,7 @@ fn tnt_with_real_lifetime_accepts_first_store() {
         game.summon_with_nbt("minecraft:tnt", [0.5, 70.0, 0.5], "{}")
             .unwrap();
         game.lan_assign_ids();
-        let id = game.entities.tnts[0].id;
+        let id = game.entities.tnts[0].core.id;
         assert_eq!(value_key.set(game, Holder::Entity(id), 7), Ok(()));
     });
 }

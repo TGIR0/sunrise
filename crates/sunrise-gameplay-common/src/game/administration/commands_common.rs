@@ -969,7 +969,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .map_or_else(String::new, |p| p.entity_type().into()),
             Target::Stand(_) => "minecraft:armor_stand".into(),
             Target::General(id) => self
@@ -992,13 +992,13 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map_or_else(|| "minecraft:oak_boat".into(), |b| b.entity_type()),
             Target::Cart(id) => self
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map_or_else(|| "minecraft:minecart".into(), |c| c.kind.id().into()),
             Target::Other(id) => crate::game::side_ops::player::SideOps::side_other_entity_kind(
                 self.side_state(),
@@ -1042,7 +1042,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 if let Some(name) = self.custom_name_of(id) {
                     return name;
                 }
-                match self.entities.dropped.iter().find(|i| i.id == id) {
+                match self.entities.dropped.iter().find(|i| i.core.id == id) {
                     Some(item) => self.stack_item_name_text(&item.stack),
                     None => Text::literal(self.pack.names.display_item("")),
                 }
@@ -1054,7 +1054,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .falling
                     .iter()
-                    .find(|f| f.id == id)
+                    .find(|f| f.core.id == id)
                     .and_then(|f| f.saved.as_ref())
                     .and_then(|saved| saved.1.get("CustomName"))
                     .or_else(|| self.persist_raw(id).and_then(|r| r.get("CustomName")))
@@ -1067,7 +1067,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .falling
                     .iter()
-                    .find(|f| f.id == id)
+                    .find(|f| f.core.id == id)
                     .map(|f| self.res.facts().get(f.state).name.replace(':', "."))
                     .unwrap_or_default();
                 let block = Text::translate(&format!("block.{block}"), &[]);

@@ -528,6 +528,14 @@ survival such as wall signs and torches reads): it is calculated from `collision
 template that forces solidity on or off keeps its answer, and a block that declares no shape keeps the
 template's. This is not render solidity and not sturdy-face support.
 
+It likewise decides the redstone conductor bit (`BlockState.isRedstoneConductor`, which chests and
+hoppers read): the bit is set exactly when the shape (`collision_shapes`, else `shapes`) is the full
+cube, as vanilla's `isCollisionShapeFullBlock` tests, and cleared for any other shape. A template that
+forces solidity does not force this bit, and a block that declares no shape keeps the template's. The
+declared shape wins over the template's answer even when that answer came from an explicit override: a
+full-cube shape on a glass-like template conducts, and a shape that is not a full cube on a template that
+conducts does not.
+
 ```json
 {
   "template": "minecraft:stone",

@@ -90,7 +90,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                 e.pickup_delay == 0
                     && allay::considers_item_equal(&held, &e.stack)
                     && room(&p.mobs[i], &e.stack) > 0
-                    && reach.contains(e.position)
+                    && reach.contains(e.core.position)
             })
         } else {
             // The sensor looks in the allay's box grown by (32, 16, 32).
@@ -104,7 +104,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                             && allay::considers_item_equal(&held, &e.stack)
                             && room(&v.mobs[i], &e.stack) > 0
                     })
-                    .map(|(j, e)| (j, e.position.distance_squared(pos), e.position))
+                    .map(|(j, e)| (j, e.core.position.distance_squared(pos), e.core.position))
                     .filter(|(_, d, _)| *d < 32.0 * 32.0)
                     .filter(|(_, _, at)| at.y <= high && at.y + 0.25 >= low)
                     // ItemEntity's eye height is 0.2125.
@@ -125,7 +125,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
         };
         let p = level.parts();
         let e = &p.dropped[j];
-        if reach.contains(e.position) {
+        if reach.contains(e.core.position) {
             let item = e.clone();
             let max = p.mobs[i].kind.inventory_stack_limit(&e.stack);
             let take = p.mobs[i]
@@ -146,7 +146,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
             level.play_sound("minecraft:entity.item.pickup", at, 0.2, pitch);
             level.parts().mobs[i].extra.point = None;
         } else {
-            p.mobs[i].extra.point = Some([e.position.x, e.position.y, e.position.z]);
+            p.mobs[i].extra.point = Some([e.core.position.x, e.core.position.y, e.core.position.z]);
         }
     }
 }

@@ -1486,8 +1486,9 @@ void main() {{ {body} }}
         }
     }
 
-    /// The check translates for exactly the engine's backend targets; a downgrade of any of them
-    /// is a change to what mods are checked against (#7202).
+    /// A deliberate downgrade tripwire (#7202): changing any backend target changes what mods are
+    /// checked against, so it must be a conscious edit here too. It restates the constants and is
+    /// no proof that they match the engine's.
     #[test]
     fn the_check_pins_the_engines_backend_targets() {
         assert_eq!(check::SPIRV_VERSION, (1, 3));

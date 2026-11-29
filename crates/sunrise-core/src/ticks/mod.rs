@@ -118,7 +118,9 @@ impl ChunkTicks {
     }
     /// The queue and its position set give back what they no longer use: generation schedules thousands of
     /// ticks in a new chunk, and once they ran both kept their peak capacity for as long as the chunk stayed
-    /// loaded. Shrinking keeps the queue's order.
+    /// loaded. Shrinking keeps the queue's order. This is memory only: vanilla keeps its queues' capacity,
+    /// and nothing observable reads it. The 32 and 64 entry floors only keep small queues from being
+    /// reallocated; they have no vanilla source.
     fn trim(&mut self) {
         // The position set also holds the saved ticks not unpacked yet.
         if self.pending.as_ref().is_some_and(|p| !p.is_empty()) {

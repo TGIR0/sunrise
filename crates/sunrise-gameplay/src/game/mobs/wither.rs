@@ -280,7 +280,7 @@ impl ServerGame<'_> {
                 };
                 if id >= SPECIAL
                     && mod_api::__private::enabled_listened(mod_api::HookId::LivingDeath)
-                    && self.server.combat.0.attack().projectile != Some(p.id as i32)
+                    && self.server.combat.0.attack().projectile != Some(p.core.id as i32)
                 {
                     let attack = self.projectile_attack(p);
                     self.with_attack(attack, hit);
@@ -298,6 +298,7 @@ impl ServerGame<'_> {
                     from: skull.from,
                     // `magic()` for an ownerless skull names no entity.
                     direct: live_owner.is_some().then(|| p.entity_type()),
+                    direct_on_fire: false,
                     attacker_species: owner_species,
                 };
                 let mut survived_hit = false;
@@ -357,7 +358,7 @@ impl ServerGame<'_> {
                     self.mob_post_attack(
                         id,
                         live_owner,
-                        Some((p.id, "minecraft:wither_skull")),
+                        Some((p.core.id, "minecraft:wither_skull")),
                         Some("minecraft:wither_skull"),
                     );
                 }
@@ -367,7 +368,7 @@ impl ServerGame<'_> {
                         Some(Who::Player) => self.entity(self.own_entity_id() as u32),
                         None => None,
                     }
-                    .or_else(|| self.entity(p.id));
+                    .or_else(|| self.entity(p.core.id));
                     self.add_mob_effect(
                         id,
                         sunrise_level::effects::EffectInstance::new("wither", wither_ticks, 1),
@@ -381,7 +382,7 @@ impl ServerGame<'_> {
             None => {}
         }
         // Projectile.onHit emits PROJECTILE_LAND after onHitEntity and before WitherSkull.onHit explodes.
-        self.projectile_hit_landed_event(p.id, p.owner, hit);
+        self.projectile_hit_landed_event(p.core.id, p.owner, hit);
         self.server.combat.0.explosion_owner = owner;
         self.server.combat.0.explosion_in_water = p.touching_water;
         // The blast's source names a player owner, for the dragon's kill credit.
@@ -394,17 +395,17 @@ impl ServerGame<'_> {
         ) {
             self.server.combat.0.blast_resistance_cap = Some(0.8);
         }
-        self.server.combat.0.explosion_direct = Some((p.id, p.entity_type()));
+        self.server.combat.0.explosion_direct = Some((p.core.id, p.entity_type()));
         let result = self.with_impacting_projectile(p, |g| {
             g.with_hive_emptying_blast(|g| {
                 g.explode(
-                    Some(p.id),
+                    Some(p.core.id),
                     at,
                     1.0,
                     super::explosion::ExplosionSource::default()
-                        .with_silence(g.entity_silent(p.id))
+                        .with_silence(g.entity_silent(p.core.id))
                         .with_entity(
-                            p.id,
+                            p.core.id,
                             "minecraft:wither_skull",
                             sunrise_sim::health::DirectEntity::Projectile,
                         ),
@@ -436,7 +437,7 @@ impl ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .position(|q| q.id == p.id && q.join == p.join);
+            .position(|q| q.core.id == p.core.id && q.core.join == p.core.join);
         if let Some(row) = row {
             self.common.entities.projectiles.remove(row);
         }

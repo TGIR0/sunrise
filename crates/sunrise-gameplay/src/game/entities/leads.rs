@@ -95,7 +95,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .any(|b| b.id != departing && b.leash == Some(Holder::Knot(fence)))
+                .any(|b| b.core.id != departing && b.leash == Some(Holder::Knot(fence)))
         {
             return;
         }
@@ -182,7 +182,7 @@ impl crate::game::ServerGame<'_> {
             .boats
             .iter()
             .filter(|boat| boat.leash == holder)
-            .map(|boat| boat.id)
+            .map(|boat| boat.core.id)
             .collect();
         self.server.knot_state.knot_ids.remove(&fence);
         self.common.entities.knots.retain(|knot| knot.id != id);
@@ -203,7 +203,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .any(|boat| boat.id == id && boat.leash == holder)
+                .any(|boat| boat.core.id == id && boat.leash == holder)
             {
                 self.detach_leash(Target::Boat(id), true);
             }
@@ -418,7 +418,13 @@ impl crate::game::ServerGame<'_> {
                 true
             }
             Target::Boat(id) => {
-                let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                else {
                     return false;
                 };
                 let old = self.common.entities.boats[i].leash;
@@ -453,7 +459,13 @@ impl crate::game::ServerGame<'_> {
                 held
             }
             Target::Boat(id) => {
-                let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                else {
                     return false;
                 };
                 let held = self.common.entities.boats[i].leash.is_some();

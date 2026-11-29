@@ -74,7 +74,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .dropped
                         .iter()
-                        .rposition(|d| d.id == id)
+                        .rposition(|d| d.core.id == id)
                     {
                         self.remove_dropped(at);
                     }
@@ -96,23 +96,23 @@ impl crate::game::ServerGame<'_> {
         let at = |v: Vec3| [v.x, v.y, v.z];
         let centre = |p: [i32; 3]| p.map(|v| f64::from(v) + 0.5);
         let id = u32::try_from(id).ok()?;
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
             let (lo, hi) = corners(b.bounds());
-            return Some((lo, hi, at(b.position)));
+            return Some((lo, hi, at(b.core.position)));
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
             let (lo, hi) = corners(c.bounds());
-            return Some((lo, hi, at(c.position)));
+            return Some((lo, hi, at(c.core.position)));
         }
         if let Some(a) = self
             .common
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             let (lo, hi) = corners(a.bounds());
-            return Some((lo, hi, at(a.position)));
+            return Some((lo, hi, at(a.core.position)));
         }
         if let Some(c) = self.common.entities.cushions.iter().find(|c| c.id == id) {
             let (lo, hi) = corners(Aabb::new(
@@ -129,17 +129,23 @@ impl crate::game::ServerGame<'_> {
             let (lo, hi) = p.bounds();
             return Some((lo, hi, centre(p.pos)));
         }
-        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.id == id) {
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == id) {
             let (lo, hi) = corners(t.bounds());
-            return Some((lo, hi, at(t.position)));
+            return Some((lo, hi, at(t.core.position)));
         }
-        if let Some(f) = self.common.entities.falling.iter().find(|f| f.id == id) {
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == id)
+        {
             let (lo, hi) = corners(f.bounds());
-            return Some((lo, hi, at(f.position)));
+            return Some((lo, hi, at(f.core.position)));
         }
         let row = self.common.general_row(id)?;
         let (lo, hi) = corners(sunrise_gameplay_common::game::entity::Entity::bounds(row));
-        Some((lo, hi, at(row.position)))
+        Some((lo, hi, at(row.core.position)))
     }
 
     /// Whether a block outline occludes the straight line from `eye` to `point`.
@@ -258,12 +264,9 @@ impl crate::game::ServerGame<'_> {
         // own view (ServerGamePacketListenerImpl.handleInteract, then
         // Player.attack's `deflectProjectile`, tried before any damage). A
         // shulker bullet outside the tag is hurt instead.
-        if let Some(i) = self
-            .entities
-            .projectiles
-            .iter()
-            .position(|p| p.id != 0 && p.id as i32 == id && self.projectile_is_pickable(p))
-        {
+        if let Some(i) = self.entities.projectiles.iter().position(|p| {
+            p.core.id != 0 && p.core.id as i32 == id && self.projectile_is_pickable(p)
+        }) {
             let deflected = self.as_guest_at(gi, conn, |g| {
                 if packet && !g.within_interaction_range(i) {
                     return false;
@@ -342,14 +345,14 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|boat| boat.id as i32 == id);
+            .position(|boat| boat.core.id as i32 == id);
         let tnt = self
             .common
             .entities
             .tnts
             .iter()
-            .find(|tnt| tnt.id as i32 == id)
-            .map(|tnt| tnt.id);
+            .find(|tnt| tnt.core.id as i32 == id)
+            .map(|tnt| tnt.core.id);
         let general = match u32::try_from(id)
             .ok()
             .and_then(|id| self.common.general_row(id))
@@ -359,7 +362,7 @@ impl crate::game::ServerGame<'_> {
                 if !catalog.pickable(row.type_slot) {
                     return Ok(Struck::Stopped);
                 }
-                Some((row.id, catalog.key(row.type_slot)))
+                Some((row.core.id, catalog.key(row.type_slot)))
             }
             None => None,
         };
@@ -558,20 +561,26 @@ impl crate::game::ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id != 0 && p.id as i32 == id)
+            .find(|p| p.core.id != 0 && p.core.id as i32 == id)
         {
             return Some(p.bounds());
         }
         // Tridents and firework rockets live in their own lists, not the projectile list.
         let id = u32::try_from(id).ok().filter(|&id| id != 0)?;
-        if let Some(t) = self.common.entities.tridents.iter().find(|t| t.id == id) {
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == id)
+        {
             return Some(sunrise_gameplay_common::game::entity::Entity::bounds(t));
         }
         self.common
             .entities
             .rockets
             .iter()
-            .find(|r| r.id == id)
+            .find(|r| r.core.id == id)
             .map(sunrise_gameplay_common::game::entity::Entity::bounds)
     }
     pub(in crate::game::server_side) fn guest_tick_death(&mut self, gi: usize) {
@@ -912,7 +921,7 @@ impl crate::game::ServerGame<'_> {
                 // side, so the ray meets the boat before them (the server
                 // attacks the entity it is sent).
                 let carries = u32::try_from(id).is_ok_and(|v| {
-                    self.common.entities.boats.iter().any(|b| b.id == v)
+                    self.common.entities.boats.iter().any(|b| b.core.id == v)
                         && !self.boat_mobs(v).is_empty()
                 });
                 if carries {
@@ -1073,11 +1082,11 @@ mod tests {
             );
             let proj = game.common.entities.projectiles.last().unwrap();
             assert!(
-                proj.velocity.x.is_finite()
-                    && proj.velocity.y.is_finite()
-                    && proj.velocity.z.is_finite(),
+                proj.core.velocity.x.is_finite()
+                    && proj.core.velocity.y.is_finite()
+                    && proj.core.velocity.z.is_finite(),
                 "sequence {sequence} projectile velocity stays finite: {:?}",
-                proj.velocity
+                proj.core.velocity
             );
         }
     }

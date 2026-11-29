@@ -207,7 +207,7 @@ fn visit_game_passenger_seats(
             general_passengers: || {
                 game.common
                     .general_passengers(vehicle)
-                    .map(|row| (row.vehicle_order, row.id))
+                    .map(|row| (row.vehicle_order, row.core.id))
             },
             bolts: || {
                 game.common
@@ -407,14 +407,20 @@ impl ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id == vehicle)
+            .position(|b| b.core.id == vehicle)
         {
             let seat = self.position_boat_player(i);
             if let Some(p) = self.common.player.as_mut() {
                 p.position = seat;
             }
-        } else if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == vehicle) {
-            let seat = sunrise_gameplay_common::game::minecarts::player_cart_seat(c.position);
+        } else if let Some(c) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .find(|c| c.core.id == vehicle)
+        {
+            let seat = sunrise_gameplay_common::game::minecarts::player_cart_seat(c.core.position);
             if let Some(p) = self.common.player.as_mut() {
                 p.position = seat;
             }
@@ -612,13 +618,14 @@ mod tests {
         order: i64,
     ) -> sunrise_gameplay_common::game::general::GeneralRow {
         sunrise_gameplay_common::game::general::GeneralRow {
-            id,
+            core: sunrise_sim::entity_core::EntityCore::new(
+                id,
+                Vec3::new(0.0, 64.0, 0.0),
+                Vec3::ZERO,
+            ),
             uuid: [id as i32, 0, 0, 1],
-            join: Default::default(),
             type_slot: 0,
-            position: Vec3::new(0.0, 64.0, 0.0),
             previous: Vec3::new(0.0, 64.0, 0.0),
-            velocity: Vec3::ZERO,
             rotation: [0.0; 2],
             previous_rotation: [0.0; 2],
             owner: None,

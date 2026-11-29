@@ -471,13 +471,13 @@ mod tests {
                         game.entities
                             .boats
                             .iter()
-                            .all(|boat| ![920, 921].contains(&boat.id))
+                            .all(|boat| ![920, 921].contains(&boat.core.id))
                     );
                     assert!(
                         game.entities
                             .carts
                             .iter()
-                            .all(|cart| ![930, 931].contains(&cart.id))
+                            .all(|cart| ![930, 931].contains(&cart.core.id))
                     );
                     assert_eq!(game.server.combat.0.blast_hit_list, None);
                 })
@@ -560,7 +560,7 @@ mod tests {
                         game.entities
                             .boats
                             .iter()
-                            .all(|boat| ![970, 971, 972].contains(&boat.id))
+                            .all(|boat| ![970, 971, 972].contains(&boat.core.id))
                     );
                     if let Some(zombie) = game.entities.mobs.iter().find(|m| m.id == 971) {
                         assert_eq!(zombie.health, 20.0, "the discarded zombie is not hurt");
@@ -689,7 +689,7 @@ mod tests {
                         game.entities
                             .armor_stands
                             .iter()
-                            .any(|entity| entity.id == 950)
+                            .any(|entity| entity.core.id == 950)
                     );
                     assert!(
                         game.entities
@@ -707,7 +707,10 @@ mod tests {
                         empty
                     );
                     assert_eq!(
-                        game.entities.boats.iter().any(|entity| entity.id == 960),
+                        game.entities
+                            .boats
+                            .iter()
+                            .any(|entity| entity.core.id == 960),
                         empty
                     );
                     if empty {

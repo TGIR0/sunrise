@@ -10,15 +10,15 @@ fn identity<'a>(
     target: Target,
 ) -> (&'a mut JoinSeq, &'a mut AttachmentLifetime) {
     macro_rules! fields {
-        ($list:expr, $id:expr) => {{
-            let entity = $list.iter_mut().find(|entity| entity.id == $id).unwrap();
-            (&mut entity.join, &mut entity.attachment_lifetime)
+        ($list:expr, $id:expr $(, $core:ident)?) => {{
+            let entity = $list.iter_mut().find(|entity| entity.$($core .)?id == $id).unwrap();
+            (&mut entity.$($core .)?join, &mut entity.attachment_lifetime)
         }};
     }
     match target {
         Target::Mob(id) => fields!(game.entities.mobs, id),
-        Target::Item(id) => fields!(game.entities.dropped, id),
-        Target::Stand(id) => fields!(game.entities.armor_stands, id),
+        Target::Item(id) => fields!(game.entities.dropped, id, core),
+        Target::Stand(id) => fields!(game.entities.armor_stands, id, core),
         Target::Frame(id) => fields!(game.entities.item_frames, id),
         _ => unreachable!("fixture only admits the four decoder-replacement kinds"),
     }
@@ -66,7 +66,7 @@ fn reload_preserves_runtime_identity(kind: &str) {
                 game.entities
                     .dropped
                     .iter_mut()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                     .unwrap()
                     .bob_offset = 2.25
             }
@@ -110,7 +110,7 @@ fn reload_preserves_runtime_identity(kind: &str) {
                 game.entities
                     .dropped
                     .iter()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                     .unwrap()
                     .bob_offset,
                 2.25

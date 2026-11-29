@@ -129,7 +129,7 @@ fn cart_with_rider(game: &mut ServerGame<'_>) -> (u32, u32) {
         .general
         .rows
         .iter()
-        .map(|row| row.id)
+        .map(|row| row.core.id)
         .collect();
     (ids[0], ids[1])
 }
@@ -141,7 +141,7 @@ fn tick(game: &mut ServerGame<'_>) {
 }
 
 fn rider_at(game: &ServerGame<'_>, id: u32) -> Vec3 {
-    game.general_row(id).unwrap().position
+    game.general_row(id).unwrap().core.position
 }
 
 /// The part's answer is where the passenger goes on the server tick, asked once for the

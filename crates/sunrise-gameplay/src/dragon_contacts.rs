@@ -40,6 +40,7 @@ pub fn contact_part(
         attacker: Some(Who::Mob(f.dragon_id)),
         from: Some([f.origin.x, f.origin.y, f.origin.z]),
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     if part < 2 {

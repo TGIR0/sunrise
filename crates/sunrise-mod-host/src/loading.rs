@@ -136,6 +136,52 @@ fn record_in_level_mods(manifest: &Manifest) -> bool {
     !(manifest.builtin && manifest.side == Side::Client)
 }
 
+/// Carry over an existing player's explicit opt-in from any built-in mod's
+/// `legacy_enabled_from` entries when `sunrise-mods.txt` has no explicit preference
+/// for that mod yet, persisting the preference once. Fresh installs and explicit
+/// `mod.<id>:false` lines stay off.
+fn carry_legacy_builtin_opt_ins(
+    game_dir: &Path,
+    builtins: &[BuiltInMod],
+    settings: &mut mod_list::ModList,
+) {
+    let mut file_cache: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    let mut changed = false;
+    for builtin in builtins {
+        let Ok(manifest) = Manifest::parse(builtin.manifest_toml) else {
+            continue;
+        };
+        if manifest.legacy_enabled_from.is_empty()
+            || settings.enabled.contains(&manifest.id)
+            || settings.disabled.contains(&manifest.id)
+        {
+            continue;
+        }
+        let opted_in = manifest.legacy_enabled_from.iter().any(|entry| {
+            let text = file_cache
+                .entry(entry.file.clone())
+                .or_insert_with(|| std::fs::read_to_string(game_dir.join(&entry.file)).ok());
+            let Some(text) = text.as_deref() else {
+                return false;
+            };
+            text.lines().any(|line| {
+                let Some((k, v)) = line.split_once(':') else {
+                    return false;
+                };
+                k.trim() == entry.key && v.trim() == "true"
+            })
+        });
+        if opted_in {
+            settings.enabled.insert(manifest.id);
+            changed = true;
+        }
+    }
+    if changed && let Err(error) = settings.save(game_dir) {
+        log::warn!("Sunrise: could not persist carried-over built-in mod opt-in: {error}");
+    }
+}
+
 /// Load installed native code, register its dependency-ordered entries,
 /// and start the engine. Keep the validated startup lease alive for the whole run.
 pub fn main_with(
@@ -175,7 +221,12 @@ pub fn main_with(
         std::process::exit(1);
     }
     let exe = std::env::current_exe();
-    let startup_settings = mod_list::ModList::load(&startup.launch().context.game_dir);
+    let mut startup_settings = mod_list::ModList::load(&startup.launch().context.game_dir);
+    carry_legacy_builtin_opt_ins(
+        &startup.launch().context.game_dir,
+        builtins,
+        &mut startup_settings,
+    );
     let (required_enabled, auto_required_builtins) = match resolve_required_builtins(
         exe.as_deref().ok(),
         built,
@@ -559,5 +610,50 @@ mod tests {
         assert!(enabled.contains("addon"));
         assert!(enabled.contains("sunrise_lib"));
         assert_eq!(auto_required, BTreeSet::from(["sunrise_lib".to_owned()]));
+    }
+
+    #[test]
+    fn carry_legacy_builtin_opt_ins_respects_fresh_install_explicit_disable_and_persists_once() {
+        struct Dummy;
+        impl mod_api::Hooks for Dummy {
+            fn subscribed(&self) -> &'static [Option<mod_api::HookId>] {
+                &[]
+            }
+        }
+        fn empty_hooks() -> Box<dyn mod_api::Hooks> {
+            Box::new(Dummy)
+        }
+        let builtins = [BuiltInMod {
+            manifest_toml: "id='sunrise_probe'\nname='Probe'\nversion='0.1.0'\nside='client'\nbuiltin=true\ndefault_enabled=false\nlegacy_enabled_from=[{file='sunrise-extras.txt',key='flagA'},{file='sunrise-extras.txt',key='flagB'}]\n",
+            hooks: empty_hooks,
+        }];
+        let dir = std::env::temp_dir().join(format!(
+            "sunrise-legacy-builtin-optin-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Fresh install: stays off and writes nothing.
+        let mut fresh = mod_list::ModList::default();
+        carry_legacy_builtin_opt_ins(&dir, &builtins, &mut fresh);
+        assert!(!fresh.enabled.contains("sunrise_probe"));
+        assert!(!dir.join(mod_list::FILE).exists());
+
+        // Existing player opted into one of the legacy keys: enabled and persisted once.
+        std::fs::write(dir.join("sunrise-extras.txt"), "flagA:true\nflagB:false\n").unwrap();
+        let mut opted = mod_list::ModList::default();
+        carry_legacy_builtin_opt_ins(&dir, &builtins, &mut opted);
+        assert!(opted.enabled.contains("sunrise_probe"));
+        let saved = std::fs::read_to_string(dir.join(mod_list::FILE)).unwrap();
+        assert!(saved.contains("mod.sunrise_probe:true"));
+
+        // Explicit mod.<id>:false overrides legacy opt-in.
+        let mut disabled = mod_list::ModList::default();
+        disabled.disabled.insert("sunrise_probe".into());
+        carry_legacy_builtin_opt_ins(&dir, &builtins, &mut disabled);
+        assert!(!disabled.enabled.contains("sunrise_probe"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

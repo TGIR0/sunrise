@@ -297,7 +297,7 @@ fn rider_pick_rejects_shared_passengers_unless_their_part_allows_them() {
                 // pickable without asking any part; remove the later passenger.
                 game.entities.mobs.update(0, |mob| mob.removed = true);
                 game.entities.boats.update(0, |boat| {
-                    boat.position = sunrise_core::geometry::Vec3::new(0.5, 2.5, 0.5);
+                    boat.core.position = sunrise_core::geometry::Vec3::new(0.5, 2.5, 0.5);
                 });
                 game.refresh_client_pick(1.0);
                 assert!(matches!(game.crosshair_target(),

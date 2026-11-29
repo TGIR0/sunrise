@@ -114,7 +114,7 @@ fn cart_tick_refuses_a_write_from_a_mount_hook() {
     with_observer(|game, state| {
         game.options.dedicated = Some(Vec::new());
         let mut cart = Minecart::new(102, CartKind::Rideable, Vec3::new(0.5, 64.0, 0.5));
-        cart.velocity = Vec3::new(0.5, 0.0, 0.0);
+        cart.core.velocity = Vec3::new(0.5, 0.0, 0.0);
         game.entities.carts.push(cart);
         let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
         game.entities

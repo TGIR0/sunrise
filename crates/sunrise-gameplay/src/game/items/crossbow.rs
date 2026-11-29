@@ -325,7 +325,7 @@ impl crate::game::ServerGame<'_> {
                 self.launch_angled_rocket(at, ammo, Some(Who::Player), |own| {
                     let mut shot = Projectile::new(ProjectileKind::Snowball, at, None);
                     shot.shoot(own, dir.to_array(), power, 1.0);
-                    shot.velocity
+                    shot.core.velocity
                 });
             }
             if !rocket {

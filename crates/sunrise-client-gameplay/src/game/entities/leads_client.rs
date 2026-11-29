@@ -107,7 +107,7 @@ impl ClientGame<'_> {
         }
         for b in &self.common.entities.boats {
             if let Some(holder) = b.leash {
-                if self.hides_as_camera(b.id) {
+                if self.hides_as_camera(b.core.id) {
                     if let Holder::Knot(p) = holder
                         && !knots.contains(&p)
                     {
@@ -117,7 +117,7 @@ impl ClientGame<'_> {
                 }
                 ropes.push(Rope {
                     holder,
-                    here: lerp3(b.previous, b.position),
+                    here: lerp3(b.previous, b.core.position),
                     // Entity.getPreciseBodyRotation: the boat's yaw.
                     body: body_of(b.previous_yaw, b.yaw),
                     offset: leash::boat_leash_offset(),
@@ -178,10 +178,11 @@ impl ClientGame<'_> {
                             + glam::DVec3::new(0.0, o.eye_height() * 0.7, 0.0)
                     }
                     Holder::Boat(id) => {
-                        let Some(o) = self.common.entities.boats.iter().find(|o| o.id == id) else {
+                        let Some(o) = self.common.entities.boats.iter().find(|o| o.core.id == id)
+                        else {
                             continue;
                         };
-                        lerp3(o.previous, o.position) + boat_hold()
+                        lerp3(o.previous, o.core.position) + boat_hold()
                     }
                     Holder::Player => {
                         let Some(p) = self.common.player.as_ref() else {

@@ -767,7 +767,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == *id)?
+                .find(|a| a.core.id == *id)?
                 .equipment
                 .get(*i)
                 .cloned(),
@@ -776,7 +776,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .find(|e| e.id == *id)
+                .find(|e| e.core.id == *id)
                 .map(|e| e.stack.clone())
                 .filter(|s| &*s.item != "minecraft:air" && s.count > 0),
             Slot::Dragon(id, i) => self
@@ -944,7 +944,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == *id)
+                    .find(|a| a.core.id == *id)
                 else {
                     return false;
                 };
@@ -954,7 +954,7 @@ impl crate::game::ServerGame<'_> {
                     _ => false,
                 };
                 let emit = !a.first_tick && !same;
-                let at = a.position;
+                let at = a.core.position;
                 if !a.equipment.set(*i, stack) {
                     return false;
                 }
@@ -987,7 +987,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|e| e.id == *id)
+                .find(|e| e.core.id == *id)
             {
                 Some(entity) => {
                     // `ItemEntity.setItem`: the stack is the entity's.

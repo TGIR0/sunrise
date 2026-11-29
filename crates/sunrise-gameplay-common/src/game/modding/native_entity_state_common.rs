@@ -54,7 +54,7 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let Target::Stand(id) = self.native_entity_read_target(entity)? else {
             return None;
         };
-        self.entities.armor_stands.iter().find(|s| s.id == id)
+        self.entities.armor_stands.iter().find(|s| s.core.id == id)
     }
 
     /// `ArmorStand.getHeadPose` ... `getRightLegPose`, in `POSE_KEYS` order.
@@ -261,13 +261,25 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)?
+                    .find(|s| s.core.id == id)?
                     .tick_count
             }
             Target::Dragon(id) => self.entities.dragon.as_ref().filter(|d| d.id == id)?.ticks,
-            Target::Item(id) => self.entities.dropped.iter().find(|i| i.id == id)?.ticks as i32,
-            Target::Orb(id) => self.entities.orbs.iter().find(|o| o.id == id)?.ticks as i32,
-            Target::Cart(id) => self.entities.carts.iter().find(|c| c.id == id)?.tick_count,
+            Target::Item(id) => {
+                self.entities
+                    .dropped
+                    .iter()
+                    .find(|i| i.core.id == id)?
+                    .ticks as i32
+            }
+            Target::Orb(id) => self.entities.orbs.iter().find(|o| o.core.id == id)?.ticks as i32,
+            Target::Cart(id) => {
+                self.entities
+                    .carts
+                    .iter()
+                    .find(|c| c.core.id == id)?
+                    .tick_count
+            }
             Target::General(id) => self.entities.general.row(id)?.tick_count,
             _ => return None,
         })

@@ -203,10 +203,14 @@ impl ServerGame<'_> {
                 if stand.fire_ticks > 0
                     && stand.health > 0.5
                     && reach.intersects(stand.bounds())
-                    && near(stand.position)
+                    && near(stand.core.position)
                 {
                     stand.fire_ticks = 0;
-                    put_out.push([stand.position.x, stand.position.y, stand.position.z]);
+                    put_out.push([
+                        stand.core.position.x,
+                        stand.core.position.y,
+                        stand.core.position.z,
+                    ]);
                 }
             }
             for stand_at in put_out {

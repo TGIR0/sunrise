@@ -66,7 +66,7 @@ fn a_thrown_item_takes_the_throwers_random_not_the_levels() {
         .dropped
         .last()
         .expect("the drop key threw the stack");
-    let velocity = thrown.velocity;
+    let velocity = thrown.core.velocity;
     assert!(
         (velocity.z - 0.3).abs() <= 0.02,
         "the eye throw goes 0.3 along the view: {velocity:?}"
@@ -80,7 +80,10 @@ fn a_thrown_item_takes_the_throwers_random_not_the_levels() {
     );
     // The next throw scatters differently: the thrower's stream is live.
     game.drop_held_item(false);
-    assert_ne!(game.entities.dropped.last().unwrap().velocity, velocity);
+    assert_ne!(
+        game.entities.dropped.last().unwrap().core.velocity,
+        velocity
+    );
     assert_eq!(game.world.random.state(), level);
 }
 
@@ -105,8 +108,12 @@ fn a_death_scatter_takes_the_throwers_random_not_the_levels() {
         },
     );
     let thrown = game.entities.dropped.first().expect("the stack was thrown");
-    assert_eq!(thrown.velocity.y, f64::from(0.2f32), "a scatter rises 0.2");
-    assert!(thrown.velocity.x.abs() <= 0.5 && thrown.velocity.z.abs() <= 0.5);
+    assert_eq!(
+        thrown.core.velocity.y,
+        f64::from(0.2f32),
+        "a scatter rises 0.2"
+    );
+    assert!(thrown.core.velocity.x.abs() <= 0.5 && thrown.core.velocity.z.abs() <= 0.5);
     assert_eq!(
         game.world.random.state(),
         level,
@@ -274,7 +281,7 @@ fn a_client_take_shrinks_an_item_and_removes_it_only_when_empty() {
         );
         game.handle_packet(take(5)).unwrap();
         assert!(
-            game.entities.dropped.iter().all(|d| d.id != 9),
+            game.entities.dropped.iter().all(|d| d.core.id != 9),
             "an emptied stack goes"
         );
     });

@@ -212,7 +212,7 @@ pub fn body_no_ai(body: LivingBody<'_>) -> Option<bool> {
 /// An armor stand's body.
 pub(in crate::game) fn stand_body(a: &sunrise_sim::entities::ArmorStand) -> LivingBody<'_> {
     LivingBody::Stand(FixedBody {
-        id: a.id,
+        id: a.core.id,
         health: &a.health,
         live: &a.live,
         equipment: &a.equipment,
@@ -397,9 +397,12 @@ pub trait NativeLivingBodyGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     .iter()
                     .find(|m| m.id == id && !m.removed)?,
             ),
-            Target::Stand(id) => {
-                stand_body(self.entities.armor_stands.iter().find(|a| a.id == id)?)
-            }
+            Target::Stand(id) => stand_body(
+                self.entities
+                    .armor_stands
+                    .iter()
+                    .find(|a| a.core.id == id)?,
+            ),
             Target::Dragon(id) => {
                 dragon_body(self.entities.dragon.as_ref().filter(|d| d.id == id)?)
             }
@@ -793,7 +796,11 @@ pub trait NativeLivingBodyGameExt5<'__sg>: crate::game::SideGame<'__sg> {
             // ArmorStand.getDefaultDimensions ignores the pose: a marker's
             // box is empty, a small stand's BABY_DIMENSIONS, else the type's.
             Target::Stand(id) => {
-                let a = self.entities.armor_stands.iter().find(|a| a.id == id)?;
+                let a = self
+                    .entities
+                    .armor_stands
+                    .iter()
+                    .find(|a| a.core.id == id)?;
                 let dims = if a.marker {
                     (0.0, 0.0, 0.0)
                 } else {
@@ -933,7 +940,7 @@ pub trait NativeLivingBodyGameExt6<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == stand)
+                .find(|a| a.core.id == stand)
                 .ok_or(EntityReadError::Stale)?
                 .live
                 .modifiers(catalog, "minecraft:armor_stand", id, Vec::new),

@@ -958,8 +958,8 @@ pub(crate) mod xp_bottle_tests {
                 assert!(!game.entities.orbs.is_empty());
                 let at = [at.x, at.y, at.z];
                 for o in game.entities.orbs.iter() {
-                    let p = [o.position.x, o.position.y, o.position.z];
-                    let v = [o.velocity.x, o.velocity.y, o.velocity.z];
+                    let p = [o.core.position.x, o.core.position.y, o.core.position.z];
+                    let v = [o.core.velocity.x, o.core.velocity.y, o.core.velocity.z];
                     assert!((p[axis] - (at[axis] + sign * 0.25)).abs() < 1e-9, "{p:?}");
                     assert!(v[axis] * sign >= 0.0, "{v:?}");
                 }

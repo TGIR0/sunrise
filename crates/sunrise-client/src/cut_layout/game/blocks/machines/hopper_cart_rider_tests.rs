@@ -33,7 +33,7 @@ fn counts(game: &sunrise_gameplay::game::ServerGame<'_>, x: i32, id: u32) -> (u3
         .entities
         .carts
         .iter()
-        .find(|c| c.id == id)
+        .find(|c| c.core.id == id)
         .unwrap()
         .items
         .iter()

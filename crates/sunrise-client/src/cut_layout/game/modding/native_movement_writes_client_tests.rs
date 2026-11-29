@@ -80,11 +80,8 @@ fn client_move_by_enforces_can_simulate_movement_and_other_writes_accept_remote_
         game.entities.tnts.push(PrimedTnt {
             attachment_lifetime: Default::default(),
             rotation: [0.0; 2],
-            join: Default::default(),
-            id: 54,
-            position: tnt_pos,
+            core: sunrise_sim::entity_core::EntityCore::new(54, tnt_pos, Vec3::ZERO),
             previous: tnt_pos,
-            velocity: Vec3::ZERO,
             fuse: 80,
             ticks: 0,
             ground: Default::default(),

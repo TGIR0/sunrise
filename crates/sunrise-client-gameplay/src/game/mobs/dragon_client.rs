@@ -535,12 +535,12 @@ impl ClientGame<'_> {
         let [right, up] = super::billboard_axes(self.camera_orientation());
         for b in self.common.entities.projectiles.iter().filter(|p| {
             p.kind == sunrise_sim::projectiles::ProjectileKind::DragonFireball
-                && !self.hides_as_camera(p.id)
+                && !self.hides_as_camera(p.core.id)
         }) {
             let p = glam::DVec3::new(
-                b.previous.x + (b.position.x - b.previous.x) * alpha,
-                b.previous.y + (b.position.y - b.previous.y) * alpha,
-                b.previous.z + (b.position.z - b.previous.z) * alpha,
+                b.previous.x + (b.core.position.x - b.previous.x) * alpha,
+                b.previous.y + (b.core.position.y - b.previous.y) * alpha,
+                b.previous.z + (b.core.position.z - b.previous.z) * alpha,
             ) - camera;
             // DragonFireballRenderer: scale 2, full bright.
             let h = 1.0;

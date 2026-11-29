@@ -36,7 +36,7 @@ fn live_damage_and_blast_warden_reactions_follow_source_entities_and_cooldown() 
         assert!(
             game.run_command("summon armor_stand 14.5 64 4.5 {UUID:[I;84,0,0,3],NoGravity:1b}")
         );
-        let stand_id = game.entities.armor_stands.last().unwrap().id;
+        let stand_id = game.entities.armor_stands.last().unwrap().core.id;
         let _arrow_id = spawn_test_projectile(
             game,
             ProjectileKind::Arrow {
@@ -201,7 +201,7 @@ fn live_damage_and_blast_warden_reactions_follow_source_entities_and_cooldown() 
 
         reset_warden(game);
         game.add_primed_tnt(BlockPos::new(4, 64, 4), 0.0, 80, None, None);
-        let tnt_id = game.entities.tnts.last().unwrap().id;
+        let tnt_id = game.entities.tnts.last().unwrap().core.id;
         game.native_explode(
             Some((tnt_id, Target::Tnt(tnt_id))),
             [4.5, 64.0, 4.5],
@@ -367,7 +367,7 @@ pub(crate) fn spawn_test_projectile(
     game.server.next_entity += 1;
     let id = game.server.next_entity;
     let mut shot = Projectile::new(kind, at, owner);
-    shot.id = id;
+    shot.core.id = id;
     shot.previous = at;
     game.entities.projectiles.push(shot);
     game.persist.uuids.insert(id, uuid);

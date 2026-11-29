@@ -1532,7 +1532,7 @@ fn set1_extra_bindings_and_push_constants_bind_into_group_1() {
     assert!(describe(&err).contains("push_constant"), "got: {err:?}");
 }
 
-fn compute_uses_subgroup(source: &str) -> bool {
+fn compute_translated(source: &str) -> ComputeTranslated {
     let read = |_: &str| -> Result<Option<String>, String> { Ok(None) };
     let includes = includes(&read);
     let inputs = Inputs {
@@ -1549,9 +1549,11 @@ fn compute_uses_subgroup(source: &str) -> bool {
         defines: &[],
         includes: &includes,
     };
-    translate_compute(source, "t:test.csh", "", &inputs, LIMITS)
-        .unwrap_or_else(|e| panic!("{e:?}"))
-        .uses_subgroup
+    translate_compute(source, "t:test.csh", "", &inputs, LIMITS).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+fn compute_uses_subgroup(source: &str) -> bool {
+    compute_translated(source).uses_subgroup
 }
 
 /// Subgroup use is read from the translated module, not the source text: an identifier that
@@ -1587,6 +1589,27 @@ fn a_subgroup_barrier_alone_sets_uses_subgroup() {
     // A workgroup barrier is not a subgroup one.
     let plain = format!("{head}void main() {{ barrier(); values[0] = 1u; }}\n");
     assert!(!compute_uses_subgroup(&plain));
+}
+
+#[test]
+fn a_subgroup_barrier_sets_uses_subgroup_barrier_and_uses_subgroup() {
+    let body = "layout(local_size_x = 8) in;\nlayout(std430) buffer Out { uint values[]; };\n";
+    let barrier = format!(
+        "#version 450\n#extension GL_KHR_shader_subgroup_basic : enable\n{body}void main() {{ values[gl_GlobalInvocationID.x] = 1u; if (gl_GlobalInvocationID.x > 3u) {{ subgroupBarrier(); }} values[gl_GlobalInvocationID.x] = 2u; }}\n"
+    );
+    let t = compute_translated(&barrier);
+    assert!(t.uses_subgroup_barrier); // the barrier is nested in an `if`, so this also proves the recursive walk
+    assert!(t.uses_subgroup);
+    let built_in = format!(
+        "#version 450\n#extension GL_KHR_shader_subgroup_basic : enable\n{body}void main() {{ values[gl_GlobalInvocationID.x] = gl_SubgroupSize; }}\n"
+    );
+    assert!(!compute_translated(&built_in).uses_subgroup_barrier);
+    let workgroup = format!(
+        "#version 450\n{body}void main() {{ values[gl_GlobalInvocationID.x] = 1u; barrier(); }}\n"
+    );
+    let w = compute_translated(&workgroup);
+    assert!(!w.uses_subgroup_barrier); // barrier() drops SUB_GROUP (builtins.rs MacroCall::Barrier)
+    assert!(!w.uses_subgroup);
 }
 
 /// [`translate_compute_expanded`] translates an already-expanded compute shader without reading

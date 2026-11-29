@@ -52,7 +52,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|boat| boat.id == vehicle_id)
+                .find(|boat| boat.core.id == vehicle_id)
             {
                 Some(self.boat_dismount_target(boat, f64::from(rider.width()), rider.yaw))
             } else if let Some(mount) = vehicle {
@@ -283,7 +283,12 @@ impl crate::game::ServerGame<'_> {
                 self.native_leash_holder(mob.extra.leash, mob.extra.leash_player)
             }
             Target::Boat(id) => {
-                let boat = self.common.entities.boats.iter().find(|b| b.id == id)?;
+                let boat = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .find(|b| b.core.id == id)?;
                 if boat.leash_pending.is_some() {
                     return None;
                 }
@@ -608,7 +613,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .position(|b| b.id == id)
+                    .position(|b| b.core.id == id)
                     .ok_or(R::NoEntity)?;
                 let full = if force {
                     self.seated_passenger_count(id)
@@ -621,7 +626,13 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Cart(id) => {
-                if !self.common.entities.carts.iter().any(|cart| cart.id == id) {
+                if !self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .any(|cart| cart.core.id == id)
+                {
                     return Err(R::NoEntity);
                 }
                 if self.has_seated_passengers(id) {
@@ -767,7 +778,7 @@ impl crate::game::ServerGame<'_> {
         let mut passengers: Vec<_> = self
             .common
             .general_passengers(vehicle)
-            .map(|row| (row.vehicle_order, row.id))
+            .map(|row| (row.vehicle_order, row.core.id))
             .collect();
         passengers.sort_unstable();
         for (_, rider) in passengers.into_iter().rev() {
@@ -1987,7 +1998,7 @@ pub mod tests {
         let item = game.entities.dropped.iter().next().unwrap();
         assert_eq!(&*item.stack.item, "minecraft:lead");
         assert_eq!(item.stack.count, 1);
-        assert_eq!(item.position, at);
+        assert_eq!(item.core.position, at);
         game.entities.dropped.clear();
     }
     pub(in crate::game::server_side) fn assert_near(at: [f64; 3], expected: [f64; 3]) {
@@ -2283,7 +2294,7 @@ pub mod tests {
                     .entities
                     .boats
                     .iter()
-                    .position(|b| b.id == 113)
+                    .position(|b| b.core.id == 113)
                     .unwrap();
                 game.entities.boats.update(index, |boat| {
                     boat.leash_pending = Some(Pending::Uuid([0, 0, 0, 99]));

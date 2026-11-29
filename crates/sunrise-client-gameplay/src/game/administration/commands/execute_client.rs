@@ -27,7 +27,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
             {
                 Some(a) if a.marker => 0.0,
                 Some(a) if a.small => f64::from(0.9875f32),
@@ -53,7 +53,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)
+                    .find(|p| p.core.id == id)
                     .map_or("", |p| p.entity_type());
                 self.common.type_eye_height(ty)
             }
@@ -77,7 +77,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .find(|b| b.id == id)
+                    .find(|b| b.core.id == id)
                     .map_or_else(|| "minecraft:oak_boat".into(), |b| b.entity_type());
                 self.common.type_eye_height(&ty)
             }
@@ -87,7 +87,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id)
+                    .find(|c| c.core.id == id)
                     .map_or("minecraft:minecart", |c| c.kind.id());
                 self.common.type_eye_height(ty)
             }

@@ -43,7 +43,7 @@ pub(crate) mod sweep_tests {
                     .default_state("minecraft:short_grass")
                     .unwrap();
                 game.world.set(1, 100, 0, grass).unwrap();
-                item.position = Vec3::new(1.5, 100.25, 0.5);
+                item.core.position = Vec3::new(1.5, 100.25, 0.5);
                 let outcome = sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -62,7 +62,7 @@ pub(crate) mod sweep_tests {
                 assert_eq!(*part.contacts.lock().unwrap(), [[1, 100, 0]]);
                 assert_eq!(item.health, 4);
                 assert_eq!(
-                    item.velocity.x.to_bits(),
+                    item.core.velocity.x.to_bits(),
                     (0.5 * f64::from(0.98_f32)).to_bits()
                 );
             });
@@ -118,7 +118,7 @@ pub(crate) mod sweep_tests {
                     .default_state("minecraft:fire")
                     .unwrap();
                 game.world.set(1, 100, 0, fire).unwrap();
-                item.position = Vec3::new(1.5, 100.25, 0.5);
+                item.core.position = Vec3::new(1.5, 100.25, 0.5);
                 let outcome = sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -162,7 +162,7 @@ pub(crate) mod sweep_tests {
                 item.stack = ItemStack::new("minecraft:shulker_box", 1);
                 item.stack.data_mut().container = vec![(0, diamonds.clone())];
                 item.health = 1;
-                let before = item.velocity.x;
+                let before = item.core.velocity.x;
                 sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -174,9 +174,9 @@ pub(crate) mod sweep_tests {
                 assert_eq!(item.health, 0, "subtract 0.5 before truncating health");
                 assert_eq!(game.entities.dropped.len(), 1);
                 assert_eq!(game.entities.dropped[0].stack, diamonds);
-                assert_eq!(game.entities.dropped[0].position, item.position);
+                assert_eq!(game.entities.dropped[0].core.position, item.core.position);
                 assert_eq!(
-                    item.velocity.x.to_bits(),
+                    item.core.velocity.x.to_bits(),
                     before.to_bits(),
                     "the writes after the destruction never apply"
                 );
@@ -208,7 +208,7 @@ pub(crate) mod sweep_tests {
                         item.health = health;
                         item.ticks = ticks;
                     }
-                    let neighbour = game.entities.dropped[1].id;
+                    let neighbour = game.entities.dropped[1].core.id;
                     sunrise_sim::block_contact::in_level(
                         sunrise_sim::parallel::TickThread::mint(),
                         Some("minecraft:overworld"),
@@ -216,7 +216,7 @@ pub(crate) mod sweep_tests {
                     );
                     assert_eq!(*part.contacts.lock().unwrap(), [[1, 104, 0]]);
                     assert_eq!(game.entities.dropped.len(), 1);
-                    assert_eq!(game.entities.dropped[0].id, neighbour);
+                    assert_eq!(game.entities.dropped[0].core.id, neighbour);
                     assert_eq!(game.entities.dropped[0].stack.count, count);
                 }
             });
@@ -415,7 +415,7 @@ pub(crate) mod sweep_tests {
                 );
                 let dropped = &game.entities.dropped[drops_before];
                 assert_eq!(dropped.stack.item.as_ref(), "minecraft:dirt");
-                assert_eq!(dropped.position.x.floor() as i32, 2);
+                assert_eq!(dropped.core.position.x.floor() as i32, 2);
             });
         });
     }
@@ -516,7 +516,7 @@ pub(crate) mod sweep_tests {
                     );
                     game.entities.dropped.last_mut().unwrap().no_gravity = true;
                 }
-                let ids = std::array::from_fn::<_, 3, _>(|i| game.entities.dropped[i + 1].id);
+                let ids = std::array::from_fn::<_, 3, _>(|i| game.entities.dropped[i + 1].core.id);
                 let [direct, causing, stale] = ids.map(|id| game.entity(id).unwrap());
                 *part.sources.lock().unwrap() = Some([direct, causing, stale]);
                 game.entities.dropped.remove(3);
@@ -639,7 +639,7 @@ pub(crate) mod sweep_tests {
                 assert_eq!(panics_part.callback_runs.load(Ordering::SeqCst), 1);
                 assert_eq!(healthy_part.part_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(healthy_part.callback_runs.load(Ordering::SeqCst), 1);
-                assert_eq!(item1.velocity.x, 0.75, "both live pushes applied");
+                assert_eq!(item1.core.velocity.x, 0.75, "both live pushes applied");
 
                 let mut item2 = single_stone_item(game);
                 sunrise_sim::block_contact::in_level(
@@ -661,7 +661,7 @@ pub(crate) mod sweep_tests {
                     "mod_healthy still runs on the second sweep"
                 );
                 assert_eq!(healthy_part.callback_runs.load(Ordering::SeqCst), 2);
-                assert_eq!(item2.velocity.x, 0.25, "only the healthy mod pushed");
+                assert_eq!(item2.core.velocity.x, 0.25, "only the healthy mod pushed");
             });
 
             // The client toast pass drains the shared queue even when F1 hides the HUD.

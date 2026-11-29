@@ -38,6 +38,7 @@ pub fn in_attack_range(distance: f64, (min, max, margin): (f32, f32, f32), buffe
 
 impl crate::game::CommonGame<'_> {
     /// The stack in an inventory slot, the off hand at `OFFHAND_SLOT`.
+    #[inline(always)]
     pub fn stack_in(&self, slot: usize) -> Option<&ItemStack> {
         if slot == OFFHAND_SLOT {
             self.offhand.as_ref()
@@ -55,6 +56,7 @@ impl crate::game::CommonGame<'_> {
     }
 
     /// The stack in the hand that acts (`getItemInHand(hand)`).
+    #[inline(always)]
     pub fn held(&self) -> Option<&ItemStack> {
         self.stack_in(self.held_slot())
     }
@@ -91,6 +93,7 @@ impl crate::game::CommonGame<'_> {
             .any(|s| immune.is_some_and(|t| t.contains(&*s.item)))
     }
 
+    #[inline(always)]
     pub fn held_slot(&self) -> usize {
         match self.hand {
             Hand::Main => self.selected,
@@ -1290,15 +1293,17 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                             self.entities
                                 .carts
                                 .iter()
-                                .find(|c| c.id == id)
-                                .map(|c| (c.position, super::minecarts::HEIGHT))
+                                .find(|c| c.core.id == id)
+                                .map(|c| (c.core.position, super::minecarts::HEIGHT))
                         })
                         .or_else(|| {
                             self.entities
                                 .dropped
                                 .iter()
-                                .find(|i| i.id == id)
-                                .map(|i| (i.position, sunrise_sim::entities::ItemEntity::WIDTH))
+                                .find(|i| i.core.id == id)
+                                .map(|i| {
+                                    (i.core.position, sunrise_sim::entities::ItemEntity::WIDTH)
+                                })
                         })
                 };
                 return match hooked {

@@ -258,7 +258,7 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .position(|stand| stand.id == id)
+            .position(|stand| stand.core.id == id)
         else {
             return false;
         };
@@ -286,7 +286,7 @@ impl ServerGame<'_> {
         }
         let stand = &mut self.common.entities.armor_stands[index];
         knock.apply(
-            &mut stand.velocity,
+            &mut stand.core.velocity,
             resistance,
             stand.ground.on_ground,
             level.random(),
@@ -959,7 +959,7 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|stand| stand.id == id)?
+                    .find(|stand| stand.core.id == id)?
                     .equipment
                     .set(slot as usize, updated);
             }
@@ -1174,8 +1174,14 @@ impl ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
-                .map(|a| (a.equipment.get(slot as usize), a.position, a.first_tick)),
+                .find(|a| a.core.id == id)
+                .map(|a| {
+                    (
+                        a.equipment.get(slot as usize),
+                        a.core.position,
+                        a.first_tick,
+                    )
+                }),
             Target::Dragon(id) => self
                 .common
                 .entities
@@ -1374,7 +1380,7 @@ impl ServerGame<'_> {
         self.spawn_item(stack, at, v, 40);
         let item = self.just_spawned_item()?;
         item.thrower = thrower;
-        Some(item.id)
+        Some(item.core.id)
     }
 }
 

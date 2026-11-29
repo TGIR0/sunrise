@@ -165,8 +165,8 @@ fn item_y(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> Option<f64>
     game.entities
         .dropped
         .iter()
-        .find(|i| i.id == id)
-        .map(|i| i.position.y)
+        .find(|i| i.core.id == id)
+        .map(|i| i.core.position.y)
 }
 
 /// An item dropped over a collider rests on its top: the one collision path every mover takes
@@ -428,7 +428,7 @@ fn an_item_falls_through_its_own_collider_and_a_stranger_lands_on_it() {
         game.entities
             .dropped
             .iter_mut()
-            .find(|i| i.id == fixed)
+            .find(|i| i.core.id == fixed)
             .unwrap()
             .no_gravity = true;
         game.entity(fixed)
@@ -541,7 +541,7 @@ fn two_hundred_items_over_a_capped_collider_rest_and_the_tick_is_timed() {
         let before = items(game);
         let open = time(game, 40, None);
         for id in &before {
-            game.entities.dropped.retain(|i| i.id != *id);
+            game.entities.dropped.retain(|i| i.core.id != *id);
         }
         // A large collider: a 32 x 32 x 32 lump, its top at the holder's feet.
         let boxes = (0..SIDE * SIDE * SIDE)
@@ -611,8 +611,8 @@ fn item_at(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> Vec3 {
     game.entities
         .dropped
         .iter()
-        .find(|i| i.id == id)
-        .map(|i| i.position)
+        .find(|i| i.core.id == id)
+        .map(|i| i.core.position)
         .expect("an item")
 }
 
@@ -1074,13 +1074,13 @@ fn a_body_standing_on_a_collider_turning_about_a_far_pivot_is_carried_along_the_
             .entities
             .dropped
             .iter()
-            .find(|i| i.id == rider)
+            .find(|i| i.core.id == rider)
             .unwrap();
         let item_bounds = item.bounds();
         assert!(
-            near(item.position, Vec3::new(8.0, 70.0, 7.5), 0.1),
+            near(item.core.position, Vec3::new(8.0, 70.0, 7.5), 0.1),
             "carried along the arc about the far pivot: {:?}",
-            item.position
+            item.core.position
         );
         let placed = game.placed_moving_colliders();
         let collider = &placed.placed().find(|p| p.id == holder).unwrap().collider;
@@ -1113,11 +1113,16 @@ fn a_tilting_collider_with_a_step_height_zero_body_does_not_embed_it() {
         let placed = game.placed_moving_colliders();
         let collider = &placed.placed().find(|p| p.id == holder).unwrap().collider;
         for id in [on_edge, at_pivot] {
-            let item = game.entities.dropped.iter().find(|i| i.id == id).unwrap();
+            let item = game
+                .entities
+                .dropped
+                .iter()
+                .find(|i| i.core.id == id)
+                .unwrap();
             assert!(
                 !collider.intersects(item.bounds()),
                 "step-height-0 item {id} must not be embedded: {:?}",
-                item.position
+                item.core.position
             );
             assert!(
                 item.ground.on_ground,
@@ -1166,7 +1171,7 @@ fn teleport_to_and_set_collider_pose_in_one_tick_sweep_and_carry_in_either_order
             game.entities
                 .dropped
                 .iter_mut()
-                .find(|i| i.id == bystander)
+                .find(|i| i.core.id == bystander)
                 .unwrap()
                 .no_gravity = true;
 
@@ -1186,13 +1191,13 @@ fn teleport_to_and_set_collider_pose_in_one_tick_sweep_and_carry_in_either_order
                 .entities
                 .dropped
                 .iter()
-                .find(|i| i.id == rider)
+                .find(|i| i.core.id == rider)
                 .unwrap();
             let after_bystander = game
                 .entities
                 .dropped
                 .iter()
-                .find(|i| i.id == bystander)
+                .find(|i| i.core.id == bystander)
                 .unwrap();
 
             // Expected rider contact position from the exact combined frame transform.
@@ -1203,9 +1208,9 @@ fn teleport_to_and_set_collider_pose_in_one_tick_sweep_and_carry_in_either_order
             );
             let expected_rider = collider.frame.to_world(before_frame.to_local(before_rider));
             assert!(
-                near(after_rider.position, expected_rider, 0.05),
+                near(after_rider.core.position, expected_rider, 0.05),
                 "teleport_first={teleport_first}: {:?} vs {:?}",
-                after_rider.position,
+                after_rider.core.position,
                 expected_rider
             );
             assert!(
@@ -1216,7 +1221,7 @@ fn teleport_to_and_set_collider_pose_in_one_tick_sweep_and_carry_in_either_order
                 !collider.intersects(after_bystander.bounds()),
                 "teleport_first={teleport_first}: bystander left inside a box"
             );
-            out = (after_rider.position, after_bystander.position);
+            out = (after_rider.core.position, after_bystander.core.position);
         });
         out
     };

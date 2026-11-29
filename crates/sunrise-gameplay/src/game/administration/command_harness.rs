@@ -438,7 +438,7 @@ impl ServerGame<'_> {
                         if sunrise_sim::lan::playerdata::ints_uuid(actual) != uuid {
                             return Err("projectile type: UUID mismatch".into());
                         }
-                        let p = g.entities.projectiles.iter().find(|p| p.id == id)
+                        let p = g.entities.projectiles.iter().find(|p| p.core.id == id)
                             .ok_or("projectile type: missing model")?;
                         // Read the live save adapter's type, not the generic selector alias.
                         // No Duration value is supplied by this admission observation.
@@ -446,7 +446,7 @@ impl ServerGame<'_> {
                             .ok_or("projectile type: not an actual arrow")?;
                         Ok(json!({"uuid":actual,"kind":sunrise_sim::entity_nbt::kind(&saved)
                             .ok_or("projectile type: missing saved type")?,
-                            "pos":[p.position.x,p.position.y,p.position.z],"no_gravity":p.no_gravity}))
+                            "pos":[p.core.position.x,p.core.position.y,p.core.position.z],"no_gravity":p.no_gravity}))
                     })?;
                     out.push_str(&json!({"cmd":format!("#projectile_saved_type {}",op["label"].as_str().unwrap_or("")),
                         "messages":[],"results":[],"state":state}).to_string());

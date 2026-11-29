@@ -414,6 +414,37 @@ macro_rules! stored_motion {
 #[allow(unused_imports)]
 pub(in crate::game) use stored_motion;
 
+macro_rules! stored_core_motion {
+    () => {
+        #[inline(always)]
+        fn id(&self) -> u32 {
+            self.core.id
+        }
+        #[inline(always)]
+        fn position(&self) -> Vec3 {
+            self.core.position
+        }
+        #[inline(always)]
+        fn position_mut(&mut self) -> &mut Vec3 {
+            &mut self.core.position
+        }
+        #[inline(always)]
+        fn previous_position(&self) -> Vec3 {
+            self.previous
+        }
+        #[inline(always)]
+        fn velocity(&self) -> Vec3 {
+            self.core.velocity
+        }
+        #[inline(always)]
+        fn velocity_mut(&mut self) -> &mut Vec3 {
+            &mut self.core.velocity
+        }
+    };
+}
+#[allow(unused_imports)]
+pub(in crate::game) use stored_core_motion;
+
 /// Apply the common non-damage `Entity` writes to the state the mover actually owns.
 /// An absent field means this mover does not track that effect.
 pub fn apply_contact_writes(
@@ -860,9 +891,9 @@ impl Entity for ItemEntity {
     fn native_type(&self) -> Cow<'_, str> {
         "minecraft:item".into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Item(self.id))
+        Some(Target::Item(self.core.id))
     }
     fn thunder_hit(&self) -> ThunderHit {
         ThunderHit::Item
@@ -913,9 +944,9 @@ impl Entity for ExperienceOrb {
     fn native_type(&self) -> Cow<'_, str> {
         "minecraft:experience_orb".into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Orb(self.id))
+        Some(Target::Orb(self.core.id))
     }
     fn thunder_hit(&self) -> ThunderHit {
         ThunderHit::Orb
@@ -927,7 +958,7 @@ impl Entity for ExperienceOrb {
         ExperienceOrb::bounds(self)
     }
     fn piston_slime_bounce(&mut self, movement: Direction) {
-        self.velocity = piston_push::bounce_velocity(movement, self.velocity);
+        self.core.velocity = piston_push::bounce_velocity(movement, self.core.velocity);
         self.ground.on_ground = false;
         self.ground.clear_support();
     }
@@ -964,16 +995,16 @@ impl Entity for Boat {
     fn native_type(&self) -> Cow<'_, str> {
         self.entity_type_name().into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn is_vehicle(&self) -> bool {
         true
     }
     /// `Boat.getEyeY`: the top of the 0.5625 box.
     fn fluid_eye_y(&self) -> f64 {
-        self.position.y + super::boats_common::HEIGHT
+        self.core.position.y + super::boats_common::HEIGHT
     }
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Boat(self.id))
+        Some(Target::Boat(self.core.id))
     }
     fn thunder_hit(&self) -> ThunderHit {
         ThunderHit::Vehicle
@@ -1028,12 +1059,12 @@ impl Entity for Minecart {
     fn native_type(&self) -> Cow<'_, str> {
         self.kind.id().into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn is_vehicle(&self) -> bool {
         true
     }
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Cart(self.id))
+        Some(Target::Cart(self.core.id))
     }
     fn thunder_hit(&self) -> ThunderHit {
         ThunderHit::Vehicle
@@ -1117,9 +1148,9 @@ impl Entity for ArmorStand {
     fn native_type(&self) -> Cow<'_, str> {
         super::armor_stands_common::TYPE_ID.into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Stand(self.id))
+        Some(Target::Stand(self.core.id))
     }
     /// `ArmorStand.ignoreExplosion`: a visible stand feels only a burst that
     /// affects block-like entities (`items_ignore` is that flag, negated).
@@ -1130,7 +1161,7 @@ impl Entity for ArmorStand {
     fn explosion_box(&self) -> Aabb {
         let (w, h) = armor_stand_size(self);
         let half = w / 2.0;
-        let p = self.position;
+        let p = self.core.position;
         Aabb::new(
             Vec3::new(p.x - half, p.y, p.z - half),
             Vec3::new(p.x + half, p.y + h, p.z + half),
@@ -1225,14 +1256,14 @@ impl Entity for PrimedTnt {
     fn native_type(&self) -> Cow<'_, str> {
         "minecraft:tnt".into()
     }
-    stored_motion!();
+    stored_core_motion!();
     /// `EntityTypes.TNT`'s explicit `eyeHeight(0.15F)`. Nothing vanilla reads
     /// for TNT depends on it (only `isEyeInFluid` does), but it is the type's.
     fn fluid_eye_y(&self) -> f64 {
-        self.position.y + f64::from(0.15_f32)
+        self.core.position.y + f64::from(0.15_f32)
     }
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Tnt(self.id))
+        Some(Target::Tnt(self.core.id))
     }
     /// Pushed from its position, not its eyes.
     fn explosion_eye_height(&self) -> f64 {
@@ -1245,7 +1276,7 @@ impl Entity for PrimedTnt {
         true
     }
     fn piston_slime_bounce(&mut self, movement: Direction) {
-        self.velocity = piston_push::bounce_velocity(movement, self.velocity);
+        self.core.velocity = piston_push::bounce_velocity(movement, self.core.velocity);
         // Leave the ground so the next tick does not apply the on-ground
         // Y * -0.5 friction that cancels the launch.
         self.ground.on_ground = false;
@@ -1264,7 +1295,7 @@ impl Entity for FallingBlock {
         _tags: &sunrise_items::items::EntityTypeTags,
     ) -> (CollisionContext<'_>, Option<PowderSnowSubject<'_>>) {
         (
-            sunrise_sim::motion::BodyMotion::entity_context(self.id, self.position),
+            sunrise_sim::motion::BodyMotion::entity_context(self.core.id, self.core.position),
             Some(PowderSnowSubject {
                 fall_distance: self.fall_distance,
                 falling_block: true,
@@ -1303,9 +1334,9 @@ impl Entity for FallingBlock {
     fn native_type(&self) -> Cow<'_, str> {
         "minecraft:falling_block".into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Falling(self.id))
+        Some(Target::Falling(self.core.id))
     }
     fn bounds(&self) -> Aabb {
         FallingBlock::bounds(self)
@@ -1328,7 +1359,7 @@ impl Entity for Projectile {
         _tags: &sunrise_items::items::EntityTypeTags,
     ) -> (CollisionContext<'_>, Option<PowderSnowSubject<'_>>) {
         (
-            sunrise_sim::motion::BodyMotion::entity_context(self.id, self.position),
+            sunrise_sim::motion::BodyMotion::entity_context(self.core.id, self.core.position),
             Some(PowderSnowSubject {
                 fall_distance: self.fall_distance(),
                 ..Default::default()
@@ -1365,7 +1396,7 @@ impl Entity for Projectile {
     fn native_type(&self) -> Cow<'_, str> {
         self.entity_type().into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
         use sunrise_sim::projectiles::ProjectileKind as K;
         // The kinds /data can write (entity_nbt).
@@ -1379,7 +1410,7 @@ impl Entity for Projectile {
                     | K::WindCharge
                     | K::BreezeWindCharge
             );
-        selectable.then_some(Target::Projectile(self.id))
+        selectable.then_some(Target::Projectile(self.core.id))
     }
     /// `AbstractArrow.push` does nothing in the ground; a wind charge's motion
     /// stays 0.
@@ -1390,10 +1421,10 @@ impl Entity for Projectile {
         self.kind.eye_height()
     }
     fn push_from_explosion(&mut self, push: Vec3) {
-        self.velocity = Vec3::new(
-            self.velocity.x + push.x,
-            self.velocity.y + push.y,
-            self.velocity.z + push.z,
+        self.core.velocity = Vec3::new(
+            self.core.velocity.x + push.x,
+            self.core.velocity.y + push.y,
+            self.core.velocity.z + push.z,
         );
         self.needs_sync = true;
     }
@@ -1457,9 +1488,9 @@ impl Entity for Rocket {
     fn native_type(&self) -> Cow<'_, str> {
         "minecraft:firework_rocket".into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Rocket(self.id))
+        Some(Target::Rocket(self.core.id))
     }
     /// 0.25 wide, so 0.2125 to the eyes.
     fn explosion_eye_height(&self) -> f64 {
@@ -1501,9 +1532,9 @@ impl Entity for ThrownTrident {
     fn native_type(&self) -> Cow<'_, str> {
         "minecraft:trident".into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Trident(self.id))
+        Some(Target::Trident(self.core.id))
     }
     /// Like any arrow (`AbstractArrow.push`) not pushed while in the ground.
     fn pushed_by_explosion(&self) -> bool {
@@ -1514,7 +1545,7 @@ impl Entity for ThrownTrident {
         f64::from(0.13_f32)
     }
     fn bounds(&self) -> Aabb {
-        let p = self.position;
+        let p = self.core.position;
         let vanilla = Aabb::new(
             Vec3::new(p.x - 0.25, p.y, p.z - 0.25),
             Vec3::new(p.x + 0.25, p.y + 0.5, p.z + 0.25),

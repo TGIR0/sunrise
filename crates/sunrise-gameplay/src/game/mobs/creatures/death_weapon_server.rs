@@ -178,7 +178,7 @@ impl crate::game::ServerGame<'_> {
         source: Damage,
         aim: Option<sunrise_sim::mobs::Aim>,
     ) -> bool {
-        if self.server.combat.0.attack().projectile != Some(projectile.id as i32) {
+        if self.server.combat.0.attack().projectile != Some(projectile.core.id as i32) {
             let attack = self.projectile_attack(projectile);
             return self.with_attack(attack, |game| {
                 game.damage_projectile_with_weapon(projectile, id, amount, source, aim)
@@ -214,7 +214,7 @@ impl crate::game::ServerGame<'_> {
             amount,
             source,
             aim,
-            [projectile.velocity.x, projectile.velocity.z],
+            [projectile.core.velocity.x, projectile.core.velocity.z],
         );
         let Some((index, hurt)) = self.complete_mob_hurt(index, hurt) else {
             return false;
@@ -514,7 +514,7 @@ impl crate::game::ServerGame<'_> {
         let causing = if attack.attacker != 0 {
             attack.attacker
         } else {
-            shot.id as i32
+            shot.core.id as i32
         };
         let source = attack.player_source(
             if trident {

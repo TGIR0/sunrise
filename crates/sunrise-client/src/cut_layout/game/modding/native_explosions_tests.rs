@@ -294,7 +294,7 @@ fn a_player_hit_expires_on_a_living_mob_after_the_last_memory_tick() {
 /// Primed TNT lit by `owner` beside the zombie.
 fn tnt(game: &mut sunrise_gameplay::game::ServerGame<'_>, owner: Option<Who>) -> u32 {
     game.add_primed_tnt(BlockPos::new(4, 80, 4), 0.0, 80, owner, None);
-    game.entities.tnts.last().unwrap().id
+    game.entities.tnts.last().unwrap().core.id
 }
 
 /// A summoned entity's id.

@@ -774,7 +774,7 @@ pub(crate) mod hopper_cart_transfer_tests {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id)
+                    .find(|c| c.core.id == id)
                     .unwrap()
                     .items
                     .iter()

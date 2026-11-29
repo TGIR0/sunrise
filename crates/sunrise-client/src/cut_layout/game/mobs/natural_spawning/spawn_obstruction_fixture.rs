@@ -208,7 +208,7 @@ fn spawner_batch(
                 .rows
                 .iter()
                 .skip(general_start)
-                .map(|row| (row.id, "relay")),
+                .map(|row| (row.core.id, "relay")),
         )
         .collect();
     installed.sort_unstable_by_key(|&(id, _)| id);

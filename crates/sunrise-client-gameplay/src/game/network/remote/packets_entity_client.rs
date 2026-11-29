@@ -250,7 +250,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|pr| pr.id == p.id as u32)
+                .find(|pr| pr.core.id == p.id as u32)
                 .and_then(|pr| {
                     let item = match pr.kind {
                         sunrise_sim::projectiles::ProjectileKind::Snowball => "minecraft:snowball",
@@ -258,7 +258,10 @@ impl crate::game::ClientGame<'_> {
                         sunrise_sim::projectiles::ProjectileKind::Thrown(t) => t.item,
                         _ => return None,
                     };
-                    Some(([pr.position.x, pr.position.y, pr.position.z], item))
+                    Some((
+                        [pr.core.position.x, pr.core.position.y, pr.core.position.z],
+                        item,
+                    ))
                 });
             if let Some((at, item)) = crumbs {
                 self.item_burst(at, item);
@@ -328,7 +331,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == p.id as u32)
+            .find(|a| a.core.id == p.id as u32)
         {
             a.client_effects.list.retain(|e| e.id != id);
         }
@@ -388,7 +391,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|d| d.id == id as u32)
+                .find(|d| d.core.id == id as u32)
         {
             item.no_gravity = *no_gravity;
         }
@@ -642,7 +645,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .orbs
                 .iter_mut()
-                .find(|orb| orb.id == id as u32)
+                .find(|orb| orb.core.id == id as u32)
         {
             match (index, value) {
                 (1, Value::Int(air)) => orb.air = *air,

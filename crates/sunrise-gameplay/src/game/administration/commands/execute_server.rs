@@ -206,7 +206,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
+                        .find(|b| b.core.id == id)
                         .and_then(|b| b.leash.map(|holder| (holder, b.leash_player))),
                     _ => None,
                 };
@@ -232,7 +232,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)
+                    .find(|p| p.core.id == id)
                     .and_then(|p| {
                         // Projectile.getOwner resolves EntityReference<Entity>,
                         // including loaded owners that cannot be a Who.
@@ -262,7 +262,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .find(|d| d.id == id)
+                    .find(|d| d.core.id == id)
                     .and_then(|d| d.thrower)
                     .and_then(|words| {
                         let uuid = words

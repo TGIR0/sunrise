@@ -59,15 +59,15 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .find(|b| b.id == id)
-            .map(|b| at(b.position))
+            .find(|b| b.core.id == id)
+            .map(|b| at(b.core.position))
             .or_else(|| {
                 self.common
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id)
-                    .map(|c| at(c.position))
+                    .find(|c| c.core.id == id)
+                    .map(|c| at(c.core.position))
             })
     }
 
@@ -191,8 +191,13 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id == vehicle);
-        let cart = self.common.entities.carts.iter().any(|c| c.id == vehicle);
+            .position(|b| b.core.id == vehicle);
+        let cart = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .any(|c| c.core.id == vehicle);
         let mount = self.common.entities.mobs.iter().any(|m| m.id == vehicle);
         let cushion = self
             .common
@@ -251,7 +256,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .position(|b| Some(b.id) == game.riding)
+                .position(|b| Some(b.core.id) == game.riding)
             {
                 if keys.shift || ejected {
                     game.dismount(i);
@@ -304,8 +309,8 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .find(|b| b.id == vehicle)
-            .map(|b| b.position)
+            .find(|b| b.core.id == vehicle)
+            .map(|b| b.core.position)
             .or_else(|| {
                 self.common
                     .entities
@@ -342,10 +347,10 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id == vehicle)
+            .position(|b| b.core.id == vehicle)
             .map(|i| {
                 (
-                    self.common.entities.boats[i].position,
+                    self.common.entities.boats[i].core.position,
                     self.server_boat_seat_of(i, rider),
                 )
             })
@@ -354,8 +359,8 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == vehicle)
-                    .map(|c| (c.position, player_cart_seat(c.position)))
+                    .find(|c| c.core.id == vehicle)
+                    .map(|c| (c.core.position, player_cart_seat(c.core.position)))
             })
             .or_else(|| {
                 self.common
@@ -445,7 +450,13 @@ impl crate::game::ServerGame<'_> {
         // Only a boat, and a horse its rider's client moves, are driven by
         // their rider (getControllingPassenger); a minecart that is elsewhere
         // on the client is put back.
-        let boat = vehicle.and_then(|v| self.common.entities.boats.iter().position(|b| b.id == v));
+        let boat = vehicle.and_then(|v| {
+            self.common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == v)
+        });
         let mount = vehicle.and_then(|v| {
             self.common
                 .entities
@@ -458,10 +469,10 @@ impl crate::game::ServerGame<'_> {
         let (id, old, yaw, velocity, bounds, step, on_ground) = if let Some(i) = boat {
             let b = &self.common.entities.boats[i];
             (
-                b.id,
-                b.position,
+                b.core.id,
+                b.core.position,
                 b.yaw,
-                b.velocity,
+                b.core.velocity,
                 b.bounds(),
                 0.0,
                 b.ground.on_ground,
@@ -480,10 +491,10 @@ impl crate::game::ServerGame<'_> {
             )
         } else {
             if let Some(c) =
-                vehicle.and_then(|v| self.common.entities.carts.iter().find(|c| c.id == v))
-                && c.position.distance_squared(Vec3::new(x, y, z)) > 1.0
+                vehicle.and_then(|v| self.common.entities.carts.iter().find(|c| c.core.id == v))
+                && c.core.position.distance_squared(Vec3::new(x, y, z)) > 1.0
             {
-                back(self.server.lan.as_mut().unwrap(), c.position, c.yaw);
+                back(self.server.lan.as_mut().unwrap(), c.core.position, c.yaw);
             }
             return;
         };
@@ -706,8 +717,8 @@ impl crate::game::ServerGame<'_> {
         };
         self.common.entities.boats.update(i, |b| {
             b.previous = old;
-            b.velocity = target.subtract(old);
-            b.position = target;
+            b.core.velocity = target.subtract(old);
+            b.core.position = target;
             b.previous_yaw = b.yaw;
             b.yaw = p.yaw;
             b.ground.on_ground = p.on_ground;
@@ -799,7 +810,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id == vehicle)
+            .position(|b| b.core.id == vehicle)
         {
             self.common.entities.boats.update(i, |b| {
                 b.paddling = paddles;

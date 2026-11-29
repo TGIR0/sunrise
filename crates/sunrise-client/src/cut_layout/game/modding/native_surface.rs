@@ -25,10 +25,9 @@ mod tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0; 2],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(8, at, Vec3::new(0.2, -0.04, 0.0)),
             health: 5,
             fire_ticks: 0,
-            id: 8,
             stack: sunrise_items::items::ItemStack {
                 item: "minecraft:stone".into(),
                 count: 1,
@@ -37,9 +36,7 @@ mod tests {
             },
             thrower: None,
             target: None,
-            position: at,
             previous: at,
-            velocity: Vec3::new(0.2, -0.04, 0.0),
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
             fall_distance: 0.0,
             age: 0,
@@ -95,7 +92,7 @@ mod tests {
         );
         assert!(alive);
         assert!(orb.ground.on_ground);
-        (item.velocity.x, orb.velocity.x)
+        (item.core.velocity.x, orb.core.velocity.x)
     }
 
     #[test]
@@ -188,9 +185,9 @@ mod tests {
             let stand = |game: &sunrise_gameplay::game::ServerGame<'_>| {
                 let mut stand = ArmorStand::new(7, Vec3::new(5.5, 65.0, 5.5), 0.0);
                 stand.ground.on_ground = true;
-                stand.velocity = Vec3::new(0.2, 0.0, 0.0);
+                stand.core.velocity = Vec3::new(0.2, 0.0, 0.0);
                 travel_stand(game, &mut stand);
-                stand.velocity.x
+                stand.core.velocity.x
             };
             let registry = game.pack.assets.registry;
             let material = registry.default_state("minecraft:white_wool").unwrap();
@@ -355,13 +352,13 @@ mod tests {
             game.world.set(floor.x, floor.y, floor.z, material).unwrap();
             game.world.set(floor.x + 1, floor.y, floor.z, path).unwrap();
             let mut edge = ArmorStand::new(7, Vec3::new(6.125, 65.0, 5.5), 0.0);
-            edge.velocity = Vec3::new(0.0, -0.08, 0.0);
+            edge.core.velocity = Vec3::new(0.0, -0.08, 0.0);
             travel_stand(game, &mut edge);
             assert_eq!(edge.ground.supporting_block, Some(floor));
-            edge.velocity = Vec3::new(0.2, -0.08, 0.0);
+            edge.core.velocity = Vec3::new(0.2, -0.08, 0.0);
             calls.store(0, Ordering::SeqCst);
             travel_stand(game, &mut edge);
-            assert_eq!(edge.velocity.x, 0.2 * f64::from(0.98_f32 * 0.91));
+            assert_eq!(edge.core.velocity.x, 0.2 * f64::from(0.98_f32 * 0.91));
             assert_eq!(calls.load(Ordering::SeqCst), 1, "wool's friction Part");
         });
     }

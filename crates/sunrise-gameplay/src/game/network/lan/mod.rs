@@ -1071,25 +1071,35 @@ impl crate::game::ServerGame<'_> {
             mob_equipment(m, &mut host.hub, &mut e.equipment);
         }
         laps.lap("lan_states_mobs");
-        for d in self.common.entities.dropped.iter().filter(|d| d.id > after) {
+        for d in self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .filter(|d| d.core.id > after)
+        {
             let Some(host) = self.server.lan.as_ref() else {
                 return;
             };
-            let idle = idle_at(d.position);
+            let idle = idle_at(d.core.position);
             let place = super::lan_idle::Place {
-                position: [d.position.x, d.position.y, d.position.z],
+                position: [d.core.position.x, d.core.position.y, d.core.position.z],
                 rotation: (0.0, 0.0, 0.0),
                 on_ground: d.ground.on_ground,
-                velocity: [d.velocity.x, d.velocity.y, d.velocity.z],
+                velocity: [d.core.velocity.x, d.core.velocity.y, d.core.velocity.z],
             };
             let bare = idle
                 && (kept.as_deref_mut())
-                    .is_some_and(|k| k.bare(&host.hub, d.id as i32, "minecraft:item", &place))
+                    .is_some_and(|k| k.bare(&host.hub, d.core.id as i32, "minecraft:item", &place))
                 && !d.needs_sync
                 && !(any_sync
-                    && (self.common.persist.needs_sync_entities.contains(&d.id)
-                        || self.common.persist.sync_velocity_entities.contains(&d.id)));
-            let e = out.add(d.id as i32, entity_uuid(d.id), "minecraft:item");
+                    && (self.common.persist.needs_sync_entities.contains(&d.core.id)
+                        || self
+                            .common
+                            .persist
+                            .sync_velocity_entities
+                            .contains(&d.core.id)));
+            let e = out.add(d.core.id as i32, entity_uuid(d.core.id), "minecraft:item");
             e.position = place.position;
             e.on_ground = place.on_ground;
             e.velocity = place.velocity;
@@ -1114,7 +1124,7 @@ impl crate::game::ServerGame<'_> {
             // `setSharedFlagOnFire`, without `ItemEntity.fireImmune` on the wire) and glowing 0x40.
             let glowing = self
                 .common
-                .persist_raw(d.id)
+                .persist_raw(d.core.id)
                 .is_some_and(|t| sunrise_sim::entity_nbt::flag(t, "Glowing"));
             let flags = u8::from(d.synced_fire) | if glowing { 0x40 } else { 0 };
             if flags != 0 {
@@ -1129,12 +1139,22 @@ impl crate::game::ServerGame<'_> {
                 .push((5, serializer::BOOLEAN, Value::Bool(false)));
             e.meta.push((8, serializer::ITEM_STACK, Value::Item(stack)));
         }
-        for o in self.common.entities.orbs.iter().filter(|o| o.id > after) {
-            let e = out.add(o.id as i32, entity_uuid(o.id), "minecraft:experience_orb");
-            e.position = [o.position.x, o.position.y, o.position.z];
-            e.idle = idle_at(o.position);
+        for o in self
+            .common
+            .entities
+            .orbs
+            .iter()
+            .filter(|o| o.core.id > after)
+        {
+            let e = out.add(
+                o.core.id as i32,
+                entity_uuid(o.core.id),
+                "minecraft:experience_orb",
+            );
+            e.position = [o.core.position.x, o.core.position.y, o.core.position.z];
+            e.idle = idle_at(o.core.position);
             e.on_ground = o.ground.on_ground;
-            e.velocity = [o.velocity.x, o.velocity.y, o.velocity.z];
+            e.velocity = [o.core.velocity.x, o.core.velocity.y, o.core.velocity.z];
             // ExperienceOrb.DATA_VALUE.
             e.meta.push((8, serializer::INT, Value::Int(o.value)));
         }

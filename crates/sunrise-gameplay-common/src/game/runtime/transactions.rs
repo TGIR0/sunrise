@@ -1766,7 +1766,12 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             .find(|m| m.id == id && !m.removed)
         {
             level.keep_equipment(dim, id, &mob.extra.equipment, Some(&mob.extra.gear));
-        } else if let Some(stand) = common.entities.armor_stands.iter().find(|a| a.id == id) {
+        } else if let Some(stand) = common
+            .entities
+            .armor_stands
+            .iter()
+            .find(|a| a.core.id == id)
+        {
             level.keep_equipment(dim, id, &stand.equipment, None);
         }
     }

@@ -490,8 +490,8 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .boats
                         .iter()
-                        .find(|vehicle| vehicle.id == id)
-                        .map(|vehicle| vehicle.position.y)
+                        .find(|vehicle| vehicle.core.id == id)
+                        .map(|vehicle| vehicle.core.position.y)
                 } else if self.common.persist.removals.contains(&cart)
                     || self.common.persist.destroying_vehicles.contains(&cart)
                 {
@@ -499,8 +499,8 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .carts
                         .iter()
-                        .find(|vehicle| vehicle.id == id)
-                        .map(|vehicle| vehicle.position.y)
+                        .find(|vehicle| vehicle.core.id == id)
+                        .map(|vehicle| vehicle.core.position.y)
                 } else {
                     None
                 }
@@ -509,9 +509,21 @@ impl crate::game::ServerGame<'_> {
             self.stop_riding_from_removed_vehicle(id, y);
             return;
         }
-        if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|b| b.core.id == id)
+        {
             self.dismount(i);
-        } else if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+        } else if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
+        {
             self.dismount_cart(i);
         } else if let Some(c) = self
             .common

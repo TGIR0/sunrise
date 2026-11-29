@@ -727,8 +727,7 @@ pub use {
         fluid::FluidState,
         level::{
             Behaviours, BucketContent, EntityQuery, Landing, LevelAccess, LevelEvent, PlaceContext,
-            PlacementContext, PlayerContext, PlayerEffect, RandomTickMaskUpdate, Ticks,
-            flags as level_flags,
+            PlacementContext, PlayerContext, PlayerEffect, Ticks, flags as level_flags,
         },
         registry::BlockStateId,
     },
@@ -1188,19 +1187,14 @@ pub struct FallingBlock {
     pub attachment_lifetime: sunrise_mod_runtime::attachments::AttachmentLifetime,
     /// `Entity.yRot` and `xRot` (`/tp`, `/data get ... Rotation`).
     pub rotation: [f32; 2],
-    /// When it joined its list (`sunrise_sim::join_seq`); set by the list.
-    pub join: sunrise_sim::join_seq::JoinSeq,
-    /// Its entity id: from the entity counter on the server, the server's on a client.
-    pub id: u32,
+    pub core: sunrise_sim::entity_core::EntityCore,
     pub state: BlockStateId,
     /// `FallingBlockEntity.fall` and `recreateFromPacket` set `blocksBuilding`;
     /// constructing an entity from NBT leaves the default false.
     pub blocks_building: bool,
     /// `DATA_START_POS`: spawn position used to select weighted block models.
     pub start_pos: BlockPos,
-    pub position: Vec3,
     pub previous: Vec3,
-    pub velocity: Vec3,
     /// `FallingBlockEntity.time`: signed, a save can start it below zero.
     pub age: i32,
     /// `Entity.isNoGravity`.
@@ -1229,7 +1223,7 @@ pub struct FallingBlock {
     pub size_answer: Option<sunrise_sim::pose::SizeAnswer>,
 }
 
-sunrise_sim::impl_joined!(FallingBlock);
+sunrise_sim::impl_joined_core!(FallingBlock);
 
 impl sunrise_sim::entity_rules::EntityRules for FallingBlock {
     fn is_no_gravity(&self) -> bool {
@@ -1248,11 +1242,11 @@ impl FallingBlock {
     const DIMENSIONS: [f32; 3] = [0.98, 0.98, 0.833_000_06];
     /// Its box (`falling_block::bounds`), or its `entity_size` answer's.
     pub fn bounds(&self) -> sunrise_core::geometry::Aabb {
-        let vanilla = sunrise_sim::falling_block::bounds(self.position);
+        let vanilla = sunrise_sim::falling_block::bounds(self.core.position);
         sunrise_sim::pose::SizeAnswer::sized_box(
             self.size_answer,
             Self::DIMENSIONS,
-            self.position,
+            self.core.position,
             vanilla,
         )
     }
@@ -1268,14 +1262,14 @@ impl FallingBlock {
     ) -> glam::DVec3 {
         let [dx, dy, dz] = offset(
             self.state,
-            self.position.x.floor() as i32,
-            self.position.z.floor() as i32,
+            self.core.position.x.floor() as i32,
+            self.core.position.z.floor() as i32,
         )
         .unwrap_or([0.0; 3]);
         glam::DVec3::new(
-            self.previous.x + (self.position.x - self.previous.x) * alpha - 0.5 + dx,
-            self.previous.y + (self.position.y - self.previous.y) * alpha + dy,
-            self.previous.z + (self.position.z - self.previous.z) * alpha - 0.5 + dz,
+            self.previous.x + (self.core.position.x - self.previous.x) * alpha - 0.5 + dx,
+            self.previous.y + (self.core.position.y - self.previous.y) * alpha + dy,
+            self.previous.z + (self.core.position.z - self.previous.z) * alpha - 0.5 + dz,
         )
     }
 }

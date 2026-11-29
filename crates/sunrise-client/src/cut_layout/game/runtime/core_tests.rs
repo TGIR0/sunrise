@@ -477,14 +477,11 @@ fn a_falling_block_keeps_its_model_offset() {
         sync_velocity: false,
         attachment_lifetime: Default::default(),
         rotation: [0.0, 0.0],
-        join: Default::default(),
-        id: 0,
+        core: sunrise_sim::entity_core::EntityCore::new(0, at, Vec3::ZERO),
         state: BlockStateId(7),
         blocks_building: true,
         start_pos: BlockPos::new(3, 72, -2),
-        position: at,
         previous: Vec3::new(3.5, 71.0, -1.5),
-        velocity: Vec3::ZERO,
         age: 5,
         no_gravity: false,
         portal: Default::default(),
@@ -1103,7 +1100,7 @@ pub(crate) mod wind_charge_burst_tests {
                 Some(Who::Player),
             ));
             game.server.ticked_entities_through = game.server.next_entity;
-            let id = game.entities.projectiles.last().unwrap().id;
+            let id = game.entities.projectiles.last().unwrap().core.id;
             game.tick_projectiles().unwrap();
             let bursts: Vec<_> = std::mem::take(&mut game.server.pending_sounds)
                 .into_iter()
@@ -1112,7 +1109,7 @@ pub(crate) mod wind_charge_burst_tests {
             assert_eq!(bursts.len(), 1, "the charge bursts once");
             assert_eq!(bursts[0].position, [at.x, at.y, at.z]);
             assert!(
-                !game.entities.projectiles.iter().any(|p| p.id == id),
+                !game.entities.projectiles.iter().any(|p| p.core.id == id),
                 "the charge is spent"
             );
         });

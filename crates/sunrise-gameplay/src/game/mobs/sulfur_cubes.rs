@@ -7,10 +7,7 @@ use sunrise_core::position::BlockPos;
 use sunrise_game_data::text::Text;
 use sunrise_gameplay_common::game::item_abilities::ability;
 use sunrise_items::items::ItemStack;
-use sunrise_sim::{
-    mobs::{Species, Who, sulfur_cube},
-    projectiles::Projectile,
-};
+use sunrise_sim::mobs::{Species, Who, sulfur_cube};
 
 impl ServerGame<'_> {
     /// Spit the swallowed block out on top (`EntityAttachment.PASSENGER`).
@@ -209,27 +206,6 @@ impl ServerGame<'_> {
             }
         }
     }
-    /// `SulfurCube.hurtServer`: an arrow or a trident on fire that hits an
-    /// explosive cube with a block lights its fuse (with `tnt_explodes`, as
-    /// `primeTime` asks), called after the hit's hurt, which the priming
-    /// leaves as it is, so its knock and the fuse both go ahead.
-    pub(in crate::game::server_side) fn burning_arrow_primes(&mut self, p: &Projectile, who: Who) {
-        if !p.arrow.as_ref().is_some_and(|a| a.on_fire())
-            || !self
-                .common
-                .ui
-                .rules
-                .bool_at(sunrise_game_data::gamerules::vanilla::TNT_EXPLODES)
-        {
-            return;
-        }
-        if let Who::Mob(id) = who
-            && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
-            && m.species() == Species::SulfurCube
-        {
-            sulfur_cube::burning_arrow_hit(m);
-        }
-    }
     /// `SulfurCubeSearchForItemsGoal` and `pickUpItem`: an adult with nothing
     /// inside hops to a block it can swallow within 8 and takes it in.
     pub fn sulfur_cube_pickups(&mut self) {
@@ -259,10 +235,10 @@ impl ServerGame<'_> {
                 .enumerate()
                 .filter(|(_, e)| {
                     e.pickup_delay == 0
-                        && reach.contains(e.position)
+                        && reach.contains(e.core.position)
                         && sulfur_cube::swallowable(m, &e.stack.item)
                 })
-                .map(|(j, e)| (j, e.position.distance_squared(pos)))
+                .map(|(j, e)| (j, e.core.position.distance_squared(pos)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             let Some((j, _)) = best else {
                 self.common.entities.mobs[i].extra.point = None;
@@ -273,9 +249,9 @@ impl ServerGame<'_> {
                 .bounds()
                 .inflate(sunrise_core::geometry::Vec3::new(1.0, 0.0, 1.0));
             let e = &self.common.entities.dropped[j];
-            let close = touch.contains(e.position);
+            let close = touch.contains(e.core.position);
             self.common.entities.mobs[i].extra.point =
-                Some([e.position.x, e.position.y, e.position.z]);
+                Some([e.core.position.x, e.core.position.y, e.core.position.z]);
             if !griefing || !close {
                 continue;
             }

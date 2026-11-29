@@ -567,9 +567,9 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .filter(|s| !s.marker && target != Spared::Stand(s.id))
+            .filter(|s| !s.marker && target != Spared::Stand(s.core.id))
         {
-            smash_push(center, heavy, s.position, &mut s.velocity, 0.0);
+            smash_push(center, heavy, s.core.position, &mut s.core.velocity, 0.0);
         }
         // The host and the LAN guests are living entities too. A guest's turn
         // holds the other players (`as_guest`): the push waits for it to end.
@@ -696,11 +696,11 @@ impl ServerGame<'_> {
         }
         for s in &self.common.entities.armor_stands {
             if !s.marker
-                && spared != Spared::Stand(s.id)
+                && spared != Spared::Stand(s.core.id)
                 && s.bounds().intersects(area)
-                && near(s.position)
+                && near(s.core.position)
             {
-                victims.push((section(s.position), s.id, true));
+                victims.push((section(s.core.position), s.core.id, true));
             }
         }
         victims.sort_by_key(|&(key, id, _)| (key, id));
@@ -711,7 +711,7 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .position(|s| s.id == id)
+                    .position(|s| s.core.id == id)
                 else {
                     continue;
                 };

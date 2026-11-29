@@ -40,8 +40,8 @@ impl crate::game::ClientGame<'_> {
             .entities
             .projectiles
             .iter()
-            .map(|p| p.id)
-            .chain(self.common.entities.tridents.iter().map(|t| t.id))
+            .map(|p| p.core.id)
+            .chain(self.common.entities.tridents.iter().map(|t| t.core.id))
             .collect();
         let told = |id: i32| {
             let id = id as u32;
@@ -276,7 +276,7 @@ impl crate::game::ClientGame<'_> {
         let boat = self
             .common
             .riding
-            .and_then(|id| self.common.entities.boats.iter().find(|b| b.id == id))
+            .and_then(|id| self.common.entities.boats.iter().find(|b| b.core.id == id))
             .map(|b| sunrise_sim::motion::RiddenBoat {
                 under_water: b.under_water(),
                 max_y: b.bounds().max_position().y,
@@ -1347,9 +1347,9 @@ impl crate::game::ClientGame<'_> {
             let sections = self.client.client_pick.sections.get_mut();
             self.common.entities.orbs.retain_mut(|o| {
                 let distance = |feet: &[f64; 3]| -> f64 {
-                    (feet[0] - o.position.x).powi(2)
-                        + (feet[1] - o.position.y).powi(2)
-                        + (feet[2] - o.position.z).powi(2)
+                    (feet[0] - o.core.position.x).powi(2)
+                        + (feet[1] - o.core.position.y).powi(2)
+                        + (feet[2] - o.core.position.z).powi(2)
                 };
                 let target = followed
                     .iter()
@@ -1360,24 +1360,24 @@ impl crate::game::ClientGame<'_> {
                 // LinearInterpolationHandler.doInterpolate moves 1/remaining of
                 // the way to the server's position, so the frame draws the step
                 // from the old position.
-                let old = o.position;
+                let old = o.core.position;
                 if let Some(l) = self
                     .client
                     .remote
                     .as_mut()
-                    .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
+                    .and_then(|r| r.lerps.get_mut(&(o.core.id as i32)))
                     .filter(|l| l.steps > 0)
                 {
                     let alpha = 1.0 / f64::from(l.steps);
-                    o.position = Vec3::new(
-                        o.position.x + (l.target[0] - o.position.x) * alpha,
-                        o.position.y + (l.target[1] - o.position.y) * alpha,
-                        o.position.z + (l.target[2] - o.position.z) * alpha,
+                    o.core.position = Vec3::new(
+                        o.core.position.x + (l.target[0] - o.core.position.x) * alpha,
+                        o.core.position.y + (l.target[1] - o.core.position.y) * alpha,
+                        o.core.position.z + (l.target[2] - o.core.position.z) * alpha,
                     );
                     l.steps -= 1;
-                    sections.move_id(o.id, o.position.components());
+                    sections.move_id(o.core.id, o.core.position.components());
                 }
-                let before = o.position;
+                let before = o.core.position;
                 let side = client_game_side!(self, side_server);
                 let kept = o.tick(
                     world,
@@ -1403,17 +1403,17 @@ impl crate::game::ClientGame<'_> {
                     .client
                     .remote
                     .as_mut()
-                    .and_then(|r| r.lerps.get_mut(&(o.id as i32)))
+                    .and_then(|r| r.lerps.get_mut(&(o.core.id as i32)))
                     .filter(|l| l.steps > 0)
                 {
-                    l.target[0] += o.position.x - before.x;
-                    l.target[1] += o.position.y - before.y;
-                    l.target[2] += o.position.z - before.z;
+                    l.target[0] += o.core.position.x - before.x;
+                    l.target[1] += o.core.position.y - before.y;
+                    l.target[2] += o.core.position.z - before.z;
                 }
                 if kept {
-                    sections.move_id(o.id, o.position.components());
+                    sections.move_id(o.core.id, o.core.position.components());
                 } else {
-                    sections.remove(o.id);
+                    sections.remove(o.core.id);
                 }
                 kept
             });
@@ -1511,7 +1511,7 @@ impl crate::game::ClientGame<'_> {
                 },
                 |c| {
                     cart_lerps
-                        .get_mut(&(c.id as i32))
+                        .get_mut(&(c.core.id as i32))
                         .is_some_and(|l| l.tick(c))
                 },
             );
@@ -1540,12 +1540,12 @@ impl crate::game::ClientGame<'_> {
             return;
         };
         for a in &mut self.common.entities.armor_stands {
-            if !ticks(a.id) {
+            if !ticks(a.core.id) {
                 continue;
             }
             let step = r
                 .stepped
-                .get_mut(&(a.id as i32))
+                .get_mut(&(a.core.id as i32))
                 .and_then(|h| h.interpolate());
             a.interpolate(step.map(|at| {
                 let p = at.position;
@@ -1560,7 +1560,7 @@ impl crate::game::ClientGame<'_> {
                 .client_pick
                 .sections
                 .get_mut()
-                .move_id(a.id, a.position.components());
+                .move_id(a.core.id, a.core.position.components());
         }
     }
     /// `GuardianRenderer.getEntityToLookAt`: a guardian's eye follows its

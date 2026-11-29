@@ -645,7 +645,7 @@ impl ConsumerProbe {
             .dropped
             .iter()
             .filter(|d| d.stack.item.as_ref() == "minecraft:egg")
-            .map(|d| d.id)
+            .map(|d| d.core.id)
             .collect();
         assert_eq!(joined.len(), egg_count as usize);
         assert!(

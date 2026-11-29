@@ -98,8 +98,8 @@ fn move_by_stops_at_a_wall_and_refuses_what_has_no_physics() {
             game.entity_move_by(stand, [0.0, 0.0, 1.0], MoveCause::SelfMovement),
             Ok([0.0, 0.0, 1.0])
         );
-        assert_eq!(game.entities.armor_stands[0].position.z, 1.5);
-        game.entities.armor_stands[0].velocity = Vec3::new(0.3, 0.0, 0.1);
+        assert_eq!(game.entities.armor_stands[0].core.position.z, 1.5);
+        game.entities.armor_stands[0].core.velocity = Vec3::new(0.3, 0.0, 0.1);
         // Towards the wall at x = 2: the stand's half width (0.25) stops it at x = 1.75
         // (`2.0 - 0.25 = 1.75`, displacement `1.75 - 0.5 = 1.25`, both exact in IEEE-754 double).
         let moved = game
@@ -109,11 +109,11 @@ fn move_by_stops_at_a_wall_and_refuses_what_has_no_physics() {
         assert_eq!(moved[1].to_bits(), 0.0_f64.to_bits());
         assert_eq!(moved[2].to_bits(), 0.0_f64.to_bits());
         assert_eq!(
-            game.entities.armor_stands[0].position.x.to_bits(),
+            game.entities.armor_stands[0].core.position.x.to_bits(),
             1.75_f64.to_bits()
         );
         assert_eq!(
-            game.entities.armor_stands[0].velocity,
+            game.entities.armor_stands[0].core.velocity,
             Vec3::new(0.3, 0.0, 0.1),
             "a blocked move keeps the velocity"
         );

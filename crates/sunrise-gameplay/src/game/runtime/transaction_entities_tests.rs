@@ -403,7 +403,7 @@ fn a_removal_then_abort_keeps_the_row_map_and_rider() {
             assert_eq!(game.entity(pig.id()), None);
             assert!(!game.entity_discard(boat), "not removed twice");
             assert!(
-                game.entities.boats.iter().any(|b| b.id == boat.id()),
+                game.entities.boats.iter().any(|b| b.core.id == boat.id()),
                 "the row stays"
             );
             let mount = |game: &crate::game::ServerGame<'_>| {
@@ -449,7 +449,7 @@ fn a_removal_then_commit_runs_each_effect_once() {
         let queued = game.persist.removals.iter();
         assert_eq!(queued.filter(|t| **t == boat_target).count(), 1);
         game.native_leaves_flush();
-        assert!(!game.entities.boats.iter().any(|b| b.id == boat.id()));
+        assert!(!game.entities.boats.iter().any(|b| b.core.id == boat.id()));
         assert_eq!(heard().left, [boat.id()], "told once");
     });
 }

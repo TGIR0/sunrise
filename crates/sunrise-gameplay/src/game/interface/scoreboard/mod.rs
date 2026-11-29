@@ -269,7 +269,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .falling
                 .iter()
-                .find(|f| f.id == id)
+                .find(|f| f.core.id == id)
                 .and_then(|f| f.saved.as_ref().map(|s| &s.1)),
             // A natural knot keeps no saved compound: it has no tags.
             Target::Knot(_) => None,
@@ -711,17 +711,17 @@ impl crate::game::ServerGame<'_> {
         i: usize,
         near: &[u32],
     ) -> Vec<bool> {
-        let v = carts[i].velocity;
+        let v = carts[i].core.velocity;
         let moving =
             carts[i].kind == super::minecarts::CartKind::Rideable && v.x * v.x + v.z * v.z >= 0.01;
         if !moving {
             return vec![true; near.len()];
         }
-        let own = self.team_with_owner(carts[i].id, || None);
+        let own = self.team_with_owner(carts[i].core.id, || None);
         near.iter()
             .map(|&j| {
                 let target = &carts[j as usize];
-                sb::pushable_by(own, self.team_with_owner(target.id, || None), true)
+                sb::pushable_by(own, self.team_with_owner(target.core.id, || None), true)
             })
             .collect()
     }

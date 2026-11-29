@@ -56,13 +56,13 @@ impl crate::game::CommonGame<'_> {
                 self.entities
                     .dropped
                     .iter()
-                    .map(|i| [i.position.x, i.position.y, i.position.z]),
+                    .map(|i| [i.core.position.x, i.core.position.y, i.core.position.z]),
             )
             .chain(
                 self.entities
                     .orbs
                     .iter()
-                    .map(|o| [o.position.x, o.position.y, o.position.z]),
+                    .map(|o| [o.core.position.x, o.core.position.y, o.core.position.z]),
             )
             .map(|p| p.map(|v| (v.floor() as i32) >> 4))
             .collect();

@@ -1,5 +1,5 @@
 //! Entity geometry helpers operating on an already selected collider list.
-use super::{Aabb, Axis, COLLISION_EPSILON, Vec3, VoxelShape, oriented::OrientedCollider};
+use super::{Aabb, Axis, Vec3, VoxelShape, oriented::OrientedCollider};
 use crate::position::BlockPos;
 
 /// A static collision shape or an untranslated full-block unit cube
@@ -262,14 +262,9 @@ fn resolve_collider_movement<C: Collider>(
             continue;
         }
         let moved = aabb.move_by(Vec3::new(result[0], result[1], result[2]));
-        let mut stopped = amount;
-        for shape in shapes {
-            if stopped.abs() < COLLISION_EPSILON {
-                stopped = 0.0;
-                break;
-            }
-            stopped = shape.collide_axis(axis, moved, stopped);
-        }
+        let stopped = VoxelShape::collide_each(shapes, amount, |shape, stopped| {
+            shape.collide_axis(axis, moved, stopped)
+        });
         result[axis as usize] = oriented.iter().fold(stopped, |left, collider| {
             collider.collide(moved, axis, left)
         });

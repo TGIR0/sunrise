@@ -707,7 +707,7 @@ impl ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id == vehicle)
+            .position(|b| b.core.id == vehicle)
         {
             return Some(self.boat_player_dismount_target(i, yaw));
         }
@@ -716,7 +716,7 @@ impl ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .position(|c| c.id == vehicle)
+            .position(|c| c.core.id == vehicle)
         {
             return Some(self.cart_player_dismount_target(i));
         }

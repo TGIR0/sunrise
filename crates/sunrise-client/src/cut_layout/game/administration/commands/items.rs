@@ -64,7 +64,7 @@ pub(crate) mod stand_equip_event_tests {
             .unwrap();
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("summon armor_stand 6.5 200 10.5 {UUID:[I;130,0,0,1],NoGravity:1b,attributes:[{id:\"minecraft:movement_speed\",base:0.1d}]}"));
-        let id = game.entities.armor_stands[0].id;
+        let id = game.entities.armor_stands[0].core.id;
         assert_eq!(game.uuid_for(id), [130, 0, 0, 1]);
         assert!(
             game.entities.armor_stands[0].speed_instance,

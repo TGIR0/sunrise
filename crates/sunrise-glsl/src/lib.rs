@@ -870,8 +870,11 @@ pub struct ComputeTranslated {
     /// (`max_compute_workgroup_storage_size` bounds them).
     pub workgroup_storage_bytes: u32,
     /// Whether the shader uses subgroup operations (`GL_KHR_shader_subgroup_*`, `subgroupAdd` and
-    /// the like): a device without `Features::SUBGROUP` must refuse it.
+    /// the like, or `subgroupBarrier()`): a device without `Features::SUBGROUP` must refuse it.
     pub uses_subgroup: bool,
+    /// Whether the shader has a subgroup barrier (`subgroupBarrier()`, a control or memory barrier
+    /// with `Barrier::SUB_GROUP`): a device without `Features::SUBGROUP_BARRIER` must refuse it.
+    pub uses_subgroup_barrier: bool,
     /// The bindings of group 0 the entry point reads or writes.
     pub read: Vec<u32>,
 }
@@ -880,10 +883,11 @@ pub struct ComputeTranslated {
 /// [`Inputs::extra_set`] (a compute pipeline has one bind group, the mod's, so callers use set
 /// `0`). Expands includes under `inputs.defines` and delegates to [`translate_compute_expanded`].
 /// `layout(local_size_x = ..., local_size_y = ..., local_size_z = ...) in;` declares the
-/// workgroup size; the caller checks it, [`ComputeTranslated::workgroup_storage_bytes`] and
-/// [`ComputeTranslated::uses_subgroup`] against the device's limits and features, as only it
-/// knows them. `in` and `out` variables are refused: a compute shader has no stage interface.
-/// A refusal carries the compute stage and the authored position when known ([`Error`]).
+/// workgroup size; the caller checks it, [`ComputeTranslated::workgroup_storage_bytes`],
+/// [`ComputeTranslated::uses_subgroup`] and [`ComputeTranslated::uses_subgroup_barrier`] against
+/// the device's limits and features, as only it knows them. `in` and `out` variables are refused:
+/// a compute shader has no stage interface. A refusal carries the compute stage and the authored
+/// position when known ([`Error`]).
 pub fn translate_compute(
     text: &str,
     file: &str,
@@ -945,7 +949,8 @@ pub fn translate_compute_expanded(
         )));
     };
     let workgroup_size = entry.workgroup_size;
-    let uses_subgroup = module_uses_subgroup(&module);
+    let uses_subgroup_barrier = module_uses_subgroup_barrier(&module);
+    let uses_subgroup = module_uses_subgroup(&module) || uses_subgroup_barrier;
     let used = info.get_entry_point(0);
     let mut workgroup_storage_bytes = 0u32;
     let mut read = Vec::new();
@@ -966,6 +971,7 @@ pub fn translate_compute_expanded(
         workgroup_size,
         workgroup_storage_bytes,
         uses_subgroup,
+        uses_subgroup_barrier,
         read,
     })
 }
@@ -1017,6 +1023,36 @@ fn module_uses_subgroup(module: &naga::Module) -> bool {
                 || function.arguments.iter().any(built_in)
                 || barrier(&function.body)
         })
+}
+
+fn block_has_subgroup_barrier(block: &naga::Block) -> bool {
+    block.iter().any(|statement| match statement {
+        naga::Statement::ControlBarrier(barrier) | naga::Statement::MemoryBarrier(barrier) => {
+            barrier.contains(naga::Barrier::SUB_GROUP)
+        }
+        naga::Statement::Block(inner) => block_has_subgroup_barrier(inner),
+        naga::Statement::If { accept, reject, .. } => {
+            block_has_subgroup_barrier(accept) || block_has_subgroup_barrier(reject)
+        }
+        naga::Statement::Switch { cases, .. } => cases
+            .iter()
+            .any(|case| block_has_subgroup_barrier(&case.body)),
+        naga::Statement::Loop {
+            body, continuing, ..
+        } => block_has_subgroup_barrier(body) || block_has_subgroup_barrier(continuing),
+        _ => false,
+    })
+}
+
+/// Whether `module` has a subgroup barrier (`subgroupBarrier()`, a control or memory barrier with
+/// `Barrier::SUB_GROUP`) in any function or entry point.
+fn module_uses_subgroup_barrier(module: &naga::Module) -> bool {
+    module
+        .functions
+        .iter()
+        .map(|(_, function)| function)
+        .chain(module.entry_points.iter().map(|entry| &entry.function))
+        .any(|function| block_has_subgroup_barrier(&function.body))
 }
 
 /// A bound on a program's includes, which are pasted every time.

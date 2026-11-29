@@ -6224,6 +6224,7 @@ mod fire_resistance_damage_tests {
                 attacker: Some(Who::Player),
                 direct: None,
                 from: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             let mut mob = ghast();
@@ -6276,6 +6277,7 @@ mod fire_resistance_damage_tests {
                 attacker: Some(Who::Player),
                 direct: None,
                 from: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             for attack in [&small_fireball, &player_direct, &crate::health::NO_ATTACK] {
@@ -6292,6 +6294,7 @@ mod fire_resistance_damage_tests {
                 attacker: Some(Who::Mob(5)),
                 direct: None,
                 from: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             let mob_fireball = crate::health::Attack {
@@ -6553,6 +6556,7 @@ mod magic_absorb_tests {
             attacker: Some(Who::Player),
             direct: None,
             from: Some([4.0, 2.0, 3.0]),
+            direct_on_fire: false,
             attacker_species: None,
         };
         let sounds = |m: &Mob| -> Vec<(&'static str, [f64; 3], f32, f32)> {
@@ -6627,6 +6631,7 @@ mod magic_absorb_tests {
             kind: DamageKind::IndirectMagic,
             attacker: Some(Who::Mob(m.id)),
             from: None,
+            direct_on_fire: false,
             attacker_species: Some(species::vanilla_id(Species::Witch)),
         };
         m.damage(level, 20.0, own);
@@ -6791,6 +6796,7 @@ mod armor_hurt_tests {
             attacker: None,
             direct: None,
             from: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         let mut m = horse();
@@ -8108,6 +8114,7 @@ mod live_damage_reduction_tests {
             attacker: Some(Who::Player),
             direct: None,
             from: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(mob.damage(&mut test_level.level(), 49.0, source));
@@ -8305,6 +8312,7 @@ mod live_damage_reduction_tests {
             attacker: Some(Who::Player),
             direct: None,
             from: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
 

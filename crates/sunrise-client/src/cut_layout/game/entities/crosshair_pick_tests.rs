@@ -214,19 +214,20 @@ fn pin_entity_pose(
         }
     });
     game.entities.armor_stands.for_each_mut(|a| {
-        if a.id == uid {
-            (a.position, a.previous) = (pos, pos);
+        if a.core.id == uid {
+            (a.core.position, a.previous) = (pos, pos);
             (a.yaw, a.previous_yaw, a.pitch) = (yaw, yaw, pitch);
         }
     });
     game.entities.boats.for_each_mut(|b| {
-        if b.id == uid {
-            (b.position, b.previous, b.yaw, b.previous_yaw, b.pitch) = (pos, pos, yaw, yaw, pitch);
+        if b.core.id == uid {
+            (b.core.position, b.previous, b.yaw, b.previous_yaw, b.pitch) =
+                (pos, pos, yaw, yaw, pitch);
         }
     });
     game.entities.carts.for_each_mut(|c| {
-        if c.id == uid {
-            (c.position, c.previous) = (pos, pos);
+        if c.core.id == uid {
+            (c.core.position, c.previous) = (pos, pos);
             (c.yaw, c.previous_yaw, c.pitch, c.previous_pitch) = (yaw, yaw, pitch, pitch);
         }
     });
@@ -240,18 +241,18 @@ fn pin_entity_pose(
         ) = (yaw, yaw, pitch, pitch);
     }
     game.entities.tnts.for_each_mut(|t| {
-        if t.id == uid {
-            (t.position, t.previous, t.rotation) = (pos, pos, [yaw, pitch]);
+        if t.core.id == uid {
+            (t.core.position, t.previous, t.rotation) = (pos, pos, [yaw, pitch]);
         }
     });
     game.entities.falling.for_each_mut(|f| {
-        if f.id == uid {
-            (f.position, f.previous, f.rotation) = (pos, pos, [yaw, pitch]);
+        if f.core.id == uid {
+            (f.core.position, f.previous, f.rotation) = (pos, pos, [yaw, pitch]);
         }
     });
     game.entities.projectiles.for_each_mut(|p| {
-        if p.id == uid {
-            (p.position, p.previous, p.yaw, p.pitch) = (pos, pos, yaw, pitch);
+        if p.core.id == uid {
+            (p.core.position, p.previous, p.yaw, p.pitch) = (pos, pos, yaw, pitch);
         }
     });
     if let Some(d) = game.entities.dragon.as_mut()
@@ -926,12 +927,9 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
+                    core: sunrise_sim::entity_core::EntityCore::new(10, tnt_pos, Vec3::ZERO),
                     no_gravity: false,
-                    id: 10,
-                    position: tnt_pos,
                     previous: tnt_pos,
-                    velocity: Vec3::ZERO,
                     fuse: 80,
                     ticks: 0,
                     ground: Default::default(),
@@ -960,14 +958,11 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
-                    id: 20,
+                    core: sunrise_sim::entity_core::EntityCore::new(20, fb_pos, Vec3::ZERO),
                     state: sand,
                     blocks_building: true,
                     start_pos: BlockPos::new(0, 65, 2),
-                    position: fb_pos,
                     previous: fb_pos,
-                    velocity: Vec3::ZERO,
                     age: 0,
                     no_gravity: false,
                     portal: Default::default(),
@@ -1031,12 +1026,9 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
+                    core: sunrise_sim::entity_core::EntityCore::new(201, behind_tnt, Vec3::ZERO),
                     no_gravity: false,
-                    id: 201,
-                    position: behind_tnt,
                     previous: behind_tnt,
-                    velocity: Vec3::ZERO,
                     fuse: 80,
                     ticks: 0,
                     ground: Default::default(),
@@ -1072,14 +1064,11 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
-                    id: 202,
+                    core: sunrise_sim::entity_core::EntityCore::new(202, behind_fb, Vec3::ZERO),
                     state: sand,
                     blocks_building: true,
                     start_pos: BlockPos::new(0, 66, 2),
-                    position: behind_fb,
                     previous: behind_fb,
-                    velocity: Vec3::ZERO,
                     age: 0,
                     no_gravity: false,
                     portal: Default::default(),
@@ -1115,12 +1104,9 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
+                    core: sunrise_sim::entity_core::EntityCore::new(210, far_tnt, Vec3::ZERO),
                     no_gravity: false,
-                    id: 210,
-                    position: far_tnt,
                     previous: far_tnt,
-                    velocity: Vec3::ZERO,
                     fuse: 80,
                     ticks: 0,
                     ground: Default::default(),
@@ -1162,12 +1148,9 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
+                    core: sunrise_sim::entity_core::EntityCore::new(221, shield_tnt, Vec3::ZERO),
                     no_gravity: false,
-                    id: 221,
-                    position: shield_tnt,
                     previous: shield_tnt,
-                    velocity: Vec3::ZERO,
                     fuse: 80,
                     ticks: 0,
                     ground: Default::default(),
@@ -1190,14 +1173,11 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
-                    id: 222,
+                    core: sunrise_sim::entity_core::EntityCore::new(222, shield_tnt, Vec3::ZERO),
                     state: sand,
                     blocks_building: true,
                     start_pos: BlockPos::new(0, 65, 1),
-                    position: shield_tnt,
                     previous: shield_tnt,
-                    velocity: Vec3::ZERO,
                     age: 0,
                     no_gravity: false,
                     portal: Default::default(),
@@ -1320,12 +1300,9 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
+                    core: sunrise_sim::entity_core::EntityCore::new(10, tnt_pos, Vec3::ZERO),
                     no_gravity: false,
-                    id: 10,
-                    position: tnt_pos,
                     previous: tnt_pos,
-                    velocity: Vec3::ZERO,
                     fuse: 80,
                     ticks: 0,
                     ground: Default::default(),
@@ -1368,14 +1345,11 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
-                    id: 20,
+                    core: sunrise_sim::entity_core::EntityCore::new(20, fb_pos, Vec3::ZERO),
                     state: sand,
                     blocks_building: true,
                     start_pos: BlockPos::new(0, 65, 2),
-                    position: fb_pos,
                     previous: fb_pos,
-                    velocity: Vec3::ZERO,
                     age: 0,
                     no_gravity: false,
                     portal: Default::default(),
@@ -1481,12 +1455,9 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
+                    core: sunrise_sim::entity_core::EntityCore::new(201, behind_tnt, Vec3::ZERO),
                     no_gravity: false,
-                    id: 201,
-                    position: behind_tnt,
                     previous: behind_tnt,
-                    velocity: Vec3::ZERO,
                     fuse: 80,
                     ticks: 0,
                     ground: Default::default(),
@@ -1527,14 +1498,11 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
-                    id: 202,
+                    core: sunrise_sim::entity_core::EntityCore::new(202, behind_fb, Vec3::ZERO),
                     state: sand,
                     blocks_building: true,
                     start_pos: BlockPos::new(0, 66, 2),
-                    position: behind_fb,
                     previous: behind_fb,
-                    velocity: Vec3::ZERO,
                     age: 0,
                     no_gravity: false,
                     portal: Default::default(),
@@ -1599,12 +1567,9 @@ pub(crate) fn run_singleplayer_and_unstored_pick_share_unified_query_and_root_ex
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
-                    join: Default::default(),
+                    core: sunrise_sim::entity_core::EntityCore::new(210, far_tnt, Vec3::ZERO),
                     no_gravity: false,
-                    id: 210,
-                    position: far_tnt,
                     previous: far_tnt,
-                    velocity: Vec3::ZERO,
                     fuse: 80,
                     ticks: 0,
                     ground: Default::default(),

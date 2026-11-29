@@ -837,11 +837,11 @@ impl crate::game::ServerGame<'_> {
             a.live
                 .retain_supplier(self.common.motion.attributes(), "minecraft:armor_stand");
             if let Some(state) = transferred {
-                self.adopt_transferred_entity_state(a.id, state);
+                self.adopt_transferred_entity_state(a.core.id, state);
             }
             // Entity.<init>: its own random's first draws, saved UUID or not.
             let uuid = with_constructor_uuid(uuid);
-            let id = a.id;
+            let id = a.core.id;
             self.remember_loaded_entity_before_bound_install(
                 id,
                 uuid,
@@ -1191,7 +1191,7 @@ impl crate::game::ServerGame<'_> {
                     .general
                     .rows
                     .iter()
-                    .map(|r| (r.id, r.mount)),
+                    .map(|r| (r.core.id, r.mount)),
             )
             .collect();
         vehicle_tree(root, &mounts)
@@ -1367,8 +1367,8 @@ impl crate::game::ServerGame<'_> {
         self.common
             .mob_object(id)
             .map(|m| m.position)
-            .or_else(|| self.boat_object(id).map(|b| b.position))
-            .or_else(|| self.cart_object(id).map(|c| c.position))
+            .or_else(|| self.boat_object(id).map(|b| b.core.position))
+            .or_else(|| self.cart_object(id).map(|c| c.core.position))
             .or_else(|| self.seat(id).map(|seat| seat.position))
     }
 
@@ -1411,7 +1411,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(object) = self.mob_object_slot(root) {
             return Some(self.mob_object_tree_nbt(object, transferring));
         }
-        if self.common.entities.boats.iter().any(|b| b.id == root)
+        if self.common.entities.boats.iter().any(|b| b.core.id == root)
             && self.resident_source_target_visible(
                 self.common.dim.key(),
                 sunrise_gameplay_common::game::commands_common::Target::Boat(root),
@@ -1432,7 +1432,7 @@ impl crate::game::ServerGame<'_> {
             return self.general_tree_nbt(root, transferring);
         }
         let uuid = self.uuid_for(root);
-        let mut tag = if self.common.entities.carts.iter().any(|c| c.id == root)
+        let mut tag = if self.common.entities.carts.iter().any(|c| c.core.id == root)
             && self.resident_source_target_visible(
                 self.common.dim.key(),
                 sunrise_gameplay_common::game::commands_common::Target::Cart(root),
@@ -1447,7 +1447,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == root)
+            .find(|a| a.core.id == root)
         {
             let mut tag = entity_nbt::armor_stand_to_nbt(
                 stand,
@@ -1552,23 +1552,28 @@ impl crate::game::ServerGame<'_> {
         self.common.entities.mobs.retain(|m| !gone.contains(&m.id));
         self.common
             .persist
-            .off_level
-            .retain(|id, _| !gone.contains(id));
+            .retain_off_level_payloads(|id, _| !gone.contains(id));
         for &id in gone {
             self.common.release_vehicle_container(id);
         }
-        self.common.entities.boats.retain(|b| !gone.contains(&b.id));
-        self.common.entities.carts.retain(|c| !gone.contains(&c.id));
+        self.common
+            .entities
+            .boats
+            .retain(|b| !gone.contains(&b.core.id));
+        self.common
+            .entities
+            .carts
+            .retain(|c| !gone.contains(&c.core.id));
         self.common
             .entities
             .armor_stands
-            .retain(|a| !gone.contains(&a.id));
+            .retain(|a| !gone.contains(&a.core.id));
         self.server.others.0.retain(|o| !gone.contains(&o.id));
         self.common
             .entities
             .general
             .rows
-            .retain(|r| !gone.contains(&r.id));
+            .retain(|r| !gone.contains(&r.core.id));
     }
     /// The vehicle with this UUID, among the ones in the world.
     pub fn vehicle_by_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
@@ -1580,12 +1585,22 @@ impl crate::game::ServerGame<'_> {
                     .mobs
                     .iter()
                     .any(|mob| mob.id == id && !mob.removed)
-                    || (self.common.entities.boats.iter().any(|boat| boat.id == id)
+                    || (self
+                        .common
+                        .entities
+                        .boats
+                        .iter()
+                        .any(|boat| boat.core.id == id)
                         && self.resident_source_target_visible(
                             self.common.dim.key(),
                             sunrise_gameplay_common::game::commands_common::Target::Boat(id),
                         ))
-                    || (self.common.entities.carts.iter().any(|cart| cart.id == id)
+                    || (self
+                        .common
+                        .entities
+                        .carts
+                        .iter()
+                        .any(|cart| cart.core.id == id)
                         && self.resident_source_target_visible(
                             self.common.dim.key(),
                             sunrise_gameplay_common::game::commands_common::Target::Cart(id),
@@ -1779,7 +1794,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// The `Tags` of the projectile `add_projectile` just pushed.
     fn remember_last_projectile_tags(&mut self, tag: &Tag) {
-        if let Some(id) = self.common.entities.projectiles.last().map(|p| p.id) {
+        if let Some(id) = self.common.entities.projectiles.last().map(|p| p.core.id) {
             self.remember_tags(id, tag);
         }
     }
@@ -2642,9 +2657,9 @@ impl crate::game::ServerGame<'_> {
         i: usize,
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
-        let at = self.common.entities.dropped[i].position;
+        let at = self.common.entities.dropped[i].core.position;
         keys.contains(&chunk_of(at)).then(|| {
-            let id = self.common.entities.dropped[i].id;
+            let id = self.common.entities.dropped[i].core.id;
             let uuid = self.uuid_for(id);
             let mut tag = entity_nbt::item_entity_to_nbt(
                 &self.common.entities.dropped[i],
@@ -2662,17 +2677,21 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let o = &self.common.entities.orbs[i];
-        keys.contains(&chunk_of(o.position)).then(|| {
-            let raw = anon_raw(&self.common.persist, "minecraft:experience_orb", o.position);
-            let uuid = saved_uuid(&self.common.persist, o.id);
+        keys.contains(&chunk_of(o.core.position)).then(|| {
+            let raw = anon_raw(
+                &self.common.persist,
+                "minecraft:experience_orb",
+                o.core.position,
+            );
+            let uuid = saved_uuid(&self.common.persist, o.core.id);
             // Entity.saveWithoutId: the live fire, air and portal cooldown.
             let mut tag = with_raw_over(
                 with_raw_over(entity_nbt::orb_to_nbt(o, uuid), raw.as_ref(), ORB_LIVE),
-                self.common.persist.raw.get(&o.id),
+                self.common.persist.raw.get(&o.core.id),
                 ORB_LIVE,
             );
-            self.save_portal_cooldown(o.id, &mut tag);
-            (chunk_of(o.position), tag)
+            self.save_portal_cooldown(o.core.id, &mut tag);
+            (chunk_of(o.core.position), tag)
         })
     }
     pub fn save_projectile(
@@ -2681,7 +2700,7 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let p = &self.common.entities.projectiles[i];
-        if !keys.contains(&chunk_of(p.position)) || !entity_nbt::saved_with_chunk(p) {
+        if !keys.contains(&chunk_of(p.core.position)) || !entity_nbt::saved_with_chunk(p) {
             return None;
         }
         // `ShulkerBullet`'s target, over the UUID bridge: a mob the level has
@@ -2695,11 +2714,11 @@ impl crate::game::ServerGame<'_> {
         let owner = p.owner_uuid;
         // Throwables own their typed Item and use id-keyed memory, never a position-keyed entry.
         let raw = if p.kind.is_throwable_item() {
-            self.common.persist.raw.get(&p.id).cloned()
+            self.common.persist.raw.get(&p.core.id).cloned()
         } else {
-            anon_raw(&self.common.persist, p.kind.id(), p.position)
+            anon_raw(&self.common.persist, p.kind.id(), p.core.position)
         };
-        let uuid = saved_uuid(&self.common.persist, p.id);
+        let uuid = saved_uuid(&self.common.persist, p.core.id);
         let in_block = p
             .arrow
             .as_ref()
@@ -2724,7 +2743,7 @@ impl crate::game::ServerGame<'_> {
         // overlay also serves entity types whose fields are still opaque.
         let shot = tag.get("HasBeenShot").cloned();
         let fire = tag.get("Fire").cloned();
-        let mut tag = with_raw(tag, self.common.persist.raw.get(&p.id));
+        let mut tag = with_raw(tag, self.common.persist.raw.get(&p.core.id));
         if let Tag::Compound(map) = &mut tag {
             if let Some(shot) = shot {
                 map.insert("HasBeenShot".into(), shot);
@@ -2734,7 +2753,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         self.save_projectile_portal_cooldown(p, &mut tag);
-        Some((chunk_of(p.position), tag))
+        Some((chunk_of(p.core.position), tag))
     }
     /// The UUID a save writes for a reference to `who`, as `mob_to_nbt`'s
     /// `angry_at` does: the bridge's `who_uuid` over `EntityMemory::uuid_of`,
@@ -2745,8 +2764,8 @@ impl crate::game::ServerGame<'_> {
     }
     pub fn save_falling(&mut self, i: usize, keys: &HashSet<ChunkKey>) -> Option<(ChunkKey, Tag)> {
         let (id, pos) = (
-            self.common.entities.falling[i].id,
-            self.common.entities.falling[i].position,
+            self.common.entities.falling[i].core.id,
+            self.common.entities.falling[i].core.position,
         );
         if !keys.contains(&chunk_of(pos)) {
             return None;
@@ -2759,12 +2778,16 @@ impl crate::game::ServerGame<'_> {
         let f = &self.common.entities.falling[i];
         let raw = match &f.saved {
             Some(saved) => Some(saved.1.clone()),
-            None => anon_raw(&self.common.persist, "minecraft:falling_block", f.position),
+            None => anon_raw(
+                &self.common.persist,
+                "minecraft:falling_block",
+                f.core.position,
+            ),
         };
         let tag = entity_nbt::falling_block_to_nbt(
             self.state_to_nbt(f.state),
-            f.position,
-            f.velocity,
+            f.core.position,
+            f.core.velocity,
             f.age,
             f.drop_item,
             f.damage,
@@ -2787,8 +2810,8 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (
-            self.common.entities.rockets[i].id,
-            self.common.entities.rockets[i].position,
+            self.common.entities.rockets[i].core.id,
+            self.common.entities.rockets[i].core.position,
         );
         keys.contains(&chunk_of(at)).then(|| {
             let uuid = self.uuid_for(id);
@@ -2807,8 +2830,8 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (
-            self.common.entities.tridents[i].id,
-            self.common.entities.tridents[i].position,
+            self.common.entities.tridents[i].core.id,
+            self.common.entities.tridents[i].core.position,
         );
         keys.contains(&chunk_of(at)).then(|| {
             let (uuid, reg) = (self.uuid_for(id), self.common.pack.assets.registry);
@@ -2826,7 +2849,7 @@ impl crate::game::ServerGame<'_> {
         i: usize,
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
-        let at = self.common.entities.tnts[i].position;
+        let at = self.common.entities.tnts[i].core.position;
         keys.contains(&chunk_of(at))
             .then(|| (chunk_of(at), self.tnt_nbt(i)))
     }
@@ -2836,7 +2859,7 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let b = &self.common.entities.boats[i];
-        let (id, at) = (b.id, b.position);
+        let (id, at) = (b.core.id, b.core.position);
         if !keys.contains(&chunk_of(at)) {
             return None;
         }
@@ -2854,8 +2877,8 @@ impl crate::game::ServerGame<'_> {
     }
     pub fn save_cart(&mut self, i: usize, keys: &HashSet<ChunkKey>) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (
-            self.common.entities.carts[i].id,
-            self.common.entities.carts[i].position,
+            self.common.entities.carts[i].core.id,
+            self.common.entities.carts[i].core.position,
         );
         if !keys.contains(&chunk_of(at)) {
             return None;
@@ -2876,7 +2899,7 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let a = &self.common.entities.armor_stands[i];
-        let (id, key) = (a.id, chunk_of(a.position));
+        let (id, key) = (a.core.id, chunk_of(a.core.position));
         if !keys.contains(&key) {
             return None;
         }

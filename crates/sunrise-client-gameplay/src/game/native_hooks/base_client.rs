@@ -543,14 +543,6 @@ impl crate::game::ClientGame<'_> {
     ) -> Result<ItemStack, mod_api::StackWriteError> {
         let explicit_zero_damage = value.damage_component() == Some(0);
         let Some(arc) = mod_api::__private::item_stack_components_arc(value) else {
-            if !explicit_zero_damage {
-                return Ok(ItemStack {
-                    item,
-                    count: value.count(),
-                    damage: value.damage(),
-                    extra: None,
-                });
-            }
             return sunrise_gameplay_common::game::api_values::encode_stack(value, item);
         };
         let hdr_on = self.client.renderer.0.as_ref().is_some_and(|r| r.hdr_on());

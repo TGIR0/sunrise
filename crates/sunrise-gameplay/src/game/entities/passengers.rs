@@ -37,7 +37,29 @@ impl ServerGame<'_> {
             || self.common.general_passengers(id).next().is_some()
         {
             vehicle.retire_attachment_registration();
-            self.common.persist.removed_vehicles.insert(id, vehicle);
+            use sunrise_gameplay_common::game::entity_memory::{OffLevel, RemovedVehicle};
+            let mob = if matches!(vehicle, RemovedVehicle::Mob { .. }) {
+                self.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|mob| mob.id == id)
+                    .or_else(|| {
+                        let OffLevel::Mob(mob) = self.common.persist.off_level.get(&id)? else {
+                            return None;
+                        };
+                        Some(mob)
+                    })
+            } else {
+                None
+            };
+            let identity = vehicle.membership_identity(mob);
+            self.common.persist.insert_removed_vehicle(
+                self.common.dim.key(),
+                id,
+                vehicle,
+                identity,
+            );
             self.score_destroyed_entities();
         }
     }
@@ -90,9 +112,21 @@ impl ServerGame<'_> {
     }
     /// `Entity.startRiding` for two mobs: false when a mod canceled it.
     pub fn try_mount_mob(&mut self, rider: u32, vehicle: u32) -> bool {
-        let vehicle = if self.common.entities.boats.iter().any(|b| b.id == vehicle) {
+        let vehicle = if self
+            .common
+            .entities
+            .boats
+            .iter()
+            .any(|b| b.core.id == vehicle)
+        {
             super::commands::Target::Boat(vehicle)
-        } else if self.common.entities.carts.iter().any(|c| c.id == vehicle) {
+        } else if self
+            .common
+            .entities
+            .carts
+            .iter()
+            .any(|c| c.core.id == vehicle)
+        {
             super::commands::Target::Cart(vehicle)
         } else {
             super::commands::Target::Mob(vehicle)
@@ -127,10 +161,20 @@ impl ServerGame<'_> {
                 m.extra.boarding_cooldown -= 1;
             }
         }
-        let boats: std::collections::HashSet<u32> =
-            self.common.entities.boats.iter().map(|b| b.id).collect();
-        let carts: std::collections::HashSet<u32> =
-            self.common.entities.carts.iter().map(|c| c.id).collect();
+        let boats: std::collections::HashSet<u32> = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .map(|b| b.core.id)
+            .collect();
+        let carts: std::collections::HashSet<u32> = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .map(|c| c.core.id)
+            .collect();
         let cushions: std::collections::HashSet<u32> =
             self.common.entities.cushions.iter().map(|c| c.id).collect();
         let tnts: std::collections::HashSet<u32> = self
@@ -138,7 +182,7 @@ impl ServerGame<'_> {
             .entities
             .tnts
             .iter()
-            .map(|t| t.id)
+            .map(|t| t.core.id)
             .filter(|&id| id != 0)
             .collect();
         let index: HashMap<u32, usize> = self
@@ -208,7 +252,7 @@ impl ServerGame<'_> {
                         .entities
                         .tnts
                         .iter()
-                        .any(|t| t.id == v && v != 0)
+                        .any(|t| t.core.id == v && v != 0)
                     || self.seat(v).is_some()
                     || self.player_vehicle(v).is_some();
                 (!valid).then_some((m.id, v))
@@ -274,22 +318,34 @@ impl ServerGame<'_> {
                     .unwrap_or_else(|| seat.passenger_position(0.0)),
             );
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == vehicle) {
+        if let Some(b) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|b| b.core.id == vehicle)
+        {
             let (index, count) = self.passenger_place(vehicle, rider);
             return Some(b.seat(index, count, false, 0.0, false));
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == vehicle) {
-            return Some(super::minecarts::cart_general_seat(c.position));
+        if let Some(c) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .find(|c| c.core.id == vehicle)
+        {
+            return Some(super::minecarts::cart_general_seat(c.core.position));
         }
         if let Some(t) = self
             .common
             .entities
             .tnts
             .iter()
-            .find(|t| t.id == vehicle && t.id != 0)
+            .find(|t| t.core.id == vehicle && t.core.id != 0)
         {
             return Some(sunrise_gameplay_common::game::tnt_common::tnt_general_seat(
-                t.position,
+                t.core.position,
             ));
         }
         if let Some(v) = self
@@ -353,13 +409,25 @@ impl ServerGame<'_> {
             let at = riders::seat(attachment, 0.0, v.position, v.yaw);
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == vehicle) {
+        if let Some(b) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|b| b.core.id == vehicle)
+        {
             let count = self.boat_players(vehicle).max(1) + self.boat_mobs(vehicle).len();
             let at = b.seat(0, count, false, 0.0, false);
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == vehicle) {
-            let at = sunrise_gameplay_common::game::minecarts::player_cart_seat(c.position);
+        if let Some(c) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .find(|c| c.core.id == vehicle)
+        {
+            let at = sunrise_gameplay_common::game::minecarts::player_cart_seat(c.core.position);
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
         if let Some(a) = self
@@ -367,7 +435,7 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == vehicle)
+            .find(|a| a.core.id == vehicle)
         {
             let height = if a.marker {
                 0.0
@@ -379,7 +447,7 @@ impl ServerGame<'_> {
             let at = if let Some(parent) = a.vehicle {
                 self.server_passenger_riding_position_inner(parent, me, own_seat, index, path)?
             } else {
-                glam::DVec3::new(a.position.x, a.position.y, a.position.z)
+                glam::DVec3::new(a.core.position.x, a.core.position.y, a.core.position.z)
             };
             return Some(at + glam::DVec3::Y * height);
         }
@@ -515,9 +583,9 @@ impl ServerGame<'_> {
                 .unwrap_or(self.common.entities.armor_stands[i].previous);
             let at = Vec3::new(at.x, at.y, at.z);
             let stand = &mut self.common.entities.armor_stands[i];
-            stand.position = at;
+            stand.core.position = at;
             stand.previous = before;
-            stand.velocity = Vec3::ZERO;
+            stand.core.velocity = Vec3::ZERO;
         }
     }
 

@@ -94,7 +94,7 @@ fn a_hit_posts_one_entity_damage_from_its_causing_entity() {
     );
     // A creative hit breaks the cart at once, and is heard the same way.
     assert!(game.hurt_cart_result(0, 0.0, true, false, CartHit::player()));
-    assert!(game.entities.carts.iter().all(|c| c.id != 1));
+    assert!(game.entities.carts.iter().all(|c| c.core.id != 1));
     assert_eq!(take_events().len(), 1, "a creative hit posts it too");
     stop_events();
 }

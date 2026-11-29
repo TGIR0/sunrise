@@ -220,10 +220,10 @@ pub(crate) fn player_arrow(
         "actual bow release spawned an arrow"
     );
     game.entities.projectiles.update(0, |arrow| {
-        arrow.position = Vec3::new(4.5, 80.5, 4.5);
-        arrow.previous = arrow.position;
-        arrow.velocity = Vec3::new(4.0, 0.0, 0.0);
-        arrow.id
+        arrow.core.position = Vec3::new(4.5, 80.5, 4.5);
+        arrow.previous = arrow.core.position;
+        arrow.core.velocity = Vec3::new(4.0, 0.0, 0.0);
+        arrow.core.id
     })
 }
 
@@ -309,10 +309,10 @@ fn skeleton_arrow_death_credits_the_skeleton_not_the_player() {
                     Some(Who::Mob(42)),
                 );
                 shot.left_owner = true;
-                shot.velocity = Vec3::new(4.0, 0.0, 0.0);
+                shot.core.velocity = Vec3::new(4.0, 0.0, 0.0);
                 shot.arrow.as_mut().unwrap().fired_from_weapon = Some(weapon.clone());
                 game.add_projectile(shot);
-                let arrow = game.entities.projectiles[0].id;
+                let arrow = game.entities.projectiles[0].core.id;
                 finish_projectile_death(game, 43);
                 let seen = seen.lock().unwrap();
                 assert_eq!(seen.deaths.len(), 1);
@@ -806,9 +806,9 @@ pub(crate) fn skeleton_shot_at_guest(game: &mut sunrise_gameplay::game::ServerGa
         Some(Who::Mob(42)),
     );
     shot.left_owner = true;
-    shot.velocity = Vec3::new(4.0, 0.0, 0.0);
+    shot.core.velocity = Vec3::new(4.0, 0.0, 0.0);
     game.add_projectile(shot);
-    game.entities.projectiles[0].id
+    game.entities.projectiles[0].core.id
 }
 
 /// An arrow kills a guest: `living_drops` hears the source `living_death` heard (#4843): an

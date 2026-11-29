@@ -180,7 +180,7 @@ impl ServerGame<'_> {
                 items,
                 Vec::new,
             );
-            warn_failed(a.id, "minecraft:armor_stand", changed);
+            warn_failed(a.core.id, "minecraft:armor_stand", changed);
         }
         if let Some(d) = self.common.entities.dragon.as_mut()
             && !(d.equipment.is_empty() && !d.live.has_worn())
@@ -623,7 +623,7 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
                 else {
                     return;
                 };

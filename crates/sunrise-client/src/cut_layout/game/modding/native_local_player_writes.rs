@@ -230,7 +230,7 @@ mod tests {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|stand| stand.id == 45)
+                    .find(|stand| stand.core.id == 45)
                     .unwrap();
                 assert_eq!((stand.yaw, stand.previous_yaw), (0.0, 0.0));
 

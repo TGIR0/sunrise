@@ -99,7 +99,7 @@ fn server_move_by_refuses_self_on_client_driven_boat_and_accepts_piston_and_unri
                 guest.vehicle_order = 1;
             })
             .unwrap();
-        let before = game.entities.boats[0].position;
+        let before = game.entities.boats[0].core.position;
         assert_eq!(
             boat.move_by(
                 game as &mut dyn ServerHost,
@@ -108,7 +108,7 @@ fn server_move_by_refuses_self_on_client_driven_boat_and_accepts_piston_and_unri
             ),
             Err(MoveWriteError::NotSimulatedHere)
         );
-        assert_eq!(game.entities.boats[0].position, before);
+        assert_eq!(game.entities.boats[0].core.position, before);
 
         // Vanilla `Entity.limitPistonMovement`: `Mth.clamp(1.0 + 0.0, -0.51, 0.51) - 0.0 = 0.51`;
         // `move_by` returns `(4.0 + 0.51) - 4.0 = 0.5099999999999998` in IEEE-754 double.

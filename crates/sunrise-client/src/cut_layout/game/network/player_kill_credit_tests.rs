@@ -439,13 +439,14 @@ fn a_displaced_archer_receives_resistance_credit() {
         Vec3::new(5.5, 100.0, 6.5),
         Some(Who::Player),
     );
-    arrow.id = game.take_entity_id();
+    arrow.core.id = game.take_entity_id();
     arrow.guest = Some(KILLER_CONN);
     let source = Damage {
         kind: game.projectile_damage_kind(&arrow),
         attacker: arrow.owner,
-        from: Some(arrow.position.components()),
+        from: Some(arrow.core.position.components()),
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     let stat = "minecraft:damage_dealt_resisted";
@@ -781,13 +782,13 @@ fn a_wither_killing_a_player_without_mob_griefing_drops_the_rose() {
     let rose = game.entities.dropped.last().expect("a rose item");
     assert_eq!(&*rose.stack.item, "minecraft:wither_rose");
     assert_eq!(rose.stack.count, 1);
-    let p = rose.position;
+    let p = rose.core.position;
     assert_eq!((p.x, p.y, p.z), (22.5, 100.0, 9.5));
     // `dropAllDeathLoot` drops the experience first: the orbs take their ids
     // and their own randoms' seeds before the rose's item entity.
     assert!(!game.entities.orbs.is_empty(), "the experience orbs");
     assert!(
-        game.entities.orbs.iter().all(|o| o.id < rose.id),
+        game.entities.orbs.iter().all(|o| o.core.id < rose.core.id),
         "the rose's item entity comes after the orbs"
     );
 }

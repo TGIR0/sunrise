@@ -1423,7 +1423,7 @@ fn cross_level_sound_listener_block_writes_journal_by_dimension_on_abort_commit_
                     let stack = sunrise_items::items::ItemStack::new("minecraft:stone", 1);
                     game.spawn_item(stack, at, [0.0; 3], 10);
                     let entity = game
-                        .entity(game.entities.dropped.last().unwrap().id)
+                        .entity(game.entities.dropped.last().unwrap().core.id)
                         .unwrap();
                     let item = game.item_entity(entity).unwrap();
                     let abandoned_abort = game.storage_transaction(|game, _| {

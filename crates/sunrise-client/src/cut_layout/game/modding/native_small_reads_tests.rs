@@ -235,7 +235,7 @@ fn armor_stand_pose_and_flags_read_the_stand() {
             .entities
             .armor_stands
             .iter()
-            .any(|s| s.id == 21)
+            .any(|s| s.core.id == 21)
         {
             game.common_mut()
                 .entities
@@ -247,7 +247,7 @@ fn armor_stand_pose_and_flags_read_the_stand() {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|s| s.id == 21)
+            .find(|s| s.core.id == 21)
             .unwrap();
         stand.pose = [
             [1.0, 2.0, 3.0],

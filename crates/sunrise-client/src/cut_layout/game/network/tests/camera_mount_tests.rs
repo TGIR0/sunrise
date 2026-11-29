@@ -103,8 +103,8 @@ fn pin_pose(game: &mut sunrise_client_gameplay::game::ClientGame<'_>, id: i32) {
         (m.head_pitch, m.previous_head_pitch) = (22.5, 22.5);
     }
     game.entities.boats.for_each_mut(|b| {
-        if b.id == id {
-            (b.position, b.previous, b.yaw, b.previous_yaw, b.pitch) =
+        if b.core.id == id {
+            (b.core.position, b.previous, b.yaw, b.previous_yaw, b.pitch) =
                 (at(), at(), 45.0, 45.0, 22.5);
         }
     });

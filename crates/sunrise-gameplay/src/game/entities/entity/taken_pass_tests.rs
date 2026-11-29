@@ -205,31 +205,31 @@ pub fn assert_projectile_spawn_survives(
             sunrise_core::geometry::Vec3::new(3.5, 80.0, 3.5),
             None,
         );
-        p.id = ID;
+        p.core.id = ID;
         game.entities.projectiles.push(p);
     }
     let mut expected: Vec<_> = game
         .entities
         .projectiles
         .iter()
-        .filter(|p| p.id != 72)
-        .map(|p| (p.id, p.join))
+        .filter(|p| p.core.id != 72)
+        .map(|p| (p.core.id, p.core.join))
         .collect();
     with_spawn(spawn, || action(game));
     let p = game
         .entities
         .projectiles
         .iter()
-        .find(|p| p.id == ID)
+        .find(|p| p.core.id == ID)
         .expect("pickup dropped a nested projectile");
     assert_eq!(p.age, 0);
-    let join = p.join;
+    let join = p.core.join;
     expected.push((ID, join));
     assert_eq!(
         game.entities
             .projectiles
             .iter()
-            .map(|p| (p.id, p.join))
+            .map(|p| (p.core.id, p.core.join))
             .collect::<Vec<_>>(),
         expected
     );
@@ -239,7 +239,7 @@ pub fn assert_projectile_spawn_survives(
         .push(original.extract(join).unwrap());
     game.tick_projectiles().unwrap();
     assert_eq!(game.entities.projectiles[0].age, 1);
-    assert_eq!(game.entities.projectiles[0].join, join);
+    assert_eq!(game.entities.projectiles[0].core.join, join);
     game.entities.projectiles.clear();
     game.entities.projectiles.restore(
         original,

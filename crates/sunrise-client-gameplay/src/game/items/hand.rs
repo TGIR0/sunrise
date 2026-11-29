@@ -452,7 +452,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .any(|stand| stand.id == entity.id())
+                    .any(|stand| stand.core.id == entity.id())
             {
                 return None;
             }
@@ -496,7 +496,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .armor_stands
                         .iter()
-                        .any(|a| a.id == uid)
+                        .any(|a| a.core.id == uid)
                 {
                     return None;
                 }
@@ -516,13 +516,13 @@ impl crate::game::ClientGame<'_> {
     pub fn spectator_crosshair(&self) -> bool {
         if let Some(hit) = self.crosshair_entity_hit() {
             return self.common.entities.carts.iter().any(|c| {
-                c.id as i32 == hit.id && matches!(c.kind, CartKind::Chest | CartKind::Hopper)
+                c.core.id as i32 == hit.id && matches!(c.kind, CartKind::Chest | CartKind::Hopper)
             }) || self
                 .common
                 .entities
                 .boats
                 .iter()
-                .any(|b| b.id as i32 == hit.id && b.chest);
+                .any(|b| b.core.id as i32 == hit.id && b.chest);
         }
         self.pick()
             .is_some_and(|hit| self.block_interactable_for_spectator(&hit))

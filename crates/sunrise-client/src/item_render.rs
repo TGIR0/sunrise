@@ -417,6 +417,20 @@ impl ItemRenderState {
     pub fn set_held_tint(&mut self, rgb: u32) {
         self.held_tint = Some(rgb | 0xFF00_0000);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn empty(display: DisplayContext) -> Self {
+        Self {
+            display,
+            layers: Vec::new(),
+            oversized_in_gui: false,
+            animated: false,
+            cit_glint: None,
+            hdr_tier: 0,
+            hdr_light: 0,
+            held_tint: None,
+            outline_pass: false,
+        }
+    }
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
     }
@@ -652,6 +666,40 @@ impl ItemRenderState {
             }
         }
     }
+    /// Number of vertices [`Self::submit_skinned`] would emit into `skin`, or `None` when
+    /// any layer cannot take the GPU skinning path. Registers eligible item models once.
+    pub fn skinned_vertex_count(
+        &self,
+        renderer: &ItemRenderer,
+        skin: &mut crate::mobs::skin::Skin,
+    ) -> Option<u32> {
+        let mut vertices = 0u32;
+        for layer in &self.layers {
+            let LayerGeometry::Quads(baked) = &layer.geometry else {
+                return None;
+            };
+            // A custom render type's settings (texture transform, lightmap, pipeline) are
+            // applied per quad on the CPU path (`submit_quads_with`); the stored skin has none.
+            if layer.foil != FoilType::None
+                || matches!(&layer.tints, LayerTints::Special(_))
+                || layer.render_type.is_some()
+            {
+                return None;
+            }
+            let stored = skin.models.item(baked, skin.frame)?;
+            let translucent = |run: &crate::mobs::skin::ItemRun| {
+                let material = &baked.quads[run.quad].material;
+                material.force_translucent || renderer.sprites.translucent(&material.sprite)
+            };
+            if stored.runs.iter().any(translucent) {
+                return None;
+            }
+            for run in &stored.runs {
+                vertices = vertices.checked_add(run.count)?;
+            }
+        }
+        Some(vertices)
+    }
     /// [`Self::submit`] into a [`WorldSink`] of `light`, `lights` and `tier`,
     /// posed on the GPU (`gfx::entity_skin`): the same vertices in the same
     /// order. False, with nothing drawn, when a layer cannot take that path: a
@@ -675,28 +723,8 @@ impl ItemRenderState {
             Direction::Down,
             Direction::North,
         ];
-        for layer in &self.layers {
-            let LayerGeometry::Quads(baked) = &layer.geometry else {
-                return false;
-            };
-            // A custom render type's settings (texture transform, lightmap, pipeline) are
-            // applied per quad on the CPU path (`submit_quads_with`); the stored skin has none.
-            if layer.foil != FoilType::None
-                || matches!(&layer.tints, LayerTints::Special(_))
-                || layer.render_type.is_some()
-            {
-                return false;
-            }
-            let Some(stored) = skin.models.item(baked, skin.frame) else {
-                return false;
-            };
-            let translucent = |run: &crate::mobs::skin::ItemRun| {
-                let material = &baked.quads[run.quad].material;
-                material.force_translucent || renderer.sprites.translucent(&material.sprite)
-            };
-            if stored.runs.iter().any(translucent) {
-                return false;
-            }
+        if self.skinned_vertex_count(renderer, skin).is_none() {
+            return false;
         }
         for layer in &self.layers {
             let LayerGeometry::Quads(baked) = &layer.geometry else {
@@ -1471,7 +1499,8 @@ pub struct ItemRenderer {
     special_generation: Arc<()>,
     /// GUI items already drawn: the HUD vertices of a static item at a GUI position
     /// (`gui::draw`), which are the same every frame it stays there.
-    pub(crate) gui_drawn: Mutex<gui::FastHashMap<gui::DrawnKey, Arc<[crate::hud::HudVertex]>>>,
+    pub(crate) gui_drawn:
+        Mutex<sunrise_core::fast_hash::FxHashMap<gui::DrawnKey, Arc<[crate::hud::HudVertex]>>>,
     /// Vanilla 26.3's `GuiItemAtlas` / `DynamicAtlasAllocator` physical slot assignment.
     pub(crate) gui_item_atlas: Mutex<gui::GuiItemAtlasSlots>,
     max_texture_size: AtomicU32,

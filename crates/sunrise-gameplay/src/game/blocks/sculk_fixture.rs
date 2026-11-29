@@ -615,9 +615,9 @@ impl crate::game::ServerGame<'_> {
                 names.insert(u32::MAX - i as u32, format!("n{}", names.len()));
                 lines.push(format!(
                     "new minecraft:item {},{},{}",
-                    self::d(d.position.x),
-                    self::d(d.position.y),
-                    self::d(d.position.z)
+                    self::d(d.core.position.x),
+                    self::d(d.core.position.y),
+                    self::d(d.core.position.z)
                 ));
             }
             known_items = self.common.entities.dropped.len();
@@ -643,7 +643,7 @@ impl crate::game::ServerGame<'_> {
                     lines.push(format!(
                         "projectile {}",
                         serde_json::json!({"kind": p.kind.id(),
-                        "pos": [p.position.x, p.position.y, p.position.z]})
+                        "pos": [p.core.position.x, p.core.position.y, p.core.position.z]})
                     ));
                 }
                 for (_, event) in self.server.lan_queues.entity_events.drain(..) {
@@ -744,7 +744,7 @@ impl crate::game::ServerGame<'_> {
                         Vec3::new(4.5, 201.5, 10.5),
                         Some(Who::Mob(owner)),
                     );
-                    p.velocity = Vec3::new(0.0, 0.0, 1.5);
+                    p.core.velocity = Vec3::new(0.0, 0.0, 1.5);
                     self.handle_mob_events(vec![sunrise_sim::mobs::MobEvent::Projectile(p)])?;
                 }
                 "event" => {

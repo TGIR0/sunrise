@@ -81,7 +81,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .falling
                 .iter()
-                .any(|f| f.id as i32 == hit.id)
+                .any(|f| f.core.id as i32 == hit.id)
             {
                 return false;
             }
@@ -90,8 +90,8 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tnts
                 .iter()
-                .find(|t| t.id as i32 == hit.id)
-                .map(|t| t.id)
+                .find(|t| t.core.id as i32 == hit.id)
+                .map(|t| t.core.id)
             {
                 self.strike_general_row(tnt_id, "minecraft:tnt");
                 return true;
@@ -161,7 +161,7 @@ impl crate::game::ServerGame<'_> {
                     self.common.entity_reach,
                     sunrise_gameplay_common::game::entity::Entity::bounds(row),
                 )?;
-                Some((row.id, catalog.key(row.type_slot), hit))
+                Some((row.core.id, catalog.key(row.type_slot), hit))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
         else {

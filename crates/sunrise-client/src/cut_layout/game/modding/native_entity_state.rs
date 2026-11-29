@@ -98,7 +98,7 @@ pub(crate) mod tests {
             );
             game.entities.dropped[0].ticks = 77;
             game.entities.dropped[0].age = 5000;
-            let item = game.entity(game.entities.dropped[0].id).unwrap();
+            let item = game.entity(game.entities.dropped[0].core.id).unwrap();
             assert_eq!(item.tick_count(game), Some(77));
 
             game.entities.orbs.push(ExperienceOrb {
@@ -106,11 +106,8 @@ pub(crate) mod tests {
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
-                join: Default::default(),
-                id: 43,
-                position: Vec3::ZERO,
+                core: sunrise_sim::entity_core::EntityCore::new(43, Vec3::ZERO, Vec3::ZERO),
                 previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
                 value: 7,
                 age: 600,
                 ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -198,18 +195,15 @@ pub(crate) mod tests {
                 [0.0; 3],
                 0,
             );
-            let item = game.entities.dropped[0].id;
+            let item = game.entities.dropped[0].core.id;
             game.entities.orbs.push(ExperienceOrb {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
-                join: Default::default(),
+                core: sunrise_sim::entity_core::EntityCore::new(41, Vec3::ZERO, Vec3::ZERO),
                 no_gravity: false,
-                id: 41,
-                position: Vec3::ZERO,
                 previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
                 value: 1,
                 age: 0,
                 ground: Default::default(),
@@ -227,7 +221,7 @@ pub(crate) mod tests {
                 .carts
                 .push(Minecart::new(43, CartKind::Rideable, Vec3::ZERO));
             game.add_primed_tnt(BlockPos::new(0, 64, 0), 0.0, 80, None, None);
-            let tnt = game.entities.tnts[0].id;
+            let tnt = game.entities.tnts[0].core.id;
             let arrow = Projectile::new(
                 ProjectileKind::Arrow {
                     base_damage: 2.0,
@@ -238,9 +232,9 @@ pub(crate) mod tests {
                 None,
             );
             game.add_projectile(arrow);
-            let arrow = game.entities.projectiles[0].id;
+            let arrow = game.entities.projectiles[0].core.id;
             game.add_projectile(Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None));
-            let snowball = game.entities.projectiles[1].id;
+            let snowball = game.entities.projectiles[1].core.id;
             game.entities
                 .rockets
                 .push(Rocket::remote(44, Vec3::ZERO, Vec3::ZERO));
@@ -282,14 +276,11 @@ pub(crate) mod tests {
                 sync_velocity: false,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
-                join: Default::default(),
-                id: falling,
+                core: sunrise_sim::entity_core::EntityCore::new(falling, Vec3::ZERO, Vec3::ZERO),
                 state,
                 blocks_building: true,
                 start_pos: BlockPos::default(),
-                position: Vec3::ZERO,
                 previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
                 age: 0,
                 no_gravity: false,
                 portal: sunrise_sim::nether_portal::PortalState {
@@ -316,7 +307,7 @@ pub(crate) mod tests {
                 Vec3::ZERO,
                 None,
             ));
-            let charge = game.entity(game.entities.projectiles[2].id).unwrap();
+            let charge = game.entity(game.entities.projectiles[2].core.id).unwrap();
             assert_eq!(charge.portal_cooldown(game), None);
             let stale = EntityRef::new(WorldEpoch::new(mob.epoch().get() + 1), mob.id());
             assert_eq!(stale.portal_cooldown(game), None);
@@ -504,7 +495,7 @@ pub(crate) mod tests {
                             g.entities
                                 .armor_stands
                                 .iter()
-                                .find(|s| s.id == 15)
+                                .find(|s| s.core.id == 15)
                                 .unwrap()
                                 .is_on_fire_with_synced(g.tracked_entity_on_fire(15)),
                             burning

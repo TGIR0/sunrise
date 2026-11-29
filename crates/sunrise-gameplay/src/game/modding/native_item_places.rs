@@ -104,17 +104,17 @@ impl ServerGame<'_> {
     ) -> Option<R> {
         let key = (i32::MAX - 15, super::minecarts::CART_KEY_Y, id as i32);
         let at = |p: &sunrise_core::geometry::Vec3| [p.x, p.y, p.z];
-        let container = |c: &super::minecarts::Minecart| c.id == id && c.kind.slots() > 0;
+        let container = |c: &super::minecarts::Minecart| c.core.id == id && c.kind.slots() > 0;
         let position = if let Some(c) = self.common.entities.carts.iter().find(|c| container(c)) {
-            at(&c.position)
+            at(&c.core.position)
         } else if let Some(b) = self
             .common
             .entities
             .boats
             .iter()
-            .find(|b| b.id == id && b.chest)
+            .find(|b| b.core.id == id && b.chest)
         {
-            at(&b.position)
+            at(&b.core.position)
         } else {
             let m = self
                 .common
@@ -144,7 +144,7 @@ impl ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id == id && b.chest)?;
+            .position(|b| b.core.id == id && b.chest)?;
         if let Some(super::BlockEntity::Chest(open)) =
             self.common.world.block_entities.get_mut(&key)
         {
@@ -229,11 +229,22 @@ impl ServerGame<'_> {
         if !self.common.is_logical_server() {
             return None;
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == entity) {
+        if let Some(c) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .find(|c| c.core.id == entity)
+        {
             let container = c.kind.slots() > 0;
             return container.then_some(c.items.len());
         }
-        let b = self.common.entities.boats.iter().find(|b| b.id == entity)?;
+        let b = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|b| b.core.id == entity)?;
         b.chest.then_some(b.items.len())
     }
     /// How many equipment slots living entity `entity`'s [`ENTITY_ITEMS`](mod_api::ENTITY_ITEMS)
@@ -258,7 +269,7 @@ impl ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .any(|a| a.id == entity))
+                .any(|a| a.core.id == entity))
         .then_some(7)
     }
     /// Lend a native place's stack without encoding components. Reading a chest vehicle's
@@ -295,7 +306,7 @@ impl ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .find(|entity| entity.id == *id)
+                    .find(|entity| entity.core.id == *id)
                     .map(|entity| EquipmentRead::resident(&entity.stack));
             }
             ItemPlace::EntitySlot { entity, slot } => {
@@ -304,7 +315,7 @@ impl ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .any(|c| c.id == *entity && c.kind.slots() > 0)
+                    .any(|c| c.core.id == *entity && c.kind.slots() > 0)
                 {
                     self.unpack_loot(
                         sunrise_gameplay_common::game::container_loot_level::LootTarget::Cart(
@@ -317,7 +328,7 @@ impl ServerGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .any(|b| b.id == *entity && b.chest)
+                    .any(|b| b.core.id == *entity && b.chest)
                 {
                     self.unpack_loot(
                         sunrise_gameplay_common::game::container_loot_level::LootTarget::Boat(
@@ -331,14 +342,14 @@ impl ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == *entity && c.kind.slots() > 0)
+                    .find(|c| c.core.id == *entity && c.kind.slots() > 0)
                     .map(|cart| cart.items.as_slice())
                     .or_else(|| {
                         self.common
                             .entities
                             .boats
                             .iter()
-                            .find(|b| b.id == *entity && b.chest)
+                            .find(|b| b.core.id == *entity && b.chest)
                             .map(|boat| boat.items.as_slice())
                     });
                 let slots = if let Some(slots) = vehicle {
@@ -475,7 +486,7 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == entity)
+                    .find(|a| a.core.id == entity)
                 {
                     let prepared =
                         prepare(stand.equipment.get(index).map(EquipmentRead::resident))?;
@@ -801,10 +812,16 @@ impl ServerGame<'_> {
             return stack.count - rest.count;
         }
         if let ItemPlace::ItemEntity { id } = place {
-            let Some(e) = self.common.entities.dropped.iter().find(|e| e.id == *id) else {
+            let Some(e) = self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .find(|e| e.core.id == *id)
+            else {
                 return 0;
             };
-            let at = [e.position.x, e.position.y, e.position.z];
+            let at = [e.core.position.x, e.core.position.y, e.core.position.z];
             let mut held = Some(e.stack.clone());
             fill(&mut held, &mut rest);
             if let Some(held) = held.filter(|_| rest.count < stack.count) {
@@ -933,7 +950,13 @@ impl ServerGame<'_> {
             return took;
         }
         if let ItemPlace::ItemEntity { id } = place {
-            let Some(e) = self.common.entities.dropped.iter().find(|e| e.id == *id) else {
+            let Some(e) = self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .find(|e| e.core.id == *id)
+            else {
                 return 0;
             };
             let took = taken(Some(&e.stack));
@@ -1031,7 +1054,7 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == entity)?;
+            .find(|a| a.core.id == entity)?;
         Some(
             stand
                 .equipment

@@ -327,7 +327,7 @@ impl ClientGame<'_> {
         let skinning = self.skinning();
         for a in self.common.entities.armor_stands[run]
             .iter()
-            .filter(|a| !self.hides_as_camera(a.id))
+            .filter(|a| !self.hides_as_camera(a.core.id))
         {
             // ArmorStand.shouldRenderAtSqrDistance: 256 times the box's mean
             // edge (4 for a marker's empty box), whatever the entity distance.
@@ -349,7 +349,7 @@ impl ClientGame<'_> {
             if !self.standing_entity_in_view(
                 camera,
                 super::entity_culling::at(a.previous),
-                super::entity_culling::at(a.position),
+                super::entity_culling::at(a.core.position),
                 alpha,
                 width,
                 height,
@@ -365,12 +365,12 @@ impl ClientGame<'_> {
             let entity_start = out.len();
             self.mark_motion(
                 entity_start,
-                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(a.id),
+                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(a.core.id),
             );
             // EntityRenderer: drawn between last tick's position and this one's.
             let at = a.render_position(alpha);
             let p = super::entity_culling::at(at) - camera;
-            self.run_stock_render_state_modifiers(TYPE_ID, a.id, || {
+            self.run_stock_render_state_modifiers(TYPE_ID, a.core.id, || {
                 let partial = alpha as f32;
                 let eye_height = if a.marker {
                     0.0
@@ -380,7 +380,7 @@ impl ClientGame<'_> {
                     1.975 * 0.9
                 };
                 super::native_render_state_modifiers::basic_entity_render_state(
-                    a.id,
+                    a.core.id,
                     partial,
                     a.tick_count as f32 + partial,
                     a.render_yaw(partial),
@@ -410,7 +410,7 @@ impl ClientGame<'_> {
             // it burns.
             let probe = a.light_probe(alpha, |x, y, z| self.common.world.light(x, y, z));
             let light = self.common.world.light(probe[0], probe[1], probe[2]);
-            let packed = a.render_light(light, self.tracked_entity_on_fire(a.id));
+            let packed = a.render_light(light, self.tracked_entity_on_fire(a.core.id));
             let (skinned, pending_layers) = if skinning {
                 let mut models = self.client.skin_models.0.borrow_mut();
                 let mut frame = self.client.skin_frame.borrow_mut();
@@ -447,7 +447,7 @@ impl ClientGame<'_> {
                     out,
                 );
             }
-            if !self.tracked_entity_glowing(a.id) {
+            if !self.tracked_entity_glowing(a.core.id) {
                 self.cull_skinned(out, entity_start, skinned);
             }
         }
@@ -485,13 +485,13 @@ impl ClientGame<'_> {
         use sunrise_assets::item_model::DisplayContext;
         use sunrise_client::mobs::render::part_matrix;
         let mut owner = super::item_draw::owner_at(
-            [a.position.x, a.position.y, a.position.z],
+            [a.core.position.x, a.core.position.y, a.core.position.z],
             a.yaw,
             "minecraft:armor_stand",
         );
         // GUI preview stands use id 0 (which is the local player's id in world), so only attach
         // an entity holder id for live world stands.
-        owner.entity_id = (world_partial.is_some() && a.id != 0).then_some(a.id);
+        owner.entity_id = (world_partial.is_some() && a.core.id != 0).then_some(a.core.id);
         // `useBabyOffset`: small stands use the baby hand offsets.
         let (ox, oy, oz) = if a.small {
             (0.0, 1.0, -4.5)
@@ -525,7 +525,7 @@ impl ClientGame<'_> {
                     oy / 16.0,
                     oz / 16.0,
                 ));
-            let seed = a.id as i32 + if left { 1 } else { 2 };
+            let seed = a.core.id as i32 + if left { 1 } else { 2 };
             // OptiFine CIT `hand=off` rules: slot 1 is the off hand.
             let mut state = if left {
                 self.resolve_item_in_hand(stack, context, Some(&owner), seed, Hand::Off)
@@ -538,7 +538,7 @@ impl ClientGame<'_> {
                 } else {
                     mod_api::Hand::Main
                 };
-                self.tint_held_item(&mut state, stack, a.id, hand, partial_tick);
+                self.tint_held_item(&mut state, stack, a.core.id, hand, partial_tick);
             }
             submit(&state, pose, out);
         }
@@ -604,8 +604,12 @@ impl ClientGame<'_> {
                 * glam::Mat4::from_rotation_y(std::f32::consts::PI)
                 * glam::Mat4::from_scale(glam::Vec3::new(0.625, -0.625, -0.625));
             // `updateForLiving`: seeded by the entity id plus HEAD's ordinal.
-            let state =
-                self.resolve_item(stack, DisplayContext::Head, Some(&owner), a.id as i32 + 5);
+            let state = self.resolve_item(
+                stack,
+                DisplayContext::Head,
+                Some(&owner),
+                a.core.id as i32 + 5,
+            );
             submit(&state, pose, out);
         }
     }
@@ -825,7 +829,7 @@ impl ClientGame<'_> {
             self.apply_render_state_modifiers(
                 TYPE_ID,
                 None,
-                (world_partial.is_some() && a.id != 0).then_some(a.id),
+                (world_partial.is_some() && a.core.id != 0).then_some(a.core.id),
                 &mut entity_state,
             );
             let block = [
@@ -1045,7 +1049,7 @@ impl ClientGame<'_> {
                 main_arm_pose: mod_api::ArmPose::Empty,
                 off_arm_pose: mod_api::ArmPose::Empty,
             };
-            self.setup_humanoid_parts(a.id, TYPE_ID, &view, partial, poses);
+            self.setup_humanoid_parts(a.core.id, TYPE_ID, &view, partial, poses);
         });
         apply_pose(poses, &a.pose);
     }
@@ -1343,7 +1347,7 @@ fn armor_stand_render_state(
         bed_orientation: None,
     };
     mod_api::__private::built::EntityRenderState {
-        id: a.id,
+        id: a.core.id,
         partial,
         age: game_time as f32 + partial,
         yaw: body_rot,

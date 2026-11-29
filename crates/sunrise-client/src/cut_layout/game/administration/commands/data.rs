@@ -181,9 +181,9 @@ pub(crate) mod boat_passenger_tree_tests {
                 .entities
                 .boats
                 .iter()
-                .position(|b| b.position.x == 8.5)
+                .position(|b| b.core.position.x == 8.5)
                 .unwrap();
-            let bid = game.entities.boats[bi].id;
+            let bid = game.entities.boats[bi].core.id;
             let child = game
                 .spawn_mob(
                     "minecraft:cow",
@@ -600,7 +600,7 @@ pub(crate) mod arrow_owner_tests {
             let p = game.entities.projectiles.last().unwrap();
             // Prove actual loader adoption before reading any saved NBT.
             assert_eq!(p.owner_uuid, owner);
-            let id = p.id;
+            let id = p.core.id;
             assert_eq!(game.persist.uuids.get(&id), Some(&uuid));
             let expected = owner.map(|u| Tag::IntArray(u.to_vec()));
             let loaded_raw = game.persist.raw.get(&id).cloned();
@@ -703,7 +703,7 @@ pub(crate) mod arrow_owner_tests {
         let p = game.entities.projectiles.last().unwrap();
         // Prove the loader retained the non-player reference.
         assert_eq!(p.owner_uuid, Some(owner));
-        let id = p.id;
+        let id = p.core.id;
         assert_eq!(game.persist.uuids.get(&id), Some(&uuid));
         // Without the raw compound, only the retained reference can supply Owner.
         game.persist.raw.remove(&id);
@@ -1024,7 +1024,7 @@ pub(crate) mod vehicle_container_tests {
                         if *expected_items == Some(1) { 3 } else { 0 },
                         "{name}: actual boat inventory"
                     );
-                    Target::Boat(b.id)
+                    Target::Boat(b.core.id)
                 } else {
                     game.load_cart(tag, Some(uuid), kind);
                     let c = game.entities.carts.last().unwrap();
@@ -1036,7 +1036,7 @@ pub(crate) mod vehicle_container_tests {
                         if *expected_items == Some(1) { 3 } else { 0 },
                         "{name}: actual cart inventory"
                     );
-                    Target::Cart(c.id)
+                    Target::Cart(c.core.id)
                 };
                 let id = match target {
                     Target::Boat(id) | Target::Cart(id) => id,

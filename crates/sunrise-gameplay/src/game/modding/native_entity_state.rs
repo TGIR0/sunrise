@@ -213,7 +213,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|s| s.id == id)
+                    .find(|s| s.core.id == id)
                 else {
                     return false;
                 };
@@ -258,7 +258,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .falling
                         .iter()
-                        .find(|f| f.id == id)?
+                        .find(|f| f.core.id == id)?
                         .portal
                         .cooldown,
                 );
@@ -269,7 +269,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)?;
+                    .find(|p| p.core.id == id)?;
                 if matches!(p.kind, sunrise_sim::projectiles::ProjectileKind::EnderPearl) {
                     return Some(self.pearl_portal_cooldown(id));
                 }
@@ -322,7 +322,12 @@ impl crate::game::ServerGame<'_> {
         }
         match self.native_entity_target(entity) {
             Some(Target::Projectile(id)) => {
-                let Some(projectile) = self.common.entities.projectiles.iter().find(|p| p.id == id)
+                let Some(projectile) = self
+                    .common
+                    .entities
+                    .projectiles
+                    .iter()
+                    .find(|p| p.core.id == id)
                 else {
                     return false;
                 };
@@ -449,7 +454,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)?
+                    .find(|s| s.core.id == id)?
                     .invisible,
             ),
             Target::Frame(id) => Some(
@@ -541,7 +546,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter_mut()
-                .find(|s| s.id == id)
+                .find(|s| s.core.id == id)
                 .is_some_and(|s| {
                     s.invisible = invisible;
                     true
@@ -726,7 +731,7 @@ pub mod tests {
                 [0.0; 3],
                 0,
             );
-            let item = game.entity(game.entities.dropped[0].id).unwrap();
+            let item = game.entity(game.entities.dropped[0].core.id).unwrap();
             assert_eq!(item.no_gravity(game), Some(false));
 
             assert!(item.set_no_gravity(game, true));
@@ -869,7 +874,7 @@ pub mod tests {
                 0,
             );
             game.entities.dropped[0].fire_ticks = 19;
-            let item = game.entity(game.entities.dropped[0].id).unwrap();
+            let item = game.entity(game.entities.dropped[0].core.id).unwrap();
             assert_eq!(item.fire_ticks(game), Some(19));
 
             let mut snowball = sunrise_sim::projectiles::Projectile::new(
@@ -877,7 +882,7 @@ pub mod tests {
                 Vec3::ZERO,
                 None,
             );
-            snowball.id = 45;
+            snowball.core.id = 45;
             snowball.fire_ticks = 159;
             game.entities.projectiles.push(snowball);
             let proj = game.entity(45).unwrap();
@@ -895,7 +900,7 @@ pub mod tests {
                 Vec3::ZERO,
                 None,
             );
-            arrow.id = 46;
+            arrow.core.id = 46;
             arrow.arrow.as_mut().unwrap().fire_ticks = 80;
             game.entities.projectiles.push(arrow);
             let arrow_ref = game.entity(46).unwrap();
@@ -1051,14 +1056,11 @@ pub mod tests {
                 sync_velocity: false,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
-                join: Default::default(),
-                id,
+                core: sunrise_sim::entity_core::EntityCore::new(id, Vec3::ZERO, Vec3::ZERO),
                 state,
                 blocks_building: true,
                 start_pos: BlockPos::default(),
-                position: Vec3::ZERO,
                 previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
                 age: 0,
                 no_gravity: false,
                 portal: PortalState {
@@ -1077,7 +1079,7 @@ pub mod tests {
                 game.entities
                     .falling
                     .iter()
-                    .find(|f| f.id == id)
+                    .find(|f| f.core.id == id)
                     .unwrap()
                     .portal
                     .cooldown,
@@ -1109,7 +1111,7 @@ pub mod tests {
                 [0.0; 3],
                 0,
             );
-            let item = game.entity(game.entities.dropped[0].id).unwrap();
+            let item = game.entity(game.entities.dropped[0].core.id).unwrap();
             assert!(item.set_portal_cooldown(game, 40));
             assert_eq!(item.portal_cooldown(game), Some(40));
         });
@@ -1133,7 +1135,7 @@ pub mod tests {
                 Vec3::ZERO,
                 None,
             ));
-            let arrow = game.entity(game.entities.projectiles[0].id).unwrap();
+            let arrow = game.entity(game.entities.projectiles[0].core.id).unwrap();
             assert!(arrow.set_portal_cooldown(game, 40));
             assert_eq!(arrow.portal_cooldown(game), Some(40));
         });
@@ -1153,7 +1155,7 @@ pub mod tests {
                 Vec3::ZERO,
                 None,
             ));
-            let charge = game.entity(game.entities.projectiles[0].id).unwrap();
+            let charge = game.entity(game.entities.projectiles[0].core.id).unwrap();
             assert!(!charge.set_portal_cooldown(game, 40));
             assert_eq!(charge.portal_cooldown(game), None);
         });

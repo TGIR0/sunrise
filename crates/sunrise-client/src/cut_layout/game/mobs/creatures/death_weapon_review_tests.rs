@@ -36,7 +36,7 @@ pub(crate) fn arrow(weapon: Option<ItemStack>) -> Projectile {
         None,
     );
     shot.arrow.as_mut().unwrap().fired_from_weapon = weapon;
-    shot.id = 912;
+    shot.core.id = 912;
     shot
 }
 pub(crate) fn hit(
@@ -45,7 +45,11 @@ pub(crate) fn hit(
     amount: f32,
 ) -> bool {
     let mut damage = Damage::of(DamageKind::Arrow);
-    damage.from = Some([shot.position.x, shot.position.y, shot.position.z]);
+    damage.from = Some([
+        shot.core.position.x,
+        shot.core.position.y,
+        shot.core.position.z,
+    ]);
     game.damage_projectile_with_weapon(shot, 70, amount, damage, None)
 }
 

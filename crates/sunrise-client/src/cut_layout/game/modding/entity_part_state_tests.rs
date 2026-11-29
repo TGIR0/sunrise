@@ -617,7 +617,7 @@ fn a_lone_mob_or_general_row_moves_under_a_new_id_and_a_ridden_pig_keeps_its_han
         // A general row: bound at its first store, then moved with its binding.
         let next = game.server.next_entity;
         game.spawn_loaded_entity((0, 0), robot_tag(42), None);
-        let robot = game.entities.general.rows[0].id;
+        let robot = game.entities.general.rows[0].core.id;
         assert!(robot > next);
         let robot = game.entity(robot).unwrap();
         assert_eq!(charge.state(game, robot, Clone::clone), Ok(0));
@@ -631,14 +631,14 @@ fn a_lone_mob_or_general_row_moves_under_a_new_id_and_a_ridden_pig_keeps_its_han
         game.entities
             .general
             .rows
-            .retain(|row| row.id != robot.id());
+            .retain(|row| row.core.id != robot.id());
         game.detach_entity(robot.id());
         enter_nether(game);
         game.world
             .chunks
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
         game.spawn_loaded_entity((0, 0), robot_tag(42), Some(state));
-        let arrived = game.entities.general.rows[0].id;
+        let arrived = game.entities.general.rows[0].core.id;
         let arrived = game.entity(arrived).unwrap();
         assert_ne!(arrived, robot);
         assert_eq!(stored(charge, game, arrived), Some(9));

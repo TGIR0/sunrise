@@ -308,7 +308,7 @@ fn travel(game: &ServerGame<'_>, items: &Items) -> Group {
         match &arrival.traveller {
             Arriving::Live(id) => id.hash(h),
             Arriving::Pearl(pearl) => {
-                pearl.id.hash(h);
+                pearl.core.id.hash(h);
                 entity(h, pearl.as_ref(), &pearl.random.0);
                 (pearl.owner_uuid, pearl.uuid).hash(h);
             }

@@ -956,8 +956,8 @@ fn vehicle_root_travel(expected: &RootTravel, dismount: Option<&str>) {
         assert_eq!(mob_tagged(game, "root_travel_grandchild").len(), 1);
 
         let source_root = match (game.entities.boats.first(), game.entities.carts.first()) {
-            (Some(boat), _) => Target::Boat(boat.id),
-            (_, Some(cart)) => Target::Cart(cart.id),
+            (Some(boat), _) => Target::Boat(boat.core.id),
+            (_, Some(cart)) => Target::Cart(cart.core.id),
             _ => panic!("the summoned root is resident in the source"),
         };
         // `TeleportCommand` into another level: `Entity.teleportCrossDimension`.
@@ -988,8 +988,8 @@ fn vehicle_root_travel(expected: &RootTravel, dismount: Option<&str>) {
         assert_eq!(mount(game, grandchild), Some(rejected));
         let root = mount(game, rejected).expect("the copied root stays the pig's vehicle");
         assert!(game.level_entity(root as i32).is_none());
-        assert!(game.entities.boats.iter().all(|b| b.id != root));
-        assert!(game.entities.carts.iter().all(|c| c.id != root));
+        assert!(game.entities.boats.iter().all(|b| b.core.id != root));
+        assert!(game.entities.carts.iter().all(|c| c.core.id != root));
         assert!(game.boat_object(root).is_some() || game.cart_object(root).is_some());
         let y = |game: &sunrise_gameplay::game::ServerGame<'_>, id: u32| {
             game.mob_object(id).unwrap().position.y

@@ -86,7 +86,7 @@ fn receiver_kill_stages_orb_removal_until_commit_and_kills_a_resident_knot_once(
         let at = [4.25, 70.0, 4.75];
         game.summon_with_nbt("minecraft:experience_orb", at, "{Value:1s}")
             .unwrap();
-        let orb = game.entity(game.entities.orbs[0].id).unwrap();
+        let orb = game.entity(game.entities.orbs[0].core.id).unwrap();
 
         for commit in [false, true] {
             capture();

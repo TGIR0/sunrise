@@ -1986,7 +1986,16 @@ impl Items {
     }
     /// A loaded tag's members in `TagLoader` order, or `None` for a tag that isn't loaded.
     pub fn tag_members(&self, registry: TagRegistry, tag: &str) -> Option<&[String]> {
-        let order = match registry {
+        self.tag_order(registry).get(tag).map(Vec::as_slice)
+    }
+    /// The names of every tag bound in `registry`, including empty ones, each once in no
+    /// specified order (`HolderLookup.RegistryLookup.listTagIds`). Empty when its tags are not
+    /// loaded: check [`Self::tags_loaded`] first.
+    pub fn tag_names(&self, registry: TagRegistry) -> impl Iterator<Item = &str> {
+        self.tag_order(registry).keys().map(String::as_str)
+    }
+    fn tag_order(&self, registry: TagRegistry) -> &HashMap<String, Vec<String>> {
+        match registry {
             TagRegistry::Block => &self.block_tag_order,
             TagRegistry::Item => &self.item_tag_order,
             TagRegistry::Fluid => &self.fluid_tag_order,
@@ -1997,8 +2006,7 @@ impl Items {
             TagRegistry::Potion => &self.potion_tag_order,
             TagRegistry::DamageType => &self.damage_type_tag_order,
             TagRegistry::WorldClock => &self.world_clock_tag_order,
-        };
-        order.get(tag).map(Vec::as_slice)
+        }
     }
     /// Whether an item belongs to a loaded item tag.
     pub fn item_in_tag(&self, tag: &str, item: &str) -> bool {
@@ -2505,6 +2513,37 @@ impl Items {
             target_entity: None,
             interacting_entity: interacting,
             location,
+            keep_empty: false,
+        };
+        ctx.roll_root(Some(id), table, random)
+    }
+    fn entity_interact_roll<R: RandomSource>(
+        &self,
+        id: &str,
+        table: &Value,
+        target: EntityTarget<'_>,
+        interacting: Option<EntityTarget<'_>>,
+        held: Option<&ItemStack>,
+        random: &mut R,
+    ) -> Vec<ItemStack> {
+        let empty = sunrise_world::chunk::BlockProperties::new();
+        let ctx = LootContext {
+            query: sunrise_world::loot::query::current_query(),
+            place: sunrise_world::loot::current_native_loot_place(),
+            items: self,
+            local_bindings: None,
+            block: "",
+            properties: &empty,
+            held,
+            killed_by_player: false,
+            explosion_radius: None,
+            this_entity: false,
+            entity_levels: None,
+            block_levels: None,
+            target: None,
+            target_entity: Some(target),
+            interacting_entity: interacting,
+            location: None,
             keep_empty: false,
         };
         ctx.roll_root(Some(id), table, random)

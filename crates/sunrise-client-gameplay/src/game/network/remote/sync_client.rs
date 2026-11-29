@@ -208,7 +208,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .boats
             .iter()
-            .filter(|b| order(b.id) && self.common.riding != Some(b.id))
+            .filter(|b| order(b.core.id) && self.common.riding != Some(b.core.id))
         {
             let bb = b.bounds();
             let times = usize::from(
@@ -221,7 +221,8 @@ impl crate::game::ClientGame<'_> {
             if times > 0
                 && sunrise_gameplay_common::game::boats_common::boat_pushes(bb, bounds, false)
                 && let Some(v) = sunrise_gameplay_common::game::boats_common::push_impulse(
-                    b.position, p.position,
+                    b.core.position,
+                    p.position,
                 )
             {
                 push = push.add_vector(v.scale(times as f64));

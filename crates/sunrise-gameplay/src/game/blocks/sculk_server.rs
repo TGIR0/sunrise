@@ -300,7 +300,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .find(|item| item.id == id)
+            .find(|item| item.core.id == id)
             .is_some_and(|item| {
                 world_items!(self)
                     .item_tags
@@ -503,7 +503,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .map(|item| item.id)
+                .map(|item| item.core.id)
                 .collect();
             self.server
                 .sculk
@@ -520,9 +520,12 @@ impl crate::game::ServerGame<'_> {
             .iter()
             .filter(|i| {
                 i.ground.on_ground
-                    && ticking(i.position.x.floor() as i32, i.position.z.floor() as i32)
+                    && ticking(
+                        i.core.position.x.floor() as i32,
+                        i.core.position.z.floor() as i32,
+                    )
             })
-            .map(|i| [i.position.x, i.position.y, i.position.z])
+            .map(|i| [i.core.position.x, i.core.position.y, i.core.position.z])
             .collect();
         for at in items {
             self.step_on_redstone_ore(at, false);
@@ -2344,10 +2347,10 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn vehicle_position(&mut self, id: u32) -> Option<[f64; 3]> {
         let p = if let Some(i) = self.mob_slot(id) {
             self.common.entities.mobs[i].position
-        } else if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
-            b.position
-        } else if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
-            c.position
+        } else if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
+            b.core.position
+        } else if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
+            c.core.position
         } else {
             self.common
                 .entities
@@ -2658,7 +2661,7 @@ pub(in crate::game) mod tests {
                 [0.0; 3],
                 0,
             );
-            let id = game.entities.dropped[0].id;
+            let id = game.entities.dropped[0].core.id;
             let entity = game.entity(id).unwrap();
             assert!(game.entity_game_event(entity, "minecraft:step"));
             assert!(

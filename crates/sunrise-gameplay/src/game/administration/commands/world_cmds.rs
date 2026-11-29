@@ -232,7 +232,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|shot| shot.id == id)
+                    .find(|shot| shot.core.id == id)
                 {
                     self.set_projectile_attack(&mut attack, shot);
                 }
@@ -243,7 +243,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter()
-                    .find(|shot| shot.id == id)
+                    .find(|shot| shot.core.id == id)
                 {
                     attack.projectile = Some(id as i32);
                     attack.projectile_kind = DirectEntity::Arrow;
@@ -273,12 +273,12 @@ impl crate::game::ServerGame<'_> {
                 | Target::Dragon(_)
                 | Target::Stand(_),
             ) => DirectEntity::Living,
-            Some(Target::Projectile(id)) => projectiles.iter().find(|shot| shot.id == id).map_or(
-                DirectEntity::Projectile,
-                |shot| {
+            Some(Target::Projectile(id)) => projectiles
+                .iter()
+                .find(|shot| shot.core.id == id)
+                .map_or(DirectEntity::Projectile, |shot| {
                     sunrise_gameplay_common::game::CommonGame::projectile_direct_entity(&shot.kind)
-                },
-            ),
+                }),
             Some(Target::Trident(_)) => DirectEntity::Arrow,
             Some(Target::Rocket(_) | Target::Hook(_)) => DirectEntity::Projectile,
             _ => DirectEntity::Other,
@@ -1167,7 +1167,7 @@ impl crate::game::ServerGame<'_> {
         let Some(v) = mob.extra.mount else {
             return;
         };
-        if cart.is_some_and(|cart| cart.id != v) {
+        if cart.is_some_and(|cart| cart.core.id != v) {
             return;
         }
         if !notified && !self.native_mob_may_ride(rider, v, false) {
@@ -1210,7 +1210,7 @@ impl crate::game::ServerGame<'_> {
                 )
             })
         } else {
-            match cart.filter(|cart| cart.id == v) {
+            match cart.filter(|cart| cart.core.id == v) {
                 Some(cart) => self
                     .common
                     .mob_object(rider)
@@ -1262,15 +1262,15 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .boats
                             .iter()
-                            .find(|b| b.id == v)
-                            .map(|b| b.position.y),
+                            .find(|b| b.core.id == v)
+                            .map(|b| b.core.position.y),
                         Target::Cart(id) if id == v => self
                             .common
                             .entities
                             .carts
                             .iter()
-                            .find(|c| c.id == v)
-                            .map(|c| c.position.y),
+                            .find(|c| c.core.id == v)
+                            .map(|c| c.core.position.y),
                         _ => None,
                     })
             });

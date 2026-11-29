@@ -188,7 +188,7 @@ pub(in crate::game::server_side) fn pull_item(
     item: &mut sunrise_sim::entities::ItemEntity,
     delta: Vec3,
 ) {
-    item.velocity = item.velocity.add_vector(delta);
+    item.core.velocity = item.core.velocity.add_vector(delta);
     // The change is made outside ItemEntity::tick, so its velocity comparison
     // cannot request the immediate motion update for tracking clients.
     item.needs_sync = true;
@@ -209,8 +209,8 @@ pub(in crate::game::server_side) fn minecart_hook_targets<'a>(
     own_vehicle: Option<u32>,
 ) -> impl Iterator<Item = (u32, Aabb)> + 'a {
     carts
-        .filter(move |c| Some(c.id) != own_vehicle)
-        .map(|c| (c.id, c.bounds()))
+        .filter(move |c| Some(c.core.id) != own_vehicle)
+        .map(|c| (c.core.id, c.bounds()))
 }
 
 /// `FishingHook`'s constructor and `Projectile.updateRotation` read the current velocity.
@@ -585,7 +585,12 @@ impl crate::game::ServerGame<'_> {
             let mut hooked_item = false;
             if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
                 m.velocity = pulled(m.velocity);
-            } else if let Some(item) = self.common.entities.dropped.iter_mut().find(|i| i.id == id)
+            } else if let Some(item) = self
+                .common
+                .entities
+                .dropped
+                .iter_mut()
+                .find(|i| i.core.id == id)
             {
                 pull_item(item, Vec3::new(d.x * 0.1, d.y * 0.1, d.z * 0.1));
                 hooked_item = true;
@@ -594,32 +599,50 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tnts
                 .iter_mut()
-                .find(|t| t.id != 0 && t.id == id)
+                .find(|t| t.core.id != 0 && t.core.id == id)
             {
-                t.velocity = pulled(t.velocity);
+                t.core.velocity = pulled(t.core.velocity);
             } else if let Some(a) = self
                 .common
                 .entities
                 .armor_stands
                 .iter_mut()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
             {
-                a.velocity = pulled(a.velocity);
-            } else if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+                a.core.velocity = pulled(a.core.velocity);
+            } else if let Some(i) = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == id)
+            {
                 self.common.entities.boats.update(i, |b| {
-                    b.velocity = pulled(b.velocity);
+                    b.core.velocity = pulled(b.core.velocity);
                 });
-            } else if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+            } else if let Some(i) = self
+                .common
+                .entities
+                .carts
+                .iter()
+                .position(|c| c.core.id == id)
+            {
                 // `AbstractMinecart` is pickable, so `pullEntity` moves it too.
                 self.common
                     .entities
                     .carts
-                    .update(i, |c| c.velocity = pulled(c.velocity));
-            } else if let Some(i) = self.common.entities.falling.iter().position(|f| f.id == id) {
+                    .update(i, |c| c.core.velocity = pulled(c.core.velocity));
+            } else if let Some(i) = self
+                .common
+                .entities
+                .falling
+                .iter()
+                .position(|f| f.core.id == id)
+            {
                 self.common
                     .entities
                     .falling
-                    .update(i, |f| f.velocity = pulled(f.velocity));
+                    .update(i, |f| f.core.velocity = pulled(f.core.velocity));
             } else if self
                 .common
                 .player
@@ -1259,10 +1282,10 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .armor_stands
                             .iter()
-                            .find(|a| a.id == id)
+                            .find(|a| a.core.id == id)
                             .map(|a| {
                                 let b = a.bounds();
-                                (a.position, b.max_position().y - b.min_position().y)
+                                (a.core.position, b.max_position().y - b.min_position().y)
                             })
                     })
                     .or_else(|| {
@@ -1270,10 +1293,10 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .boats
                             .iter()
-                            .find(|b| b.id == id)
+                            .find(|b| b.core.id == id)
                             .map(|b| {
                                 (
-                                    b.position,
+                                    b.core.position,
                                     sunrise_gameplay_common::game::boats_common::HEIGHT,
                                 )
                             })
@@ -1283,26 +1306,26 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .carts
                             .iter()
-                            .find(|c| c.id == id)
-                            .map(|c| (c.position, super::minecarts::HEIGHT))
+                            .find(|c| c.core.id == id)
+                            .map(|c| (c.core.position, super::minecarts::HEIGHT))
                     })
                     .or_else(|| {
                         self.common
                             .entities
                             .dropped
                             .iter()
-                            .find(|i| i.id == id)
-                            .map(|i| (i.position, sunrise_sim::entities::ItemEntity::WIDTH))
+                            .find(|i| i.core.id == id)
+                            .map(|i| (i.core.position, sunrise_sim::entities::ItemEntity::WIDTH))
                     })
                     .or_else(|| {
                         self.common
                             .entities
                             .tnts
                             .iter()
-                            .find(|t| t.id != 0 && t.id == id)
+                            .find(|t| t.core.id != 0 && t.core.id == id)
                             .map(|t| {
                                 (
-                                    t.position,
+                                    t.core.position,
                                     sunrise_gameplay_common::game::tnt_common::PrimedTnt::SIZE,
                                 )
                             })
@@ -1348,8 +1371,8 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .falling
                             .iter()
-                            .find(|f| f.id == id)
-                            .map(|f| (f.position, f64::from(0.98_f32)))
+                            .find(|f| f.core.id == id)
+                            .map(|f| (f.core.position, f64::from(0.98_f32)))
                     })
                     .or_else(|| {
                         self.common
@@ -2138,17 +2161,18 @@ pub(in crate::game) mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(
+                1,
+                Vec3::ZERO,
+                Vec3::new(0.2, 0.0, -0.1),
+            ),
             no_gravity: false,
             health: 5,
             fire_ticks: 0,
-            id: 1,
             stack: ItemStack::new("minecraft:stone", 1),
             thrower: None,
             target: None,
-            position: Vec3::ZERO,
             previous: Vec3::ZERO,
-            velocity: Vec3::new(0.2, 0.0, -0.1),
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
             vertical_collision: false,
             age: 0,
@@ -2165,9 +2189,9 @@ pub(in crate::game) mod tests {
 
         pull_item(&mut item, Vec3::new(0.5, 0.1, -0.2));
 
-        assert!((item.velocity.x - 0.7).abs() < 1.0e-12);
-        assert!((item.velocity.y - 0.1).abs() < 1.0e-12);
-        assert!((item.velocity.z + 0.3).abs() < 1.0e-12);
+        assert!((item.core.velocity.x - 0.7).abs() < 1.0e-12);
+        assert!((item.core.velocity.y - 0.1).abs() < 1.0e-12);
+        assert!((item.core.velocity.z + 0.3).abs() < 1.0e-12);
         assert!(item.needs_sync);
     }
 

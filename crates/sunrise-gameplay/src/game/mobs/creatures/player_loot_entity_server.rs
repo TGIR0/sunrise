@@ -34,7 +34,13 @@ impl crate::game::ServerGame<'_> {
                 Some(self.world_variants()),
             ));
         }
-        if let Some(boat) = self.common.entities.boats.iter().find(|boat| boat.id == id) {
+        if let Some(boat) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|boat| boat.core.id == id)
+        {
             return Some(LootEntity {
                 kind: boat.entity_type(),
                 on_fire: boat.fire_ticks > 0,
@@ -45,7 +51,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .find(|cart| cart.id == id)
+            .find(|cart| cart.core.id == id)
             .map(|cart| LootEntity {
                 kind: cart.kind.id().into(),
                 ..LootEntity::default()

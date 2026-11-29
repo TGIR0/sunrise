@@ -385,7 +385,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .position(|f| f.id == entity.id())?;
+                .position(|f| f.core.id == entity.id())?;
             return Some((index, distance));
         }
         let (eye, dir) = self.client_aim()?;
@@ -396,10 +396,10 @@ impl crate::game::ClientGame<'_> {
         for (i, b) in self.common.entities.boats.iter().enumerate() {
             if pick.consider_box(
                 self,
-                b.id,
+                b.core.id,
                 from,
                 to,
-                self.client_copy_box_inner(b.id, b.position, b.bounds()),
+                self.client_copy_box_inner(b.core.id, b.core.position, b.bounds()),
             ) {
                 best = Some((i, pick.hovered.unwrap().distance_sq.sqrt()));
             }
@@ -415,7 +415,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .position(|f| f.id == entity.id())?;
+                .position(|f| f.core.id == entity.id())?;
             return Some((index, distance));
         }
         let (eye, dir) = self.client_aim()?;
@@ -426,10 +426,10 @@ impl crate::game::ClientGame<'_> {
         for (i, c) in self.common.entities.carts.iter().enumerate() {
             if pick.consider_box(
                 self,
-                c.id,
+                c.core.id,
                 from,
                 to,
-                self.client_copy_box_inner(c.id, c.position, c.bounds()),
+                self.client_copy_box_inner(c.core.id, c.core.position, c.bounds()),
             ) {
                 best = Some((i, pick.hovered.unwrap().distance_sq.sqrt()));
             }
@@ -445,7 +445,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .position(|f| f.id == entity.id())?;
+                .position(|f| f.core.id == entity.id())?;
             return Some((index, distance, point));
         }
         let (eye, dir) = self.client_aim()?;
@@ -459,10 +459,10 @@ impl crate::game::ClientGame<'_> {
             }
             if pick.consider_box(
                 self,
-                a.id,
+                a.core.id,
                 from,
                 to,
-                self.client_copy_box_inner(a.id, a.position, a.bounds()),
+                self.client_copy_box_inner(a.core.id, a.core.position, a.bounds()),
             ) {
                 let hit = pick.hovered.unwrap();
                 best = Some((i, hit.distance_sq.sqrt(), hit.point));

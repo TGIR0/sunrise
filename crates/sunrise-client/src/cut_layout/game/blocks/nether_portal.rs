@@ -256,7 +256,7 @@ pub(crate) mod tests {
                 Vec3::ZERO,
                 None,
             );
-            projectile.id = 106;
+            projectile.core.id = 106;
             game.entities.projectiles.push(projectile);
             assert_eq!(game.dimension_changing_delay(106), 2);
             let entry = BlockPos::new(0, 64, 0);
@@ -323,13 +323,13 @@ pub(crate) mod tests {
             let stone = || sunrise_items::items::ItemStack::new("minecraft:stone", 1);
             game.spawn_item(stone(), [0.5, 64.0, 0.5], [0.0; 3], 0);
             game.spawn_item(stone(), [2.5, 64.0, 0.5], [0.0; 3], 0);
-            let ids: Vec<u32> = game.entities.dropped.iter().map(|d| d.id).collect();
+            let ids: Vec<u32> = game.entities.dropped.iter().map(|d| d.core.id).collect();
             assert_eq!(ids.len(), 2);
             spare.store(ids[0], Ordering::Relaxed);
             for id in &ids {
                 game.send_through_portal(*id, BlockPos::new(0, 64, 0));
             }
-            let left: Vec<u32> = game.entities.dropped.iter().map(|d| d.id).collect();
+            let left: Vec<u32> = game.entities.dropped.iter().map(|d| d.core.id).collect();
             assert_eq!(left, [ids[0]]);
             assert_eq!(game.server.portals.arrivals.len(), 1);
             assert_eq!(game.server.portals.arrivals[0].plan.dim, Dim::Nether);
@@ -355,7 +355,7 @@ pub(crate) mod tests {
                 [0.0; 3],
                 0,
             );
-            let id = game.entities.dropped[0].id;
+            let id = game.entities.dropped[0].core.id;
             game.send_through_portal(id, BlockPos::new(0, 64, 0));
             assert!(game.server.portals.arrivals.is_empty());
             assert_eq!(heard.lock().unwrap().len(), 1);
@@ -380,7 +380,7 @@ pub(crate) mod tests {
                 0.0,
             ));
             game.spawn_primed_tnt(BlockPos::new(2, 64, 0), false, None, None);
-            let tnt = game.entities.tnts.last().unwrap().id;
+            let tnt = game.entities.tnts.last().unwrap().core.id;
             for id in [101, tnt] {
                 game.send_through_portal(id, BlockPos::new(0, 64, 0));
                 assert!(game.level_entity(id as i32).is_none());

@@ -180,9 +180,9 @@ fn projectile_and_command_targets_classify_actual_direct_entity_families() {
         Vec3::ZERO,
         Some(Who::Player),
     );
-    large.id = 10;
+    large.core.id = 10;
     let mut small = Projectile::new(ProjectileKind::SmallFireball, Vec3::ZERO, Some(Who::Player));
-    small.id = 11;
+    small.core.id = 11;
     let mut arrow = Projectile::new(
         ProjectileKind::Arrow {
             base_damage: 2.0,
@@ -192,11 +192,11 @@ fn projectile_and_command_targets_classify_actual_direct_entity_families() {
         Vec3::ZERO,
         Some(Who::Player),
     );
-    arrow.id = 12;
+    arrow.core.id = 12;
     let mut trident = Projectile::new(ProjectileKind::Trident, Vec3::ZERO, Some(Who::Player));
-    trident.id = 13;
+    trident.core.id = 13;
     let mut snowball = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, Some(Who::Mob(5)));
-    snowball.id = 14;
+    snowball.core.id = 14;
 
     // Fireball caller wiring: only LargeFireball is DirectEntity::LargeFireball;
     // SmallFireball stays a plain Projectile even though both use DamageKind::Fireball.
@@ -215,6 +215,7 @@ fn projectile_and_command_targets_classify_actual_direct_entity_families() {
         attacker: Some(Who::Player),
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     assert_eq!(large_attack.projectile_kind, DirectEntity::LargeFireball);
@@ -414,7 +415,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
             [85, 0, 0, 3],
         );
         game.add_primed_tnt(BlockPos::new(4, 64, 4), 0.0, 80, None, None);
-        let unowned_tnt_id = game.entities.tnts.last().unwrap().id;
+        let unowned_tnt_id = game.entities.tnts.last().unwrap().core.id;
         game.persist.uuids.insert(unowned_tnt_id, [85, 0, 0, 4]);
 
         assert!(
@@ -626,7 +627,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
             .last_hurt_by_player
             .insert(creaking_id, PlayerCredit(777));
         game.add_primed_tnt(BlockPos::new(4, 64, 4), 0.0, 80, Some(Who::Player), None);
-        let player_tnt_id = game.entities.tnts.last().unwrap().id;
+        let player_tnt_id = game.entities.tnts.last().unwrap().core.id;
         game.native_explode(
             Some((player_tnt_id, Target::Tnt(player_tnt_id))),
             [4.5, 64.0, 4.5],
@@ -645,10 +646,15 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
         game.load_ticking_neighbourhood(0, 0);
         game.update_chunk_tickets();
         assert!(game.entity_ticking_area()(4, 4));
-        assert!(game.entities.projectiles.iter().any(|p| p.id == arrow_id));
+        assert!(
+            game.entities
+                .projectiles
+                .iter()
+                .any(|p| p.core.id == arrow_id)
+        );
         game.entities.projectiles.for_each_mut(|p| {
-            if p.id == arrow_id {
-                p.velocity = Vec3::new(-1.0, 0.0, 0.0);
+            if p.core.id == arrow_id {
+                p.core.velocity = Vec3::new(-1.0, 0.0, 0.0);
             }
         });
         game.server.pending_sounds.clear();

@@ -202,28 +202,28 @@ impl crate::game::CommonGame<'_> {
             );
         }
         for t in &self.entities.tnts {
-            out.push(json!({"id": t.id, "kind": "minecraft:tnt", "position": at(t.position), "fuse": t.fuse}));
+            out.push(json!({"id": t.core.id, "kind": "minecraft:tnt", "position": at(t.core.position), "fuse": t.fuse}));
         }
         for f in &self.entities.falling {
-            out.push(json!({"id": f.id, "kind": "minecraft:falling_block", "position": at(f.position), "velocity": at(f.velocity), "state": f.state.0}));
+            out.push(json!({"id": f.core.id, "kind": "minecraft:falling_block", "position": at(f.core.position), "velocity": at(f.core.velocity), "state": f.state.0}));
         }
         for b in &self.entities.boats {
-            out.push(json!({"id": b.id, "kind": "minecraft:boat", "position": at(b.position), "velocity": at(b.velocity)}));
+            out.push(json!({"id": b.core.id, "kind": "minecraft:boat", "position": at(b.core.position), "velocity": at(b.core.velocity)}));
         }
         for c in &self.entities.carts {
-            out.push(json!({"id": c.id, "kind": "minecraft:minecart", "position": at(c.position), "velocity": at(c.velocity)}));
+            out.push(json!({"id": c.core.id, "kind": "minecraft:minecart", "position": at(c.core.position), "velocity": at(c.core.velocity)}));
         }
         for c in &self.entities.crystals {
             out.push(json!({"id": c.id, "kind": "minecraft:end_crystal", "position": at(c.position), "show_bottom": c.show_bottom}));
         }
         for t in &self.entities.tridents {
-            out.push(json!({"id": t.id, "kind": "minecraft:trident", "position": at(t.position), "velocity": at(t.velocity), "on_fire": t.fire_ticks > 0}));
+            out.push(json!({"id": t.core.id, "kind": "minecraft:trident", "position": at(t.core.position), "velocity": at(t.core.velocity), "on_fire": t.fire_ticks > 0}));
         }
         for r in &self.entities.rockets {
-            out.push(json!({"id": r.id, "kind": "minecraft:firework_rocket", "position": at(r.position), "velocity": at(r.velocity)}));
+            out.push(json!({"id": r.core.id, "kind": "minecraft:firework_rocket", "position": at(r.core.position), "velocity": at(r.core.velocity)}));
         }
         for p in &self.entities.projectiles {
-            out.push(json!({"id": p.id, "kind": format!("{:?}", p.kind).split([' ', '{']).next().unwrap_or(""), "position": at(p.position), "velocity": at(p.velocity),
+            out.push(json!({"id": p.core.id, "kind": format!("{:?}", p.kind).split([' ', '{']).next().unwrap_or(""), "position": at(p.core.position), "velocity": at(p.core.velocity),
                 "player_owned": p.owner == Some(sunrise_sim::mobs::Who::Player),
                 "on_fire": p.arrow.as_ref().is_some_and(|a| a.on_fire())}));
         }
