@@ -1514,7 +1514,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
                     let top_block = spans
                         .iter()
                         .rev()
-                        .find(|s| s.y0 <= height - 1 && height - 1 < s.y1)
+                        .find(|s| s.y0 < height && height <= s.y1)
                         .or_else(|| spans.last())
                         .and_then(|s| grid.blocks().get(s.block as usize))
                         .map(|s| s.block());

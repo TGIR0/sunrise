@@ -16,8 +16,8 @@
 use crate::config::ThreadPreset;
 use crate::lod::SectionPos;
 use mod_api::{
-    ChunkSnapshot, ColumnGrid, ColumnGridQuality, DetachedChunkGenerator, GenerationStage,
-    SavedChunkReader,
+    ChunkSnapshot, ColumnGrid, ColumnGridQuality, DetachedChunkGenerator, GenerationError,
+    GenerationStage, SavedChunkReader,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -701,7 +701,9 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         .sample_column_grid(origin, step, side, quality)
                     {
                         Ok(sampled) => grid = Some(sampled),
-                        Err(_) => outcome = GenOutcome::Error,
+                        Err(err) => {
+                            outcome = classify_grid_error(&err, is_job_valid(&shared, &job));
+                        }
                     }
                 }
             }
@@ -767,9 +769,39 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
     }
 }
 
+/// Map a `sample_column_grid` failure to a worker outcome.
+/// `Unavailable` on a still-valid job means the dimension has no noise column pipeline (custom
+/// terrain): report `Complete` with `grid = None` so `pipeline::ingest_distant` marks the coarse
+/// target unavailable instead of retrying forever.
+fn classify_grid_error(err: &GenerationError, job_valid: bool) -> GenOutcome {
+    if !job_valid {
+        GenOutcome::Cancelled
+    } else if matches!(err, GenerationError::Unavailable) {
+        GenOutcome::Complete
+    } else {
+        GenOutcome::Error
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_grid_marks_complete_without_retrying_as_error() {
+        assert_eq!(
+            classify_grid_error(&GenerationError::Unavailable, true),
+            GenOutcome::Complete
+        );
+        assert_eq!(
+            classify_grid_error(&GenerationError::Unavailable, false),
+            GenOutcome::Cancelled
+        );
+        assert_eq!(
+            classify_grid_error(&GenerationError::InvalidPos, true),
+            GenOutcome::Error
+        );
+    }
 
     #[test]
     fn done_chunk_cap_pauses_detail0_dispatch() {

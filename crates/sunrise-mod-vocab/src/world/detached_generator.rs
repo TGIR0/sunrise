@@ -70,7 +70,9 @@ impl std::error::Error for GenerationError {}
 #[non_exhaustive]
 pub enum ColumnGridQuality {
     /// Exact vanilla vertical density lattice (8-block Y step, 8-block surface-rule depth).
-    /// Matches undecorated [`GenerationStage::Surface`] columns without cave carving.
+    /// Matches undecorated [`GenerationStage::Surface`] columns without cave carving or local
+    /// fluid aquifers (`Aquifer.createDisabled` / `DisabledAquifer`: sea-level fluid is included,
+    /// while underground and above-sea-level local aquifer water and lava pockets are not sampled).
     Exact,
     /// Coarse-band accelerated sampling using a 64-block vertical band pass, shared 2D density
     /// planes, a coarser vertical lattice at wide `step`, and 2-block surface-rule depth at
@@ -100,10 +102,10 @@ pub struct ColumnSpan {
 /// `(origin[0] + dx * step, origin[1] + dz * step)` in row-major (`dz * side + dx`) order,
 /// anchored on vanilla's `ChunkGenerator.getBaseColumn` and `getBaseHeight`.
 ///
-/// All vertical spans live in one flat slice indexed per column (zero per-column heap
-/// allocations), and block states and biomes are deduplicated into per-grid palettes.
-/// Air runs are omitted from [`Self::column_spans`]; spans within each column are ordered
-/// bottom-to-top (`y0 < y1`, non-overlapping).
+/// Vertical spans are stored in one flat slice indexed per column across the mod-API boundary,
+/// with block states and biomes deduplicated into per-grid palettes. Air runs are omitted from
+/// [`Self::column_spans`]; spans within each column are ordered bottom-to-top (`y0 < y1`,
+/// non-overlapping).
 // no wire: returned only by the in-process `DetachedChunkGenerator::sample_column_grid`.
 // exhaustive: opaque grid value with private storage; constructed only by the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,37 +122,84 @@ pub struct ColumnGrid {
     spans: Vec<ColumnSpan>,
 }
 
-impl ColumnGrid {
-    /// Engine-only constructor from pre-validated flat arrays.
-    // hidden: engine-only constructor; mods obtain grids from `DetachedChunkGenerator::sample_column_grid`.
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_parts(
-        origin: [i32; 2],
-        step: i32,
-        side: usize,
-        blocks: Vec<BlockState>,
-        biomes: Vec<BiomeKey>,
-        column_biomes: Vec<Option<u32>>,
-        column_surface_y: Vec<Option<i32>>,
-        column_water_y: Vec<Option<i32>>,
-        span_offsets: Vec<u32>,
-        spans: Vec<ColumnSpan>,
-    ) -> Self {
-        Self {
-            origin,
-            step,
-            side,
-            blocks,
-            biomes,
-            column_biomes,
-            column_surface_y,
-            column_water_y,
-            span_offsets,
-            spans,
-        }
-    }
+/// Engine-only constructor inputs for [`build_column_grid`].
+// hidden: engine-only builder input; mods obtain grids from `DetachedChunkGenerator::sample_column_grid`.
+#[doc(hidden)]
+pub struct ColumnGridParts {
+    pub origin: [i32; 2],
+    pub step: i32,
+    pub side: usize,
+    pub blocks: Vec<BlockState>,
+    pub biomes: Vec<BiomeKey>,
+    pub column_biomes: Vec<Option<u32>>,
+    pub column_surface_y: Vec<Option<i32>>,
+    pub column_water_y: Vec<Option<i32>>,
+    pub span_offsets: Vec<u32>,
+    pub spans: Vec<ColumnSpan>,
+}
 
+/// Validate invariants and assemble a [`ColumnGrid`]. Engine-only (`mod_api::__private`).
+// hidden: engine-only constructor; exposed solely under `mod_api::__private`.
+#[doc(hidden)]
+pub fn build_column_grid(parts: ColumnGridParts) -> Result<ColumnGrid, GenerationError> {
+    let total = parts
+        .side
+        .checked_mul(parts.side)
+        .ok_or(GenerationError::InvalidPos)?;
+    if parts.step <= 0
+        || parts.side == 0
+        || parts.column_biomes.len() != total
+        || parts.column_surface_y.len() != total
+        || parts.column_water_y.len() != total
+        || parts.span_offsets.len() != total + 1
+    {
+        return Err(GenerationError::Failed(
+            "invalid column grid array lengths".to_owned(),
+        ));
+    }
+    let span_len = parts.spans.len();
+    let mut prev = 0usize;
+    for &off in &parts.span_offsets {
+        let off = off as usize;
+        if off < prev || off > span_len {
+            return Err(GenerationError::Failed(
+                "invalid column grid span offsets".to_owned(),
+            ));
+        }
+        prev = off;
+    }
+    let block_count = parts.blocks.len() as u32;
+    if parts.spans.iter().any(|s| s.block >= block_count) {
+        return Err(GenerationError::Failed(
+            "column grid span block index out of range".to_owned(),
+        ));
+    }
+    let biome_count = parts.biomes.len() as u32;
+    if parts
+        .column_biomes
+        .iter()
+        .flatten()
+        .any(|&b| b >= biome_count)
+    {
+        return Err(GenerationError::Failed(
+            "column grid biome index out of range".to_owned(),
+        ));
+    }
+    Ok(ColumnGrid {
+        origin: parts.origin,
+        step: parts.step,
+        side: parts.side,
+        blocks: parts.blocks,
+        biomes: parts.biomes,
+        column_biomes: parts.column_biomes,
+        column_surface_y: parts.column_surface_y,
+        column_water_y: parts.column_water_y,
+        span_offsets: parts.span_offsets,
+        spans: parts.spans,
+    })
+}
+
+impl ColumnGrid {
     /// World block `[x, z]` of column `(0, 0)`.
     pub fn origin(&self) -> [i32; 2] {
         self.origin

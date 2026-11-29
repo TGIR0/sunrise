@@ -6,7 +6,7 @@
 //! level close or `DetachedGenerators` drop, the open flag flips to `false` and every pooled
 //! worker is immediately dropped.
 use crate::game::ServerGame;
-use mod_api::__private::DetachedGeneratorBackend;
+use mod_api::__private::{ColumnGridParts, DetachedGeneratorBackend, build_column_grid};
 use mod_api::{
     BiomeKey, BlockState, ChunkSnapshot, ColumnGrid, ColumnGridQuality, ColumnSpan,
     DetachedChunkGenerator, DimensionKey, GenerationError, GenerationStage, LevelRef,
@@ -319,7 +319,7 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
                 span_offsets.push(offset);
             }
 
-            Ok(ColumnGrid::from_parts(
+            build_column_grid(ColumnGridParts {
                 origin,
                 step,
                 side,
@@ -330,7 +330,7 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
                 column_water_y,
                 span_offsets,
                 spans,
-            ))
+            })
         }));
         match outcome {
             Ok(Ok(grid)) => {

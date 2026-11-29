@@ -106,26 +106,6 @@ impl ChunkVoxelSource for mod_api::ChunkSnapshot {
     }
 }
 
-/// One G4 surface sample at an absolute block column.
-#[derive(Clone, Copy, Debug)]
-pub struct DistantColumn<'a, B> {
-    pub x: i32,
-    pub z: i32,
-    /// Highest solid block Y.
-    pub height: i32,
-    /// Water surface Y when the column is submerged.
-    pub water: Option<i32>,
-    pub block: B,
-    pub biome: &'a str,
-}
-
-/// A detached surface query result, including the position when no surface was returned.
-#[cfg(test)]
-pub(crate) enum DistantSample<'a, B> {
-    Surface(DistantColumn<'a, B>),
-    NoSurface(i32, i32),
-}
-
 /// Whether the entire section lies outside the dimension's half-open block-Y range.
 pub fn is_out_of_build_height(pos: OctreeSectionPos, bounds: (i32, i32)) -> bool {
     let size = (SECTION_EDGE as i64) << pos.detail;
@@ -423,176 +403,9 @@ impl OctreeIngestStore {
             .collect()
     }
 
-    /// Write each G4 sample as one voxel column at its target detail, without expanding it to
-    /// detail 0. A loaded or saved chunk supplies the columns entirely within its footprint,
-    /// even when the corresponding G4 sample is absent. Returns whether a column cannot
-    /// be sampled from the available sources at this detail.
-    #[cfg(test)]
-    pub(crate) fn ingest_coarse_columns<'a, B>(
-        &mut self,
-        level: u8,
-        columns: impl IntoIterator<Item = DistantSample<'a, B>>,
-        (water_block, subsurface_block): (u32, u32),
-        block_id: &mut dyn FnMut(B) -> u32,
-        biome_id: &mut dyn FnMut(&str) -> u16,
-        opacity: &dyn Fn(u32) -> u8,
-    ) -> bool {
-        let mut unavailable = false;
-        let edge = SECTION_EDGE as i32;
-        let bounds = self
-            .y_bounds
-            .map(|(lo, hi)| (lo >> level, (hi - 1) >> level));
-        // Without build height, limit coverage to rows backed by voxel data. Still clear older
-        // terrain in those rows so an updated coarse sample describes the entire column there.
-        let mut observed = HashMap::<(i32, i32), (i32, i32)>::new();
-        if bounds.is_none() {
-            for pos in self.sections.keys().filter(|p| p.detail == level) {
-                let lo = pos.y * edge;
-                let hi = lo + edge - 1;
-                let span = observed.entry((pos.x, pos.z)).or_insert((lo, hi));
-                *span = (span.0.min(lo), span.1.max(hi));
-            }
-        }
-        for column in columns {
-            let (bx, bz, sample) = match column {
-                DistantSample::Surface(col) => (col.x, col.z, Some(col)),
-                DistantSample::NoSurface(x, z) => (x, z, None),
-            };
-            let owned = matches!(
-                self.source_of([bx >> 4, bz >> 4]),
-                Some(IngestSource::Loaded | IngestSource::Saved)
-            );
-            let (vx, vz) = (bx >> level, bz >> level);
-            let (sx, sz) = (vx.div_euclid(edge), vz.div_euclid(edge));
-            let (lx, lz) = (vx.rem_euclid(edge) as usize, vz.rem_euclid(edge) as usize);
-            if owned {
-                // At supported details the aligned voxel fits in one chunk. Loaded/saved
-                // snapshots cover its full height. Reuse the same mip rule on its D0 samples:
-                // normal propagation may have retained a cached octant instead of replacing
-                // it from a dirty but incomplete D0 section.
-                if level > MAX_OCTREE_DETAIL {
-                    // The legacy scheduler can request wider footprints than the octree
-                    // supports. A single authoritative chunk cannot supply these columns.
-                    unavailable = true;
-                    continue;
-                }
-                let Some((lo, hi)) = bounds else { continue };
-                let (source_x, source_z) = (bx.div_euclid(edge), bz.div_euclid(edge));
-                let x = bx.rem_euclid(edge) as usize >> level;
-                let z = bz.rem_euclid(edge) as usize >> level;
-                for sy in lo.div_euclid(edge)..=hi.div_euclid(edge) {
-                    let pos = OctreeSectionPos::new(level, sx, sy, sz);
-                    let base = sy * edge;
-                    let first = lo.max(base);
-                    let last = hi.min(base + edge - 1);
-                    let mut voxels = [Voxel::AIR; SECTION_EDGE];
-                    let start = (first - base) as usize;
-                    let end = (last - base) as usize + 1;
-                    for (y, voxel) in (first..=last).zip(&mut voxels[start..end]) {
-                        let by = y << level;
-                        let source =
-                            OctreeSectionPos::new(0, source_x, by.div_euclid(edge), source_z);
-                        if let Some(section) = self.section(source) {
-                            *voxel = Self::mip_voxel(
-                                section,
-                                level,
-                                x,
-                                by.rem_euclid(edge) as usize >> level,
-                                z,
-                                opacity,
-                            );
-                        }
-                    }
-                    if self.sections.contains_key(&pos)
-                        || voxels[start..end].iter().any(|&v| v != Voxel::AIR)
-                    {
-                        self.write(pos, false, |s| {
-                            for (ly, &voxel) in (start..end).zip(&voxels[start..end]) {
-                                s.set(lx, ly, lz, voxel);
-                            }
-                        });
-                    }
-                }
-            } else {
-                let Some(col) = sample else {
-                    // Dev 2 also returns None for custom terrain without a noise surface.
-                    // Preserve existing bytes rather than interpreting this as sampled air.
-                    unavailable = true;
-                    continue;
-                };
-                let id = block_id(col.block);
-                if id == 0 {
-                    continue;
-                }
-                let sub_id = if subsurface_block != 0 {
-                    subsurface_block
-                } else {
-                    id
-                };
-                let biome = biome_id(col.biome);
-                let height = col.height >> level;
-                let bottom = height.min(DISTANT_SOLID_FLOOR >> level);
-                let water_top = col.water.filter(|&w| w > col.height).map(|w| w >> level);
-                let top = water_top.unwrap_or(height);
-                let sky_top = top + edge;
-                let (lo, hi) = bounds.unwrap_or_else(|| {
-                    let lo = bottom.div_euclid(edge) * edge;
-                    let hi = sky_top.div_euclid(edge) * edge + edge - 1;
-                    let span = observed.entry((sx, sz)).or_insert((lo, hi));
-                    *span = (span.0.min(lo), span.1.max(hi));
-                    *span
-                });
-                let mut fill_span = |y0: i32, y1: i32, voxel: Voxel| {
-                    let (y0, y1) = (y0.max(lo), y1.min(hi + 1));
-                    if y0 >= y1 {
-                        return;
-                    }
-                    for sy in y0.div_euclid(edge)..=(y1 - 1).div_euclid(edge) {
-                        let pos = OctreeSectionPos::new(level, sx, sy, sz);
-                        if voxel == Voxel::AIR && !self.sections.contains_key(&pos) {
-                            continue;
-                        }
-                        let sec_y0 = sy * edge;
-                        let ly0 = (y0 - sec_y0).max(0) as usize;
-                        let ly1 = (y1 - sec_y0).min(edge) as usize;
-                        self.write(pos, false, |s| s.fill_column(lx, lz, ly0, ly1, voxel));
-                    }
-                };
-                fill_span(lo, bottom, Voxel::AIR);
-                fill_span(bottom, height, Voxel::new(sub_id, biome, 15, 0));
-                // If the floor and water surface share a voxel, show water instead of floor.
-                let surface_id = if water_top == Some(height) {
-                    water_block
-                } else {
-                    id
-                };
-                fill_span(height, height + 1, Voxel::new(surface_id, biome, 15, 0));
-                if let Some(w) = water_top {
-                    for y in (height + 1)..=w {
-                        let sky = 15u8.saturating_sub((w - y).clamp(0, 15) as u8);
-                        fill_span(y, y + 1, Voxel::new(water_block, biome, sky, 0));
-                    }
-                }
-                fill_span(top + 1, sky_top + 1, Voxel::air_with_light(15, 0));
-                fill_span(sky_top + 1, hi + 1, Voxel::AIR);
-            }
-
-            if level <= MAX_OCTREE_DETAIL {
-                let stack = (level, sx, sz);
-                let words = self.partial_column_stacks.entry(stack).or_default();
-                let bit = lx + lz * SECTION_EDGE;
-                words[bit / 64] |= 1 << (bit % 64);
-                if words.iter().all(|&word| word == u64::MAX) {
-                    self.promote_column_stack(stack);
-                }
-            }
-        }
-        unavailable
-    }
-
     /// G4: ingest a palette-indexed [`mod_api::ColumnGrid`] directly into `pos.detail` octree
     /// sections. Block and biome palettes are translated once by the caller (`O(palette)`), and
-    /// full vertical spans are written without per-column allocations. Returns the number of
+    /// full vertical spans are written from the grid's flat span buffer. Returns the number of
     /// non-void columns written.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ingest_column_grid(
@@ -719,17 +532,18 @@ impl OctreeIngestStore {
         }
 
         for &(cx, cz) in cells {
-            if let Some(bits) = coverage.as_ref()
-                && crate::octree_ingest::coarse_cell_covered(bits, cx, cz)
-            {
-                continue;
-            }
             let bx = origin.0 + cx as i32 * step;
             let bz = origin.1 + cz as i32 * step;
             let owned = matches!(
                 self.source_of([bx >> 4, bz >> 4]),
                 Some(IngestSource::Loaded | IngestSource::Saved)
             );
+            if !owned
+                && let Some(bits) = coverage.as_ref()
+                && crate::octree_ingest::coarse_cell_covered(bits, cx, cz)
+            {
+                continue;
+            }
             let (vx, vz) = (bx >> level, bz >> level);
             let (sx, sz) = (vx.div_euclid(edge), vz.div_euclid(edge));
             let (lx, lz) = (vx.rem_euclid(edge) as usize, vz.rem_euclid(edge) as usize);
@@ -1121,89 +935,6 @@ pub fn ingest_saved_chunk<S: ChunkVoxelSource>(
     ingest_chunk(store, chunk, snap, IngestSource::Saved, block_id, biome_id)
 }
 
-/// G4: ingest `DetachedChunkGenerator::sample_surface_columns` results. Each column fills solid
-/// subsurface rock (`subsurface_block`, or `col.block` when `0`) from `DISTANT_SOLID_FLOOR` up to
-/// `height - 1`, `col.block` at `height`, the water span above it (sky light attenuated one level
-/// per block of depth, as vanilla water dampens light by 1), and a section's height of lit air on
-/// top so the top face and the coarser levels have a light source. Columns whose chunk is owned by
-/// G1 or G3 are skipped. `water_block` is the Mapper id of water. Returns the columns written.
-pub fn ingest_distant_columns<B: Copy + Eq + Hash>(
-    store: &mut OctreeIngestStore,
-    columns: &[DistantColumn<'_, B>],
-    water_block: u32,
-    subsurface_block: u32,
-    block_id: &mut dyn FnMut(B) -> u32,
-    biome_id: &mut dyn FnMut(&str) -> u16,
-) -> usize {
-    let edge = SECTION_EDGE as i32;
-    let mut written = 0;
-    for col in columns {
-        if !store.accept([col.x >> 4, col.z >> 4], IngestSource::Distant) {
-            continue;
-        }
-        let id = block_id(col.block);
-        if id == 0 {
-            continue;
-        }
-        let sub_id = if subsurface_block != 0 {
-            subsurface_block
-        } else {
-            id
-        };
-        let biome = biome_id(col.biome);
-        let (sx, sz) = (col.x.div_euclid(edge), col.z.div_euclid(edge));
-        let (lx, lz) = (
-            col.x.rem_euclid(edge) as usize,
-            col.z.rem_euclid(edge) as usize,
-        );
-
-        // Drop this column's previous G4 voxels.
-        if let Some(ys) = store.distant_column_ys.remove(&(col.x, col.z)) {
-            for sy in ys {
-                store.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
-                    s.fill_column(lx, lz, 0, SECTION_EDGE, Voxel::AIR);
-                });
-            }
-        }
-
-        let bottom = col.height.min(DISTANT_SOLID_FLOOR);
-        let water_top = col.water.filter(|&w| w > col.height);
-        let top = water_top.unwrap_or(col.height);
-        let mut fill_d0 = |y0: i32, y1: i32, voxel: Voxel| {
-            if y0 >= y1 {
-                return;
-            }
-            for sy in y0.div_euclid(edge)..=(y1 - 1).div_euclid(edge) {
-                let sec_y0 = sy * edge;
-                let ly0 = (y0 - sec_y0).max(0) as usize;
-                let ly1 = (y1 - sec_y0).min(edge) as usize;
-                store.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
-                    s.fill_column(lx, lz, ly0, ly1, voxel);
-                });
-            }
-        };
-        fill_d0(bottom, col.height, Voxel::new(sub_id, biome, 15, 0));
-        fill_d0(col.height, col.height + 1, Voxel::new(id, biome, 15, 0));
-        if let Some(w) = water_top {
-            for y in (col.height + 1)..=w {
-                let sky = 15u8.saturating_sub((w - y).clamp(0, 15) as u8);
-                fill_d0(y, y + 1, Voxel::new(water_block, biome, sky, 0));
-            }
-        }
-        // Open sky above the surface: coarser levels average the air's light, so one lit voxel
-        // would leave distant ground dark.
-        let sky_top = top + edge;
-        fill_d0(top + 1, sky_top + 1, Voxel::air_with_light(15, 0));
-
-        let ys = store.distant_column_ys.entry((col.x, col.z)).or_default();
-        for y in bottom..=sky_top {
-            ys.insert(y.div_euclid(edge));
-        }
-        written += 1;
-    }
-    written
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1272,21 +1003,84 @@ mod tests {
         ingest_chunk(store, chunk, c, src, &mut |b| b, &mut |_| 7)
     }
 
-    fn column(
+    /// Build a `side = 1` [`mod_api::ColumnGrid`] for a single column with solid rock `[0, height)`,
+    /// surface `block` at `[height, height + 1)`, and optional water `[height + 1, water + 1)`.
+    /// Palette indices mirror the block IDs directly so `block_ids = [0, 1, 2, 3, 4, 5]` maps 1:1.
+    fn single_col_grid(
+        x: i32,
+        z: i32,
+        step: i32,
+        height: i32,
+        water: Option<i32>,
+        block: u32,
+    ) -> mod_api::ColumnGrid {
+        let mut spans = Vec::new();
+        let bottom = height.min(DISTANT_SOLID_FLOOR);
+        if bottom < height {
+            spans.push(mod_api::ColumnSpan {
+                y0: bottom,
+                y1: height,
+                block: STONE,
+            });
+        }
+        spans.push(mod_api::ColumnSpan {
+            y0: height,
+            y1: height + 1,
+            block,
+        });
+        if let Some(w) = water.filter(|&w| w > height) {
+            spans.push(mod_api::ColumnSpan {
+                y0: height + 1,
+                y1: w + 1,
+                block: WATER,
+            });
+        }
+        let span_len = spans.len() as u32;
+        mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+            origin: [x, z],
+            step,
+            side: 1,
+            blocks: vec![
+                mod_api::testing::FakeHost::new()
+                    .registries
+                    .block_state("minecraft:air");
+                8
+            ],
+            biomes: vec![mod_api::BiomeKey::parse("minecraft:plains").unwrap()],
+            column_biomes: vec![Some(0)],
+            column_surface_y: vec![Some(height + 1)],
+            column_water_y: vec![water.filter(|&w| w > height).map(|w| w + 1)],
+            span_offsets: vec![0, span_len],
+            spans,
+        })
+        .unwrap()
+    }
+
+    const TEST_BLOCKS: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+
+    fn ingest_single_col(
+        store: &mut OctreeIngestStore,
+        detail: u8,
         x: i32,
         z: i32,
         height: i32,
         water: Option<i32>,
         block: u32,
-    ) -> DistantColumn<'static, u32> {
-        DistantColumn {
-            x,
-            z,
-            height,
-            water,
-            block,
-            biome: "minecraft:plains",
-        }
+        biome: u16,
+    ) -> usize {
+        let pos = SectionPos::from_block(detail, x, z);
+        let cell = pos.local_cell(x, z);
+        let grid = single_col_grid(x, z, pos.cell_size(), height, water, block);
+        store.ingest_column_grid(
+            pos,
+            &[cell],
+            &grid,
+            cell,
+            &TEST_BLOCKS,
+            &[biome],
+            WATER,
+            &|_| 15,
+        )
     }
 
     #[test]
@@ -1365,14 +1159,7 @@ mod tests {
         assert!(!store.is_section_complete(pos));
 
         // One distant column cannot vouch for the rest of its chunk.
-        ingest_distant_columns(
-            &mut store,
-            &[column(-1, -1, 0, None, STONE)],
-            WATER,
-            STONE,
-            &mut |b| b,
-            &mut |_| 0,
-        );
+        ingest_single_col(&mut store, 0, -1, -1, 0, None, STONE, 0);
         for chunk in [[-2, -1], [-1, -2]] {
             assert!(ingest(&mut store, chunk, &air, IngestSource::Loaded));
             assert!(!store.is_section_complete(pos));
@@ -1535,11 +1322,7 @@ mod tests {
         let cached = OctreeSection::filled(pos, Voxel::new(STONE, 7, 15, 0));
         let mut store = OctreeIngestStore::new();
         assert!(store.adopt_section(cached, true));
-        let columns = [column(0, 0, 5, None, DIRT)];
-        assert_eq!(
-            ingest_distant_columns(&mut store, &columns, WATER, STONE, &mut |b| b, &mut |_| 7),
-            1
-        );
+        assert_eq!(ingest_single_col(&mut store, 0, 0, 0, 5, None, DIRT, 7), 1);
         assert!(!store.is_section_complete(pos));
 
         let coarse = pos.parent().unwrap();
@@ -1547,14 +1330,7 @@ mod tests {
             OctreeSection::filled(coarse, Voxel::new(STONE, 7, 15, 0)),
             true
         ));
-        store.ingest_coarse_columns(
-            1,
-            columns.map(DistantSample::Surface),
-            (WATER, STONE),
-            &mut |b| b,
-            &mut |_| 7,
-            &|_| 15,
-        );
+        ingest_single_col(&mut store, 1, 0, 0, 5, None, DIRT, 7);
         assert!(!store.is_section_complete(coarse));
     }
 
@@ -1562,14 +1338,10 @@ mod tests {
     fn coarse_column_keeps_water_when_floor_and_surface_share_a_voxel() {
         let mut store = OctreeIngestStore::new();
         let level = 4;
-        assert!(!store.ingest_coarse_columns(
-            level,
-            [DistantSample::Surface(column(0, 0, 52, Some(62), DIRT))],
-            (WATER, STONE),
-            &mut |b| b,
-            &mut |_| 7,
-            &|_| 15,
-        ));
+        assert_eq!(
+            ingest_single_col(&mut store, level, 0, 0, 52, Some(62), DIRT, 7),
+            1
+        );
         let section = store
             .section(OctreeSectionPos::new(level, 0, 0, 0))
             .unwrap();
@@ -1592,14 +1364,7 @@ mod tests {
         assert!(!store.propagate_dirty(&|_| 15).contains(&pos));
         assert_eq!(store.section(pos).unwrap().get(0, 0, 0).block_id(), STONE);
 
-        store.ingest_coarse_columns(
-            1,
-            [DistantSample::Surface(column(0, 0, 8, None, DIRT))],
-            (WATER, STONE),
-            &mut |_| panic!("G4 must not replace the saved column"),
-            &mut |_| 0,
-            &|_| 15,
-        );
+        ingest_single_col(&mut store, 1, 0, 0, 8, None, DIRT, 0);
         let merged = store.section(pos).unwrap();
         assert_eq!(merged.get(0, 0, 0).block_id(), LOG);
         assert!(merged.get(0, 1, 0).is_air());
@@ -1627,25 +1392,53 @@ mod tests {
         let pos = OctreeSectionPos::new(1, -1, 0, -1);
         let upper_air = OctreeSectionPos::new(1, -1, 4, -1);
         let stack = (pos.detail, pos.x, pos.z);
-        let cols: Vec<_> = (-32..0)
-            .flat_map(|z| (-32..0).map(move |x| column(x * 2, z * 2, 4, None, STONE)))
+        let leaf = SectionPos::new(1, -1, -1);
+        let cells: Vec<(usize, usize)> = (32..64)
+            .flat_map(|cz| (32..64).map(move |cx| (cx, cz)))
             .collect();
+        let grid = mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+            origin: [-64, -64],
+            step: 2,
+            side: 32,
+            blocks: vec![
+                mod_api::testing::FakeHost::new()
+                    .registries
+                    .block_state("minecraft:air");
+                8
+            ],
+            biomes: vec![mod_api::BiomeKey::parse("minecraft:plains").unwrap()],
+            column_biomes: vec![Some(0); 32 * 32],
+            column_surface_y: vec![Some(5); 32 * 32],
+            column_water_y: vec![None; 32 * 32],
+            span_offsets: (0..=32 * 32).map(|i| i as u32).collect(),
+            spans: vec![
+                mod_api::ColumnSpan {
+                    y0: 0,
+                    y1: 5,
+                    block: STONE,
+                };
+                32 * 32
+            ],
+        })
+        .unwrap();
         let mut store = OctreeIngestStore::new();
-        let ingest_coarse = |store: &mut OctreeIngestStore, cols: &[DistantColumn<'_, u32>]| {
-            store.ingest_coarse_columns(
-                1,
-                cols.iter().copied().map(DistantSample::Surface),
-                (WATER, STONE),
-                &mut |b| b,
-                &mut |_| 0,
+        let ingest_slice = |store: &mut OctreeIngestStore, slice: &[(usize, usize)]| {
+            store.ingest_column_grid(
+                leaf,
+                slice,
+                &grid,
+                (32, 32),
+                &TEST_BLOCKS,
+                &[0],
+                WATER,
                 &|_| 15,
             );
         };
-        ingest_coarse(&mut store, &cols[..1023]);
-        ingest_coarse(&mut store, &cols[..1]);
+        ingest_slice(&mut store, &cells[..1023]);
+        ingest_slice(&mut store, &cells[..1]);
         assert!(store.partial_column_stacks.contains_key(&stack));
         assert!(!store.is_section_complete(pos));
-        ingest_coarse(&mut store, &cols[1023..]);
+        ingest_slice(&mut store, &cells[1023..]);
         assert_eq!(
             store.partial_column_stacks.get(&stack).map(|words| **words),
             Some([u64::MAX; 16])
@@ -1740,10 +1533,8 @@ mod tests {
         g1.put(2, 10, 2, LOG);
         let mut g3 = MockChunk::new();
         g3.put(2, 10, 2, DIRT);
-        let g4 = [column(2, 2, 10, None, STONE)];
-        let run_g4 = |store: &mut OctreeIngestStore| {
-            ingest_distant_columns(store, &g4, WATER, STONE, &mut |b| b, &mut |_| 7)
-        };
+        let run_g4 =
+            |store: &mut OctreeIngestStore| ingest_single_col(store, 0, 2, 2, 10, None, STONE, 7);
 
         // G4 then G3 then G1: each higher source replaces the lower.
         let mut store = OctreeIngestStore::new();
@@ -1770,8 +1561,7 @@ mod tests {
     #[test]
     fn distant_column_has_water_over_terrain_and_resample_replaces() {
         let mut store = OctreeIngestStore::new();
-        let cols = [column(40, 5, 20, Some(24), DIRT)];
-        ingest_distant_columns(&mut store, &cols, WATER, STONE, &mut |b| b, &mut |_| 3);
+        ingest_single_col(&mut store, 0, 40, 5, 20, Some(24), DIRT, 3);
         assert_eq!(store.voxel_at(40, 20, 5).block_id(), DIRT);
         // Solids carry the surface's sky light: a face beside a leaf or grass voxel reads it.
         assert_eq!(store.voxel_at(40, 20, 5).sky_light(), 15);
@@ -1783,11 +1573,100 @@ mod tests {
         assert_eq!(store.voxel_at(40, 25, 5).sky_light(), 15);
 
         // Terrain re-sampled lower and dry: old water and stone are gone.
-        let cols = [column(40, 5, 18, None, STONE)];
-        ingest_distant_columns(&mut store, &cols, WATER, STONE, &mut |b| b, &mut |_| 3);
+        ingest_single_col(&mut store, 0, 40, 5, 18, None, STONE, 3);
         assert_eq!(store.voxel_at(40, 18, 5).block_id(), STONE);
         assert!(store.voxel_at(40, 20, 5).is_air());
         assert!(store.voxel_at(40, 24, 5).is_air());
+    }
+
+    #[test]
+    fn ingest_column_grid_writes_multispans_for_detail0_and_coarse() {
+        // Column with an air overhang gap `[10, 20)` between stone `[0, 10)` and dirt `[20, 24)`.
+        let spans = vec![
+            mod_api::ColumnSpan {
+                y0: 0,
+                y1: 10,
+                block: STONE,
+            },
+            mod_api::ColumnSpan {
+                y0: 20,
+                y1: 24,
+                block: DIRT,
+            },
+        ];
+        let grid_d0 = mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+            origin: [4, 6],
+            step: 1,
+            side: 1,
+            blocks: vec![
+                mod_api::testing::FakeHost::new()
+                    .registries
+                    .block_state("minecraft:air");
+                8
+            ],
+            biomes: vec![mod_api::BiomeKey::parse("minecraft:plains").unwrap()],
+            column_biomes: vec![Some(0)],
+            column_surface_y: vec![Some(24)],
+            column_water_y: vec![None],
+            span_offsets: vec![0, 2],
+            spans: spans.clone(),
+        })
+        .unwrap();
+        let mut store = OctreeIngestStore::new();
+        assert_eq!(
+            store.ingest_column_grid(
+                SectionPos::new(0, 0, 0),
+                &[(4, 6)],
+                &grid_d0,
+                (4, 6),
+                &TEST_BLOCKS,
+                &[5],
+                WATER,
+                &|_| 15,
+            ),
+            1
+        );
+        assert_eq!(store.voxel_at(4, 9, 6).block_id(), STONE);
+        assert!(store.voxel_at(4, 15, 6).is_air(), "overhang air gap kept");
+        assert_eq!(store.voxel_at(4, 22, 6).block_id(), DIRT);
+        assert_eq!(store.voxel_at(4, 22, 6).biome_id(), 5);
+
+        // Coarse detail 1: `[0, 10)` -> vy 0..5, air gap `vy 5..10`, dirt `[20, 24)` -> vy 10..12.
+        let grid_d1 = mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+            origin: [0, 0],
+            step: 2,
+            side: 1,
+            blocks: vec![
+                mod_api::testing::FakeHost::new()
+                    .registries
+                    .block_state("minecraft:air");
+                8
+            ],
+            biomes: vec![mod_api::BiomeKey::parse("minecraft:plains").unwrap()],
+            column_biomes: vec![Some(0)],
+            column_surface_y: vec![Some(24)],
+            column_water_y: vec![None],
+            span_offsets: vec![0, 2],
+            spans,
+        })
+        .unwrap();
+        assert_eq!(
+            store.ingest_column_grid(
+                SectionPos::new(1, 0, 0),
+                &[(0, 0)],
+                &grid_d1,
+                (0, 0),
+                &TEST_BLOCKS,
+                &[5],
+                WATER,
+                &|_| 15,
+            ),
+            1
+        );
+        let sec = store.section(OctreeSectionPos::new(1, 0, 0, 0)).unwrap();
+        assert_eq!(sec.get(0, 4, 0).block_id(), STONE);
+        assert!(sec.get(0, 7, 0).is_air(), "coarse overhang air gap kept");
+        assert_eq!(sec.get(0, 11, 0).block_id(), DIRT);
     }
 
     #[test]

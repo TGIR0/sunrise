@@ -9,8 +9,10 @@ why = """
 Replace point-by-point `DetachedChunkGenerator::sample_surface_columns` and `TerrainColumn` with
 `DetachedChunkGenerator::sample_column_grid(origin, step, side, quality) -> Result<ColumnGrid, GenerationError>`,
 anchored on vanilla `ChunkGenerator.getBaseColumn` / `getBaseHeight`. Evaluates an aligned grid of
-columns over a shared 3D density lattice with palette-indexed vertical spans and zero per-column
-heap allocations (#7186).
+columns over a shared 3D density lattice with palette-indexed vertical spans in one flat buffer
+across the mod-API boundary (#7186). Unlike full chunk generation, both `Exact` and `Approximate`
+use `Aquifer.createDisabled` (sea-level fluid only; underground/local aquifer water and lava
+pockets and cave carvers are omitted).
 """
 migrate = """
 - Replace `gen.sample_surface_columns(columns)` with

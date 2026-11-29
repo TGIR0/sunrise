@@ -15,8 +15,6 @@ use crate::mesh::{SectionQuads, mesh_octree_section};
 use crate::network::octree_sync::{ClientEvent, MappingEntry, OctreeSectionDto, ServerSource};
 use crate::octree::Voxel;
 use crate::octree::{Face, NeighborBorders, OctreeSection, OctreeSectionPos};
-#[cfg(test)]
-use crate::octree_ingest::{DistantColumn, DistantSample, coarse_cell_covered};
 use crate::octree_ingest::{OctreeIngestStore, ingest_chunk_snapshot, ingest_saved_chunk};
 use crate::render_bridge::{SectionKey, submit_built_section};
 use crate::storage::{DEFAULT_OCTREE_COMPRESSION, LodIoWorker, OctreeLoaded, OctreeMapping};
@@ -1300,55 +1298,6 @@ pub(crate) enum DistantCoverage {
     Incomplete,
 }
 
-#[cfg(test)]
-impl Pipeline {
-    fn ingest_coarse_job<'a, B>(
-        &mut self,
-        dim: &str,
-        pos: SectionPos,
-        columns: impl IntoIterator<Item = DistantSample<'a, B>>,
-        materials: (u32, u32),
-        outcome: GenOutcome,
-        mut resolve_block: impl FnMut(&mut Mapper, B) -> u32,
-    ) -> DistantCoverage {
-        let store = self.stores.entry(dim.to_owned()).or_default();
-        let coverage =
-            (pos.detail <= crate::octree::MAX_OCTREE_DETAIL).then(|| store.coarse_coverage(pos));
-        // Disk adoption or live ingestion may have covered cells since dispatch.
-        let columns = columns.into_iter().filter(|column| {
-            coverage.as_ref().is_none_or(|bits| {
-                let (x, z) = match column {
-                    DistantSample::Surface(col) => (col.x, col.z),
-                    DistantSample::NoSurface(x, z) => (*x, *z),
-                };
-                let (cx, cz) = pos.local_cell(x, z);
-                !coarse_cell_covered(bits, cx, cz)
-            })
-        });
-        let mapper = std::cell::RefCell::new(&mut self.mapper);
-        let unavailable = store.ingest_coarse_columns(
-            pos.detail,
-            columns,
-            materials,
-            &mut |key| resolve_block(&mut mapper.borrow_mut(), key),
-            &mut |name| mapper.borrow_mut().biome(name),
-            &|id| mapper.borrow().opacity(id),
-        );
-        let complete = coverage.is_none() || store.coarse_coverage(pos) == [[u64::MAX; 16]; 4];
-        if !complete && unavailable && outcome == GenOutcome::Complete {
-            store.mark_coarse_target_unavailable(pos);
-        }
-        propagate_and_queue(self, dim);
-        if complete {
-            DistantCoverage::Complete
-        } else if unavailable {
-            DistantCoverage::Unavailable
-        } else {
-            DistantCoverage::Incomplete
-        }
-    }
-}
-
 pub(crate) fn pick_distant_target(
     dim: &str,
     cache: &mut crate::render_bridge::DesiredCache,
@@ -1676,21 +1625,70 @@ mod tests {
         }
     }
 
-    fn coarse_job_columns(leaf: SectionPos) -> Vec<DistantColumn<'static, u32>> {
+    fn coarse_job_grid(leaf: SectionPos) -> ColumnGrid {
         let (x, z) = leaf.block_origin();
         let step = leaf.cell_size();
-        (0..SECTION_SIZE as i32)
-            .flat_map(|cz| {
-                (0..SECTION_SIZE as i32).map(move |cx| DistantColumn {
-                    x: x + cx * step,
-                    z: z + cz * step,
-                    height: 6,
-                    water: None,
+        let total = SECTION_SIZE * SECTION_SIZE;
+        mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+            origin: [x, z],
+            step,
+            side: SECTION_SIZE,
+            blocks: vec![
+                mod_api::testing::FakeHost::new()
+                    .registries
+                    .block_state("minecraft:air");
+                4
+            ],
+            biomes: vec![mod_api::BiomeKey::parse("minecraft:plains").unwrap()],
+            column_biomes: vec![Some(0); total],
+            column_surface_y: vec![Some(7); total],
+            column_water_y: vec![None; total],
+            span_offsets: (0..=total).map(|i| i as u32).collect(),
+            spans: vec![
+                mod_api::ColumnSpan {
+                    y0: 0,
+                    y1: 7,
                     block: 1,
-                    biome: "minecraft:plains",
-                })
-            })
+                };
+                total
+            ],
+        })
+        .unwrap()
+    }
+
+    fn all_section_cells() -> Vec<(usize, usize)> {
+        (0..SECTION_SIZE)
+            .flat_map(|cz| (0..SECTION_SIZE).map(move |cx| (cx, cz)))
             .collect()
+    }
+
+    fn ingest_test_coarse_grid(
+        p: &mut Pipeline,
+        dim: &str,
+        pos: SectionPos,
+        cells: &[(usize, usize)],
+        grid: Option<&ColumnGrid>,
+        outcome: GenOutcome,
+    ) -> DistantCoverage {
+        let Some(grid) = grid else {
+            if pos.detail > 0 && outcome == GenOutcome::Complete {
+                p.stores
+                    .entry(dim.to_owned())
+                    .or_default()
+                    .mark_coarse_target_unavailable(pos);
+                return DistantCoverage::Unavailable;
+            }
+            return DistantCoverage::Incomplete;
+        };
+        let store = p.stores.entry(dim.to_owned()).or_default();
+        store.ingest_column_grid(pos, cells, grid, (0, 0), &[0, 1, 2, 3], &[0], 0, &|_| 15);
+        let complete = store.coarse_coverage(pos) == [[u64::MAX; 16]; 4];
+        propagate_and_queue(p, dim);
+        if complete {
+            DistantCoverage::Complete
+        } else {
+            DistantCoverage::Incomplete
+        }
     }
 
     fn fixture_node(nodes: &[GpuNode], pos: OctreeSectionPos) -> &GpuNode {
@@ -2124,14 +2122,15 @@ mod tests {
 
         let target = SectionPos::from_block(1, 0, 0);
         let store = p.stores.get_mut(dim).unwrap();
-        store.ingest_coarse_columns(
-            1,
-            coarse_job_columns(target)
-                .into_iter()
-                .map(DistantSample::Surface),
-            (0, 1),
-            &mut |b| b,
-            &mut |_| 0,
+        let grid = coarse_job_grid(target);
+        store.ingest_column_grid(
+            target,
+            &all_section_cells(),
+            &grid,
+            (0, 0),
+            &[0, 1, 2, 3],
+            &[0],
+            0,
             &|_| 15,
         );
         assert_eq!(store.y_bounds(), Some(bounds));
@@ -2219,11 +2218,16 @@ mod tests {
         );
 
         // A job dispatched before disk adoption must not overwrite the now-complete octree.
-        let samples = coarse_job_columns(target)
-            .into_iter()
-            .map(DistantSample::Surface);
+        let grid = coarse_job_grid(target);
         assert_eq!(
-            p.ingest_coarse_job(dim, target, samples, (0, 1), GenOutcome::Complete, |_, b| b),
+            ingest_test_coarse_grid(
+                &mut p,
+                dim,
+                target,
+                &all_section_cells(),
+                Some(&grid),
+                GenOutcome::Complete
+            ),
             DistantCoverage::Complete
         );
         assert_eq!(p.stores[dim].section(pos).unwrap().to_dense(), before);
@@ -2437,19 +2441,16 @@ mod tests {
             assert_eq!(cells.len(), SECTION_SIZE * SECTION_SIZE);
             assert!(cells.contains(&cached_cell));
 
-            // Deliver the whole scheduled job normally. Dev 2 can return None even for
-            // cells intersecting loaded terrain; the octree must resolve them from D0.
-            let columns = coarse_job_columns(pos);
-            let samples = cells.into_iter().map(|(cx, cz)| {
-                let col = columns[cx + cz * SECTION_SIZE];
-                if [col.x >> 4, col.z >> 4] == [24, 0] {
-                    DistantSample::NoSurface(col.x, col.z)
-                } else {
-                    DistantSample::Surface(col)
-                }
-            });
-            let coverage =
-                p.ingest_coarse_job(dim, pos, samples, (0, 1), GenOutcome::Complete, |_, b| b);
+            // Deliver the whole scheduled job normally; loaded terrain cells are resolved from D0.
+            let grid = coarse_job_grid(pos);
+            let coverage = ingest_test_coarse_grid(
+                &mut p,
+                dim,
+                pos,
+                &cells,
+                Some(&grid),
+                GenOutcome::Complete,
+            );
             assert_eq!(coverage, DistantCoverage::Complete);
             let store = &p.stores[dim];
             assert_eq!(store.voxel_at(384, 0, 0).block_id(), 2, "authoritative D0");
@@ -2527,32 +2528,22 @@ mod tests {
             panic!("expected a built-in job");
         };
         assert_eq!(pos, target);
-        let columns = coarse_job_columns(pos);
-        let (x, z) = cells[0];
-        let first = columns[x + z * SECTION_SIZE];
-        let missing = columns[8];
+        let grid = coarse_job_grid(pos);
         for outcome in [GenOutcome::Error, GenOutcome::Cancelled] {
             assert_eq!(
-                p.ingest_coarse_job(
-                    dim,
-                    pos,
-                    [DistantSample::NoSurface(missing.x, missing.z)],
-                    (0, 1),
-                    outcome,
-                    |_, b: u32| b
-                ),
-                DistantCoverage::Unavailable
+                ingest_test_coarse_grid(&mut p, dim, pos, &cells, None, outcome),
+                DistantCoverage::Incomplete
             );
             assert_eq!(p.stores[dim].coarse_cells_needed(pos), cells);
         }
         assert_eq!(
-            p.ingest_coarse_job(
+            ingest_test_coarse_grid(
+                &mut p,
                 dim,
                 pos,
-                [DistantSample::Surface(first)],
-                (0, 1),
-                GenOutcome::Error,
-                |_, b| b
+                &cells[..1],
+                Some(&grid),
+                GenOutcome::Error
             ),
             DistantCoverage::Incomplete
         );
@@ -2561,23 +2552,15 @@ mod tests {
         };
         assert_eq!(retry, target);
         assert_eq!(remaining.as_slice(), &cells[1..]);
-        let samples = remaining.into_iter().map(|(cx, cz)| {
-            let col = columns[cx + cz * SECTION_SIZE];
-            if (col.x, col.z) == (400, 0) {
-                DistantSample::NoSurface(col.x, col.z)
-            } else {
-                DistantSample::Surface(col)
-            }
-        });
         let coverage =
-            p.ingest_coarse_job(dim, retry, samples, (0, 1), GenOutcome::Complete, |_, b| b);
+            ingest_test_coarse_grid(&mut p, dim, retry, &remaining, None, GenOutcome::Complete);
         assert_eq!(coverage, DistantCoverage::Unavailable);
         let store = p.stores.get_mut(dim).unwrap();
         assert_eq!(store.section(overlap).unwrap().get(8, 3, 0), cached);
         assert!(!store.is_section_complete(overlap));
         assert!(store.coarse_cells_needed(retry).is_empty());
         assert!(store.invalidate_coarse_target(retry));
-        assert_eq!(store.coarse_cells_needed(retry), [(8, 0)]);
+        assert_eq!(store.coarse_cells_needed(retry), remaining);
         assert_eq!(store.section(overlap).unwrap().get(8, 3, 0), cached);
         store.mark_coarse_target_unavailable(retry);
         p.clear_dimension(dim);

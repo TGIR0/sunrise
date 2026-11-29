@@ -355,7 +355,6 @@ impl<'a> CubeFace<'a> {
     }
 }
 
-#[doc(hidden)]
 /// Saved-world resolution records and scoped `ModMismatchEvent` operations.
 #[path = "mismatch_resolution.rs"]
 mod mismatch_resolution;

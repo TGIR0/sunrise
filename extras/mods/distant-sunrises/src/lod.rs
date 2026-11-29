@@ -750,10 +750,13 @@ impl DimensionLodStore {
     /// filled by downsampling from their children (`propagate_up`) or, in far rings, are
     /// themselves the target leaf.
     ///
-    /// Order follows DH `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-304):
-    /// ascending `chebyshevDist(center, cam) / (detail + 6)`, matching Distant Horizons'
-    /// `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-303), where `DhSectionPos`
-    /// detail starts at `SECTION_MINIMUM_DETAIL_LEVEL = 6` for our detail 0 (64 blocks).
+    /// Leaves are ordered in three fill bands ([`FillBand`]): `Seam` (the `detail 0` ring
+    /// straddling the vanilla render-distance edge), then `Backdrop` (`detail >= 2` coarsest
+    /// first so the outer horizon paints immediately), then `Rest` (interior/outer `detail 0` and
+    /// `detail 1`). Within each band, leaves are ordered by DH's
+    /// `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-304) score: ascending
+    /// `chebyshevDist(center, cam) / (detail + 6)`, where `DhSectionPos` detail starts at
+    /// `SECTION_MINIMUM_DETAIL_LEVEL = 6` for our detail 0 (64 blocks).
     pub fn desired_sections_coarse_to_fine(
         cam_x: f64,
         cam_z: f64,
@@ -775,7 +778,8 @@ impl DimensionLodStore {
     }
 
     /// Plan desired leaf sections with 5% split hysteresis (`20/19`) against `previous_splits`
-    /// and optional zoomed view-cone refinement (`zoom`).
+    /// and optional zoomed view-cone refinement (`zoom`), sorted by [`FillBand`] (`Seam ->
+    /// Backdrop -> Rest`) with DH's priority score ordering within each band.
     pub fn plan_desired_sections(
         cam_x: f64,
         cam_z: f64,
@@ -806,44 +810,73 @@ impl DimensionLodStore {
                 );
             }
         }
-        plan.leaves.sort_by(|a, b| {
-            let band_a = fill_priority_band(*a, cam_x, cam_z, vanilla_rd_chunks);
-            let band_b = fill_priority_band(*b, cam_x, cam_z, vanilla_rd_chunks);
-            band_a
-                .cmp(&band_b)
-                .then_with(|| {
-                    if band_a == 1 {
-                        // Backdrop band: coarsest first so the full horizon fills immediately.
-                        b.detail.cmp(&a.detail)
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .then_with(|| {
-                    generation_priority_score(*a, cam_x, cam_z)
-                        .total_cmp(&generation_priority_score(*b, cam_x, cam_z))
-                })
-                .then_with(|| b.detail.cmp(&a.detail))
-                .then_with(|| (a.x, a.z).cmp(&(b.x, b.z)))
+        plan.leaves.sort_by_cached_key(|&p| {
+            let band = fill_priority_band(p, cam_x, cam_z, vanilla_rd_chunks);
+            let backdrop_detail = if band == FillBand::Backdrop {
+                std::cmp::Reverse(p.detail)
+            } else {
+                std::cmp::Reverse(0)
+            };
+            // `generation_priority_score` is finite and non-negative, so `to_bits()` preserves Ord.
+            let score = generation_priority_score(p, cam_x, cam_z).to_bits();
+            (
+                band,
+                backdrop_detail,
+                score,
+                std::cmp::Reverse(p.detail),
+                p.x,
+                p.z,
+            )
         });
         plan
     }
 }
 
 /// Three-band fill queue order (matching old engine LOD's `SEAM -> BACKDROP -> REST`):
-/// - `0` (`SEAM`): `detail == 0` touching the vanilla render-distance edge (closes the chunk seam
-///   immediately).
-/// - `1` (`BACKDROP`): `detail >= 2` coarse horizon leaves, coarsest-first, so the full far
+/// - [`Self::Seam`]: `detail == 0` ring straddling the vanilla render-distance edge (one 64-block
+///   section inside to two 64-block sections outside `vanilla_rd_chunks * 16`), closing the chunk
+///   border without pulling in interior leaves already covered by loaded/saved chunks.
+/// - [`Self::Backdrop`]: `detail >= 2` coarse horizon leaves, coarsest-first, so the full far
 ///   horizon paints in the first seconds instead of waiting for all `d0`/`d1` rings.
-/// - `2` (`REST`): remaining `d0` (outside the seam) and `d1` leaves, nearest-first.
-fn fill_priority_band(p: SectionPos, cam_x: f64, cam_z: f64, vanilla_rd_chunks: u32) -> u8 {
-    let seam_limit = (vanilla_rd_chunks as f64) * 16.0 + 128.0;
-    if p.detail == 0 && p.min_horizontal_distance(cam_x, cam_z) <= seam_limit {
-        0
-    } else if p.detail >= 2 {
-        1
+/// - [`Self::Rest`]: remaining interior/outer `detail == 0` and `detail == 1` leaves, nearest-first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FillBand {
+    Seam,
+    Backdrop,
+    Rest,
+}
+
+fn fill_priority_band(p: SectionPos, cam_x: f64, cam_z: f64, vanilla_rd_chunks: u32) -> FillBand {
+    // Our choice (not a vanilla or DH constant): one detail-0 section (64 blocks) inside the
+    // square vanilla render-distance boundary catches straddling leaves, and two detail-0 sections
+    // (128 blocks) outside closes the visible seam ring around all four sides and corners.
+    const SEAM_INNER_MARGIN: f64 = SECTION_SIZE as f64;
+    const SEAM_OUTER_MARGIN: f64 = (SECTION_SIZE * 2) as f64;
+    if p.detail == 0 {
+        let (ox, oz) = p.block_origin();
+        let span = p.block_span() as f64;
+        let dx = (ox as f64 - cam_x).max(cam_x - (ox as f64 + span)).max(0.0);
+        let dz = (oz as f64 - cam_z).max(cam_z - (oz as f64 + span)).max(0.0);
+        // Chebyshev distance matches vanilla's square loaded chunk area so diagonal corners land
+        // in Seam alongside axis-aligned edges.
+        let dist = dx.max(dz);
+        let (inner, outer) = if vanilla_rd_chunks == 0 {
+            (0.0, SEAM_INNER_MARGIN)
+        } else {
+            let edge = (vanilla_rd_chunks as f64) * 16.0;
+            (
+                (edge - SEAM_INNER_MARGIN).max(0.0),
+                edge + SEAM_OUTER_MARGIN,
+            )
+        };
+        if (inner..=outer).contains(&dist) {
+            return FillBand::Seam;
+        }
+    }
+    if p.detail >= 2 {
+        FillBand::Backdrop
     } else {
-        2
+        FillBand::Rest
     }
 }
 
@@ -1029,33 +1062,78 @@ mod tests {
 
     #[test]
     fn desired_sections_orders_seam_then_backdrop_then_rest() {
+        // Pin `generation_priority_score` to DH `WorldGenerationQueue.tryStartNextWorldGenTask`
+        // (lines 302-303): detail 0 at center 736 (736 / 6) vs detail 4 at center 2560 (2560 / 10).
+        let near_d0 = SectionPos::new(0, 11, 0); // center x = 11*64 + 32 = 736
+        let far_d4 = SectionPos::new(4, 2, 0); // center x = 2*1024 + 512 = 2560
+        let s_near = generation_priority_score(near_d0, 0.0, 0.0);
+        let s_far = generation_priority_score(far_d4, 0.0, 0.0);
+        assert!((s_near - 736.0 / 6.0).abs() < 1e-6);
+        assert!((s_far - 2560.0 / 10.0).abs() < 1e-6);
+        assert!(s_near < s_far);
+
+        // Band membership at vanilla_rd = 12 (edge = 192 blocks, seam ring = [128, 320]):
+        // - interior d0 at camera (dist 0) is Rest (already covered by loaded/saved chunks),
+        // - edge d0 at x = [192, 256) (dist 192) is Seam,
+        // - d2..=d4 are Backdrop,
+        // - outer d0 at x = [384, 448) (dist 384) and d1 are Rest.
+        assert_eq!(
+            fill_priority_band(SectionPos::new(0, 0, 0), 0.0, 0.0, 12),
+            FillBand::Rest
+        );
+        assert_eq!(
+            fill_priority_band(SectionPos::new(0, 3, 0), 0.0, 0.0, 12),
+            FillBand::Seam
+        );
+        // Diagonal corner at x=[192,256), z=[192,256): Chebyshev dist 192 (Euclidean 271.5) must
+        // land in Seam so square vanilla-edge corners close alongside axis edges.
+        assert_eq!(
+            fill_priority_band(SectionPos::new(0, 3, 3), 0.0, 0.0, 12),
+            FillBand::Seam
+        );
+        assert_eq!(
+            fill_priority_band(SectionPos::new(0, 6, 0), 0.0, 0.0, 12),
+            FillBand::Rest
+        );
+        assert_eq!(
+            fill_priority_band(SectionPos::new(1, 3, 0), 0.0, 0.0, 12),
+            FillBand::Rest
+        );
+        assert_eq!(
+            fill_priority_band(SectionPos::new(2, 2, 0), 0.0, 0.0, 12),
+            FillBand::Backdrop
+        );
+        assert_eq!(fill_priority_band(far_d4, 0.0, 0.0, 12), FillBand::Backdrop);
+
         let cfg = DhConfig {
             render_distance_chunks: 512,
             ..DhConfig::default()
         };
         let desired =
             DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(0.0, 0.0, cfg, 12);
-        let bands: Vec<u8> = desired
+        let bands: Vec<FillBand> = desired
             .iter()
             .map(|p| fill_priority_band(*p, 0.0, 0.0, 12))
             .collect();
-        // Bands are monotonically non-decreasing: SEAM (0) -> BACKDROP (1) -> REST (2).
         assert!(
             bands.windows(2).all(|w| w[0] <= w[1]),
-            "leaves must stay ordered SEAM -> BACKDROP -> REST"
+            "leaves must stay ordered Seam -> Backdrop -> Rest"
         );
-        assert!(bands.contains(&0), "expected SEAM leaves");
-        assert!(bands.contains(&1), "expected BACKDROP leaves");
-        assert!(bands.contains(&2), "expected REST leaves");
-        // Within BACKDROP (band 1), coarser detail (d4) sorts before finer detail (d2).
+        assert!(bands.contains(&FillBand::Seam), "expected Seam leaves");
+        assert!(
+            bands.contains(&FillBand::Backdrop),
+            "expected Backdrop leaves"
+        );
+        assert!(bands.contains(&FillBand::Rest), "expected Rest leaves");
+
         let backdrop: Vec<u8> = desired
             .iter()
-            .filter(|p| fill_priority_band(**p, 0.0, 0.0, 12) == 1)
+            .filter(|p| fill_priority_band(**p, 0.0, 0.0, 12) == FillBand::Backdrop)
             .map(|p| p.detail)
             .collect();
         assert!(
             backdrop.windows(2).all(|w| w[0] >= w[1]),
-            "BACKDROP band must sort coarsest-first"
+            "Backdrop band must sort coarsest-first"
         );
     }
 

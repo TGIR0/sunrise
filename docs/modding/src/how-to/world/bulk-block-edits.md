@@ -62,15 +62,16 @@ onto background worker threads to avoid blocking the server tick.
   (a single column is `side = 1`), anchored on vanilla's `ChunkGenerator.getBaseColumn` and
   `getBaseHeight`:
   - `ColumnGrid` stores deduplicated `blocks()` (`&[BlockState]`) and `biomes()` (`&[BiomeKey]`)
-    palettes and one flat span array with zero per-column heap allocations.
+    palettes and one flat span array across the mod-API boundary.
   - `column_spans(dx, dz)` returns non-air vertical runs `[y0, y1)` ordered bottom-to-top (air
     runs are omitted). `column_biome(dx, dz)` returns `Option<&BiomeKey>`, `column_surface_y(dx, dz)`
     returns vanilla `OCEAN_FLOOR` height, and `column_water_y(dx, dz)` returns fluid height above
     the surface (or `None` on dry land / void).
   - `ColumnGridQuality::Exact` matches undecorated `GenerationStage::Surface` columns without cave
-    carving. `ColumnGridQuality::Approximate` uses a 64-block coarse vertical band pass, shared 2D
-    density planes, and a coarser vertical step at wide `step`, trading thin overhangs and floating
-    islands for higher throughput.
+    carving or local fluid aquifers (`Aquifer.createDisabled`: sea-level fluid is included, while
+    underground and local aquifer water and lava pockets are not sampled). `ColumnGridQuality::Approximate`
+    uses a 64-block coarse vertical band pass, shared 2D density planes, and a coarser vertical step
+    at wide `step`, trading thin overhangs and floating islands for higher throughput.
   - Rejects `step <= 0`, `side == 0`, coordinate overflow, or out-of-bounds corners with
     `Err(GenerationError::InvalidPos)`. Custom generators without a noise column pipeline return
     `Err(GenerationError::Unavailable)`.

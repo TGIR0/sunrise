@@ -7,6 +7,8 @@ pub use world::detached_generator::{
 pub use world::saved_chunk::{SavedChunkError, SavedChunkReader};
 mod __private {
     pub use world::chunk_snapshot::ChunkSnapshotBackend;
-    pub use world::detached_generator::DetachedGeneratorBackend;
+    pub use world::detached_generator::{
+        ColumnGridParts, DetachedGeneratorBackend, build_column_grid,
+    };
     pub use world::saved_chunk::SavedChunkReaderBackend;
 }

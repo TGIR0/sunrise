@@ -1704,32 +1704,164 @@ struct BiomeMemo {
     /// quarts: per quart, those strays were most of the climate samples.)
     cell: i32,
 }
-/// The biome at `quart`, resolved once per quart (`Biomes::Memo`).
-fn memo_biome(
+/// Resolve the biome at `quart`, optionally caching through `memo` (`Biomes::Memo`).
+fn resolve_biome(
     data: &GeneratorData,
     resolver: &mut super::biome_source::BiomeSourceResolver<'_>,
     context: &mut SamplerContext,
-    memo: &mut BiomeMemo,
+    memo: Option<&mut BiomeMemo>,
     quart: [i32; 3],
 ) -> Result<BiomeId, MaterialRuleError> {
-    let key = if memo.cell > 0 {
-        [
-            quart[0].div_euclid(memo.cell),
-            0,
-            quart[2].div_euclid(memo.cell),
-        ]
-    } else {
-        quart
-    };
-    if let Some(&id) = memo.biomes.get(&key) {
+    if let Some(memo) = memo {
+        let key = if memo.cell > 0 {
+            [
+                quart[0].div_euclid(memo.cell),
+                0,
+                quart[2].div_euclid(memo.cell),
+            ]
+        } else {
+            quart
+        };
+        if let Some(&id) = memo.biomes.get(&key) {
+            return Ok(id);
+        }
+        let name = resolver
+            .sample(context, quart)
+            .map_err(|_| MaterialRuleError::BiomeQueryFailed)?;
+        let id = data.biome_id(name).ok_or(MaterialRuleError::MissingBiome)?;
+        memo.biomes.insert(key, id);
         return Ok(id);
     }
     let name = resolver
         .sample(context, quart)
         .map_err(|_| MaterialRuleError::BiomeQueryFailed)?;
-    let id = data.biome_id(name).ok_or(MaterialRuleError::MissingBiome)?;
-    memo.biomes.insert(key, id);
-    Ok(id)
+    data.biome_id(name).ok_or(MaterialRuleError::MissingBiome)
+}
+
+/// Top-down scan state shared by `surface_sample` and `lod_grid`: tracks the highest solid block
+/// (`top`), any fluid above it (`water`), solid depth (`below`), and merges adjacent non-air runs.
+#[derive(Default)]
+struct ColumnScan {
+    top: Option<(i32, BlockStateId)>,
+    water: Option<(i32, BlockStateId)>,
+    below: i32,
+    complete: bool,
+}
+
+impl ColumnScan {
+    /// Feed one block while descending a column; appends merged non-air runs to `spans` when given.
+    /// Returns `true` when the caller can stop early (surface complete and no spans requested).
+    fn push(
+        &mut self,
+        y: i32,
+        state: BlockStateId,
+        is_air: bool,
+        has_fluid: bool,
+        mut spans: Option<&mut Vec<(i32, i32, BlockStateId)>>,
+    ) -> bool {
+        if let Some(spans) = spans.as_mut()
+            && !is_air
+        {
+            if let Some((min, _, previous)) = spans.last_mut()
+                && *min == y + 1
+                && *previous == state
+            {
+                *min = y;
+            } else {
+                spans.push((y, y + 1, state));
+            }
+        }
+        if self.complete {
+            return false;
+        }
+        if is_air || has_fluid {
+            if self.top.is_some() {
+                self.complete = true;
+                return spans.is_none();
+            }
+            if has_fluid {
+                self.water.get_or_insert((y + 1, state));
+            } else {
+                // Match the material traversal's water reset across air gaps.
+                self.water = None;
+            }
+        } else {
+            self.top.get_or_insert((y + 1, state));
+            self.below += 1;
+        }
+        false
+    }
+
+    fn extend_floor(
+        &mut self,
+        min: i32,
+        band_min: i32,
+        fill: BlockStateId,
+        spans: &mut Vec<(i32, i32, BlockStateId)>,
+    ) {
+        if band_min <= min {
+            return;
+        }
+        if self.top.is_some() && !self.complete {
+            self.below += band_min - min;
+        }
+        match spans.last_mut() {
+            Some((low, _, state)) if *low == band_min && *state == fill => *low = min,
+            _ => spans.push((min, band_min, fill)),
+        }
+    }
+}
+
+/// Apply the dimension's surface material rule down to `max_depth` blocks below `height`, splicing
+/// painted states into `spans` when present and returning the painted top state (`depth == 1`).
+#[allow(clippy::too_many_arguments)]
+fn paint_column_spans<R: RandomSource, S: MaterialSurfaceQueries>(
+    material: &mut MaterialConditions<R, MaterialDensitySources<S>>,
+    rule: usize,
+    wx: i32,
+    wz: i32,
+    height: i32,
+    initial_state: BlockStateId,
+    water: Option<(i32, BlockStateId)>,
+    below: i32,
+    max_depth: i32,
+    mut spans: Option<&mut Vec<(i32, i32, BlockStateId)>>,
+) -> Result<BlockStateId, MaterialRuleError> {
+    let mut surface_state = initial_state;
+    material.update_xz(wx, wz, 0, 0);
+    let water_y = water.map_or(i32::MIN, |(h, _)| h);
+    for depth in 1..=below.min(max_depth) {
+        let y = height - depth;
+        material.update_y(depth, below - depth + 1, water_y, y);
+        let existing = match spans.as_deref() {
+            Some(s) => match s.iter().position(|&(min, max, _)| min <= y && y < max) {
+                Some(idx) => Some((idx, s[idx])),
+                None => continue,
+            },
+            None => None,
+        };
+        let fallback = existing.map_or(initial_state, |(_, (_, _, old))| old);
+        let painted = material
+            .try_apply(rule, BlockPos::new(wx, y, wz))?
+            .unwrap_or(fallback);
+        if depth == 1 {
+            surface_state = painted;
+        }
+        if let (Some(spans), Some((idx, (min, max, old)))) = (spans.as_deref_mut(), existing)
+            && old != painted
+        {
+            let mut replacement = Vec::with_capacity(3);
+            if y + 1 < max {
+                replacement.push((y + 1, max, old));
+            }
+            replacement.push((y, y + 1, painted));
+            if min < y {
+                replacement.push((min, y, old));
+            }
+            spans.splice(idx..=idx, replacement);
+        }
+    }
+    Ok(surface_state)
 }
 // Per quart cell of a block-biome lookup: a lazy equality proof for its
 // eight corners, or (when they differ) their jitter and biomes, so the blocks
@@ -1887,17 +2019,18 @@ impl<R: RandomSource> MaterialSurfaceQueries for SurfaceQueries<'_, '_, R> {
                     .biome(p)
                     .map_err(|_| MaterialRuleError::MissingBiome)?,
             },
-            Biomes::Resolver(resolver, context) => {
-                let name = resolver
-                    .sample(context, self.pipeline.zoom.quart_at_block(p))
-                    .map_err(|_| MaterialRuleError::BiomeQueryFailed)?;
-                data.biome_id(name).ok_or(MaterialRuleError::MissingBiome)?
-            }
-            Biomes::Memo(resolver, context, memo) => memo_biome(
+            Biomes::Resolver(resolver, context) => resolve_biome(
                 data,
                 resolver,
                 context,
-                memo,
+                None,
+                self.pipeline.zoom.quart_at_block(p),
+            )?,
+            Biomes::Memo(resolver, context, memo) => resolve_biome(
+                data,
+                resolver,
+                context,
+                Some(memo),
                 self.pipeline.zoom.quart_at_block(p),
             )?,
         };
@@ -2359,53 +2492,25 @@ where
         z: i32,
         mut spans: Option<&mut Vec<(i32, i32, BlockStateId)>>,
     ) -> Option<SurfaceSample> {
-        let mut top = None;
-        let mut water = None;
-        let mut below = 0;
-        let mut surface_complete = false;
-        let mut visit = |y, state| {
+        let mut scan = ColumnScan::default();
+        self.noise_column(x, z, &mut |y, state| {
             let properties = self.data.states.get(state);
-            if let Some(spans) = spans.as_mut()
-                && !properties.is_air()
-            {
-                if let Some((min, _, previous)) = spans.last_mut()
-                    && *min == y + 1
-                    && *previous == state
-                {
-                    *min = y;
-                } else {
-                    spans.push((y, y + 1, state));
-                }
-            }
-            if surface_complete {
-                return false;
-            }
-            if properties.is_air() || properties.has_fluid() {
-                if top.is_some() {
-                    surface_complete = true;
-                    return spans.is_none();
-                }
-                if properties.has_fluid() {
-                    water.get_or_insert((y + 1, state));
-                } else {
-                    // Match the material traversal's water reset across air gaps.
-                    water = None;
-                }
-            } else {
-                top.get_or_insert((y + 1, state));
-                below += 1;
-            }
-            false
-        };
-        self.noise_column(x, z, &mut visit);
-        let (height, state) = top?;
+            scan.push(
+                y,
+                state,
+                properties.is_air(),
+                properties.has_fluid(),
+                spans.as_deref_mut(),
+            )
+        });
+        let (height, state) = scan.top?;
         // A superflat surface is its top layer, with its one biome.
         if let Some(flat) = &self.flat {
             let biome = flat.biome?;
             return Some(SurfaceSample {
                 height,
                 state,
-                water,
+                water: scan.water,
                 biome,
             });
         }
@@ -2417,10 +2522,14 @@ where
         );
         // Use a fresh bounded context: far samples must not grow the chunk/structure caches.
         let mut biome_context = SamplerContext::default();
-        let biome = resolver
-            .sample(&mut biome_context, self.zoom.quart_at_block(position))
-            .ok()?;
-        let biome = self.data.biome_id(biome)?;
+        let biome = resolve_biome(
+            &self.data,
+            &mut resolver,
+            &mut biome_context,
+            None,
+            self.zoom.quart_at_block(position),
+        )
+        .ok()?;
         let volume = DensityVolume::new([1; 3], [x, y, z], [1; 3]).ok()?;
         let queries = SurfaceQueries {
             pipeline: self,
@@ -2440,25 +2549,23 @@ where
             MaterialConditions::<R, _>::new(self.generation(), self.root.clone(), sources);
         let rule = material.add_rule(self.rule.clone()).ok()?;
         // shortcut: distant surfaces omit slope rules and column extensions; nearby chunks provide full terrain.
-        material.update_xz(x, z, 0, 0);
-        material.update_y(1, below, water.map_or(i32::MIN, |(height, _)| height), y);
-        let state = material.try_apply(rule, position).ok()?.unwrap_or(state);
-        if let Some(spans) = spans
-            && let Some(index) = spans.iter().position(|&(min, max, _)| min <= y && y < max)
-            && spans[index].2 != state
-        {
-            let (min, max, _) = spans[index];
-            if min == y {
-                spans[index].2 = state;
-            } else {
-                spans[index].1 = y;
-                spans.insert(index, (y, max, state));
-            }
-        }
+        let state = paint_column_spans(
+            &mut material,
+            rule,
+            x,
+            z,
+            height,
+            state,
+            scan.water,
+            scan.below,
+            1,
+            spans,
+        )
+        .ok()?;
         Some(SurfaceSample {
             height,
             state,
-            water,
+            water: scan.water,
             biome,
         })
     }
@@ -2631,10 +2738,7 @@ where
         for dz in 0..side {
             for dx in 0..side {
                 let (wx, wz) = (x + dx as i32 * width, z + dz as i32 * width);
-                let mut top = None;
-                let mut water = None;
-                let mut below = 0;
-                let mut complete = false;
+                let mut scan = ColumnScan::default();
                 let mut spans: Vec<(i32, i32, BlockStateId)> = Vec::new();
                 for (iy, density) in profile.iter_mut().enumerate() {
                     *density = value(wx, iy, wz);
@@ -2647,61 +2751,35 @@ where
                         .compute_substance([wx, y, wz], f64::from(density))
                         .unwrap_or(self.settings.default_block);
                     let properties = self.data.states.get(state);
-                    if !properties.is_air() {
-                        if let Some((min, _, old)) = spans.last_mut()
-                            && *min == y + 1
-                            && *old == state
-                        {
-                            *min = y;
-                        } else {
-                            spans.push((y, y + 1, state));
-                        }
-                    }
-                    if !complete {
-                        if properties.is_air() || properties.has_fluid() {
-                            if top.is_some() {
-                                complete = true;
-                            } else if properties.has_fluid() {
-                                water.get_or_insert((y + 1, state));
-                            } else {
-                                water = None;
-                            }
-                        } else {
-                            top.get_or_insert((y + 1, state));
-                            below += 1;
-                        }
-                    }
+                    scan.push(
+                        y,
+                        state,
+                        properties.is_air(),
+                        properties.has_fluid(),
+                        Some(&mut spans),
+                    );
                 }
-                if band_min > min {
-                    let fill = self.settings.default_block;
-                    if top.is_some() && !complete {
-                        below += band_min - min;
-                    }
-                    match spans.last_mut() {
-                        Some((low, _, state)) if *low == band_min && *state == fill => *low = min,
-                        _ => spans.push((min, band_min, fill)),
-                    }
-                }
+                scan.extend_floor(min, band_min, self.settings.default_block, &mut spans);
                 // A void cell has no surface to tint: a placeholder biome.
-                let biome = if let Some((height, _)) = top {
-                    memo_biome(
+                let biome = if let Some((height, _)) = scan.top {
+                    resolve_biome(
                         &self.data,
                         &mut resolver,
                         &mut biome_context,
-                        &mut biome_memo,
+                        Some(&mut biome_memo),
                         self.zoom.quart_at_block(BlockPos::new(wx, height - 1, wz)),
                     )
                     .map_err(stage("far biome"))?
                 } else {
                     BiomeId(0)
                 };
-                geometry.push((top, water, below, spans, biome));
+                geometry.push((scan, spans, biome));
             }
         }
-        if geometry.iter().all(|column| column.0.is_none()) {
+        if geometry.iter().all(|(scan, _, _)| scan.top.is_none()) {
             return Ok(geometry
                 .into_iter()
-                .map(|(_, _, _, spans, _)| (None, spans))
+                .map(|(_, spans, _)| (None, spans))
                 .collect());
         }
         let volume =
@@ -2726,54 +2804,33 @@ where
             .add_rule(self.rule.clone())
             .map_err(stage("far material"))?;
         let mut result = Vec::with_capacity(total);
-        for (index, (top, water, below, mut spans, biome)) in geometry.into_iter().enumerate() {
+        for (index, (scan, mut spans, biome)) in geometry.into_iter().enumerate() {
             let (wx, wz) = (
                 x + (index % side) as i32 * width,
                 z + (index / side) as i32 * width,
             );
-            let Some((height, mut state)) = top else {
+            let Some((height, initial_state)) = scan.top else {
                 result.push((None, spans));
                 continue;
             };
-            material.update_xz(wx, wz, 0, 0);
-            for depth in 1..=below.min(material_depth) {
-                let y = height - depth;
-                material.update_y(
-                    depth,
-                    below - depth + 1,
-                    water.map_or(i32::MIN, |(height, _)| height),
-                    y,
-                );
-                let Some(index) = spans.iter().position(|&(min, max, _)| min <= y && y < max)
-                else {
-                    continue;
-                };
-                let (min, max, old) = spans[index];
-                let painted = material
-                    .try_apply(rule, BlockPos::new(wx, y, wz))
-                    .map_err(stage("far material"))?
-                    .unwrap_or(old);
-                if depth == 1 {
-                    state = painted;
-                }
-                if old == painted {
-                    continue;
-                }
-                let mut replacement = Vec::with_capacity(3);
-                if y + 1 < max {
-                    replacement.push((y + 1, max, old));
-                }
-                replacement.push((y, y + 1, painted));
-                if min < y {
-                    replacement.push((min, y, old));
-                }
-                spans.splice(index..=index, replacement);
-            }
+            let state = paint_column_spans(
+                &mut material,
+                rule,
+                wx,
+                wz,
+                height,
+                initial_state,
+                scan.water,
+                scan.below,
+                material_depth,
+                Some(&mut spans),
+            )
+            .map_err(stage("far material"))?;
             result.push((
                 Some(SurfaceSample {
                     height,
                     state,
-                    water,
+                    water: scan.water,
                     biome,
                 }),
                 spans,
@@ -3921,41 +3978,92 @@ mod tests {
 
     /// Pins `lod_grid(..., approximate = false)` (`ColumnGridQuality::Exact`) against
     /// `ProtoStage::Surface` chunk columns on the same seed.
+    ///
+    /// Every column must match `ProtoStage::Surface` exactly unless `ProtoStage::Surface` placed a
+    /// local fluid aquifer pocket (`NoiseBasedChunkGenerator`'s `NoiseBasedAquifer`, whereas
+    /// `lod_grid` uses vanilla's `Aquifer.createDisabled` / `DisabledAquifer` which omits local
+    /// fluid-pocket aquifers above sea level).
     #[test]
     #[ignore = "daily"]
     fn lod_grid_exact_matches_surface_chunk_columns() {
         let data = prepared_data();
         let generator = OverworldGenerator::without_structures(data, 1234).expect("generator");
+        let states = generator.data().block_states();
         let mut worker = generator.worker();
         let chunk = worker
             .generate_proto_stage(ChunkPos::new(0, 0), ProtoStage::Surface)
             .expect("surface chunk");
         let grid = worker.lod_grid(0, 0, 1, 16, false).expect("exact grid");
         assert_eq!(grid.len(), 16 * 16);
-        let mut matched_surface = 0usize;
-        let mut total_columns = 0usize;
+        let mut exact_matches = 0usize;
+        let mut aquifer_exceptions = 0usize;
         for z in 0..16 {
             for x in 0..16 {
                 let (surface, spans) = &grid[z * 16 + x];
                 assert!(spans.iter().all(|&(min, max, _)| min < max));
                 assert!(spans.windows(2).all(|pair| pair[1].1 <= pair[0].0));
-                let Some(surface) = surface else { continue };
-                total_columns += 1;
+                let surface = surface.expect("overworld column has surface");
                 let top_h = surface.water.map_or(surface.height, |(w, _)| w);
-                // `DisabledAquifer` omits local fluid-pocket aquifers, so surface height matches
-                // vanilla `ProtoStage::Surface` on dry / sea-level columns.
-                if top_h == chunk.surface_height(x as i32, z as i32)
+                let chunk_h = chunk.surface_height(x as i32, z as i32);
+                if top_h == chunk_h
                     && surface.state == chunk.block(x as i32, surface.height - 1, z as i32)
                 {
-                    matched_surface += 1;
+                    exact_matches += 1;
+                } else {
+                    // Narrow exception: `NoiseBasedChunkGenerator` runs `NoiseBasedAquifer`,
+                    // whereas `lod_grid` uses `Aquifer.createDisabled` (`DisabledAquifer`), so
+                    // only columns where `ProtoStage::Surface` placed a local fluid aquifer pocket
+                    // may differ in fluid height.
+                    let chunk_top = chunk.block(x as i32, chunk_h - 1, z as i32);
+                    assert!(
+                        states.get(chunk_top).has_fluid(),
+                        "non-aquifer column ({x}, {z}) differed: grid top_h={top_h} state={:?} vs chunk_h={chunk_h} state={:?}",
+                        surface.state,
+                        chunk_top,
+                    );
+                    aquifer_exceptions += 1;
                 }
             }
         }
-        assert_eq!(total_columns, 256);
+        assert_eq!(exact_matches + aquifer_exceptions, 256);
         assert!(
-            matched_surface >= 240,
-            "expected >= 240/256 columns to match ProtoStage::Surface exactly, got {matched_surface}"
+            exact_matches >= 240,
+            "expected most columns to match ProtoStage::Surface exactly (got {exact_matches}/256, aquifer_exceptions={aquifer_exceptions})"
         );
+    }
+
+    /// Exercises the superflat early return in `lod_grid` (reusing `FlatGenerator`'s cached biome
+    /// and flat layer spans across every column in the grid).
+    #[test]
+    #[ignore = "daily"]
+    fn lod_grid_superflat_returns_flat_layers_and_biome() {
+        let data = prepared_data();
+        let settings = FlatSettings {
+            layers: vec![
+                ("minecraft:bedrock".into(), 1),
+                ("minecraft:dirt".into(), 2),
+                ("minecraft:grass_block".into(), 1),
+            ],
+            biome: "minecraft:plains".into(),
+            structure_overrides: Some(Vec::new()),
+            features: false,
+            lakes: false,
+        };
+        let generator =
+            OverworldGenerator::flat(data, 1234, &settings, false, None).expect("flat generator");
+        let mut worker = generator.worker();
+        let expected = worker.surface_column(0, 0);
+        let grid = worker.lod_grid(-16, 32, 8, 4, true).expect("flat lod_grid");
+        assert_eq!(grid.len(), 16);
+        for (surface, spans) in &grid {
+            let s = surface.expect("flat column has surface");
+            let e = expected.0.expect("expected flat surface");
+            assert_eq!(s.height, e.height);
+            assert_eq!(s.state, e.state);
+            assert_eq!(s.water, e.water);
+            assert_eq!(s.biome, e.biome);
+            assert_eq!(spans, &expected.1);
+        }
     }
 
     /// Sampler micro-benchmark: same seed (1234) and 64x64 area (`step = 16`), comparing
