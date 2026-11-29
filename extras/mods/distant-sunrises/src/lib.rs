@@ -1111,6 +1111,7 @@ enum DistantTarget {
 /// Choose the generator before checking the store it serves. Built-in detail 0..=4 jobs check
 /// octree (`.dhoct`) coverage first so a reopened world never regenerates sections loaded from
 /// `.dhoct` even when the legacy column store is empty.
+#[cfg(test)]
 fn pick_distant_target(
     cache: &mut DesiredCache,
     legacy: &DimensionLodStore,
