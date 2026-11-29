@@ -163,6 +163,8 @@ NOT_READS = {
     "sunrise-gameplay-common": {"crates"}, "sunrise-sim": {"crates"},
     "sunrise-level": {"crates/sunrise-client-render"},
     "sunrise-mod-package": {"crates"},
+    # TOML fixture strings in internals.rs tests, not reads of those crates.
+    "sunrise-mod-api-gen": {"crates/sunrise-client-lib", "crates/sunrise-friends"},
     # The retained-SDK test writes a synthetic render.rs into its temporary archive, not this checkout.
     "cargo-sunrise-mod": {"crates/sunrise-mod-render/src/render.rs"},
     "sunrise-mod-vocab": {"."}, "sunrise-port-pack": {"mods"}, "sunrise-prepare": {"crates"},

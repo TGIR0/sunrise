@@ -3,7 +3,9 @@
 //! without any checked-in generated snapshot; #3711 Q1).
 use crate::{
     Catalog,
+    dispatch::{is_render, part_trait_and_table},
     gameplay::{Borrow, GameplayAudit, GameplayPackage, RouteKind, Routing},
+    hook_id,
     host::HostCallee,
 };
 use quote::ToTokens;
@@ -11,19 +13,32 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
-use syn::{Expr, FnArg, ImplItem, Item, TraitItem};
+use syn::{FnArg, ImplItem, Item, TraitItem};
+
+const HOOK_TRAITS: &[(&str, &[&str])] = &[
+    ("Hooks", &["subscribed", "listeners", "register"]),
+    (
+        "BlockPart",
+        &["block_subscribed", "explosion_resistance_is_pure"],
+    ),
+    ("BlockEntityPart", &["block_entity_subscribed"]),
+    ("ItemPart", &["item_subscribed"]),
+    ("MenuPart", &["menu_subscribed"]),
+    ("MobEffectPart", &["effect_subscribed"]),
+    ("FluidPart", &["fluid_subscribed"]),
+    ("EntityPart", &["entity_subscribed"]),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GeneratedForwarder {
-    trait_name: String,
-    method: String,
     borrow: Borrow,
     arity: usize,
-    callee: String,
+    calls: BTreeSet<String>,
 }
 
 /// Verify bidirectional agreement between:
-/// 1. `catalog.hooks` and the generated `Hooks` trait + `HookId` enum in `mod_api_generated.rs`,
+/// 1. `catalog.hooks` and the generated `Hooks` / `*Part` traits + `HookId` enum in
+///    `mod_api_generated.rs`,
 /// 2. host areas + `routing` and the generated forwarders in `game_host_generated.rs` for every
 ///    gameplay package.
 pub(super) fn check(root: &Path, routing: &Routing, catalog: &Catalog) -> Result<(), String> {
@@ -32,6 +47,8 @@ pub(super) fn check(root: &Path, routing: &Routing, catalog: &Catalog) -> Result
 
     let areas = crate::host::load(root)?;
     for package in GameplayPackage::ALL {
+        let expected_labels = crate::host::host_method_labels(&areas, package, routing)
+            .map_err(|e| format!("{}: {e}", package.domain().key))?;
         let expected = crate::host::host_callees(&areas, package, routing)
             .map_err(|e| format!("{}: {e}", package.domain().key))?;
         let mut audit = GameplayAudit::default();
@@ -46,7 +63,7 @@ pub(super) fn check(root: &Path, routing: &Routing, catalog: &Catalog) -> Result
             ));
         }
         let generated_source = format!("mod generated {{\n{host_body}\n}}\n");
-        verify_host_forwarders_agreement(package, &expected, &generated_source)?;
+        verify_host_forwarders_agreement(package, &expected_labels, &expected, &generated_source)?;
     }
     Ok(())
 }
@@ -56,7 +73,7 @@ fn verify_hooks_agreement(catalog: &Catalog, generated_hooks_code: &str) -> Resu
         .map_err(|e| format!("generated mod_api_generated.rs parse error: {e}"))?;
 
     let mut hook_id_variants = BTreeSet::new();
-    let mut trait_methods = BTreeMap::<String, usize>::new();
+    let mut trait_methods = BTreeMap::<&'static str, BTreeSet<String>>::new();
 
     for item in &file.items {
         match item {
@@ -68,24 +85,21 @@ fn verify_hooks_agreement(catalog: &Catalog, generated_hooks_code: &str) -> Resu
                     }
                 }
             }
-            Item::Trait(tr) if tr.ident == "Hooks" => {
+            Item::Trait(tr) => {
+                let Some(&(trait_name, builtins)) =
+                    HOOK_TRAITS.iter().find(|(name, _)| tr.ident == *name)
+                else {
+                    continue;
+                };
+                let methods = trait_methods.entry(trait_name).or_default();
                 for member in &tr.items {
                     if let TraitItem::Fn(method) = member {
                         let name = method.sig.ident.to_string();
-                        if matches!(
-                            name.as_str(),
-                            "subscribed" | "register" | "hook_version" | "on_load_complete"
-                        ) {
+                        if builtins.contains(&name.as_str()) {
                             continue;
                         }
-                        let arity = method
-                            .sig
-                            .inputs
-                            .iter()
-                            .filter(|arg| matches!(arg, FnArg::Typed(_)))
-                            .count();
-                        if trait_methods.insert(name.clone(), arity).is_some() {
-                            return Err(format!("Hooks: duplicate generated method {name}"));
+                        if !methods.insert(name.clone()) {
+                            return Err(format!("{trait_name}: duplicate generated method {name}"));
                         }
                     }
                 }
@@ -94,16 +108,17 @@ fn verify_hooks_agreement(catalog: &Catalog, generated_hooks_code: &str) -> Resu
         }
     }
 
-    let mut expected_hooks = BTreeSet::new();
+    let mut seen_hooks = BTreeSet::new();
     let mut expected_variants = BTreeSet::new();
+    let mut expected_trait_methods = BTreeMap::<&'static str, BTreeSet<String>>::new();
     for hook in &catalog.hooks {
-        if hook.target.starts_with("mod_render::render::") {
+        if is_render(hook) {
             continue;
         }
-        if !expected_hooks.insert(hook.name.clone()) {
+        if !seen_hooks.insert(hook.name.as_str()) {
             return Err(format!("catalog: duplicate hook {}", hook.name));
         }
-        let pascal = to_pascal_case(&hook.name);
+        let pascal = hook_id(&hook.name);
         expected_variants.insert(pascal.clone());
         if !hook_id_variants.contains(&pascal) {
             return Err(format!(
@@ -111,23 +126,50 @@ fn verify_hooks_agreement(catalog: &Catalog, generated_hooks_code: &str) -> Resu
                 hook.name
             ));
         }
-        if !trait_methods.contains_key(&hook.name) {
-            return Err(format!(
-                "catalog/generated drift: hook {} missing Hooks::{}",
-                hook.name, hook.name
-            ));
+
+        let mut require_trait_method = |trait_name: &'static str| -> Result<(), String> {
+            expected_trait_methods
+                .entry(trait_name)
+                .or_default()
+                .insert(hook.name.clone());
+            if !trait_methods
+                .get(trait_name)
+                .is_some_and(|methods| methods.contains(&hook.name))
+            {
+                return Err(format!(
+                    "catalog/generated drift: hook {} missing {trait_name}::{}",
+                    hook.name, hook.name
+                ));
+            }
+            Ok(())
+        };
+
+        match &hook.scope {
+            Some(scope) => {
+                let (part_trait, _) = part_trait_and_table(scope.kind);
+                require_trait_method(part_trait)?;
+            }
+            None => {
+                require_trait_method("Hooks")?;
+                if let Some(part_kind) = hook.part {
+                    let (part_trait, _) = part_trait_and_table(part_kind);
+                    require_trait_method(part_trait)?;
+                }
+            }
         }
     }
 
-    for extra_variant in hook_id_variants.difference(&expected_variants) {
+    if let Some(extra_variant) = hook_id_variants.difference(&expected_variants).next() {
         return Err(format!(
             "catalog/generated drift: extra generated HookId::{extra_variant} not in catalog"
         ));
     }
-    for extra_method in trait_methods.keys() {
-        if !expected_hooks.contains(extra_method) {
+    let empty = BTreeSet::new();
+    for (trait_name, methods) in &trait_methods {
+        let expected = expected_trait_methods.get(trait_name).unwrap_or(&empty);
+        if let Some(extra_method) = methods.difference(expected).next() {
             return Err(format!(
-                "catalog/generated drift: extra generated Hooks::{extra_method} not in catalog"
+                "catalog/generated drift: extra generated {trait_name}::{extra_method} not in catalog"
             ));
         }
     }
@@ -136,7 +178,8 @@ fn verify_hooks_agreement(catalog: &Catalog, generated_hooks_code: &str) -> Resu
 
 fn verify_host_forwarders_agreement(
     package: GameplayPackage,
-    expected: &[HostCallee],
+    expected_labels: &BTreeSet<String>,
+    expected_callees: &[HostCallee],
     generated_source: &str,
 ) -> Result<(), String> {
     let library = package.domain().key;
@@ -146,54 +189,84 @@ fn verify_host_forwarders_agreement(
     let mut actual = BTreeMap::<String, GeneratedForwarder>::new();
     collect_forwarders(&file.items, &mut actual, library)?;
 
-    let mut expected_map = BTreeMap::<String, &HostCallee>::new();
-    for callee in expected {
-        if expected_map.insert(callee.label.clone(), callee).is_some() {
-            return Err(format!(
-                "{library}: duplicate expected host route {}",
-                callee.label
-            ));
-        }
+    if let Some(missing) = expected_labels
+        .iter()
+        .find(|label| !actual.contains_key(*label))
+    {
+        return Err(format!(
+            "{library}: catalog/route drift: missing generated forwarder {missing}"
+        ));
+    }
+    if let Some(extra) = actual
+        .keys()
+        .find(|label| !expected_labels.contains(*label))
+    {
+        return Err(format!(
+            "{library}: catalog/route drift: extra generated forwarder {extra} not in routes"
+        ));
     }
 
-    for (label, exp) in &expected_map {
+    let mut expected_by_label = BTreeMap::<&str, Vec<&HostCallee>>::new();
+    for callee in expected_callees {
+        expected_by_label
+            .entry(callee.label.as_str())
+            .or_default()
+            .push(callee);
+    }
+
+    for (label, callees) in expected_by_label {
+        if label == "items" {
+            for exp in callees {
+                let expected_callee = expected_callee_path(package, exp);
+                let expected_norm = normalize_tokens(&expected_callee);
+                if !actual
+                    .values()
+                    .any(|generated| generated.calls.contains(&expected_norm))
+                {
+                    return Err(format!(
+                        "{library}: items: missing generated conversion receiver call {expected_callee}"
+                    ));
+                }
+            }
+            continue;
+        }
+
         let Some(generated) = actual.get(label) else {
             return Err(format!(
                 "{library}: catalog/route drift: missing generated forwarder {label}"
             ));
         };
-        if generated.method != exp.method {
-            return Err(format!(
-                "{library}: {label}: method mismatch (expected {}, generated {})",
-                exp.method, generated.method
-            ));
-        }
-        if generated.arity != exp.arity {
-            return Err(format!(
-                "{library}: {label}: arity mismatch (expected {}, generated {})",
-                exp.arity, generated.arity
-            ));
-        }
-        if exp.borrow != Borrow::None && generated.borrow != exp.borrow {
-            return Err(format!(
-                "{library}: {label}: receiver mismatch (expected {:?}, generated {:?})",
-                exp.borrow, generated.borrow
-            ));
-        }
-        let expected_callee = expected_callee_path(package, exp);
-        if normalize_tokens(&generated.callee) != normalize_tokens(&expected_callee) {
-            return Err(format!(
-                "{library}: {label}: misrouted forwarder (expected {expected_callee}, generated {})",
-                generated.callee
-            ));
-        }
-    }
-
-    for extra in actual.keys() {
-        if !expected_map.contains_key(extra) {
-            return Err(format!(
-                "{library}: catalog/route drift: extra generated forwarder {extra} not in routes"
-            ));
+        for exp in &callees {
+            let is_common_items = callees.len() > 1
+                && package == GameplayPackage::Common
+                && exp.method == "items"
+                && exp.arity == 0;
+            let is_table_of =
+                callees.len() > 1 && exp.method == "of" && exp.kind == RouteKind::Static;
+            if !is_common_items && !is_table_of {
+                if generated.arity != exp.arity {
+                    return Err(format!(
+                        "{library}: {label}: arity mismatch (expected {}, generated {})",
+                        exp.arity, generated.arity
+                    ));
+                }
+                if exp.borrow != Borrow::None && generated.borrow != exp.borrow {
+                    return Err(format!(
+                        "{library}: {label}: receiver mismatch (expected {:?}, generated {:?})",
+                        exp.borrow, generated.borrow
+                    ));
+                }
+            }
+            let expected_callee = expected_callee_path(package, exp);
+            let expected_norm = normalize_tokens(&expected_callee);
+            let matched = generated.calls.contains(&expected_norm)
+                || (is_common_items && generated.calls.contains("Self::items"));
+            if !matched {
+                return Err(format!(
+                    "{library}: {label}: misrouted forwarder (expected {expected_callee}, generated {:?})",
+                    generated.calls
+                ));
+            }
         }
     }
 
@@ -212,7 +285,12 @@ fn expected_callee_path(package: GameplayPackage, callee: &HostCallee) -> String
             callee.owner,
             callee.method
         )
-    } else if callee.owner.contains('<') {
+    } else if syn::parse_str::<syn::TypePath>(&callee.owner).is_ok_and(|ty| {
+        ty.path
+            .segments
+            .last()
+            .is_some_and(|segment| !segment.arguments.is_empty())
+    }) {
         format!("<{}>::{}", callee.owner, callee.method)
     } else {
         format!("{}::{}", callee.owner, callee.method)
@@ -260,17 +338,14 @@ fn collect_forwarders(
                         .iter()
                         .filter(|arg| matches!(arg, FnArg::Typed(_)))
                         .count();
-                    let callee = extract_callee(&method.block.stmts)
-                        .ok_or_else(|| format!("{library}: {label}: could not extract callee"))?;
+                    let calls = collect_calls(&method.block.stmts);
                     if out
                         .insert(
                             label.clone(),
                             GeneratedForwarder {
-                                trait_name: trait_name.clone(),
-                                method: name,
                                 borrow,
                                 arity,
-                                callee,
+                                calls,
                             },
                         )
                         .is_some()
@@ -285,63 +360,37 @@ fn collect_forwarders(
     Ok(())
 }
 
-fn extract_callee(stmts: &[syn::Stmt]) -> Option<String> {
-    fn walk_expr(expr: &Expr) -> Option<String> {
-        match expr {
-            Expr::Call(call) => Some(call.func.to_token_stream().to_string()),
-            Expr::Block(block) => extract_callee(&block.block.stmts),
-            Expr::Return(ret) => ret.expr.as_deref().and_then(walk_expr),
-            Expr::Group(g) => walk_expr(&g.expr),
-            Expr::Paren(p) => walk_expr(&p.expr),
-            Expr::Try(t) => walk_expr(&t.expr),
-            Expr::Unsafe(u) => extract_callee(&u.block.stmts),
-            _ => None,
+fn collect_calls(stmts: &[syn::Stmt]) -> BTreeSet<String> {
+    struct CallCollector(BTreeSet<String>);
+    impl<'ast> syn::visit::Visit<'ast> for CallCollector {
+        fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+            self.0
+                .insert(normalize_tokens(&node.func.to_token_stream().to_string()));
+            syn::visit::visit_expr_call(self, node);
         }
     }
-    for stmt in stmts.iter().rev() {
-        match stmt {
-            syn::Stmt::Expr(expr, _) => {
-                if let Some(found) = walk_expr(expr) {
-                    return Some(found);
-                }
-            }
-            syn::Stmt::Local(local) => {
-                if let Some(init) = &local.init
-                    && let Some(found) = walk_expr(&init.expr)
-                {
-                    return Some(found);
-                }
-            }
-            _ => {}
-        }
+    let mut collector = CallCollector(BTreeSet::new());
+    for stmt in stmts {
+        syn::visit::Visit::visit_stmt(&mut collector, stmt);
     }
-    None
+    collector.0
 }
 
 fn normalize_tokens(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-fn to_pascal_case(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::{Hook, PartKind, PartScope, Side};
 
-    fn sample_callees() -> Vec<HostCallee> {
-        vec![
+    fn sample_callees() -> (BTreeSet<String>, Vec<HostCallee>) {
+        let labels = ["AlphaHost::alpha", "BetaHost::beta"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let callees = vec![
             HostCallee {
                 label: "AlphaHost::alpha".into(),
                 owner: "::sunrise_gameplay_common::game::alpha::AlphaExt<'_>".into(),
@@ -358,31 +407,40 @@ mod tests {
                 borrow: Borrow::Shared,
                 arity: 1,
             },
-        ]
+        ];
+        (labels, callees)
     }
 
     #[test]
     fn agreement_check_catches_swapped_routes_even_with_equal_counts() {
-        let expected = sample_callees();
+        let (labels, expected) = sample_callees();
         // Counts are identical (2 expected, 2 generated), but AlphaHost::alpha and BetaHost::beta
         // have their routed owners swapped!
         let swapped_generated = r#"
 mod generated {
     impl mod_api::AlphaHost for crate::game::ServerGame<'_> {
         fn alpha(&self, x: i32) {
-            <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::beta::BetaExt<'_>>::alpha(self, x)
+            mod_api::__private::game::CallbackOwner::call_host(move || {
+                <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::beta::BetaExt<'_>>::alpha(self, x)
+            })
         }
     }
     impl mod_api::BetaHost for crate::game::ServerGame<'_> {
         fn beta(&self, x: i32) {
-            <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::alpha::AlphaExt<'_>>::beta(self, x)
+            mod_api::__private::game::CallbackOwner::call_host(move || {
+                <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::alpha::AlphaExt<'_>>::beta(self, x)
+            })
         }
     }
 }
 "#;
-        let err =
-            verify_host_forwarders_agreement(GameplayPackage::Server, &expected, swapped_generated)
-                .unwrap_err();
+        let err = verify_host_forwarders_agreement(
+            GameplayPackage::Server,
+            &labels,
+            &expected,
+            swapped_generated,
+        )
+        .unwrap_err();
         assert!(
             err.contains("AlphaHost::alpha") && err.contains("misrouted"),
             "expected misrouted AlphaHost::alpha, got: {err}"
@@ -391,22 +449,27 @@ mod generated {
 
     #[test]
     fn agreement_check_passes_when_routes_match_and_fails_on_missing_or_extra() {
-        let expected = sample_callees();
+        let (labels, expected) = sample_callees();
         let matching = r#"
 mod generated {
     impl mod_api::AlphaHost for crate::game::ServerGame<'_> {
         fn alpha(&self, x: i32) {
-            <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::alpha::AlphaExt<'_>>::alpha(self, x)
+            mod_api::__private::game::CallbackOwner::call_host(move || {
+                <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::alpha::AlphaExt<'_>>::alpha(self, x)
+            })
         }
     }
     impl mod_api::BetaHost for crate::game::ServerGame<'_> {
         fn beta(&self, x: i32) {
-            <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::beta::BetaExt<'_>>::beta(self, x)
+            mod_api::__private::game::CallbackOwner::call_host(move || {
+                <crate::game::ServerGame<'_> as ::sunrise_gameplay_common::game::beta::BetaExt<'_>>::beta(self, x)
+            })
         }
     }
 }
 "#;
-        verify_host_forwarders_agreement(GameplayPackage::Server, &expected, matching).unwrap();
+        verify_host_forwarders_agreement(GameplayPackage::Server, &labels, &expected, matching)
+            .unwrap();
 
         let missing = r#"
 mod generated {
@@ -417,10 +480,138 @@ mod generated {
     }
 }
 "#;
-        let err = verify_host_forwarders_agreement(GameplayPackage::Server, &expected, missing)
-            .unwrap_err();
+        let err =
+            verify_host_forwarders_agreement(GameplayPackage::Server, &labels, &expected, missing)
+                .unwrap_err();
         assert!(
             err.contains("BetaHost::beta") && err.contains("missing"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn hooks_agreement_checks_scoped_and_part_traits() {
+        let mut global = Hook::sample(
+            "sunrise_gameplay::game::native_hooks::native_tick",
+            Side::Server,
+        );
+        global.name = "tick".into();
+
+        let mut scoped = Hook::sample(
+            "sunrise_client_gameplay::game::native_hooks::native_add_destroy_effects",
+            Side::Client,
+        );
+        scoped.name = "add_destroy_effects".into();
+        scoped.scope = Some(PartScope {
+            kind: PartKind::Block,
+            key: "state".into(),
+        });
+
+        let mut dual = Hook::sample(
+            "sunrise_gameplay::game::native_hooks::native_block_break",
+            Side::Server,
+        );
+        dual.name = "block_break".into();
+        dual.part = Some(PartKind::Block);
+
+        let catalog = Catalog {
+            hooks: vec![global, scoped, dual],
+            draw_contexts: Vec::new(),
+            general_notes: None,
+        };
+
+        let matching = r#"
+pub enum HookId {
+    Tick,
+    AddDestroyEffects,
+    BlockBreak,
+}
+pub trait Hooks {
+    fn subscribed(&self) -> &'static [Option<HookId>];
+    fn listeners(&self) -> &'static [Listener] { &[] }
+    fn register(&self) {}
+    fn tick(&self) {}
+    fn block_break(&self) {}
+}
+pub trait BlockPart {
+    fn block_subscribed(&self) -> &'static [Option<HookId>];
+    fn explosion_resistance_is_pure(&self) -> bool { false }
+    fn add_destroy_effects(&self) {}
+    fn block_break(&self) {}
+}
+"#;
+        verify_hooks_agreement(&catalog, matching).unwrap();
+
+        // Scoped hook missing from both BlockPart and Hooks is refused.
+        let missing_scoped = r#"
+pub enum HookId {
+    Tick,
+    AddDestroyEffects,
+    BlockBreak,
+}
+pub trait Hooks {
+    fn subscribed(&self) -> &'static [Option<HookId>];
+    fn listeners(&self) -> &'static [Listener] { &[] }
+    fn register(&self) {}
+    fn tick(&self) {}
+    fn block_break(&self) {}
+}
+pub trait BlockPart {
+    fn block_subscribed(&self) -> &'static [Option<HookId>];
+    fn block_break(&self) {}
+}
+"#;
+        let err = verify_hooks_agreement(&catalog, missing_scoped).unwrap_err();
+        assert!(
+            err.contains("add_destroy_effects") && err.contains("BlockPart::add_destroy_effects"),
+            "got: {err}"
+        );
+
+        // Unscoped hook with `part = Some(Block)` missing from BlockPart is refused.
+        let missing_dual_part = r#"
+pub enum HookId {
+    Tick,
+    AddDestroyEffects,
+    BlockBreak,
+}
+pub trait Hooks {
+    fn subscribed(&self) -> &'static [Option<HookId>];
+    fn tick(&self) {}
+    fn block_break(&self) {}
+}
+pub trait BlockPart {
+    fn block_subscribed(&self) -> &'static [Option<HookId>];
+    fn add_destroy_effects(&self) {}
+}
+"#;
+        let err = verify_hooks_agreement(&catalog, missing_dual_part).unwrap_err();
+        assert!(
+            err.contains("block_break") && err.contains("BlockPart::block_break"),
+            "got: {err}"
+        );
+
+        // Extra undeclared method in a part trait is refused.
+        let extra_part = r#"
+pub enum HookId {
+    Tick,
+    AddDestroyEffects,
+    BlockBreak,
+}
+pub trait Hooks {
+    fn subscribed(&self) -> &'static [Option<HookId>];
+    fn tick(&self) {}
+    fn block_break(&self) {}
+}
+pub trait BlockPart {
+    fn block_subscribed(&self) -> &'static [Option<HookId>];
+    fn add_destroy_effects(&self) {}
+    fn block_break(&self) {}
+    fn stray_method(&self) {}
+}
+"#;
+        let err = verify_hooks_agreement(&catalog, extra_part).unwrap_err();
+        assert!(
+            err.contains("extra generated BlockPart::stray_method"),
             "got: {err}"
         );
     }

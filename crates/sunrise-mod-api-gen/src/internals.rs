@@ -2770,7 +2770,7 @@ union Value { #[cfg(windows)] windows: u32, #[cfg(test)] test_field: u32 }
                 .unwrap();
             assert_eq!(
                 stack.opaque_reason,
-                Some("not an unconditional game dependency")
+                Some("not an enabled game dependency for this build")
             );
             let source =
                 fs::read_to_string(fixture.0.join("crates/sunrise-items/src/item_stack.rs"))
