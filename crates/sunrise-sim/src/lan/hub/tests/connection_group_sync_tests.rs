@@ -351,7 +351,7 @@ fn chunk_snapshot_encodes_group_and_appearance_cells() {
             faces: 0b0010_1001,
         }),
     };
-    assert!(chunk.set_connection_cell(3, 64, 5, cell));
+    assert_eq!(chunk.set_connection_cell(3, 64, 5, cell), Some(true));
     let bodies = block_changes::encode_chunk_connection_groups(&chunk);
     let [body] = bodies.as_slice() else {
         panic!("expected one section");
