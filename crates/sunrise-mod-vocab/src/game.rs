@@ -85,22 +85,6 @@ pub struct ClientTickRate {
     pub frozen_ticks_to_run: i32,
 }
 
-/// The generator's undecorated surface, without slope rules or chunk allocation.
-/// Created only by the game.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-#[derive(sunrise_mod_api_macros::Wire)]
-pub struct TerrainColumn {
-    /// One above the highest solid block, skipping fluids (OceanFloor).
-    pub height: i32,
-    /// The block at height minus one.
-    pub block: BlockKey,
-    /// One above the highest fluid over the surface, absent on dry land.
-    pub water: Option<i32>,
-    /// Identifier from the world's biome table, including data pack biomes.
-    pub biome: String,
-}
-
 /// One loaded column's heightmap base, blocks and biome water colour, borrowed for the
 /// duration of a [`LevelRef::visit_columns`] callback.
 ///
@@ -372,29 +356,6 @@ impl<'a> CubeFace<'a> {
 }
 
 #[doc(hidden)]
-pub(crate) mod built {
-    #[allow(unused_imports)]
-    use super::*;
-    // exhaustive: the game builds it with a literal; mods only read it
-    #[derive(sunrise_mod_api_macros::Wire)]
-    pub struct TerrainColumn {
-        pub height: i32,
-        pub block: BlockKey,
-        pub water: Option<i32>,
-        pub biome: String,
-    }
-    impl From<TerrainColumn> for super::TerrainColumn {
-        fn from(v: TerrainColumn) -> Self {
-            Self {
-                height: v.height,
-                block: v.block,
-                water: v.water,
-                biome: v.biome,
-            }
-        }
-    }
-}
-
 /// Saved-world resolution records and scoped `ModMismatchEvent` operations.
 #[path = "mismatch_resolution.rs"]
 mod mismatch_resolution;

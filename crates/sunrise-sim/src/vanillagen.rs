@@ -867,16 +867,34 @@ impl VanillaTerrain {
     }
     /// Exact undecorated surface query using a caller-owned worker (no shared query lock).
     /// Custom terrain without a noise surface returns `None`.
-    pub fn detached_surface(
+    /// Direct grid sampling of vertical terrain columns, without allocating chunks or carving.
+    /// Returns `Ok(None)` for custom mod-terrain dimensions that do not use the noise pipeline.
+    pub fn detached_column_grid(
         &self,
         worker: &mut GeneratorWorker,
-        x: i32,
-        z: i32,
-    ) -> Option<crate::columns::Surface> {
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        approximate: bool,
+    ) -> std::result::Result<
+        Option<
+            Vec<(
+                Option<crate::columns::Surface>,
+                Vec<(i32, i32, BlockStateId)>,
+            )>,
+        >,
+        sunrise_world::worldgen::generator::GeneratorError,
+    > {
         if self.mod_terrain {
-            return None;
+            return Ok(None);
         }
-        Some(self.client_surface(worker.surface_sample(x, z)?))
+        let columns = worker.lod_grid(origin[0], origin[1], step, side, approximate)?;
+        Ok(Some(
+            columns
+                .into_iter()
+                .map(|(surface, spans)| (surface.map(|s| self.client_surface(s)), spans))
+                .collect(),
+        ))
     }
     /// Generate one detached chunk purely in memory up to `stage` using a caller-owned worker,
     /// without touching `World`, `Streaming`, or `SaveDir`. Returns `(chunk, has_light)`.

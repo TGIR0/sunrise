@@ -15,15 +15,14 @@ use crate::mesh::{SectionQuads, mesh_octree_section};
 use crate::network::octree_sync::{ClientEvent, MappingEntry, OctreeSectionDto, ServerSource};
 use crate::octree::Voxel;
 use crate::octree::{Face, NeighborBorders, OctreeSection, OctreeSectionPos};
-use crate::octree_ingest::{
-    DistantColumn, DistantSample, OctreeIngestStore, coarse_cell_covered, ingest_chunk_snapshot,
-    ingest_saved_chunk,
-};
+#[cfg(test)]
+use crate::octree_ingest::{DistantColumn, DistantSample, coarse_cell_covered};
+use crate::octree_ingest::{OctreeIngestStore, ingest_chunk_snapshot, ingest_saved_chunk};
 use crate::render_bridge::{SectionKey, submit_built_section};
 use crate::storage::{DEFAULT_OCTREE_COMPRESSION, LodIoWorker, OctreeLoaded, OctreeMapping};
 use mod_api::{
-    BlockKey, BlockState, ChunkSnapshot, ClientHost, Direction, Host, HostBlockStates, PlayerRef,
-    ServerHost, TerrainColumn,
+    BlockKey, BlockState, ChunkSnapshot, ClientHost, ColumnGrid, Direction, Host, HostBlockStates,
+    PlayerRef, ServerHost,
 };
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1301,6 +1300,7 @@ pub(crate) enum DistantCoverage {
     Incomplete,
 }
 
+#[cfg(test)]
 impl Pipeline {
     fn ingest_coarse_job<'a, B>(
         &mut self,
@@ -1386,71 +1386,78 @@ pub(crate) fn set_y_bounds(dim: &str, bounds: (i32, i32)) {
     }
 }
 
-/// G4: ingest the returned prefix of one finished distant-generation job. Each cell covers
-/// `2^detail` blocks and maps to one octree voxel at that detail.
+/// G4: ingest the palette-indexed [`ColumnGrid`] of one finished distant-generation job. Each cell
+/// covers `2^detail` blocks and maps to one octree voxel at that detail. Returns
+/// `(coverage, non_void_columns_written)`.
 pub(crate) fn ingest_distant(
     host: &dyn ServerHost,
     dim: &str,
     pos: SectionPos,
     cells: &[(usize, usize)],
-    samples: &[Option<TerrainColumn>],
+    grid: Option<&ColumnGrid>,
+    grid_cell_origin: (usize, usize),
     outcome: GenOutcome,
-) -> DistantCoverage {
-    // Detail 0 retains its existing snapshot/surface scheduler and completion behavior.
-    if pos.detail == 0 && !samples.iter().any(Option::is_some) {
-        return DistantCoverage::Complete;
-    }
+) -> (DistantCoverage, usize) {
+    let Some(grid) = grid else {
+        if pos.detail > 0 && outcome == GenOutcome::Complete {
+            let mut guard = PIPELINE.lock().unwrap();
+            let store = guard.stores.entry(dim.to_owned()).or_default();
+            store.mark_coarse_target_unavailable(pos);
+            return (DistantCoverage::Unavailable, 0);
+        }
+        let cov = if pos.detail == 0 {
+            DistantCoverage::Complete
+        } else {
+            DistantCoverage::Incomplete
+        };
+        return (cov, 0);
+    };
 
     let mut guard = PIPELINE.lock().unwrap();
     let p = &mut *guard;
-    let origin = pos.block_origin();
-    let step = pos.cell_size();
-    let columns = cells.iter().zip(samples).map(|(&(cx, cz), sample)| {
-        let x = origin.0 + cx as i32 * step;
-        let z = origin.1 + cz as i32 * step;
-        match sample {
-            Some(col) => DistantSample::Surface(DistantColumn {
-                x,
-                z,
-                height: col.height,
-                water: col.water,
-                block: col.block,
-                biome: &col.biome,
-            }),
-            None => DistantSample::NoSurface(x, z),
-        }
-    });
     let water = p.mapper.block_named(host, "minecraft:water");
-    let stone = p.mapper.block_named(host, "minecraft:stone");
+    // Translate the grid's deduplicated palettes once (`O(palette)` instead of `O(columns)`).
+    let block_ids: Vec<u32> = grid
+        .blocks()
+        .iter()
+        .map(|state| p.mapper.block_key(host, state.block()))
+        .collect();
+    let biome_ids: Vec<u16> = grid
+        .biomes()
+        .iter()
+        .map(|key| p.mapper.biome(key.identifier().as_str()))
+        .collect();
+
+    let mapper = &p.mapper;
     let store = p.stores.entry(dim.to_owned()).or_default();
     if store.y_bounds().is_none()
         && let Some((min_y, height)) = host.level(dim).and_then(|level| level.height(host))
     {
         store.set_y_bounds((min_y, min_y + height));
     }
-    if pos.detail > 0 {
-        return p.ingest_coarse_job(dim, pos, columns, (water, stone), outcome, |mapper, key| {
-            mapper.block_key(host, key)
-        });
-    }
 
-    let columns: Vec<_> = columns
-        .filter_map(|column| match column {
-            DistantSample::Surface(col) => Some(col),
-            DistantSample::NoSurface(..) => None,
-        })
-        .collect();
-    let mapper = std::cell::RefCell::new(&mut p.mapper);
-    crate::octree_ingest::ingest_distant_columns(
-        store,
-        &columns,
+    let written = store.ingest_column_grid(
+        pos,
+        cells,
+        grid,
+        grid_cell_origin,
+        &block_ids,
+        &biome_ids,
         water,
-        stone,
-        &mut |key| mapper.borrow_mut().block_key(host, key),
-        &mut |name| mapper.borrow_mut().biome(name),
+        &|id| mapper.opacity(id),
     );
+    let complete = if pos.detail == 0 || pos.detail > crate::octree::MAX_OCTREE_DETAIL {
+        true
+    } else {
+        store.coarse_coverage(pos) == [[u64::MAX; 16]; 4]
+    };
     propagate_and_queue(p, dim);
-    DistantCoverage::Complete
+    let cov = if complete {
+        DistantCoverage::Complete
+    } else {
+        DistantCoverage::Incomplete
+    };
+    (cov, written)
 }
 
 /// Hand up to `limit` changed sections of every dimension to the I/O worker (it coalesces newer

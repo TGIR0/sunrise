@@ -1,5 +1,5 @@
-use crate::game::TerrainColumn;
 use crate::world::chunk_snapshot::ChunkSnapshot;
+use crate::{BiomeKey, BlockState};
 use std::fmt;
 use std::sync::Arc;
 
@@ -65,6 +65,159 @@ impl fmt::Display for GenerationError {
 
 impl std::error::Error for GenerationError {}
 
+/// Sampling fidelity for [`DetachedChunkGenerator::sample_column_grid`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ColumnGridQuality {
+    /// Exact vanilla vertical density lattice (8-block Y step, 8-block surface-rule depth).
+    /// Matches undecorated [`GenerationStage::Surface`] columns without cave carving.
+    Exact,
+    /// Coarse-band accelerated sampling using a 64-block vertical band pass, shared 2D density
+    /// planes, a coarser vertical lattice at wide `step`, and 2-block surface-rule depth at
+    /// `step >= 16`.
+    ///
+    /// **What it drops:** thin overhangs and floating islands that fall between coarse vertical
+    /// lattice samples or outside the detected surface band.
+    Approximate,
+}
+
+/// One vertical run `[y0, y1)` (half-open, exclusive upper bound) of a single block state in a
+/// sampled column.
+///
+/// Air runs are omitted: gaps between spans and heights above the highest span are air.
+// no wire: returned only by the in-process `DetachedChunkGenerator::sample_column_grid`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnSpan {
+    /// Lowest block Y in this run (inclusive).
+    pub y0: i32,
+    /// One above the highest block Y in this run (exclusive, `y0 < y1`).
+    pub y1: i32,
+    /// Index into [`ColumnGrid::blocks`].
+    pub block: u32,
+}
+
+/// Palette-indexed grid of `side * side` vertical terrain columns at
+/// `(origin[0] + dx * step, origin[1] + dz * step)` in row-major (`dz * side + dx`) order,
+/// anchored on vanilla's `ChunkGenerator.getBaseColumn` and `getBaseHeight`.
+///
+/// All vertical spans live in one flat slice indexed per column (zero per-column heap
+/// allocations), and block states and biomes are deduplicated into per-grid palettes.
+/// Air runs are omitted from [`Self::column_spans`]; spans within each column are ordered
+/// bottom-to-top (`y0 < y1`, non-overlapping).
+// no wire: returned only by the in-process `DetachedChunkGenerator::sample_column_grid`.
+// exhaustive: opaque grid value with private storage; constructed only by the engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnGrid {
+    origin: [i32; 2],
+    step: i32,
+    side: usize,
+    blocks: Vec<BlockState>,
+    biomes: Vec<BiomeKey>,
+    column_biomes: Vec<Option<u32>>,
+    column_surface_y: Vec<Option<i32>>,
+    column_water_y: Vec<Option<i32>>,
+    span_offsets: Vec<u32>,
+    spans: Vec<ColumnSpan>,
+}
+
+impl ColumnGrid {
+    /// Engine-only constructor from pre-validated flat arrays.
+    // hidden: engine-only constructor; mods obtain grids from `DetachedChunkGenerator::sample_column_grid`.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        blocks: Vec<BlockState>,
+        biomes: Vec<BiomeKey>,
+        column_biomes: Vec<Option<u32>>,
+        column_surface_y: Vec<Option<i32>>,
+        column_water_y: Vec<Option<i32>>,
+        span_offsets: Vec<u32>,
+        spans: Vec<ColumnSpan>,
+    ) -> Self {
+        Self {
+            origin,
+            step,
+            side,
+            blocks,
+            biomes,
+            column_biomes,
+            column_surface_y,
+            column_water_y,
+            span_offsets,
+            spans,
+        }
+    }
+
+    /// World block `[x, z]` of column `(0, 0)`.
+    pub fn origin(&self) -> [i32; 2] {
+        self.origin
+    }
+
+    /// Block spacing between adjacent columns along X and Z.
+    pub fn step(&self) -> i32 {
+        self.step
+    }
+
+    /// Number of columns along each horizontal axis (`side * side` total).
+    pub fn side(&self) -> usize {
+        self.side
+    }
+
+    /// Deduplicated block-state palette referenced by [`ColumnSpan::block`].
+    pub fn blocks(&self) -> &[BlockState] {
+        &self.blocks
+    }
+
+    /// Deduplicated biome-key palette referenced by [`Self::column_biome_index`].
+    pub fn biomes(&self) -> &[BiomeKey] {
+        &self.biomes
+    }
+
+    fn index(&self, dx: usize, dz: usize) -> Option<usize> {
+        (dx < self.side && dz < self.side).then(|| dz * self.side + dx)
+    }
+
+    /// Non-air vertical block spans at column `(dx, dz)`, ordered bottom-to-top.
+    /// Returns an empty slice for void columns or out-of-range indices.
+    pub fn column_spans(&self, dx: usize, dz: usize) -> &[ColumnSpan] {
+        let Some(idx) = self.index(dx, dz) else {
+            return &[];
+        };
+        let start = self.span_offsets[idx] as usize;
+        let end = self.span_offsets[idx + 1] as usize;
+        &self.spans[start..end]
+    }
+
+    /// Biome at column `(dx, dz)`, or `None` for void columns or out-of-range indices.
+    pub fn column_biome(&self, dx: usize, dz: usize) -> Option<&BiomeKey> {
+        let idx = self.column_biome_index(dx, dz)? as usize;
+        self.biomes.get(idx)
+    }
+
+    /// Index into [`Self::biomes`] for column `(dx, dz)`, or `None` for void / out-of-range.
+    pub fn column_biome_index(&self, dx: usize, dz: usize) -> Option<u32> {
+        let idx = self.index(dx, dz)?;
+        self.column_biomes[idx]
+    }
+
+    /// Vanilla `OCEAN_FLOOR` height (one above the highest solid non-fluid block) at `(dx, dz)`,
+    /// matching `ChunkGenerator.getBaseHeight(..., Heightmap.Types.OCEAN_FLOOR_WG)`.
+    pub fn column_surface_y(&self, dx: usize, dz: usize) -> Option<i32> {
+        let idx = self.index(dx, dz)?;
+        self.column_surface_y[idx]
+    }
+
+    /// One above the highest fluid block sitting above the solid surface at `(dx, dz)`, or `None`
+    /// on dry land or void columns.
+    pub fn column_water_y(&self, dx: usize, dz: usize) -> Option<i32> {
+        let idx = self.index(dx, dz)?;
+        self.column_water_y[idx]
+    }
+}
+
 // hidden: engine-only backend trait; mods interact with `DetachedChunkGenerator`.
 #[doc(hidden)]
 pub trait DetachedGeneratorBackend: Send + Sync + 'static {
@@ -74,10 +227,13 @@ pub trait DetachedGeneratorBackend: Send + Sync + 'static {
         stage: GenerationStage,
     ) -> Result<ChunkSnapshot, GenerationError>;
 
-    fn sample_surface_columns(
+    fn sample_column_grid(
         &self,
-        columns: &[(i32, i32)],
-    ) -> Result<Vec<Option<TerrainColumn>>, GenerationError>;
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        quality: ColumnGridQuality,
+    ) -> Result<ColumnGrid, GenerationError>;
 }
 
 /// Thread-safe, read-only handle to a server level's world generator.
@@ -120,16 +276,25 @@ impl DetachedChunkGenerator {
         self.backend.generate_chunk(pos, stage)
     }
 
-    /// Fast undecorated column surface sample, callable off the server tick thread without
-    /// creating or holding chunks.
+    /// Samples an aligned `side * side` grid of vertical terrain columns at
+    /// `(origin[0] + dx * step, origin[1] + dz * step)` purely in memory on the caller's thread,
+    /// without creating, holding, or loading chunks.
     ///
-    /// Returns one optional [`TerrainColumn`] per input `(x, z)` in input order (`None` for void
-    /// columns or custom generators without a noise surface).
-    pub fn sample_surface_columns(
+    /// Anchored on vanilla's `ChunkGenerator.getBaseColumn` and `getBaseHeight`. A single column
+    /// query is `side = 1`.
+    ///
+    /// - Rejects `step <= 0`, `side == 0`, coordinate overflow, or out-of-bounds corners
+    ///   (`!ChunkPos.isValid`) with `Err(GenerationError::InvalidPos)`.
+    /// - Returns `Err(GenerationError::Unavailable)` once the level closes or for custom
+    ///   generators without a noise column pipeline.
+    pub fn sample_column_grid(
         &self,
-        columns: &[(i32, i32)],
-    ) -> Result<Vec<Option<TerrainColumn>>, GenerationError> {
-        self.backend.sample_surface_columns(columns)
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        quality: ColumnGridQuality,
+    ) -> Result<ColumnGrid, GenerationError> {
+        self.backend.sample_column_grid(origin, step, side, quality)
     }
 }
 
@@ -149,6 +314,9 @@ mod tests {
     #[test]
     fn detached_chunk_generator_is_send_sync() {
         assert_send_sync::<DetachedChunkGenerator>();
+        assert_send_sync::<ColumnGrid>();
+        assert_send_sync::<ColumnGridQuality>();
+        assert_send_sync::<ColumnSpan>();
         assert_send_sync::<GenerationStage>();
         assert_send_sync::<GenerationError>();
     }

@@ -57,14 +57,23 @@ is not loaded), with no column-count or total-block cap:
 open server level's generator, without creating, holding, or loading chunks. Clone and move it
 onto background worker threads to avoid blocking the server tick.
 
-- `sample_surface_columns(columns)` returns one optional `TerrainColumn` per input pair `(x, z)`,
-  in input order, without loading chunks:
-  - `height` is one above the highest solid block, skipping fluids, like OceanFloor. The scan
-    starts at the level top, so the Nether returns its bedrock roof, not a floor.
-  - `block` is that surface's `BlockKey`; `water` is one above the highest fluid over it,
-    or absent on dry land. `biome` names the biome in the world's table, including data pack biomes.
-  - Void columns and worlds without their own generator return `None`. Custom generators that
-    do not provide a noise surface also have no answer.
+- `sample_column_grid(origin, step, side, quality)` samples an aligned `side × side` grid of
+  vertical columns at `(origin[0] + dx * step, origin[1] + dz * step)` without loading chunks
+  (a single column is `side = 1`), anchored on vanilla's `ChunkGenerator.getBaseColumn` and
+  `getBaseHeight`:
+  - `ColumnGrid` stores deduplicated `blocks()` (`&[BlockState]`) and `biomes()` (`&[BiomeKey]`)
+    palettes and one flat span array with zero per-column heap allocations.
+  - `column_spans(dx, dz)` returns non-air vertical runs `[y0, y1)` ordered bottom-to-top (air
+    runs are omitted). `column_biome(dx, dz)` returns `Option<&BiomeKey>`, `column_surface_y(dx, dz)`
+    returns vanilla `OCEAN_FLOOR` height, and `column_water_y(dx, dz)` returns fluid height above
+    the surface (or `None` on dry land / void).
+  - `ColumnGridQuality::Exact` matches undecorated `GenerationStage::Surface` columns without cave
+    carving. `ColumnGridQuality::Approximate` uses a 64-block coarse vertical band pass, shared 2D
+    density planes, and a coarser vertical step at wide `step`, trading thin overhangs and floating
+    islands for higher throughput.
+  - Rejects `step <= 0`, `side == 0`, coordinate overflow, or out-of-bounds corners with
+    `Err(GenerationError::InvalidPos)`. Custom generators without a noise column pipeline return
+    `Err(GenerationError::Unavailable)`.
   - Features (trees, ores, lakes and decorations) and slope rules are not included.
 - `generate_chunk(pos, stage)` generates a full in-memory `ChunkSnapshot` up to `GenerationStage`
   (`Biomes`, `Noise`, `Surface`, `Carvers`, `Features`, `Light`) without mutating live chunks or
@@ -73,8 +82,6 @@ onto background worker threads to avoid blocking the server tick.
   engine (`has_light() == true`).
 - Once the level closes, remaining handles return `Err(GenerationError::Unavailable)` and release
   their worker state immediately.
-
-The non-exhaustive `TerrainColumn` is supplied by the game.
 
 #### Upgrading one saved compound
 

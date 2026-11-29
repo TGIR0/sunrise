@@ -2,7 +2,7 @@
 //!
 //! Architecture (Voxy-style 32³ octree renderer on Sunrise's general mod API, zero `[native.*]`):
 //! - The server ingests loaded chunks (`ChunkSnapshot`) and distant ungenerated terrain
-//!   (`DetachedChunkGenerator::sample_surface_columns`) during `level_tick_post` under
+//!   (`DetachedChunkGenerator::sample_column_grid`) during `level_tick_post` under
 //!   `host.server_has_time()` budgeting into 32³ octree sections (`octree`, `pipeline`), and
 //!   persists them (`DHLOD003` / `.dhoct`, `storage`) on a background IO worker.
 //! - `pipeline` greedy-meshes each section into 8-byte packed quads (`mesh`) using the baked
@@ -1461,7 +1461,15 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
     let coverage: Vec<_> = results
         .iter()
         .map(|res| {
-            pipeline::ingest_distant(host, dim, res.pos, &res.cells, &res.samples, res.outcome)
+            pipeline::ingest_distant(
+                host,
+                dim,
+                res.pos,
+                &res.cells,
+                res.grid.as_ref(),
+                res.grid_cell_origin,
+                res.outcome,
+            )
         })
         .collect();
 
@@ -1471,11 +1479,9 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
     {
         let store = st.dimensions.entry(dim.to_owned()).or_default();
 
-        for (res, coverage) in results.into_iter().zip(coverage) {
+        for (res, (coverage, written)) in results.into_iter().zip(coverage) {
             if (1..=MAX_OCTREE_DETAIL).contains(&res.pos.detail) {
-                store.generated_columns = store
-                    .generated_columns
-                    .saturating_add(res.samples.iter().flatten().count() as u64);
+                store.generated_columns = store.generated_columns.saturating_add(written as u64);
                 had_error |= match res.outcome {
                     GenOutcome::Error => true,
                     GenOutcome::Complete => coverage == DistantCoverage::Incomplete,
@@ -1488,33 +1494,53 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
             let mut updated_any = false;
             let mut non_empty_count = 0u64;
 
-            {
+            if let Some(grid) = res.grid.as_ref() {
                 let sec = store.get_or_create_mut(res.pos);
-                for (&(cx, cz), sample) in res.cells.iter().zip(res.samples.iter()) {
+                for &(cx, cz) in &res.cells {
                     let existing = sec.get(cx, cz);
                     if existing.source == SOURCE_LOADED_CHUNK {
                         continue;
                     }
-                    let Some(col) = sample else {
+                    let (Some(dx), Some(dz)) = (
+                        cx.checked_sub(res.grid_cell_origin.0),
+                        cz.checked_sub(res.grid_cell_origin.1),
+                    ) else {
                         continue;
                     };
+                    let Some(height) = grid.column_surface_y(dx, dz) else {
+                        continue;
+                    };
+                    let spans = grid.column_spans(dx, dz);
+                    let top_block = spans
+                        .iter()
+                        .rev()
+                        .find(|s| s.y0 <= height - 1 && height - 1 < s.y1)
+                        .or_else(|| spans.last())
+                        .and_then(|s| grid.blocks().get(s.block as usize))
+                        .map(|s| s.block());
+                    let Some(block_key) = top_block else {
+                        continue;
+                    };
+                    let biome_name = grid
+                        .column_biome(dx, dz)
+                        .map(|k| k.identifier().as_str())
+                        .unwrap_or("minecraft:plains");
                     let block_id = *block_id_cache
-                        .entry(col.block)
-                        .or_insert_with(|| col.block.id(host).unwrap_or("minecraft:stone"));
-                    let solid_rgb = block_color(block_id, &col.biome, 0);
-                    let fluid_rgb = water_surface_color(&col.biome, 0);
+                        .entry(block_key)
+                        .or_insert_with(|| block_key.id(host).unwrap_or("minecraft:stone"));
+                    let solid_rgb = block_color(block_id, biome_name, 0);
+                    let fluid_rgb = water_surface_color(biome_name, 0);
+                    let water = grid.column_water_y(dx, dz);
                     // Water attenuates sky light by 1 per block of depth (vanilla `WaterFluid.getLightBlock = 1`).
-                    let solid_sky = match col.water {
-                        Some(wy) if wy > col.height => {
-                            15u8.saturating_sub((wy - col.height).min(15) as u8)
-                        }
+                    let solid_sky = match water {
+                        Some(wy) if wy > height => 15u8.saturating_sub((wy - height).min(15) as u8),
                         _ => 15,
                     };
                     let lod_col = LodColumn::from_solid_and_fluid(
-                        col.height,
-                        col.height - skirt,
+                        height,
+                        height - skirt,
                         solid_rgb,
-                        col.water,
+                        water,
                         fluid_rgb,
                         solid_sky,
                         0,

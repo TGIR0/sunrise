@@ -8,8 +8,8 @@
 use crate::game::ServerGame;
 use mod_api::__private::DetachedGeneratorBackend;
 use mod_api::{
-    ChunkSnapshot, DetachedChunkGenerator, DimensionKey, GenerationError, GenerationStage,
-    LevelRef, TerrainColumn,
+    BiomeKey, BlockState, ChunkSnapshot, ColumnGrid, ColumnGridQuality, ColumnSpan,
+    DetachedChunkGenerator, DimensionKey, GenerationError, GenerationStage, LevelRef,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -211,55 +211,138 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         }
     }
 
-    fn sample_surface_columns(
+    fn sample_column_grid(
         &self,
-        columns: &[(i32, i32)],
-    ) -> Result<Vec<Option<TerrainColumn>>, GenerationError> {
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        quality: ColumnGridQuality,
+    ) -> Result<ColumnGrid, GenerationError> {
         let terrain = self.active_terrain()?;
-        for &(x, z) in columns {
-            if !chunk_pos_is_valid((x >> 4, z >> 4)) {
+        if step <= 0 || side == 0 {
+            return Err(GenerationError::InvalidPos);
+        }
+        let Some(total) = side.checked_mul(side) else {
+            return Err(GenerationError::InvalidPos);
+        };
+        let Some(span) = i32::try_from(side - 1)
+            .ok()
+            .and_then(|s| s.checked_mul(step))
+        else {
+            return Err(GenerationError::InvalidPos);
+        };
+        let (Some(max_x), Some(max_z)) = (origin[0].checked_add(span), origin[1].checked_add(span))
+        else {
+            return Err(GenerationError::InvalidPos);
+        };
+        for [cx, cz] in [
+            [origin[0] >> 4, origin[1] >> 4],
+            [max_x >> 4, origin[1] >> 4],
+            [origin[0] >> 4, max_z >> 4],
+            [max_x >> 4, max_z >> 4],
+        ] {
+            if !chunk_pos_is_valid((cx, cz)) {
                 return Err(GenerationError::InvalidPos);
             }
         }
-        if columns.is_empty() {
-            return Ok(Vec::new());
-        }
+        let approximate = matches!(quality, ColumnGridQuality::Approximate);
         let mut worker = self.state.checkout(&terrain);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut out = Vec::with_capacity(columns.len());
-            for &(x, z) in columns {
-                let sample = match terrain.detached_surface(&mut worker, x, z) {
-                    None => None,
-                    Some(surface) => {
-                        let state = self.states.to_api(surface.state).map_err(|error| {
-                            format!("detached surface block conversion: {error:?}")
-                        })?;
-                        Some(
-                            mod_api::__private::built::TerrainColumn {
-                                height: surface.height,
-                                block: state.block(),
-                                water: surface.water.map(|(height, _)| height),
-                                biome: self.biomes.name(surface.biome).to_owned(),
-                            }
-                            .into(),
-                        )
-                    }
-                };
-                out.push(sample);
+            let Some(columns) = terrain
+                .detached_column_grid(&mut worker, origin, step, side, approximate)
+                .map_err(|e| GenerationError::Failed(e.to_string()))?
+            else {
+                return Err(GenerationError::Unavailable);
+            };
+            let mut block_map = std::collections::HashMap::<_, u32>::new();
+            let mut blocks = Vec::<BlockState>::new();
+            let mut biome_map = std::collections::HashMap::<u16, u32>::new();
+            let mut biomes = Vec::<BiomeKey>::new();
+            let mut column_biomes = Vec::with_capacity(total);
+            let mut column_surface_y = Vec::with_capacity(total);
+            let mut column_water_y = Vec::with_capacity(total);
+            let mut span_offsets = Vec::with_capacity(total + 1);
+            let mut spans = Vec::with_capacity(total * 4);
+            span_offsets.push(0u32);
+
+            for (surface, col_spans) in columns {
+                if let Some(surface) = surface {
+                    let biome_idx = match biome_map.get(&surface.biome) {
+                        Some(&idx) => idx,
+                        None => {
+                            let name = self.biomes.name(surface.biome);
+                            let key = BiomeKey::parse(name).map_err(|e| {
+                                GenerationError::Failed(format!(
+                                    "detached column biome `{name}`: {e}"
+                                ))
+                            })?;
+                            let idx = biomes.len() as u32;
+                            biomes.push(key);
+                            biome_map.insert(surface.biome, idx);
+                            idx
+                        }
+                    };
+                    column_biomes.push(Some(biome_idx));
+                    column_surface_y.push(Some(surface.height));
+                    column_water_y.push(surface.water.map(|(h, _)| h));
+                } else {
+                    column_biomes.push(None);
+                    column_surface_y.push(None);
+                    column_water_y.push(None);
+                }
+
+                // `lod_grid` emits spans top-to-bottom; reverse into bottom-to-top order.
+                for &(y0, y1, state_id) in col_spans.iter().rev() {
+                    let block_idx = match block_map.get(&state_id) {
+                        Some(&idx) => idx,
+                        None => {
+                            let state = self.states.to_api(state_id).map_err(|error| {
+                                GenerationError::Failed(format!(
+                                    "detached column block conversion: {error:?}"
+                                ))
+                            })?;
+                            let idx = blocks.len() as u32;
+                            blocks.push(state);
+                            block_map.insert(state_id, idx);
+                            idx
+                        }
+                    };
+                    spans.push(ColumnSpan {
+                        y0,
+                        y1,
+                        block: block_idx,
+                    });
+                }
+                let offset = u32::try_from(spans.len()).map_err(|_| {
+                    GenerationError::Failed("column grid span count exceeds u32::MAX".to_owned())
+                })?;
+                span_offsets.push(offset);
             }
-            Ok::<_, String>(out)
+
+            Ok(ColumnGrid::from_parts(
+                origin,
+                step,
+                side,
+                blocks,
+                biomes,
+                column_biomes,
+                column_surface_y,
+                column_water_y,
+                span_offsets,
+                spans,
+            ))
         }));
         match outcome {
-            Ok(Ok(result)) => {
+            Ok(Ok(grid)) => {
                 self.state.checkin(worker);
                 if !self.state.is_open() {
                     return Err(GenerationError::Unavailable);
                 }
-                Ok(result)
+                Ok(grid)
             }
-            Ok(Err(message)) => {
+            Ok(Err(error)) => {
                 self.state.checkin(worker);
-                Err(GenerationError::Failed(message))
+                Err(error)
             }
             Err(payload) => {
                 drop(worker);
@@ -319,7 +402,7 @@ impl ServerGame<'_> {
 mod tests {
     use crate::game::ServerGame;
     use crate::game::native_entity_refs::tests::with_game;
-    use mod_api::{GenerationError, GenerationStage};
+    use mod_api::{ColumnGridQuality, GenerationError, GenerationStage};
     use std::sync::Arc;
     use sunrise_core::position::ChunkPos;
     use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
@@ -417,22 +500,33 @@ mod tests {
                 assert_eq!(lit_snap.light(0, -60, 0), Some((15, 0)));
                 assert_eq!(lit_snap.light(0, -64, 0), Some((0, 0)));
 
-                // 4. sample_surface_columns off-thread.
-                let columns = [(100000, -100000), (0, 0), (-1, 31)];
-                let surfaces = worker_gen
-                    .sample_surface_columns(&columns)
-                    .expect("surface sample ok");
-                assert_eq!(surfaces.len(), columns.len());
-                for col in surfaces {
-                    let col = col.unwrap();
-                    assert_eq!(col.height, -60);
-                    assert_eq!(col.block, grass_key);
-                    assert_eq!(col.water, None);
-                    assert_eq!(col.biome, "minecraft:plains");
+                // 4. sample_column_grid off-thread (multi-column + single-column side=1).
+                let grid = worker_gen
+                    .sample_column_grid([0, 0], 16, 3, ColumnGridQuality::Exact)
+                    .expect("column grid ok");
+                assert_eq!(grid.origin(), [0, 0]);
+                assert_eq!(grid.step(), 16);
+                assert_eq!(grid.side(), 3);
+                for dz in 0..3 {
+                    for dx in 0..3 {
+                        assert_eq!(grid.column_surface_y(dx, dz), Some(-60));
+                        assert_eq!(grid.column_water_y(dx, dz), None);
+                        assert_eq!(grid.column_biome(dx, dz), Some(&plains));
+                        let spans = grid.column_spans(dx, dz);
+                        assert!(!spans.is_empty());
+                        assert!(spans.windows(2).all(|w| w[0].y1 <= w[1].y0));
+                        let top = spans.last().unwrap();
+                        assert_eq!(top.y1, -60);
+                        assert_eq!(grid.blocks()[top.block as usize].block(), grass_key);
+                    }
                 }
-                assert!(worker_gen.sample_surface_columns(&[]).unwrap().is_empty());
+                let single = worker_gen
+                    .sample_column_grid([100000, -100000], 1, 1, ColumnGridQuality::Approximate)
+                    .expect("single column ok");
+                assert_eq!(single.column_surface_y(0, 0), Some(-60));
+                assert_eq!(single.column_biome(0, 0), Some(&plains));
 
-                // 5. Out-of-bounds coordinates return InvalidPos without panicking.
+                // 5. Invalid dimensions / overflow / out-of-bounds return InvalidPos.
                 assert_eq!(
                     worker_gen
                         .generate_chunk([i32::MAX, 0], GenerationStage::Carvers)
@@ -440,7 +534,24 @@ mod tests {
                     Some(GenerationError::InvalidPos)
                 );
                 assert_eq!(
-                    worker_gen.sample_surface_columns(&[(i32::MAX, 0)]),
+                    worker_gen.sample_column_grid([0, 0], 0, 1, ColumnGridQuality::Exact),
+                    Err(GenerationError::InvalidPos)
+                );
+                assert_eq!(
+                    worker_gen.sample_column_grid([0, 0], 1, 0, ColumnGridQuality::Exact),
+                    Err(GenerationError::InvalidPos)
+                );
+                assert_eq!(
+                    worker_gen.sample_column_grid([i32::MAX, 0], 1, 1, ColumnGridQuality::Exact),
+                    Err(GenerationError::InvalidPos)
+                );
+                assert_eq!(
+                    worker_gen.sample_column_grid(
+                        [i32::MAX - 4, 0],
+                        16,
+                        2,
+                        ColumnGridQuality::Exact
+                    ),
                     Err(GenerationError::InvalidPos)
                 );
             });
@@ -465,7 +576,7 @@ mod tests {
                 Some(GenerationError::Unavailable)
             );
             assert_eq!(
-                generator.sample_surface_columns(&[(0, 0)]),
+                generator.sample_column_grid([0, 0], 1, 1, ColumnGridQuality::Exact),
                 Err(GenerationError::Unavailable)
             );
         });

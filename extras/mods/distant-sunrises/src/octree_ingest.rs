@@ -4,7 +4,7 @@
 //! - G1 [`IngestSource::Loaded`]: a loaded chunk's `ChunkSnapshot` (full 3D),
 //! - G3 [`IngestSource::Saved`]: a saved Anvil chunk read through `SavedChunkReader`, which hands
 //!   back the same `ChunkSnapshot` type and therefore takes the same section path,
-//! - G4 [`IngestSource::Distant`]: `DetachedChunkGenerator::sample_surface_columns` surface and
+//! - G4 [`IngestSource::Distant`]: `DetachedChunkGenerator::sample_column_grid` vertical spans and
 //!   water columns for terrain nobody has visited.
 //!
 //! Layout references (Distant Horizons `FullDataSourceV2`, under
@@ -120,6 +120,7 @@ pub struct DistantColumn<'a, B> {
 }
 
 /// A detached surface query result, including the position when no surface was returned.
+#[cfg(test)]
 pub(crate) enum DistantSample<'a, B> {
     Surface(DistantColumn<'a, B>),
     NoSurface(i32, i32),
@@ -426,6 +427,7 @@ impl OctreeIngestStore {
     /// detail 0. A loaded or saved chunk supplies the columns entirely within its footprint,
     /// even when the corresponding G4 sample is absent. Returns whether a column cannot
     /// be sampled from the available sources at this detail.
+    #[cfg(test)]
     pub(crate) fn ingest_coarse_columns<'a, B>(
         &mut self,
         level: u8,
@@ -586,6 +588,278 @@ impl OctreeIngestStore {
             }
         }
         unavailable
+    }
+
+    /// G4: ingest a palette-indexed [`mod_api::ColumnGrid`] directly into `pos.detail` octree
+    /// sections. Block and biome palettes are translated once by the caller (`O(palette)`), and
+    /// full vertical spans are written without per-column allocations. Returns the number of
+    /// non-void columns written.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ingest_column_grid(
+        &mut self,
+        pos: SectionPos,
+        cells: &[(usize, usize)],
+        grid: &mod_api::ColumnGrid,
+        grid_cell_origin: (usize, usize),
+        block_ids: &[u32],
+        biome_ids: &[u16],
+        water_block: u32,
+        opacity: &dyn Fn(u32) -> u8,
+    ) -> usize {
+        let level = pos.detail;
+        let edge = SECTION_EDGE as i32;
+        let origin = pos.block_origin();
+        let step = pos.cell_size();
+        let mut written = 0usize;
+
+        if level == 0 {
+            for &(cx, cz) in cells {
+                let bx = origin.0 + cx as i32;
+                let bz = origin.1 + cz as i32;
+                if !self.accept([bx >> 4, bz >> 4], IngestSource::Distant) {
+                    continue;
+                }
+                let (Some(dx), Some(dz)) = (
+                    cx.checked_sub(grid_cell_origin.0),
+                    cz.checked_sub(grid_cell_origin.1),
+                ) else {
+                    continue;
+                };
+                let spans = grid.column_spans(dx, dz);
+                let (sx, sz) = (bx.div_euclid(edge), bz.div_euclid(edge));
+                let (lx, lz) = (bx.rem_euclid(edge) as usize, bz.rem_euclid(edge) as usize);
+                if let Some(ys) = self.distant_column_ys.remove(&(bx, bz)) {
+                    for sy in ys {
+                        self.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
+                            s.fill_column(lx, lz, 0, SECTION_EDGE, Voxel::AIR);
+                        });
+                    }
+                }
+                if spans.is_empty() {
+                    continue;
+                }
+                let biome = grid
+                    .column_biome_index(dx, dz)
+                    .and_then(|i| biome_ids.get(i as usize).copied())
+                    .unwrap_or(0);
+                let water_y = grid.column_water_y(dx, dz);
+                let surface_y = grid.column_surface_y(dx, dz);
+                let floor_y = surface_y
+                    .map(|h| (h - 1).min(DISTANT_SOLID_FLOOR))
+                    .unwrap_or(DISTANT_SOLID_FLOOR);
+                let mut min_y = i32::MAX;
+                let mut max_y = i32::MIN;
+                let mut fill_d0 = |y0: i32, y1: i32, voxel: Voxel| {
+                    if y0 >= y1 {
+                        return;
+                    }
+                    for sy in y0.div_euclid(edge)..=(y1 - 1).div_euclid(edge) {
+                        let sec_y0 = sy * edge;
+                        let ly0 = (y0 - sec_y0).max(0) as usize;
+                        let ly1 = (y1 - sec_y0).min(edge) as usize;
+                        self.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
+                            s.fill_column(lx, lz, ly0, ly1, voxel);
+                        });
+                    }
+                };
+                for span in spans {
+                    let id = block_ids.get(span.block as usize).copied().unwrap_or(0);
+                    if id == 0 {
+                        continue;
+                    }
+                    let y0 = span.y0.max(floor_y);
+                    let y1 = span.y1;
+                    if y0 >= y1 {
+                        continue;
+                    }
+                    min_y = min_y.min(y0);
+                    max_y = max_y.max(y1);
+                    if id == water_block
+                        && let Some(wy) = water_y
+                    {
+                        for y in y0..y1 {
+                            let depth = (wy - 1 - y).clamp(0, 15) as u8;
+                            fill_d0(
+                                y,
+                                y + 1,
+                                Voxel::new(id, biome, 15u8.saturating_sub(depth), 0),
+                            );
+                        }
+                    } else {
+                        fill_d0(y0, y1, Voxel::new(id, biome, 15, 0));
+                    }
+                }
+                if min_y > max_y {
+                    continue;
+                }
+                let sky_top = max_y + edge;
+                fill_d0(max_y, sky_top, Voxel::air_with_light(15, 0));
+                let ys = self.distant_column_ys.entry((bx, bz)).or_default();
+                for sy in min_y.div_euclid(edge)..=(sky_top - 1).div_euclid(edge) {
+                    ys.insert(sy);
+                }
+                written += 1;
+            }
+            return written;
+        }
+
+        // Coarse detail (`level >= 1`).
+        let coverage = (level <= MAX_OCTREE_DETAIL).then(|| self.coarse_coverage(pos));
+        let bounds = self
+            .y_bounds
+            .map(|(lo, hi)| (lo >> level, (hi - 1) >> level));
+        let mut observed = HashMap::<(i32, i32), (i32, i32)>::new();
+        if bounds.is_none() {
+            for p in self.sections.keys().filter(|p| p.detail == level) {
+                let lo = p.y * edge;
+                let hi = lo + edge - 1;
+                let span = observed.entry((p.x, p.z)).or_insert((lo, hi));
+                *span = (span.0.min(lo), span.1.max(hi));
+            }
+        }
+
+        for &(cx, cz) in cells {
+            if let Some(bits) = coverage.as_ref()
+                && crate::octree_ingest::coarse_cell_covered(bits, cx, cz)
+            {
+                continue;
+            }
+            let bx = origin.0 + cx as i32 * step;
+            let bz = origin.1 + cz as i32 * step;
+            let owned = matches!(
+                self.source_of([bx >> 4, bz >> 4]),
+                Some(IngestSource::Loaded | IngestSource::Saved)
+            );
+            let (vx, vz) = (bx >> level, bz >> level);
+            let (sx, sz) = (vx.div_euclid(edge), vz.div_euclid(edge));
+            let (lx, lz) = (vx.rem_euclid(edge) as usize, vz.rem_euclid(edge) as usize);
+
+            if owned {
+                if level > MAX_OCTREE_DETAIL {
+                    continue;
+                }
+                let Some((lo, hi)) = bounds else { continue };
+                let (source_x, source_z) = (bx.div_euclid(edge), bz.div_euclid(edge));
+                let x = bx.rem_euclid(edge) as usize >> level;
+                let z = bz.rem_euclid(edge) as usize >> level;
+                for sy in lo.div_euclid(edge)..=hi.div_euclid(edge) {
+                    let sec_pos = OctreeSectionPos::new(level, sx, sy, sz);
+                    let base = sy * edge;
+                    let first = lo.max(base);
+                    let last = hi.min(base + edge - 1);
+                    let mut voxels = [Voxel::AIR; SECTION_EDGE];
+                    let start = (first - base) as usize;
+                    let end = (last - base) as usize + 1;
+                    for (y, voxel) in (first..=last).zip(&mut voxels[start..end]) {
+                        let by = y << level;
+                        let source =
+                            OctreeSectionPos::new(0, source_x, by.div_euclid(edge), source_z);
+                        if let Some(section) = self.section(source) {
+                            *voxel = Self::mip_voxel(
+                                section,
+                                level,
+                                x,
+                                by.rem_euclid(edge) as usize >> level,
+                                z,
+                                opacity,
+                            );
+                        }
+                    }
+                    if self.sections.contains_key(&sec_pos)
+                        || voxels[start..end].iter().any(|&v| v != Voxel::AIR)
+                    {
+                        self.write(sec_pos, false, |s| {
+                            for (ly, &voxel) in (start..end).zip(&voxels[start..end]) {
+                                s.set(lx, ly, lz, voxel);
+                            }
+                        });
+                    }
+                }
+            } else {
+                let (Some(dx), Some(dz)) = (
+                    cx.checked_sub(grid_cell_origin.0),
+                    cz.checked_sub(grid_cell_origin.1),
+                ) else {
+                    continue;
+                };
+                let spans = grid.column_spans(dx, dz);
+                let biome = grid
+                    .column_biome_index(dx, dz)
+                    .and_then(|i| biome_ids.get(i as usize).copied())
+                    .unwrap_or(0);
+                let water_top = grid.column_water_y(dx, dz).map(|w| (w - 1) >> level);
+                let top_vy = spans.last().map(|s| (s.y1 - 1) >> level).or(water_top);
+                let bottom_vy = spans.first().map(|s| s.y0 >> level);
+                let (lo, hi) = bounds.unwrap_or_else(|| {
+                    let b = bottom_vy.unwrap_or(0);
+                    let t = top_vy.unwrap_or(0) + edge;
+                    let lo = b.div_euclid(edge) * edge;
+                    let hi = t.div_euclid(edge) * edge + edge - 1;
+                    let span = observed.entry((sx, sz)).or_insert((lo, hi));
+                    *span = (span.0.min(lo), span.1.max(hi));
+                    *span
+                });
+                let mut fill_span = |y0: i32, y1: i32, voxel: Voxel| {
+                    let (y0, y1) = (y0.max(lo), y1.min(hi + 1));
+                    if y0 >= y1 {
+                        return;
+                    }
+                    for sy in y0.div_euclid(edge)..=(y1 - 1).div_euclid(edge) {
+                        let sec_pos = OctreeSectionPos::new(level, sx, sy, sz);
+                        if voxel == Voxel::AIR && !self.sections.contains_key(&sec_pos) {
+                            continue;
+                        }
+                        let sec_y0 = sy * edge;
+                        let ly0 = (y0 - sec_y0).max(0) as usize;
+                        let ly1 = (y1 - sec_y0).min(edge) as usize;
+                        self.write(sec_pos, false, |s| s.fill_column(lx, lz, ly0, ly1, voxel));
+                    }
+                };
+                if spans.is_empty() {
+                    fill_span(lo, hi + 1, Voxel::AIR);
+                } else {
+                    let mut cursor = lo;
+                    for span in spans {
+                        let id = block_ids.get(span.block as usize).copied().unwrap_or(0);
+                        if id == 0 {
+                            continue;
+                        }
+                        let vy0 = span.y0 >> level;
+                        let vy1 = ((span.y1 - 1) >> level) + 1;
+                        if vy0 > cursor {
+                            fill_span(cursor, vy0, Voxel::AIR);
+                        }
+                        if id == water_block
+                            && let Some(wt) = water_top
+                        {
+                            for vy in vy0.max(lo)..vy1.min(hi + 1) {
+                                let sky = 15u8.saturating_sub((wt - vy).clamp(0, 15) as u8);
+                                fill_span(vy, vy + 1, Voxel::new(id, biome, sky, 0));
+                            }
+                        } else {
+                            fill_span(vy0, vy1, Voxel::new(id, biome, 15, 0));
+                        }
+                        cursor = cursor.max(vy1);
+                    }
+                    let sky_top = cursor + edge;
+                    fill_span(cursor, sky_top, Voxel::air_with_light(15, 0));
+                    fill_span(sky_top, hi + 1, Voxel::AIR);
+                    written += 1;
+                }
+            }
+
+            if level <= MAX_OCTREE_DETAIL {
+                let stack = (level, sx, sz);
+                let words = self.partial_column_stacks.entry(stack).or_default();
+                let bit = lx + lz * SECTION_EDGE;
+                words[bit / 64] |= 1 << (bit % 64);
+                if words.iter().all(|&word| word == u64::MAX) {
+                    self.promote_column_stack(stack);
+                }
+            }
+        }
+
+        written
     }
 
     /// Reduce an aligned footprint of authoritative D0 voxels with the regular mip rule.

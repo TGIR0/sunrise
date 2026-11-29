@@ -16,7 +16,8 @@
 use crate::config::ThreadPreset;
 use crate::lod::SectionPos;
 use mod_api::{
-    ChunkSnapshot, DetachedChunkGenerator, GenerationStage, SavedChunkReader, TerrainColumn,
+    ChunkSnapshot, ColumnGrid, ColumnGridQuality, DetachedChunkGenerator, GenerationStage,
+    SavedChunkReader,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -39,10 +40,6 @@ pub const MAX_DONE_CHUNKS: usize = 64;
 fn detail0_dispatch_paused(done_chunks: usize, unfinished_jobs: usize, workers: usize) -> bool {
     done_chunks >= MAX_DONE_CHUNKS || unfinished_jobs >= workers.max(1) * 2
 }
-
-/// Columns sampled per `sample_surface_columns` call inside a worker thread so
-/// world-exit / invalidation cancellation is observed promptly between chunks.
-const WORKER_CHUNK_COLS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GenOutcome {
@@ -75,7 +72,10 @@ pub struct GenResult {
     pub dimension: String,
     pub pos: SectionPos,
     pub cells: Vec<(usize, usize)>,
-    pub samples: Vec<Option<TerrainColumn>>,
+    /// Palette-indexed column grid sampled over the tight bounding square of `cells`,
+    /// starting at cell offset `grid_cell_origin`.
+    pub grid: Option<ColumnGrid>,
+    pub grid_cell_origin: (usize, usize),
     /// Chunks read from saved Anvil storage (G3). Their columns are absent from `cells`.
     pub saved_chunks: Vec<([i32; 2], ChunkSnapshot)>,
     /// Chunks generated at `Features`/`Light` stage (G4 full 3D chunks with trees).
@@ -613,17 +613,17 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         let half = step >> 1;
 
         let run_result = catch_unwind(AssertUnwindSafe(|| {
-            let mut samples = Vec::with_capacity(job.cells.len());
+            let mut grid: Option<ColumnGrid> = None;
+            let mut grid_cell_origin = (0usize, 0usize);
             let mut saved_chunks: Vec<([i32; 2], ChunkSnapshot)> = Vec::new();
             let mut generated_chunks: Vec<([i32; 2], ChunkSnapshot)> = Vec::new();
             let mut outcome = GenOutcome::Complete;
-            let mut query = Vec::with_capacity(WORKER_CHUNK_COLS);
             let mut fallback_cells: Vec<(usize, usize)> = Vec::with_capacity(job.cells.len());
 
             // G3 + G4 full 3D chunks for detail-0 (4x4 chunks): read saved Anvil chunks first,
             // then generate unsaved chunks at `feature_stage` (`Features`/`Light`) so near/mid
             // terrain carries real vanilla trees and foliage. Coarser rings stay on fast column
-            // sampling.
+            // grid sampling.
             if job.pos.detail == 0 && (job.saved_reader.is_some() || job.feature_stage.is_some()) {
                 let mut chunk_state: HashMap<[i32; 2], bool> = HashMap::new();
                 for &(cx, cz) in &job.cells {
@@ -633,7 +633,8 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         None => {
                             if !is_job_valid(&shared, &job) {
                                 return (
-                                    samples,
+                                    None,
+                                    (0, 0),
                                     saved_chunks,
                                     generated_chunks,
                                     Vec::new(),
@@ -668,32 +669,45 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 fallback_cells.extend_from_slice(&job.cells);
             }
 
-            // G4: everything not covered by a 3D snapshot is sampled by the detached generator.
-            for chunk in fallback_cells.chunks(WORKER_CHUNK_COLS) {
+            // G4: sample all uncovered cells in one shared density-lattice grid call.
+            if !fallback_cells.is_empty() {
                 if !is_job_valid(&shared, &job) {
                     outcome = GenOutcome::Cancelled;
-                    break;
-                }
-                if shared.near_loading.load(Ordering::Relaxed) {
-                    thread::yield_now();
-                }
-                query.clear();
-                for &(cx, cz) in chunk {
-                    query.push((
-                        ox + (cx as i32) * step + half,
-                        oz + (cz as i32) * step + half,
-                    ));
-                }
-                match job.generator.sample_surface_columns(&query) {
-                    Ok(mut batch) => samples.append(&mut batch),
-                    Err(_) => {
-                        outcome = GenOutcome::Error;
-                        break;
+                } else {
+                    if shared.near_loading.load(Ordering::Relaxed) {
+                        thread::yield_now();
+                    }
+                    let (mut min_cx, mut max_cx) = (usize::MAX, 0usize);
+                    let (mut min_cz, mut max_cz) = (usize::MAX, 0usize);
+                    for &(cx, cz) in &fallback_cells {
+                        min_cx = min_cx.min(cx);
+                        max_cx = max_cx.max(cx);
+                        min_cz = min_cz.min(cz);
+                        max_cz = max_cz.max(cz);
+                    }
+                    let side = (max_cx - min_cx + 1).max(max_cz - min_cz + 1);
+                    let origin = [
+                        ox + (min_cx as i32) * step + half,
+                        oz + (min_cz as i32) * step + half,
+                    ];
+                    let quality = if job.pos.detail >= 1 {
+                        ColumnGridQuality::Approximate
+                    } else {
+                        ColumnGridQuality::Exact
+                    };
+                    grid_cell_origin = (min_cx, min_cz);
+                    match job
+                        .generator
+                        .sample_column_grid(origin, step, side, quality)
+                    {
+                        Ok(sampled) => grid = Some(sampled),
+                        Err(_) => outcome = GenOutcome::Error,
                     }
                 }
             }
             (
-                samples,
+                grid,
+                grid_cell_origin,
                 saved_chunks,
                 generated_chunks,
                 fallback_cells,
@@ -701,16 +715,18 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
             )
         }));
 
-        let (samples, saved_chunks, generated_chunks, cells, outcome) = match run_result {
-            Ok(parts) => parts,
-            Err(_) => (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                GenOutcome::Error,
-            ),
-        };
+        let (grid, grid_cell_origin, saved_chunks, generated_chunks, cells, outcome) =
+            match run_result {
+                Ok(parts) => parts,
+                Err(_) => (
+                    None,
+                    (0, 0),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    GenOutcome::Error,
+                ),
+            };
 
         // DH `threadRunTimeRatio`: idle for `busy * (1/ratio - 1)` so the thread runs `ratio` of
         // the time (`MinimalImpact` = 0.5, every other preset 1.0). On small machines (`cores <= 4`,
@@ -742,7 +758,8 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 dimension: job.dimension,
                 pos: job.pos,
                 cells,
-                samples,
+                grid,
+                grid_cell_origin,
                 saved_chunks,
                 generated_chunks,
                 outcome,
