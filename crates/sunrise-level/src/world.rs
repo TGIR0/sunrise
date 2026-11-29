@@ -594,7 +594,10 @@ impl World {
         if chunk.section_index(y).is_none() {
             return false;
         }
-        Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
+        let previous = Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
+        if previous != state.0 {
+            self.capability_generations.invalidate_pos((x, y, z));
+        }
         true
     }
     /// Resident storage write; marks the touched sections (and neighbours on
@@ -819,6 +822,7 @@ impl World {
         }
         let previous = Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
         if previous != state.0 {
+            self.capability_generations.invalidate_pos((x, y, z));
             if !chunk.connection_groups.is_empty()
                 && self.replaces_connection_group(BlockStateId(previous), state)
             {

@@ -298,6 +298,7 @@ impl ServerGame<'_> {
                     from: skull.from,
                     // `magic()` for an ownerless skull names no entity.
                     direct: live_owner.is_some().then(|| p.entity_type()),
+                    direct_on_fire: false,
                     attacker_species: owner_species,
                 };
                 let mut survived_hit = false;

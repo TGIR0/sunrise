@@ -284,6 +284,29 @@ fn favour() -> bool {
     false
 }
 
+/// Calibrate the Windows cycle counter before starting an interval that measures thread CPU time.
+pub fn prepare_thread_cpu_clock() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    windows_cpu_rate();
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn windows_cpu_rate() -> f64 {
+    use std::{
+        sync::OnceLock,
+        time::{Duration, Instant},
+    };
+    // Time-stamp counter cycles per nanosecond.
+    static RATE: OnceLock<f64> = OnceLock::new();
+    *RATE.get_or_init(|| {
+        // SAFETY: RDTSC has no preconditions on x86_64.
+        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+        let (wall, start) = (Instant::now(), tsc());
+        std::thread::sleep(Duration::from_millis(20));
+        (tsc() - start) as f64 / wall.elapsed().as_nanos() as f64
+    })
+}
+
 /// The CPU time the calling thread has used, where only an OS call gives it
 /// precisely. Windows counts it exactly only in cycles of the time-stamp
 /// counter (`QueryThreadCycleTime`; `GetThreadTimes` moves in scheduler ticks
@@ -292,22 +315,11 @@ fn favour() -> bool {
 /// `CLOCK_THREAD_CPUTIME_ID` themselves.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn thread_cpu() -> Option<std::time::Duration> {
-    use std::{
-        sync::OnceLock,
-        time::{Duration, Instant},
-    };
+    use std::time::Duration;
     use windows_sys::Win32::System::{
         Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime,
     };
-    // Time-stamp counter cycles per nanosecond.
-    static RATE: OnceLock<f64> = OnceLock::new();
-    let rate = *RATE.get_or_init(|| {
-        // SAFETY: RDTSC has no preconditions on x86_64.
-        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
-        let (wall, start) = (Instant::now(), tsc());
-        std::thread::sleep(Duration::from_millis(20));
-        (tsc() - start) as f64 / wall.elapsed().as_nanos() as f64
-    });
+    let rate = windows_cpu_rate();
     let mut cycles = 0;
     // SAFETY: GetCurrentThread's pseudo handle needs no closing; a valid out pointer.
     if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) } == 0 {

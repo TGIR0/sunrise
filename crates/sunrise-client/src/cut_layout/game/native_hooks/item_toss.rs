@@ -112,7 +112,7 @@ pub(crate) mod item_toss_tests {
         }
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
             self.0.leaves.lock().unwrap().push(event.entity);

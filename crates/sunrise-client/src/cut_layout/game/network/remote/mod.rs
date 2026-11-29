@@ -215,6 +215,10 @@ pub(crate) mod tests {
         include!("player_sleep_tests.rs");
     }
     #[cfg(test)]
+    pub(crate) mod unsupported_plant_break_tests {
+        include!("unsupported_plant_break_tests.rs");
+    }
+    #[cfg(test)]
     pub(crate) mod predicted_block_notice_tests {
         use sunrise_gameplay_common::game::GameGameExt1;
         include!("predicted_block_notice_tests.rs");

@@ -464,6 +464,7 @@ impl ServerGame<'_> {
                     attacker: p.owner,
                     from: Some([p.previous.x, p.previous.y, p.previous.z]),
                     direct: Some(p.entity_type()),
+                    direct_on_fire: false,
                     attacker_species: owner_breeze
                         .then_some(sunrise_sim::mobs::species::vanilla_id(Species::Breeze)),
                 };
@@ -763,15 +764,15 @@ impl ServerGame<'_> {
         if late.is_empty() {
             return;
         }
-        let mut entities = self.take_entities();
-        for_each_entity_mut!(entities, entity => {
-            // Every burst of the tick pushed it, one after the other.
-            let id = entity.id();
-            for (_, push) in late.iter().filter(|(pushed, _)| *pushed == id) {
-                entity.push_from_explosion(*push);
-            }
+        self.with_taken_entities(|_, entities| {
+            for_each_entity_mut!(entities, entity => {
+                // Every burst of the tick pushed it, one after the other.
+                let id = entity.id();
+                for (_, push) in late.iter().filter(|(pushed, _)| *pushed == id) {
+                    entity.push_from_explosion(*push);
+                }
+            });
         });
-        self.restore_entities(entities);
     }
     /// `ServerExplosion.hurtEntities` for the player: the push, less
     /// explosion knockback resistance, and `ServerPlayer.onExplosionHit`.

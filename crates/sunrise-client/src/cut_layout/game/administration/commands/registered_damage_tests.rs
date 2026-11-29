@@ -215,6 +215,7 @@ fn projectile_and_command_targets_classify_actual_direct_entity_families() {
         attacker: Some(Who::Player),
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     assert_eq!(large_attack.projectile_kind, DirectEntity::LargeFireball);

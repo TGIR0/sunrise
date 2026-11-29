@@ -192,6 +192,22 @@ impl crate::game::ClientGame<'_> {
                 b.previous.z + (b.position.z - b.previous.z) * alpha,
             ) - camera;
             let yaw = b.previous_yaw + (b.yaw - b.previous_yaw) * a;
+            if super::native_render_state_modifiers::any_render_state_modifiers() {
+                let kind = b.entity_type();
+                self.run_stock_render_state_modifiers(&kind, b.id, || {
+                    super::native_render_state_modifiers::basic_entity_render_state(
+                        b.id,
+                        a,
+                        b.age as f32 + a,
+                        yaw,
+                        b.pitch,
+                        (p + camera).to_array(),
+                        [WIDTH as f32, HEIGHT as f32],
+                        (HEIGHT as f32) * 0.85,
+                        camera,
+                    )
+                });
+            }
             let hurt = b.hurt_time as f32 - a;
             let damage = (b.damage - a).max(0.0);
             let mut base =

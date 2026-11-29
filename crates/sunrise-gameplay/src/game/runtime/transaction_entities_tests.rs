@@ -156,7 +156,7 @@ impl Hooks for Observer {
             Flow::Continue
         }
     }
-    fn entity_leave_level(&self, _: &mut dyn ServerHost, event: &mut EntityLeaveLevelEvent<'_>) {
+    fn entity_leave_level(&self, _: mod_api::HostSide<'_>, event: &mut EntityLeaveLevelEvent<'_>) {
         let mut heard = HEARD.lock().unwrap();
         heard.left.push(event.entity);
         heard.order.push((false, event.entity));

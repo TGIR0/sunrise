@@ -189,6 +189,7 @@ impl World {
                         vals[at] = r.state;
                         changed[s] = true;
                         any += 1;
+                        self.capability_generations.invalidate_pos((r.x, yy, r.z));
                         if tracked_memo.get(old, &mut tracked)
                             || tracked_memo.get(r.state, &mut tracked)
                         {

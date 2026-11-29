@@ -24,12 +24,6 @@ impl Runtime {
         &self.packages
     }
 
-    /// Validate compiled native mods against executable-adjacent package folders under
-    /// `sunrise-native-mods/`. Every entry must match a `[native]` (`builtin = false`) manifest.
-    pub fn load(executable: &Path, built: &[BuiltMod]) -> Result<Self, RuntimeError> {
-        Self::load_with_builtins(executable, built, &[])
-    }
-
     /// Validate compiled native mods (`built`, expecting `builtin = false`) and active built-in
     /// mods (`builtins`, expecting `builtin = true`) against executable-adjacent package folders
     /// under `sunrise-native-mods/`.
@@ -204,7 +198,7 @@ mod tests {
             path
         }
         fn load(&self) -> Result<Runtime, RuntimeError> {
-            Runtime::load(&self.0.join("sunrise-engine"), BUILT)
+            Runtime::load_with_builtins(&self.0.join("sunrise-engine"), BUILT, &[])
         }
     }
     impl Drop for Fixture {
@@ -322,7 +316,8 @@ mod tests {
         assert_eq!(rt.built(), &[builtin_meta]);
         assert!(rt.packages()[0].manifest.builtin);
         // Same built-in folder refused when expected as a dynamic native mod.
-        let err = Runtime::load(&f.0.join("sunrise-client"), &[builtin_meta]).unwrap_err();
+        let err = Runtime::load_with_builtins(&f.0.join("sunrise-client"), &[builtin_meta], &[])
+            .unwrap_err();
         assert!(matches!(
             &err.refused[..],
             [PackageError::Identity {

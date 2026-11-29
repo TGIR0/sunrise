@@ -50,6 +50,7 @@ impl ClientGame<'_> {
         let transactions = &mut guard.game.common.transactions;
         match (commit, transactions.levels.last_mut()) {
             (true, Some(outer)) => {
+                let mut level = *level;
                 outer.merge_level_writes(&mut level);
                 for (id, kept) in level.scratch_kept {
                     if transactions.scratch.contains_key(&id) {
@@ -65,8 +66,8 @@ impl ClientGame<'_> {
                 outer.captured_packets.extend(level.captured_packets);
                 outer.after.extend(level.after);
             }
-            (true, None) => guard.game.client_tx_root_commit(level),
-            (false, _) => guard.game.client_tx_roll_back(level),
+            (true, None) => guard.game.client_tx_root_commit(*level),
+            (false, _) => guard.game.client_tx_roll_back(*level),
         }
         if retire {
             guard.game.world.block_entities.publish_retirement();

@@ -2872,4 +2872,37 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// A dye recipe whose every entry lacks the component resolves no result:
+    /// the book keeps an empty result, as vanilla 26.3 does (#6556).
+    #[test]
+    fn a_dye_book_with_no_dye_entry_has_no_result() {
+        let recipe = r#"{
+            "type":"minecraft:crafting_dye",
+            "target":"minecraft:leather_helmet",
+            "dye":"minecraft:stick",
+            "result":{"id":"minecraft:leather_helmet"}
+        }"#;
+        let root = content_recipe_root("dye-empty", recipe);
+        let items = crate::items::Items::for_tests(HashMap::new());
+        let recipes = Recipes::load(
+            &root,
+            &items,
+            &PackOverlay::NONE,
+            &crate::test_resources::server_load(),
+        )
+        .unwrap();
+        let book = Book::build(&recipes, &items);
+        let entry = book
+            .entry("example:test")
+            .expect("the dye recipe is in the book");
+        assert!(entry.variants.is_empty());
+        assert_eq!(entry.result.item.as_ref(), "minecraft:air");
+        assert_eq!(entry.results()[0].item.as_ref(), "minecraft:air");
+        let Display::Shapeless(slots) = &entry.display else {
+            panic!("a dye recipe shows its target and dye");
+        };
+        assert!(slots[1].shown.as_ref().is_some_and(Vec::is_empty));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

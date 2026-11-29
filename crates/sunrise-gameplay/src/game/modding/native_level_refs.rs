@@ -743,6 +743,36 @@ impl<'g> ServerGame<'g> {
         );
         true
     }
+    /// Register a push-invalidated validity flag pair `(pos_valid, session_valid)` for
+    /// `BlockCapabilityCache` at `at` when `at.level` is in place and loaded. Flipped to `false`
+    /// on block-state change, block-entity identity change, `invalidate_capabilities` commit,
+    /// chunk unload, level park, epoch reopen/retire, or level drop.
+    pub(in crate::game) fn level_register_capability_listener(
+        &mut self,
+        at: mod_api::BlockSide,
+    ) -> Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )> {
+        let [x, y, z] = at.pos;
+        if !self.level_in_place(at.level)
+            || !self.common.world.loaded(x, z)
+            || !self.common.world.shape.contains_y(y)
+        {
+            return None;
+        }
+        let pos = (x, y, z);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.common
+            .world
+            .capability_generations
+            .register_listener(pos, &flag);
+        self.common
+            .world
+            .block_entities
+            .register_capability_listener(pos, &flag);
+        Some((flag, self.common.native_lifecycle.session_retired_flag()))
+    }
     /// `LivingEntity.hasLineOfSight`'s clip between two points (collider shapes, no fluids):
     /// whether it misses. None as for `level_clip`.
     pub(in crate::game) fn level_line_of_sight(

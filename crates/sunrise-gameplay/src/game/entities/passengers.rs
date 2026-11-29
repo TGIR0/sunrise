@@ -51,8 +51,7 @@ impl ServerGame<'_> {
                 .any(|mob| !mob.removed && mob.extra.mount == Some(id))
             && self.common.general_passengers(id).next().is_none()
         {
-            self.common.persist.removed_vehicles.remove(&id);
-            self.forget_entity(id);
+            self.retire_unreferenced_vehicle(id);
         }
     }
 
@@ -477,6 +476,7 @@ impl ServerGame<'_> {
                 let m = &mut self.common.entities.mobs[i];
                 let offset = riders::vehicle_attachment(m, vehicle_width);
                 m.seated(v, offset, vehicle_box);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(
                     m,
                     riders::seat(attach, offset, pos, yaw),
@@ -490,7 +490,6 @@ impl ServerGame<'_> {
                     m.previous_body_yaw = prev_body;
                 }
                 m.extra.vehicle_body = Some((v, prev_body, body));
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }

@@ -630,11 +630,7 @@ pub(crate) fn gpu_culling_lost() -> bool {
 
 impl Graphics {
     /// Whether the selected packs leave vanilla's block models in place.
-    /// Sunrise's occlusion assumptions (entity and leaf culling) hold only
-    /// for those: a pack can replace an opaque cube's model or a leaf's.
-    pub(crate) fn vanilla_models(&self, resource_packs: &[String]) -> bool {
-        resource_packs.iter().all(|id| id == "vanilla")
-    }
+    /// Entity culling assumes those; leaf culling checks leaf resources separately.
     /// The same check including packs overlaid by the connected server.
     /// Their ids are namespaced as `server/...`, so an active server pack
     /// disables model-dependent occlusion assumptions.
@@ -648,25 +644,13 @@ impl Graphics {
             .chain(server_packs)
             .all(|id| id == "vanilla")
     }
-    /// The leaf culling the mesher may apply. A pack that can replace leaf
-    /// models falls back to `Off`, which draws exactly vanilla's leaves.
-    pub fn leaf_culling_effective(&self, resource_packs: &[String]) -> LeafCullingMode {
-        if self.vanilla_models(resource_packs) {
-            self.leaf_culling
-        } else {
+    /// The leaf culling the mesher may apply. Packs that replace a leaf resource
+    /// (see [`crate::packs::replaces_leaves`]) fall back to `Off`, which draws vanilla's leaves.
+    pub fn leaf_culling_for(&self, leaves_replaced: bool) -> LeafCullingMode {
+        if leaves_replaced {
             LeafCullingMode::Off
-        }
-    }
-    /// The effective mode when local and server resource packs are active.
-    pub fn leaf_culling_effective_with_server_packs<'a>(
-        &self,
-        resource_packs: impl IntoIterator<Item = &'a str>,
-        server_packs: impl IntoIterator<Item = &'a str>,
-    ) -> LeafCullingMode {
-        if self.vanilla_models_with_server_packs(resource_packs, server_packs) {
-            self.leaf_culling
         } else {
-            LeafCullingMode::Off
+            self.leaf_culling
         }
     }
 }
@@ -694,8 +678,8 @@ pub struct Graphics {
     /// Skip particles outside the view or hidden behind opaque terrain.
     pub particle_culling: ParticleCullingMode,
     /// Terrain leaf faces inside a canopy (see [`LeafCullingMode`]); `Off` draws
-    /// vanilla's fancy leaves. Ignored with a resource pack that may replace
-    /// the vanilla leaf models ([`Graphics::leaf_culling_effective`]).
+    /// vanilla's fancy leaves. See [`Graphics::leaf_culling_for`] and
+    /// [`crate::packs::replaces_leaves`].
     pub leaf_culling: LeafCullingMode,
     /// Draw regular ice opaque in the solid pass, without its see-through texture.
     pub opaque_ice: bool,
@@ -1871,45 +1855,23 @@ mod tests {
     }
 
     #[test]
-    fn custom_packs_turn_leaf_culling_off() {
+    fn leaf_culling_falls_back_to_off_only_when_leaves_are_replaced() {
         let g = Graphics {
             leaf_culling: LeafCullingMode::Hollow,
             ..Graphics::default()
         };
-        assert!(g.vanilla_models(&["vanilla".into()]));
-        assert_eq!(
-            g.leaf_culling_effective(&["vanilla".into()]),
-            LeafCullingMode::Hollow
-        );
-        assert!(!g.vanilla_models(&["vanilla".into(), "My Pack".into()]));
-        assert_eq!(
-            g.leaf_culling_effective(&["vanilla".into(), "My Pack".into()]),
-            LeafCullingMode::Off
-        );
-        assert_eq!(g.leaf_culling_effective(&[]), LeafCullingMode::Hollow);
+        assert_eq!(g.leaf_culling_for(false), LeafCullingMode::Hollow);
+        assert_eq!(g.leaf_culling_for(true), LeafCullingMode::Off);
     }
 
     #[test]
-    fn server_pack_apply_disables_leaf_culling_and_removal_restores_it() {
-        let g = Graphics {
-            leaf_culling: LeafCullingMode::Solid,
-            ..Graphics::default()
-        };
+    fn server_pack_ids_are_not_vanilla_models() {
+        let g = Graphics::default();
         let selected = ["vanilla"];
         let applied_server_pack = ["server/0123456789abcdef/model-pack.zip"];
 
-        assert_eq!(
-            g.leaf_culling_effective_with_server_packs(selected, applied_server_pack),
-            LeafCullingMode::Off,
-            "an applied server pack can replace block models"
-        );
         assert!(!g.vanilla_models_with_server_packs(selected, applied_server_pack));
 
-        assert_eq!(
-            g.leaf_culling_effective_with_server_packs(selected, []),
-            LeafCullingMode::Solid,
-            "removing the server pack restores the selected local mode"
-        );
         assert!(g.vanilla_models_with_server_packs(selected, []));
     }
 

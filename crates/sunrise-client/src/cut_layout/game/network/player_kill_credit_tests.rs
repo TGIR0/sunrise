@@ -446,6 +446,7 @@ fn a_displaced_archer_receives_resistance_credit() {
         attacker: arrow.owner,
         from: Some(arrow.position.components()),
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     let stat = "minecraft:damage_dealt_resisted";

@@ -264,6 +264,10 @@ impl Attr {
 pub struct AttrBounds {
     attrs: [Option<sunrise_world::attributes::Definition>; Attr::ALL.len()],
     catalog: Option<Arc<sunrise_world::attributes::entity::Catalog>>,
+    /// Pre-indexed type default for each [`Attr`], populated when a `MobType`
+    /// is loaded from `entity-types.json` so hot ticks skip hashing into
+    /// `MobType::attributes`. `None` for fixture types built with `Default`.
+    defaults: Option<[Option<f64>; Attr::ALL.len()]>,
 }
 impl AttrBounds {
     /// Each attribute's definition in `catalog`.
@@ -271,6 +275,15 @@ impl AttrBounds {
         Self {
             attrs: Attr::ALL.map(|a| catalog.definition(a.id())),
             catalog: Some(catalog.clone()),
+            defaults: None,
+        }
+    }
+    /// Clone these bounds with pre-indexed per-type default values from `defaults`.
+    pub fn with_defaults(&self, defaults: &std::collections::HashMap<String, f64>) -> Self {
+        Self {
+            attrs: self.attrs,
+            catalog: self.catalog.clone(),
+            defaults: Some(Attr::ALL.map(|a| defaults.get(a.id()).copied())),
         }
     }
     /// The catalog the type took its bounds from.
@@ -363,7 +376,11 @@ pub fn command_attr(short: &str) -> Option<Attr> {
         .find(|a| *a != Attr::Armor && a.name() == short)
 }
 /// The type's default value of an attribute, if the mob has it.
+#[inline]
 pub fn default_value(m: &Mob, a: Attr) -> Option<f64> {
+    if let Some(defaults) = m.kind.attribute_bounds.defaults {
+        return defaults[a as usize];
+    }
     m.kind.attributes.get(a.id()).copied()
 }
 pub fn base_value(m: &Mob, a: Attr) -> f64 {

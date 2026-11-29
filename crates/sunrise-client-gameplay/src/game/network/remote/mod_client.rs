@@ -312,6 +312,11 @@ impl sunrise_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     fn start_attack(&mut self) -> bool {
         self.0.remote_start_attack()
     }
+    fn drained_click(&mut self, button: sunrise_client::interaction_input::Button) {
+        if matches!(button, sunrise_client::interaction_input::Button::Attack) {
+            self.0.agent_attack_click_drained();
+        }
+    }
     fn start_use(&mut self, held: bool) {
         let attempt = if held {
             mod_api::InteractionAttempt::Held

@@ -294,12 +294,16 @@ impl PalettedContainer {
         let (word, shift) = locate(self.bits, i);
         ((self.words[word] >> shift) & mask(self.bits)) as usize
     }
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, i: usize) -> u32 {
+        if let Palette::Single(value) = self.palette {
+            return value;
+        }
+        let raw = self.raw(i);
         match &self.palette {
+            Palette::List(list) => list[raw],
+            Palette::Global => raw as u32,
             Palette::Single(value) => *value,
-            Palette::List(list) => list[self.raw(i)],
-            Palette::Global => self.raw(i) as u32,
         }
     }
     /// `get` of the entries `start..start + out.len()`, the palette matched once.

@@ -226,6 +226,19 @@ impl Parked {
         self.save = save;
     }
 
+    #[inline(always)]
+    fn extract_mob_passenger_for_transfer(&mut self, id: u32) -> Option<Mob> {
+        if let Some(index) = self.entities.mobs.iter().position(|m| m.id == id) {
+            Some(self.entities.mobs.remove_for_transfer(index))
+        } else {
+            // Boats and carts are only roots, which the caller takes.
+            match self.persist.off_level.remove(&id) {
+                Some(OffLevel::Mob(mob)) => Some(mob),
+                _ => None,
+            }
+        }
+    }
+
     /// The exact body restored by a cross-level transfer during natural-spawn admission.
     pub(in crate::game) fn natural_spawn_mob(
         &self,
@@ -1242,7 +1255,7 @@ impl crate::game::ServerGame<'_> {
 
     /// Stream the level in place until each chunk its tickets make block
     /// ticking is a ticking chunk (lit, with its neighbours loaded).
-    fn wait_for_ticket_chunks(&mut self, deadline: Instant) {
+    pub(in crate::game::server_side) fn wait_for_ticket_chunks(&mut self, deadline: Instant) {
         // Forced chunks are checked two chunks out (their ticket block ticks one).
         // A `PORTAL` ticket's chunks are streamed as an area of their own (the
         // network tick does it, which hasn't run yet), whose chunks out to its
@@ -1285,6 +1298,11 @@ impl crate::game::ServerGame<'_> {
     /// Exchange the level in place with `p`.
     fn swap_level(&mut self, p: &mut Parked) {
         use std::mem::swap;
+        // Caches registered while this level was in place must re-check once it is parked.
+        self.common
+            .world
+            .capability_generations
+            .invalidate_all_listeners();
         swap(&mut self.common.world, &mut p.world);
         // The carrier first-use gate belongs to the world, not the
         // level: a level swap keeps it.
@@ -1468,16 +1486,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(state) = p.portal_states.entities.remove(&id) {
                 self.server.portals.level.entities.insert(id, state);
             }
-            let mob = if let Some(index) = p.entities.mobs.iter().position(|m| m.id == id) {
-                Some(p.entities.mobs.remove_for_transfer(index))
-            } else {
-                // Boats and carts are only roots, which the caller takes.
-                match p.persist.off_level.remove(&id) {
-                    Some(OffLevel::Mob(mob)) => Some(mob),
-                    _ => None,
-                }
-            };
-            if let Some(mut mob) = mob {
+            if let Some(mut mob) = p.extract_mob_passenger_for_transfer(id) {
                 mob.join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
                 moved.push(mob);
             }
@@ -1507,7 +1516,7 @@ impl crate::game::ServerGame<'_> {
         let level = self.common.dim;
         self.common.entity_attachments.move_collider(id, level);
         if self.uuid_admission_refused(self.common.persist.uuids.get(&id).copied()) {
-            self.common.persist.off_level.insert(id, object);
+            self.retain_refused_admission(id, object);
             return;
         }
         match object {
@@ -1757,13 +1766,7 @@ impl crate::game::ServerGame<'_> {
             // server tick is in it when the tick ends (`addDuringTeleport`).
             if running == Some(true) {
                 let _span = sunrise_level::spans::guard("late_portal_arrivals");
-                let mut moved = false;
-                for &earlier in &order[..k] {
-                    if self.has_portal_arrivals(earlier) && self.enter_level(earlier).is_ok() {
-                        self.land_portal_arrivals();
-                        moved = true;
-                    }
-                }
+                let moved = self.land_arrivals_in_earlier_levels(&order[..k]);
                 if moved && k + 1 < n {
                     result = self.enter_level(dim);
                     if result.is_err() {
@@ -2436,6 +2439,18 @@ impl crate::game::ServerGame<'_> {
 }
 
 impl crate::game::ServerGame<'_> {
+    #[inline(always)]
+    fn land_arrivals_in_earlier_levels(&mut self, earlier_levels: &[Dim]) -> bool {
+        let mut moved = false;
+        for &earlier in earlier_levels {
+            if self.has_portal_arrivals(earlier) && self.enter_level(earlier).is_ok() {
+                self.land_portal_arrivals();
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// Rebind only an already-owning transfer, before installing it in this level.
     /// Memory still belongs to the parked source until the caller moves it.
     pub fn rebind_transferred_entity(
@@ -2783,6 +2798,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
+    fn destructive_entity_snapshot_captures_rows_before_section_eviction() {
+        use crate::game::native_entity_refs::tests::with_resident_game;
+        use std::collections::HashSet;
+        use sunrise_items::items::ItemStack;
+
+        with_resident_game(|game| {
+            game.spawn_item(
+                ItemStack::new("minecraft:diamond", 1),
+                [0.5, 64.0, 0.5],
+                [0.0; 3],
+                0,
+            );
+            let id = game.common.entities.dropped[0].id;
+            let uuid = game.uuid_for(id);
+            let sections = game.entity_chunks(&HashSet::from([(0, 0)]), true);
+            assert_eq!(sections.len(), 1);
+            let (chunk, records) = &sections[0];
+            assert_eq!(*chunk, (0, 0));
+            assert_eq!(records.len(), 1);
+            assert_eq!(sunrise_sim::entity_nbt::uuid(&records[0]), Some(uuid));
+            assert!(game.common.entities.dropped.is_empty());
+            assert!(!game.common.persist.uuids.contains_key(&id));
+        });
+    }
+
+    #[test]
     fn levels_clear_retires_the_level_order() {
         let mut levels = Levels::default();
         levels.order.push(Dim::Nether);
@@ -2972,6 +3014,30 @@ mod tests {
         };
         use sunrise_world::registry::BlockStateId;
 
+        /// The mask of `chunk`'s one randomly ticking section as the random tick loop leaves
+        /// it: `tick_chunk_view` builds it when it finds the section unchanged a second time.
+        fn built_mask(
+            sections: &mut sunrise_sim::random_tick_sections::RandomTickSections,
+            key: (i32, i32),
+            chunk: &Arc<Chunk>,
+            facts: &sunrise_sim::blocks::BlockFacts,
+            behaviours: &sunrise_world::level::Behaviours,
+        ) -> Rc<sunrise_world::level::RandomTickMask> {
+            let mut mask = None;
+            for _ in 0..2 {
+                let (_, masks) = sections.tick_chunk_view(
+                    key,
+                    chunk,
+                    facts,
+                    |id| behaviours.random_tick_candidate(BlockStateId(id)),
+                    0,
+                    i32::MAX,
+                );
+                mask = masks.iter().flatten().next().cloned();
+            }
+            mask.expect("the second unchanged tick builds the mask")
+        }
+
         if run_fresh_cases(
             "game::server_side::levels::tests::production_level_swap_exchanges_all_six_subsystems_and_keeps_siblings",
             "SUNRISE_LEVEL_SWAP_CHILD",
@@ -3002,25 +3068,18 @@ mod tests {
                 let mut chunk_ow = Chunk::with_layout(-7, -8, game.common.world.layout());
                 chunk_ow.set(0, 64, 0, grass);
                 let chunk_ow = Arc::new(chunk_ow);
-                let facts = game.common.res.facts();
-                let behaviours = game.common.res.behaviours();
                 game.server.chunk_ticking.tickets.add_portal((-2, -3));
                 game.server
                     .chunk_ticking
                     .tickets
                     .add_spawn((-4, -5), SpawnTicketKind::Player);
-                let (_, mask_ow) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (-7, -8),
-                        &chunk_ow,
-                        facts,
-                        |id| behaviours.random_tick_candidate(BlockStateId(id)),
-                        0,
-                    )
-                    .unwrap();
+                let mask_ow = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (-7, -8),
+                    &chunk_ow,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 game.server.knot_state.knot_ids = [([-1, 70, -2], 402)].into_iter().collect();
                 game.server.knot_state.broken_knots = vec![[-3, 71, -4]];
                 let ow_broken_ptr = game.server.knot_state.broken_knots.as_ptr();
@@ -3063,23 +3122,13 @@ mod tests {
                         .random_tick_bounds()
                         .is_none()
                 );
-                let (_, fresh_nether_mask) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (-7, -8),
-                        &chunk_ow,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let fresh_nether_mask = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (-7, -8),
+                    &chunk_ow,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 assert!(!Rc::ptr_eq(&fresh_nether_mask, &mask_ow));
                 game.server
                     .chunk_ticking
@@ -3109,23 +3158,13 @@ mod tests {
                     .chunk_ticking
                     .tickets
                     .add_spawn((8, 9), SpawnTicketKind::Search);
-                let (_, mask_n) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (3, 4),
-                        &chunk_n,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let mask_n = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (3, 4),
+                    &chunk_n,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 game.server.knot_state.knot_ids = [([1, 64, 2], 301)].into_iter().collect();
                 game.server.knot_state.broken_knots = vec![[3, 65, 4]];
                 let n_broken_ptr = game.server.knot_state.broken_knots.as_ptr();
@@ -3448,23 +3487,13 @@ mod tests {
                         .collect::<Vec<_>>(),
                     vec![(-4, -5)]
                 );
-                let (_, ow_after_first) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (-7, -8),
-                        &chunk_ow,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let ow_after_first = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (-7, -8),
+                    &chunk_ow,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 assert!(Rc::ptr_eq(&ow_after_first, &mask_ow));
                 assert_eq!(
                     game.server.knot_state.knot_ids.get(&[-1, 70, -2]),
@@ -3653,23 +3682,13 @@ mod tests {
                         .collect::<Vec<_>>(),
                     vec![(8, 9)]
                 );
-                let (_, n_after_return) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (3, 4),
-                        &chunk_n,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let n_after_return = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (3, 4),
+                    &chunk_n,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 assert!(Rc::ptr_eq(&n_after_return, &mask_n));
                 assert_eq!(game.server.knot_state.knot_ids.get(&[1, 64, 2]), Some(&301));
                 assert_eq!(game.server.knot_state.knot_ids.len(), 1);
@@ -3774,6 +3793,82 @@ mod tests {
                 assert_eq!(parked_ow.lan_queues.critical_hits, vec![(None, 602, false)]);
                 assert_eq!(parked_ow.lan_queues.critical_hits.as_ptr(), ow_crit_ptr);
             });
+        });
+    }
+}
+
+#[cfg(test)]
+mod departure_order_tests {
+    use super::*;
+    use crate::game::{
+        native_entity_refs::tests::with_resident_game,
+        nether_portal::{Arrival, Plan, TransferredArrivalState},
+    };
+    use sunrise_core::{geometry::Vec3, nbt::Tag, position::BlockPos};
+    use sunrise_level::chunk::Chunk;
+
+    #[test]
+    #[ignore = "daily"]
+    fn mounted_portal_arrival_lands_passenger_before_root_in_an_earlier_level() {
+        with_resident_game(|game| {
+            let saves = tempfile::tempdir().unwrap();
+            game.server.world_root = saves.path().to_owned();
+            let earlier = game.common.dim;
+            let layout = game.common.world.layout();
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    game.server
+                        .streaming
+                        .insert_remote(&mut game.common.world, Chunk::with_layout(x, z, layout));
+                }
+            }
+            game.common
+                .world
+                .loaded_entities
+                .push(((5, 5), vec![Tag::Int(17).into()]));
+            game.enter_level(Dim::End).unwrap();
+
+            let boat = game.take_entity_id();
+            let rider = game.take_entity_id();
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            game.common.entities.boats.push(
+                sunrise_gameplay_common::game::boats_common::Boat::new(boat, "oak".into(), at, 0.0),
+            );
+            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mut mob = Mob::new(rider, kind, at, 0.0);
+            mob.extra.mount = Some(boat);
+            mob.extra.passenger = true;
+            game.common.entities.mobs.push(mob);
+            let tag = game.vehicle_tree_nbt_for(boat, true).unwrap();
+            let state = game.capture_vehicle_tree_state(boat).unwrap();
+            game.remove_portal_vehicle_tree(boat);
+            game.server.portals.arrivals.push(Arrival {
+                plan: Plan::end_portal(Dim::End, earlier, BlockPos::new(0, 64, 0), 1.0, 1.0),
+                tag,
+                tnt_used_portal: false,
+                transferred: Some(TransferredArrivalState::VehicleTree(state)),
+            });
+            assert!(!game.land_arrivals_in_earlier_levels(&[]));
+            assert_eq!(game.server.portals.arrivals.len(), 1);
+
+            assert!(game.land_arrivals_in_earlier_levels(&[earlier]));
+
+            assert_eq!(game.common.dim, earlier);
+            assert!(game.server.portals.arrivals.is_empty());
+            assert_eq!(game.common.world.loaded_entities.len(), 1);
+            assert_eq!(game.common.world.loaded_entities[0].0, (5, 5));
+            assert_eq!(
+                (
+                    game.common.entities.boats.len(),
+                    game.common.entities.mobs.len()
+                ),
+                (1, 1)
+            );
+            let boat = &game.common.entities.boats[0];
+            let rider = &game.common.entities.mobs[0];
+            assert_eq!(rider.extra.mount, Some(boat.id));
+            assert!(rider.join < boat.join);
+            assert!(rider.id < boat.id);
         });
     }
 }

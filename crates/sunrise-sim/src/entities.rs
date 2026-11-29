@@ -657,16 +657,30 @@ impl ItemEntity {
         }
         self.age < self.lifespan && self.position.y >= f64::from(world.shape.min_y - 64)
     }
-    /// `Entity.makeStuckInBlock` as `WebBlock.entityInside` and
-    /// `PowderSnowBlock.entityInside` call it for an item (which, unlike a
-    /// living entity, is stuck whatever block its feet are in): the speed
-    /// factor of the last such block the item's box (deflated by `1.0E-5`) is
-    /// in.
-    fn stuck_multiplier(&self, world: &World, facts: &BlockFacts) -> Option<Vec3> {
+    /// Combined single-pass `HoneyBlock.entityInside` + `WebBlock`/`PowderSnowBlock`
+    /// `makeStuckInBlock` over the item's deflated box (`Entity.checkInsideBlocks`).
+    pub(super) fn apply_move_block_effects(&mut self, world: &World, facts: &BlockFacts) {
         let b = self.bounds().deflate(Vec3::new(1e-5, 1e-5, 1e-5));
+        let (lo, hi) = (b.min_position(), b.max_position());
+        let (min_x, max_x) = (lo.x.floor() as i32, hi.x.floor() as i32);
+        let (min_y, max_y) = (lo.y.floor() as i32, hi.y.floor() as i32);
+        let (min_z, max_z) = (lo.z.floor() as i32, hi.z.floor() as i32);
+        if min_x > max_x || min_y > max_y || min_z > max_z {
+            return;
+        }
+        let check_honey =
+            !self.ground.on_ground && (self.velocity.y / f64::from(0.98_f32) + 0.08) < -0.08;
+        let air = world.air;
+        let single_chunk = (min_x >> 4) == (max_x >> 4) && (min_z >> 4) == (max_z >> 4);
         let mut stuck = None;
-        crate::block_contact::box_cells(b, |p| {
-            match &*facts.get(world.block(p.x, p.y, p.z)).name {
+        let mut visit = |pos: [i32; 3], state: sunrise_world::registry::BlockStateId| {
+            if state == air {
+                return;
+            }
+            match &*facts.get(state).name {
+                "minecraft:honey_block" if check_honey => {
+                    self.honey_block_inside(pos);
+                }
                 "minecraft:cobweb" => {
                     stuck = Some(Vec3::new(0.25, f64::from(0.05_f32), 0.25));
                 }
@@ -675,9 +689,30 @@ impl ItemEntity {
                 }
                 _ => {}
             }
-            true
-        });
-        stuck
+        };
+        if single_chunk {
+            let Some(chunk) = world.chunks.get(&(min_x >> 4, min_z >> 4)) else {
+                return;
+            };
+            for x in min_x..=max_x {
+                for y in min_y..=max_y {
+                    for z in min_z..=max_z {
+                        visit([x, y, z], chunk.block(x & 15, y, z & 15));
+                    }
+                }
+            }
+        } else {
+            crate::block_contact::box_cells(b, |p| {
+                visit([p.x, p.y, p.z], world.block(p.x, p.y, p.z));
+                true
+            });
+        }
+        if let Some(stuck) = stuck {
+            // Entity.makeStuckInBlock resets the fall. No contact leaves
+            // a multiplier already set by step-on or an inside Part alone.
+            self.fall_distance = 0.0;
+            self.stuck = stuck;
+        }
     }
     /// `PistonMovingBlockEntity.causeBounce` for a dropped item. Vanilla then
     /// runs `Entity.move(MoverType.PISTON)`, which leaves the ground on an
@@ -688,19 +723,6 @@ impl ItemEntity {
         self.ground.on_ground = false;
         self.ground.clear_support();
         self.needs_sync = true;
-    }
-    /// `HoneyBlock.entityInside` for the honey blocks this item's box is in
-    /// (`Entity.checkInsideBlocks`, deflated by `1.0E-5`). Slide sounds and
-    /// entity event 53 are skipped (`doesEntityDoHoneyBlockSlideEffects` is
-    /// false for an item).
-    fn apply_honey_slide(&mut self, world: &World, facts: &BlockFacts) {
-        let b = self.bounds().deflate(Vec3::new(1e-5, 1e-5, 1e-5));
-        crate::block_contact::box_cells(b, |p| {
-            if &*facts.get(world.block(p.x, p.y, p.z)).name == "minecraft:honey_block" {
-                self.honey_block_inside([p.x, p.y, p.z]);
-            }
-            true
-        });
     }
     /// `HoneyBlock.isSlidingDown` then `doSlideMovement`. `getOldDeltaY` /
     /// `getNewDeltaY` wrap the stored velocity the same way they do for every

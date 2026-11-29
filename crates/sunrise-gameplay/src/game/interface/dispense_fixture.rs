@@ -498,6 +498,59 @@ impl crate::game::ServerGame<'_> {
                 s.spawn_delay as i16
             ));
         }
+        // A command block's flags, as the oracle prints `CommandBlockEntity`'s.
+        let mut commands: Vec<_> = self
+            .common
+            .world
+            .block_entities
+            .iter()
+            .filter_map(|(p, e)| match e {
+                BlockEntity::CommandBlock(c) => Some((*p, c)),
+                _ => None,
+            })
+            .collect();
+        commands.sort_unstable_by_key(|c| c.0);
+        for (p, c) in commands {
+            out.push(format!(
+                "command_block {},{},{} auto={} powered={} condition_met={} track_output={} command={}",
+                p.0, p.1, p.2, c.auto, c.powered, c.condition_met, c.track_output, c.command
+            ));
+        }
+        // The block ticks left pending, for the cases that ask (`VanillaBlockUpdateOracle.pending`).
+        // The oracle level has tick containers for chunks -3..=3 only
+        // (`VanillaBlockUpdateOracle.build`) and `fixture_reset` loads -2..=2, so this window
+        // lists every tick either side can hold.
+        if case["pending"].as_bool().unwrap_or(false) {
+            let time = self.common.world.game_time;
+            let table = &self.common.res.behaviours().table;
+            let mut rows = Vec::new();
+            for x in -3..=3 {
+                for z in -3..=3 {
+                    let chunk = sunrise_core::position::ChunkPos::new(x, z);
+                    for t in self
+                        .common
+                        .block_ticks
+                        .blocks
+                        .chunk(chunk)
+                        .map_or(&[][..], |c| c.queued())
+                    {
+                        let block = sunrise_world::level::BlockId(t.kind.0 as u16);
+                        rows.push(format!(
+                            "bt {},{},{} {} {} {}",
+                            t.pos.x,
+                            t.pos.y,
+                            t.pos.z,
+                            table.info(block).name,
+                            t.trigger_tick - time,
+                            t.priority as i32
+                        ));
+                    }
+                }
+            }
+            // Sorted as the oracle sorts its rows.
+            rows.sort();
+            out.extend(rows);
+        }
         self.fixture_entities(&old_mobs, &old_stands, &old_vehicles, &mut out);
         if case["pickup_delay"].as_bool().unwrap_or(false) {
             for item in &self.common.entities.dropped {
@@ -743,7 +796,13 @@ impl crate::game::ServerGame<'_> {
             inside: false,
         });
         self.server.chat_capture = Some(Vec::new());
+        // A case's `game_master`: the oracle's player is an operator at game master level, or none.
+        let permission = self.common.ui.registries.permission;
+        if let Some(game_master) = op["game_master"].as_bool() {
+            self.common.ui.registries.permission = if game_master { 2 } else { 0 };
+        }
         let used = self.use_item_as_player();
+        self.common.ui.registries.permission = permission;
         self.server.forced_hit = None;
         let messages = self.server.chat_capture.take().unwrap_or_default();
         used?;

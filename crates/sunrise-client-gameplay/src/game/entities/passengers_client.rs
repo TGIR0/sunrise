@@ -357,6 +357,7 @@ impl ClientGame<'_> {
                     let offset = riders::vehicle_attachment(m, 0.0);
                     let seat = Vec3::new(at.x, at.y, at.z);
                     m.seated(v, offset, Aabb::new(seat, seat));
+                    m.extra.passenger = true;
                     sunrise_sim::mobs::living::teleports::set_pos(
                         m,
                         Vec3::new(at.x, at.y - offset, at.z),
@@ -365,7 +366,6 @@ impl ClientGame<'_> {
                     m.velocity = Vec3::ZERO;
                     m.fall_distance = 0.0;
                     m.ground.on_ground = false;
-                    m.extra.passenger = true;
                     m.ai.nav.stop();
                     continue;
                 };
@@ -403,6 +403,7 @@ impl ClientGame<'_> {
                 let m = &mut self.common.entities.mobs[i];
                 let offset = riders::vehicle_attachment(m, vehicle_width);
                 m.seated(v, offset, vehicle_box);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(
                     m,
                     riders::seat(attach, offset, pos, yaw),
@@ -416,7 +417,6 @@ impl ClientGame<'_> {
                     m.previous_body_yaw = prev_body;
                 }
                 m.extra.vehicle_body = Some((v, prev_body, body));
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }

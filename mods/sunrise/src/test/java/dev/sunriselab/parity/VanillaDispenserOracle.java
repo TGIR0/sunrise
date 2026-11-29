@@ -511,6 +511,25 @@ public final class VanillaDispenserOracle {
             }
         }
         for (BlockPos at : containers) {
+            // A command block's flags: what BlockItem.updateCustomBlockEntityTag loaded and
+            // CommandBlock.setPlacedBy set (CommandBlockEntity.saveAdditional's).
+            if (w.blockEntities.get(at) instanceof net.minecraft.world.level.block.entity.CommandBlockEntity command
+                && w.getBlockEntity(at) == command) {
+                result.add("command_block " + VanillaBlockUpdateOracle.pos(at) + " auto=" + command.isAutomatic()
+                    + " powered=" + command.isPowered() + " condition_met=" + command.wasConditionMet()
+                    + " track_output=" + command.getCommandBlock().isTrackOutput()
+                    + " command=" + command.getCommandBlock().getCommand());
+            }
+        }
+        // The block ticks left pending (a placed command block's first tick, CommandBlockEntity.scheduleTick).
+        if (f.has("pending") && f.get("pending").getAsBoolean()) {
+            StringBuilder pending = new StringBuilder();
+            VanillaBlockUpdateOracle.pending(w, pending);
+            for (String row : pending.toString().split("\n")) {
+                if (!row.isEmpty() && row.startsWith("bt ")) result.add(row);
+            }
+        }
+        for (BlockPos at : containers) {
             if (!(w.blockEntities.get(at) instanceof Container) || w.getBlockEntity(at) != w.blockEntities.get(at)) continue;
             List<ItemStack> items = w.blockEntities.get(at) instanceof Container c && !hasList(c) ? List.of(c.getItem(0)) : slots(w.blockEntities.get(at));
             for (int i = 0; i < items.size(); i++) {
@@ -621,6 +640,11 @@ public final class VanillaDispenserOracle {
     static final class Clicker extends net.minecraft.server.level.ServerPlayer {
         VanillaBlockUpdateOracle.World world;
         boolean creative, sneaking;
+        /**
+         * A case's `game_master`: an operator at game master level or no permission at all
+         * (Player.canUseGameMasterBlocks); null, as before, when the case does not say.
+         */
+        Boolean gameMaster;
         ItemStack hand, offhand;
         List<String> stats;
         String using;
@@ -671,6 +695,11 @@ public final class VanillaDispenserOracle {
             stats.add("stat " + User.key(stat) + " " + BuiltInRegistries.STAT_TYPE.getKey(stat.getType()) + " " + count);
         }
         @Override public net.minecraft.server.players.NameAndId nameAndId() { return new net.minecraft.server.players.NameAndId(new UUID(0L, 0L), "Player"); }
+        @Override public net.minecraft.server.permissions.PermissionSet permissions() {
+            if (gameMaster == null) return super.permissions();
+            return gameMaster ? net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER
+                : net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS;
+        }
         @Override public void sendSystemMessage(net.minecraft.network.chat.Component message) {
             stats.add("msg " + (message.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t ? t.getKey() : message.getString()));
         }
@@ -707,6 +736,7 @@ public final class VanillaDispenserOracle {
         player.world = w;
         player.creative = use.get("creative").getAsBoolean();
         player.sneaking = use.get("sneaking").getAsBoolean();
+        player.gameMaster = use.has("game_master") ? use.get("game_master").getAsBoolean() : null;
         player.hand = stack(use.get("item").getAsString());
         player.offhand = use.has("offhand") ? stack(use.get("offhand").getAsString()) : ItemStack.EMPTY;
         player.stats = new ArrayList<>();

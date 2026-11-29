@@ -1346,6 +1346,22 @@ impl Items {
         ingredient_defaults::load_component_damage_registry(root, overlay, &mut items)?;
         Ok(items)
     }
+
+    /// The item tags and prototypes used by mob finalization and stack saves.
+    pub fn catalog_for_mob_saves(
+        root: &Path,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+    ) -> Result<Self> {
+        let (catalog, _) = Self::catalog_base(root, overlay, defaults)?;
+        Ok(Self {
+            items: catalog.items,
+            item_tags: catalog.item_tags,
+            component_defaults: ingredient_defaults::component_defaults(defaults)?,
+            ..Self::default()
+        })
+    }
+
     /// Build the item catalog for recipe sync against the world's loaded damage
     /// registry. The world loads loot separately; loading it here would reopen
     /// damage definitions instead of respecting the frozen registry on reload.
@@ -1369,9 +1385,21 @@ impl Items {
         defaults: &ItemDefaults,
         load_registries: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<Self> {
+        let (mut items, block_items) = Self::catalog_base(root, overlay, defaults)?;
+        items.songs = load_songs(root)?;
+        load_registries(&mut items)?;
+        items.block_items = Arc::new(block_items);
+        Ok(items)
+    }
+
+    fn catalog_base(
+        root: &Path,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+    ) -> Result<(Self, HashMap<String, String>)> {
         let block_items = ingredient_defaults::block_items(root)?;
         let bindings = BlockBindings::load(root)?;
-        let mut items = Self::load_with(
+        let items = Self::load_with(
             root,
             &HashMap::new(),
             &bindings,
@@ -1380,10 +1408,7 @@ impl Items {
             LoadEntityTags::Prepared,
             |id| block_items.contains_key(id),
         )?;
-        items.songs = load_songs(root)?;
-        load_registries(&mut items)?;
-        items.block_items = Arc::new(block_items);
-        Ok(items)
+        Ok((items, block_items))
     }
 
     fn load_with(
@@ -1961,7 +1986,16 @@ impl Items {
     }
     /// A loaded tag's members in `TagLoader` order, or `None` for a tag that isn't loaded.
     pub fn tag_members(&self, registry: TagRegistry, tag: &str) -> Option<&[String]> {
-        let order = match registry {
+        self.tag_order(registry).get(tag).map(Vec::as_slice)
+    }
+    /// The names of every tag bound in `registry`, including empty ones, each once in no
+    /// specified order (`HolderLookup.RegistryLookup.listTagIds`). Empty when its tags are not
+    /// loaded: check [`Self::tags_loaded`] first.
+    pub fn tag_names(&self, registry: TagRegistry) -> impl Iterator<Item = &str> {
+        self.tag_order(registry).keys().map(String::as_str)
+    }
+    fn tag_order(&self, registry: TagRegistry) -> &HashMap<String, Vec<String>> {
+        match registry {
             TagRegistry::Block => &self.block_tag_order,
             TagRegistry::Item => &self.item_tag_order,
             TagRegistry::Fluid => &self.fluid_tag_order,
@@ -1972,8 +2006,7 @@ impl Items {
             TagRegistry::Potion => &self.potion_tag_order,
             TagRegistry::DamageType => &self.damage_type_tag_order,
             TagRegistry::WorldClock => &self.world_clock_tag_order,
-        };
-        order.get(tag).map(Vec::as_slice)
+        }
     }
     /// Whether an item belongs to a loaded item tag.
     pub fn item_in_tag(&self, tag: &str, item: &str) -> bool {
@@ -2480,6 +2513,37 @@ impl Items {
             target_entity: None,
             interacting_entity: interacting,
             location,
+            keep_empty: false,
+        };
+        ctx.roll_root(Some(id), table, random)
+    }
+    fn entity_interact_roll<R: RandomSource>(
+        &self,
+        id: &str,
+        table: &Value,
+        target: EntityTarget<'_>,
+        interacting: Option<EntityTarget<'_>>,
+        held: Option<&ItemStack>,
+        random: &mut R,
+    ) -> Vec<ItemStack> {
+        let empty = sunrise_world::chunk::BlockProperties::new();
+        let ctx = LootContext {
+            query: sunrise_world::loot::query::current_query(),
+            place: sunrise_world::loot::current_native_loot_place(),
+            items: self,
+            local_bindings: None,
+            block: "",
+            properties: &empty,
+            held,
+            killed_by_player: false,
+            explosion_radius: None,
+            this_entity: false,
+            entity_levels: None,
+            block_levels: None,
+            target: None,
+            target_entity: Some(target),
+            interacting_entity: interacting,
+            location: None,
             keep_empty: false,
         };
         ctx.roll_root(Some(id), table, random)

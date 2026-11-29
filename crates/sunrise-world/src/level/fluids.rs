@@ -1365,7 +1365,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_closed_side_is_not_flowed_into() {
         use super::super::tests::{World, fixture};
-        let f = fixture().expect("prepared resources");
+        let f = fixture();
         let mut w = World::new(f);
         w.floor(0, 10, "stone");
         let origin = BlockPos::new(0, 1, 0);
@@ -1395,7 +1395,7 @@ mod tests {
     #[ignore = "daily"]
     fn an_open_answer_does_not_open_a_wall() {
         use super::super::tests::{World, fixture};
-        let f = fixture().expect("prepared resources");
+        let f = fixture();
         let mut w = World::new(f);
         w.floor(0, 10, "stone");
         let wall = BlockPos::new(1, 1, 0);

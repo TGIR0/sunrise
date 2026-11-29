@@ -13,7 +13,8 @@ use mod_api::{
     ScreenView, ScreenWidget, ScreenWidgetId, ScreenWidgets, Text as ApiText,
     client::widgets::{
         Button, ButtonPress, ButtonSprites, ButtonState, ScreenChild, TextEdit, TextField,
-        TextFieldCallback, WidgetNarration, WidgetTooltip, is_allowed_chat_character,
+        TextFieldCallback, TextFieldFormatter, WidgetNarration, WidgetTooltip,
+        is_allowed_chat_character,
     },
 };
 use std::cell::{Cell, RefCell};
@@ -447,6 +448,7 @@ pub enum MountedWidgetKind {
         tab_order_group: i32,
         on_change: Option<Box<TextFieldCallback>>,
         on_submit: Option<Box<TextFieldCallback>>,
+        formatter: Option<Box<TextFieldFormatter>>,
     },
     Custom(Box<dyn ScreenWidget>),
 }
@@ -640,6 +642,7 @@ fn text_field_to_kind(field: TextField) -> MountedWidgetKind {
         tab_order_group: parts.tab_order_group,
         on_change: parts.on_change,
         on_submit: parts.on_submit,
+        formatter: parts.formatter,
     }
 }
 
@@ -2907,6 +2910,7 @@ impl crate::game::ClientGame<'_> {
                         tooltip,
                         tooltip_delay,
                         tab_order_group,
+                        formatter,
                         ..
                     } => {
                         if *visible {
@@ -2936,6 +2940,26 @@ impl crate::game::ClientGame<'_> {
                             }
                             edit_box.focused = focused && *active;
                             let mark = widgets::frame_mark();
+                            // The mod's formatter runs as its owner, isolated like its other
+                            // callbacks; a run it refuses or fails to give draws as nothing,
+                            // so a failing mask never shows the value.
+                            let format_disabled = std::cell::Cell::new(entry.disabled);
+                            let engine_format = formatter.as_ref().map(|format| {
+                                let owner = &entry.owner;
+                                let format_disabled = &format_disabled;
+                                move |run: &str, at: usize| -> Text {
+                                    let mut disabled = format_disabled.get();
+                                    let text = call_owner(
+                                        owner,
+                                        &mut disabled,
+                                        "text_field_format",
+                                        || format(run, at),
+                                    );
+                                    format_disabled.set(disabled);
+                                    text.and_then(|text| text.try_into_engine(&()).ok())
+                                        .unwrap_or_else(|| Text::literal(""))
+                                }
+                            });
                             edit_box.draw_mounted_at(
                                 batch,
                                 &self.client.gui.atlas,
@@ -2945,8 +2969,12 @@ impl crate::game::ClientGame<'_> {
                                     alpha: *alpha,
                                     tab_order_group: *tab_order_group,
                                     tooltip_hint,
+                                    formatter: engine_format
+                                        .as_ref()
+                                        .map(|f| f as &dyn Fn(&str, usize) -> Text),
                                 },
                             );
+                            entry.disabled = format_disabled.get();
                             widgets::mark_mounted(mark, entry.id.raw(), true);
                             if let Some(hint) = hint
                                 && edit_box.value.is_empty()

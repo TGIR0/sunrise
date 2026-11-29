@@ -1185,10 +1185,17 @@ mod ominous_banner_tests {
             });
             assert!(dropped.data().unwrap().ominous_banner);
             assert!(sunrise_sim::banner::tooltip_layers(&dropped).is_empty());
-            assert_eq!(
-                crate::item_tooltip::name_line(&dropped, &|_| None),
-                "Ominous Banner"
+            let (name, _) = crate::lang::scoped(
+                crate::lang::Language::of(
+                    "xx_test",
+                    [(
+                        "block.minecraft.ominous_banner".to_owned(),
+                        "Bannière sinistre".to_owned(),
+                    )],
+                ),
+                || crate::item_tooltip::name_line(&dropped, &|_| None),
             );
+            assert_eq!(name, "Bannière sinistre");
             assert_eq!(
                 sunrise_sim::stations::rarity(&dropped, "common"),
                 "uncommon"

@@ -176,6 +176,13 @@ pub trait MenusClientBackend {
         &self,
         menu: MenuRef,
     ) -> Result<Option<Vec<MerchantOffer>>, LevelReadError>;
+    /// Side: client.
+    /// The number of slots currently accepted into the local player's open container or creative
+    /// screen's active quick-craft drag (`AbstractContainerScreen.isQuickCrafting` and
+    /// `quickCraftSlots.size()`). `Some(0)` means a quick-craft drag is active with no accepted
+    /// slots yet; `None` means no quick-craft drag is active on that screen and menu, or the
+    /// menu is stale or unavailable.
+    fn menu_quick_craft_slot_count(&self, menu: MenuRef) -> Option<usize>;
 }
 /// The handles' client writes of the `menus` area, implemented by the game and reached through [`ClientBackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -225,6 +232,14 @@ pub trait MenusClientBackendMut {
     /// stale menus, non-client hosts and the inventory menu, which no server
     /// opened. True means sent, not that the menu took it.
     fn menu_click_button(&mut self, menu: MenuRef, button: i32) -> bool;
+    /// Side: client.
+    /// Abandons the local player's open container or creative screen's active quick-craft drag
+    /// (`AbstractContainerScreen.isQuickCrafting` / `quickCraftSlots`) without moving items or
+    /// sending a click, so the physical release reaches normal cleanup without committing the
+    /// abandoned drag or picking up another slot. Returns `true` when an active drag was
+    /// abandoned, or `false` (changing nothing) when no drag is active or the menu is stale or
+    /// unavailable.
+    fn menu_cancel_quick_craft(&mut self, menu: MenuRef) -> bool;
 }
 /// The handles' server writes of the `menus` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

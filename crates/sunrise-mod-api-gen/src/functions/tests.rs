@@ -1064,3 +1064,24 @@ version = \"0.1.0\"
     let staged = crate::replace::stage(root.path()).unwrap();
     assert!(staged.slots.contains(named), "{:?}", staged.slots);
 }
+
+/// The motion tables' loader below the game crate takes a replacement (#7161): the workspace's
+/// own markers put `MotionResources::load_with_conditions` in the index, so a mod weave entry
+/// that replaces it (a movement-table library) passes the package check.
+#[test]
+#[ignore = "daily"]
+fn the_motion_tables_loader_is_replaceable() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let layout = crate::source::SourceLayout::read(&root).unwrap();
+    let marked = crate::replace::marked(&root, layout).unwrap();
+    assert!(
+        marked
+            .iter()
+            .any(|(_, path)| path == "sunrise_sim::motion::MotionResources::load_with_conditions"),
+        "{:?}",
+        marked
+            .iter()
+            .filter(|(_, path)| path.starts_with("sunrise_sim::motion"))
+            .collect::<Vec<_>>()
+    );
+}

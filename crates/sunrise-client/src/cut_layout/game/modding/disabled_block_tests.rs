@@ -292,7 +292,10 @@ pub(crate) mod tests {
             std::fs::write(path.join("src/lib.rs"), "").unwrap();
         }
         let sources = sunrise_gameplay_common::game::mods::ModsState {
-            native: Arc::new(Runtime::load(&dir.path().join("sunrise-client"), BUILT).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&dir.path().join("sunrise-client"), BUILT, &[])
+                    .unwrap(),
+            ),
             ..Default::default()
         };
         let probe = Arc::new(Probe::default());

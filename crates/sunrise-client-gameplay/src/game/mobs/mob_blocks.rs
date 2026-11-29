@@ -653,6 +653,11 @@ impl ClientGame<'_> {
                 mob.body_yaw,
                 &mob.kind.id,
             );
+            owner.entity_id = if local_player {
+                u32::try_from(self.own_entity_id()).ok()
+            } else {
+                Some(mob.id)
+            };
             owner.fishing_cast_with_this_item = if local_player {
                 self.cast_rod().is_some() && self.main_hand_rod() != off_hand
             } else {
@@ -884,11 +889,16 @@ impl ClientGame<'_> {
             return;
         }
         use sunrise_assets::item_model::DisplayContext;
-        let owner = super::item_draw::owner_at(
+        let mut owner = super::item_draw::owner_at(
             [mob.position.x, mob.position.y, mob.position.z],
             mob.body_yaw,
             &mob.kind.id,
         );
+        owner.entity_id = if mob.id == 0 {
+            u32::try_from(self.own_entity_id()).ok()
+        } else {
+            Some(mob.id)
+        };
         let seed = mob.id as i32 + 5;
         let state = self.resolve_item(&stack, DisplayContext::Head, Some(&owner), seed);
         let mut poses = [glam::Mat4::IDENTITY; sunrise_sim::mobs::illusioner::COPIES];

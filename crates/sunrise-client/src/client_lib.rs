@@ -110,7 +110,6 @@ pub mod gui_layers;
 pub use sunrise_sim::health;
 pub use sunrise_sim::hotbar;
 pub use sunrise_sim::hunger;
-pub use sunrise_sim::inv_sort;
 pub mod item_activation;
 pub use sunrise_sim::item_attributes;
 pub use sunrise_sim::item_models;

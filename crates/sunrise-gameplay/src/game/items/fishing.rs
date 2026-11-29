@@ -2,6 +2,7 @@
 //! bobbing, lure and bite timers, open water, hooking mobs, retrieving the
 //! `gameplay/fishing` loot) and `FishingHookRenderer` (bobber and line).
 use super::lan_mobs::guest_bounds;
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use std::sync::Arc;
 use sunrise_core::{
     geometry::{Aabb, Vec3, trig},
@@ -507,7 +508,7 @@ impl crate::game::ServerGame<'_> {
             let _synchronized = random_source::create();
             let v = cast_velocity(y_sin, y_cos, dir_y, &mut random);
             let [hook_yaw, hook_pitch] = hook_rotation(v);
-            self.server.next_entity += 1;
+            advance_entity_id_counter(&mut self.server.next_entity);
             self.install_fishing_hook(Hook {
                 uuid,
                 attachment_lifetime: Default::default(),
@@ -976,19 +977,17 @@ impl crate::game::ServerGame<'_> {
         );
         &*self.common.res.facts().get(state).name == "minecraft:water"
     }
-    /// `FishingHook.tick`.
-    pub fn tick_fishing(&mut self) {
-        let Some(hook) = self.common.hook.extract() else {
-            return;
-        };
+    #[inline(always)]
+    fn with_extracted_hook<R>(
+        &mut self,
+        work: impl FnOnce(&mut Self, Hook) -> Option<(Hook, R)>,
+    ) -> Option<R> {
+        let hook = self.common.hook.extract()?;
         let (id, join) = (hook.id, hook.join);
-        let from = hook.position;
-        crate::game::record_turn!(self.common.dim, id, "minecraft:fishing_bobber", None);
-        match self.tick_fishing_extracted(hook) {
-            Some(hook) => {
-                let to = hook.position;
+        match work(self, hook) {
+            Some((hook, result)) => {
                 self.common.hook.put_back(hook);
-                self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
+                Some(result)
             }
             None => {
                 self.common.hook.retire_extracted(id, join);
@@ -998,7 +997,20 @@ impl crate::game::ServerGame<'_> {
                     "minecraft:fishing_bobber",
                     Some("discarded")
                 );
+                None
             }
+        }
+    }
+    /// `FishingHook.tick`.
+    pub fn tick_fishing(&mut self) {
+        if let Some((id, from, to)) = self.with_extracted_hook(|game, hook| {
+            let (id, from) = (hook.id, hook.position);
+            crate::game::record_turn!(game.common.dim, id, "minecraft:fishing_bobber", None);
+            let hook = game.tick_fishing_extracted(hook)?;
+            let to = hook.position;
+            Some((hook, (id, from, to)))
+        }) {
+            self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         }
     }
     pub(in crate::game::server_side) fn tick_fishing_extracted(

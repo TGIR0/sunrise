@@ -590,6 +590,7 @@ mod invulnerability_tests {
             attacker: Some(Who::Mob(2)),
             from: Some([1.0, 0.0, 0.0]),
             direct: None,
+            direct_on_fire: false,
             attacker_species: Some(crate::mobs::species::vanilla_id(Species::Breeze)),
         };
         assert!(

@@ -1067,9 +1067,7 @@ impl crate::menu::SlotView for HostedSlotView<'_, '_> {
         }
         match current {
             None => {
-                let mut part = input.clone();
-                part.count = moved;
-                input.count -= moved;
+                let part = input.split_off(moved);
                 self.set(Some(part));
             }
             Some(mut current) if current.same_item_same_components(input) => {
@@ -1093,9 +1091,7 @@ impl crate::menu::SlotView for HostedSlotView<'_, '_> {
         if moved == 0 {
             return None;
         }
-        let mut taken = current.clone();
-        taken.count = moved;
-        current.count -= moved;
+        let taken = current.split_off(moved);
         self.set((current.count > 0).then_some(current));
         Some(taken)
     }
@@ -1307,9 +1303,7 @@ pub fn click(
                     && let Some(mut carried) = view.guest.carried.take()
                 {
                     if button == 1 && carried.count > 1 {
-                        let mut one = carried.clone();
-                        one.count = 1;
-                        carried.count -= 1;
+                        let one = carried.split_off(1);
                         view.guest.carried = Some(carried);
                         drops.push(one);
                     } else {
@@ -1342,10 +1336,7 @@ pub fn click(
                     && let Some(stack) = view.get(i)
                 {
                     let max = rules.max_stack(&stack.item).max(1);
-                    view.guest.carried = Some(ItemStack {
-                        count: max,
-                        ..stack
-                    });
+                    view.guest.carried = Some(stack.clone_with_count(max));
                 }
             }
             input::THROW => {
@@ -1365,9 +1356,7 @@ pub fn click(
                         drops.push(stack);
                         view.set(i, None);
                     } else {
-                        let mut one = stack.clone();
-                        one.count = amount;
-                        stack.count -= amount;
+                        let one = stack.split_off(amount);
                         view.set(i, Some(stack));
                         drops.push(one);
                     }
@@ -1454,9 +1443,7 @@ impl crate::menu::StackedSlotTarget for HostedSlotView<'_, '_> {
         if moved == 0 {
             return None;
         }
-        let mut taken = current.clone();
-        taken.count = moved;
-        current.count -= moved;
+        let taken = current.split_off(moved);
         self.set((current.count > 0).then_some(current));
         Some(taken)
     }
@@ -4598,6 +4585,64 @@ pub(crate) mod tests {
         blockless.pos = None;
         blockless.active_chest = None;
         assert!(blockless.still_valid(context, &world, &g));
+    }
+
+    #[test]
+    fn lan_menu_partial_split_and_creative_clone_strip_instance_identity() {
+        const ID_KEY: &str = "example:stack_id";
+        sunrise_items::item_data::with_instance_identity_components_for_tests(&[ID_KEY], || {
+            let rules = ItemRules(Items::for_tests(Default::default()));
+            let mut g = guest();
+            let mut stack = ItemStack::new("minecraft:stone", 4);
+            stack
+                .data_mut()
+                .set_other(ID_KEY, Some(sunrise_core::nbt::Tag::Long(99)));
+            let mut chest = vec![Some(stack)];
+            let mut view = View {
+                guest: &mut g,
+                container: Some(&mut chest),
+                shulker: false,
+                container_limits: Vec::new(),
+                loop_context: &crate::test_resources::loop_context(
+                    sunrise_world::native_load_context::LoopSide::Server,
+                ),
+            };
+            let mut drag = None;
+
+            // Right-click (button 1) splits half into cursor: cursor loses ID, slot keeps ID.
+            click(&mut view, &mut drag, 0, 1, input::PICKUP, &rules);
+            let carried = view.guest.carried.as_ref().expect("half split carried");
+            let remain = view.get(0).expect("half remains");
+            assert_eq!(carried.count, 2);
+            assert_eq!(remain.count, 2);
+            assert!(
+                carried.data().and_then(|d| d.other(ID_KEY)).is_none(),
+                "partial split through lan/menu.rs must strip per-stack instance identity"
+            );
+            assert_eq!(
+                remain.data().and_then(|d| d.other(ID_KEY)),
+                Some(&sunrise_core::nbt::Tag::Long(99)),
+                "remainder must keep its instance identity"
+            );
+
+            // Creative CLONE (middle-click) strips instance identity from the cloned cursor stack.
+            view.guest.carried = None;
+            view.guest.game_mode = 1; // creative
+            click(&mut view, &mut drag, 0, 2, input::CLONE, &rules);
+            let cloned = view.guest.carried.as_ref().expect("creative clone carried");
+            assert!(
+                cloned.data().and_then(|d| d.other(ID_KEY)).is_none(),
+                "creative CLONE through lan/menu.rs must strip per-stack instance identity"
+            );
+            assert_eq!(
+                view.get(0)
+                    .as_ref()
+                    .and_then(|s| s.data())
+                    .and_then(|d| d.other(ID_KEY)),
+                Some(&sunrise_core::nbt::Tag::Long(99)),
+                "source slot must retain its instance identity after creative CLONE"
+            );
+        });
     }
 }
 

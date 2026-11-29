@@ -51,12 +51,12 @@ impl crate::game::CommonGame<'_> {
                 // Primed TNT's box is 0.98 wide.
                 let offset = riders::vehicle_attachment(m, 0.98);
                 m.seated(id, offset, tnt_box);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, tnt_seat(pos, offset));
                 m.previous = tnt_seat(prev, offset);
                 m.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }
@@ -73,11 +73,11 @@ impl crate::game::CommonGame<'_> {
                 // Cushion's box is 1 wide.
                 let offset = riders::vehicle_attachment(m, 1.0);
                 let at = Vec3::new(c.position.x, c.position.y + 0.25 - offset, c.position.z);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::snap_to(m, at);
                 m.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }
@@ -144,12 +144,12 @@ pub trait PassengersCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 let m = &mut self.entities.mobs[j];
                 m.seated(id, offset, boat_box);
                 m.fluids.boat = Some((id, ridden));
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, at);
                 m.previous = previous;
                 m.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
                 let Some((body, previous_body)) = facing else {
                     continue;

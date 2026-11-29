@@ -914,6 +914,13 @@ impl crate::game::ClientGame<'_> {
         let layers = if show_layers { resolved.layers } else { None };
         frame_draw.capture_model =
             layers.is_some() || (listened && self.mob_render_post_listened(true));
+        // Extract once per view whenever an added layer or matching render-state modifier is active.
+        let extracted = (layers.is_some()
+            || super::native_render_state_modifiers::has_living_render_state_modifiers(m))
+        .then(|| {
+            let id = u32::try_from(self.own_entity_id()).unwrap_or(0);
+            self.extract_living_render_state(m, id, alpha as f32, camera, true)
+        });
         // A spectator still draws its own model in third person: the poses'
         // visibility (set by player_model_visibility) hides body parts, and
         // translucent_body marks the body OIT for the ghostly look. Only first
@@ -987,7 +994,7 @@ impl crate::game::ClientGame<'_> {
                 supported: resolved.supported,
                 hidden,
             };
-            self.mod_layer_geometry(
+            self.mod_layer_geometry_with_state(
                 m,
                 Some(who),
                 model,
@@ -995,7 +1002,9 @@ impl crate::game::ClientGame<'_> {
                 &stock_ctx,
                 alpha as f32,
                 camera,
+                None,
                 packed,
+                extracted.as_ref(),
                 out,
             );
         }

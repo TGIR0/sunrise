@@ -8,6 +8,7 @@ use sunrise_core::geometry::border::BorderGeometry;
 /// the egg may pick, it stays where it is, with no level event and no block
 /// change; around the egg it moves as before.
 #[test]
+#[ignore = "daily"]
 fn a_dragon_egg_teleports_only_inside_the_world_border() {
     let mut w = world!();
     // A floor wide enough that the air and ground checks accept most picks,
@@ -54,6 +55,7 @@ fn survives(w: &mut World<'_>, pos: BlockPos) -> bool {
 /// `ShulkerBoxBlock.getBlockSupportShape`: an open box is the one-pixel plate
 /// opposite `facing`, not the closed full cube a shape cache would give.
 #[test]
+#[ignore = "daily"]
 fn a_cactus_flower_follows_a_shulker_boxs_live_support_shape() {
     let mut w = world!();
     let box_pos = BlockPos::new(0, 1, 0);

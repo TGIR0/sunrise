@@ -44,7 +44,10 @@ impl ClientGame<'_> {
                 sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(t.id),
             );
             let fuse = t.fuse as f32 - alpha as f32 + 1.0;
-            if let Some(resolved) = super::native_entity_renderers::tnt_renderer() {
+            let resolved = super::native_entity_renderers::tnt_renderer();
+            if resolved.is_some()
+                || super::native_render_state_modifiers::has_render_state_modifiers("minecraft:tnt")
+            {
                 let partial = alpha as f32;
                 let at = glam::DVec3::new(
                     t.previous.x + (t.position.x - t.previous.x) * alpha,
@@ -57,7 +60,7 @@ impl ClientGame<'_> {
                     .filter(|s| s.vanilla == vanilla)
                     .and_then(|s| s.size)
                     .unwrap_or(vanilla);
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
                         id: t.id,
                         partial,
@@ -74,30 +77,41 @@ impl ClientGame<'_> {
                         painting: None,
                         item_frame: None,
                         attachments: None,
+                        equipment: None,
                     }
                     .into();
-                let light = self.common.world.light(
-                    t.position.x.floor() as i32,
-                    (t.position.y + 0.5).floor() as i32,
-                    t.position.z.floor() as i32,
-                );
-                let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-                let block = [
-                    at.x.floor() as i32,
-                    at.y.floor() as i32,
-                    at.z.floor() as i32,
-                ];
-                if self.mod_entity_renderer_geometry(
-                    &resolved,
-                    &entity,
+                self.apply_render_state_modifiers(
                     "minecraft:tnt",
-                    at - camera,
-                    Some(at),
-                    block,
-                    packed,
-                    out,
-                ) {
-                    continue;
+                    None,
+                    (t.id != 0).then_some(t.id),
+                    &mut entity,
+                );
+                if let Some(resolved) = resolved {
+                    let light = self.common.world.light(
+                        t.position.x.floor() as i32,
+                        (t.position.y + 0.5).floor() as i32,
+                        t.position.z.floor() as i32,
+                    );
+                    let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+                    let block = [
+                        at.x.floor() as i32,
+                        at.y.floor() as i32,
+                        at.z.floor() as i32,
+                    ];
+                    if self.mod_entity_renderer_geometry_prepared(
+                        &resolved,
+                        &entity,
+                        "minecraft:tnt",
+                        at - camera,
+                        Some(at),
+                        camera,
+                        None,
+                        block,
+                        packed,
+                        out,
+                    ) {
+                        continue;
+                    }
                 }
             }
             let scale = if fuse < 10.0 {

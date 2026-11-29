@@ -862,6 +862,7 @@ impl crate::game::ServerGame<'_> {
                     attacker,
                     from,
                     direct: None,
+                    direct_on_fire: false,
                     attacker_species,
                 };
                 // DamageSource.getEntity is the causing player, even when

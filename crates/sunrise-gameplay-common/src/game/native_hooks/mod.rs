@@ -364,6 +364,7 @@ pub mod entity_entering_section;
 pub mod entity_inside;
 pub mod entity_interact_specific;
 pub mod entity_invulnerability_check;
+pub mod entity_leave_level;
 pub mod entity_mob_griefing;
 pub mod entity_outline;
 pub mod entity_place;

@@ -3,7 +3,10 @@
 use super::guest::{Guest, SavedBody};
 use crate::{
     items::ItemStack,
-    save::{Level, put, read_dat, read_doubles, uuid_from_tag, uuid_tag, write_dat},
+    save::{
+        Level, back_up_unreadable_player, put, read_dat, read_doubles, uuid_from_tag, uuid_tag,
+        write_dat,
+    },
 };
 use std::{
     path::{Path, PathBuf},
@@ -245,6 +248,7 @@ pub fn migrate_owner(
         crate::save::adopt_horizon_player(&mut tag);
         // The player file is named after its `UUID` (`PlayerDataStorage.save`).
         put(&mut tag, "UUID", uuid_tag(new_ints));
+        back_up_unreadable_player(&new_file);
         if let Err(e) = write_dat(&new_file, tag.clone()) {
             log::warn!(
                 "Sunrise: cannot move the owner's playerdata to {}: {e}",
@@ -476,6 +480,7 @@ pub fn save_with_context(
 ) -> bool {
     let file = path(world, guest.uuid);
     let tag = player_tag_with_context(guest, items, encode_context);
+    back_up_unreadable_player(&file);
     match write_dat(&file, tag) {
         Ok(()) => true,
         Err(e) => {
@@ -500,6 +505,7 @@ pub fn save_now_with_context(
 ) -> Result<(), String> {
     let file = path(world, guest.uuid);
     let tag = player_tag_with_context(guest, items, encode_context);
+    back_up_unreadable_player(&file);
     crate::save::write_dat_durable(&file, tag)
         .map_err(|e| format!("{} is not saved: {e}", file.display()))
 }
@@ -519,6 +525,7 @@ pub struct SavedPlayer {
 }
 
 fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
+    back_up_unreadable_player(&snapshot.file);
     write_dat(&snapshot.file, snapshot.tag)
         .map(|()| SavedPlayer {
             uuid: snapshot.uuid,
@@ -588,10 +595,7 @@ impl Autosaves {
                 Err(error) => {
                     let completed = self.completed(true);
                     self.ready.extend(completed);
-                    if let Some(writer) = self.writer.take() {
-                        drop(writer.send);
-                        let _ = writer.thread.join();
-                    }
+                    self.retire_writer();
                     error.0
                 }
             }
@@ -635,10 +639,7 @@ impl Autosaves {
                     self.error = Some("the player writer stopped".into());
                     log::warn!("Sunrise: the player writer stopped");
                     self.pending = 0;
-                    if let Some(writer) = self.writer.take() {
-                        drop(writer.send);
-                        let _ = writer.thread.join();
-                    }
+                    self.retire_writer();
                 }
             }
         }
@@ -651,14 +652,17 @@ impl Autosaves {
             None => Ok(self.pending == 0),
         }
     }
-}
-
-impl Drop for Autosaves {
-    fn drop(&mut self) {
+    fn retire_writer(&mut self) {
         if let Some(writer) = self.writer.take() {
             drop(writer.send);
             let _ = writer.thread.join();
         }
+    }
+}
+
+impl Drop for Autosaves {
+    fn drop(&mut self) {
+        self.retire_writer();
     }
 }
 
@@ -866,6 +870,38 @@ mod tests {
     use crate::lan::{Joined, PlayerSender};
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
     use sunrise_protocol::packets::configuration::ClientInformation;
+
+    mod departure_order_tests {
+        use super::*;
+        use std::{
+            sync::atomic::{AtomicBool, Ordering},
+            time::Duration,
+        };
+
+        #[test]
+        fn autosaves_closes_writer_before_joining() {
+            let (send, receive) = mpsc::channel();
+            let (_complete, done) = mpsc::channel();
+            let closed = Arc::new(AtomicBool::new(false));
+            let observed = closed.clone();
+            let mut saves = Autosaves::default();
+            saves.writer = Some(PlayerWriter {
+                send,
+                done,
+                thread: std::thread::spawn(move || {
+                    observed.store(
+                        matches!(
+                            receive.recv_timeout(Duration::from_secs(5)),
+                            Err(mpsc::RecvTimeoutError::Disconnected)
+                        ),
+                        Ordering::Release,
+                    );
+                }),
+            });
+            drop(saves);
+            assert!(closed.load(Ordering::Acquire));
+        }
+    }
 
     fn guest() -> Guest {
         let (tx, _rx) = mpsc::channel();
@@ -1375,6 +1411,36 @@ mod tests {
         assert_eq!(rows[0].entry.read(&keep), Ok(&31));
         assert!(binding.unregister(), "load and respawn preserve authority");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unreadable_deep_guest_save_falls_back_and_is_backed_up() {
+        let dir = world("deep-guest");
+        let uuid = sunrise_protocol::crypto::offline_uuid("DeepGuest");
+        let good = holding(uuid, "minecraft:diamond", 5);
+        assert!(save(&good, &dir, &Default::default()));
+        let mut deep = holding(uuid, "minecraft:gold_ingot", 7);
+        deep.saved = Some(Tag::compound([(
+            "deep",
+            (0..600).fold(Tag::Int(0), |n, _| Tag::List(vec![n])),
+        )]));
+        assert!(save(&deep, &dir, &Default::default()));
+        let mut loaded = guest();
+        loaded.uuid = uuid;
+        assert!(load(&mut loaded, &dir));
+        assert_eq!(first_item(&loaded), Some(("minecraft:diamond", 5)));
+        assert!(save(&loaded, &dir, &Default::default()));
+        let prefix = format!("{}_corrupted_", uuid_string(uuid));
+        let backups = std::fs::read_dir(directory_path(&dir))
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(&prefix) && name.ends_with(".dat")
+            })
+            .count();
+        assert_eq!(backups, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

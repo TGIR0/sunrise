@@ -115,7 +115,10 @@ pub(in crate::game) type ComposterRandoms =
 /// `transaction_lifecycle` reads.
 #[derive(Default)]
 pub struct OpenTransactions {
-    pub levels: Vec<Level>,
+    pub levels: Vec<Box<Level>>,
+    /// Recycled empty `Level` frames so hot transactions avoid re-initializing ~40 `HashMap`s
+    /// and avoid copying the multi-kilobyte `Level` struct on push/pop.
+    pub free_levels: Vec<Box<Level>>,
     pub attachment_query_scopes: AttachmentQueryScopes,
     // A live, non-ZST address distinguishes journal instances.
     pub(in crate::game) tag: Option<Box<u8>>,
@@ -281,17 +284,51 @@ impl OpenTransactions {
     pub fn player_writes(&self) -> u64 {
         self.player_writes
     }
+
+    #[inline]
+    pub fn last(&self) -> Option<&Level> {
+        self.levels.last().map(Box::as_ref)
+    }
+
+    #[inline]
+    pub fn last_mut(&mut self) -> Option<&mut Level> {
+        self.levels.last_mut().map(Box::as_mut)
+    }
+
+    /// Return a cleared lightweight `Level` to the freelist so the next `open_storage_transaction`
+    /// reuses its pre-initialized empty maps without `RandomState` initialization.
+    #[inline]
+    pub fn recycle_level(&mut self, mut level: Box<Level>) {
+        if self.free_levels.len() >= 8 {
+            return;
+        }
+        level.frame = None;
+        level.parent_attachment_query_scope = 0;
+        level.dimension = None;
+        level.capture_placement = false;
+        level.level_random = None;
+        level.loot_sequences = None;
+        level.menu_click_active = None;
+        level.board = None;
+        level.save_gate = None;
+        level.level_save_gate = None;
+        level.packets = None;
+        level.action = None;
+        level.owned_scratch = None;
+        level.energy_only.clear();
+        self.free_levels.push(level);
+    }
 }
 
 impl std::ops::Deref for OpenTransactions {
-    type Target = Vec<Level>;
-    fn deref(&self) -> &Vec<Level> {
+    type Target = Vec<Box<Level>>;
+    fn deref(&self) -> &Vec<Box<Level>> {
         &self.levels
     }
 }
 
 impl std::ops::DerefMut for OpenTransactions {
-    fn deref_mut(&mut self) -> &mut Vec<Level> {
+    fn deref_mut(&mut self) -> &mut Vec<Box<Level>> {
         &mut self.levels
     }
 }
@@ -475,6 +512,9 @@ pub struct Level {
     /// transaction first wrote it, for a block entity not kept whole in `block_entities`: a
     /// move through a container keeps the slot it touches, not the entity's whole saved data.
     pub slots: HashMap<(Pos, usize), KeptSlot>,
+    /// Each mod block entity's `energy` NBT tag before this transaction first moved energy
+    /// through `SimpleEnergyHandler`, for an entity not kept whole in `block_entities`.
+    pub energy_only: HashMap<Pos, KeptEnergy>,
     /// Each block's original state and the combined update flags of its writes.
     pub blocks: HashMap<Pos, KeptBlock>,
     pub capture_placement: bool,
@@ -591,6 +631,13 @@ pub struct Level {
 /// replaced it.
 pub struct KeptSlot {
     pub stack: Option<ItemStack>,
+    pub generation: Option<u64>,
+}
+
+/// A mod block entity's `energy` tag before a transaction first moved energy through it, and the
+/// generation of the block entity it belongs to.
+pub struct KeptEnergy {
+    pub energy: Option<sunrise_core::nbt::Tag>,
     pub generation: Option<u64>,
 }
 
@@ -1077,8 +1124,81 @@ impl Level {
         self.connection_groups.entry(pos).or_insert(cell);
     }
 
+    /// True when every heavy journal field on this frame is empty/none, so only `energy_only`
+    /// (and possibly `lifetimes`) may need work at close and the frame can be recycled directly.
+    #[inline]
+    pub fn is_lightweight(&self) -> bool {
+        self.block_entities.is_empty()
+            && self.removed_block_entities.is_empty()
+            && self.saved_pots.is_empty()
+            && self.slots.is_empty()
+            && self.blocks.is_empty()
+            && !self.capture_placement
+            && self.connection_groups.is_empty()
+            && self.level_random.is_none()
+            && self.parked_level_randoms.is_empty()
+            && self.loot_sequences.is_none()
+            && self.composter_randoms.is_empty()
+            && self.biomes.is_empty()
+            && self.players.is_empty()
+            && self.ender_items.is_empty()
+            && self.player_extra.is_empty()
+            && self.player_books.is_empty()
+            && self.player_health.is_empty()
+            && self.mob_health.is_empty()
+            && self.mob_effects.is_empty()
+            && self.effect_modifiers.is_empty()
+            && self.entities.is_empty()
+            && self.equipment.is_empty()
+            && self.modifier_changes.is_empty()
+            && self.mob_lengths.is_empty()
+            && self.item_entities.is_empty()
+            && self.general_entities.is_empty()
+            && self.orbs.is_empty()
+            && self.stations.is_empty()
+            && self.menus.is_empty()
+            && self.menu_clicks.is_empty()
+            && self.mount_drags.is_empty()
+            && self.mount_replies.is_empty()
+            && self.menu_click_active.is_none()
+            && self.native_menu_slots.is_empty()
+            && self.menu_data.is_empty()
+            && self.board.is_none()
+            && self.attachments.is_empty()
+            && self.save_gate.is_none()
+            && self.level_save_gate.is_none()
+            && self.chunk_marks.is_empty()
+            && self.save_chunks.is_empty()
+            && self.new_maps.is_empty()
+            && self.after.is_empty()
+            && self.actions.is_empty()
+            && self.trades.is_empty()
+            && self.packets.is_none()
+            && self.captured_packets.is_empty()
+            && self.action.is_none()
+            && self.owned_scratch.is_none()
+            && self.scratch_kept.is_empty()
+            && self.travelled.is_empty()
+            && self.departed.is_empty()
+            && self.in_flight.is_empty()
+    }
+
+    /// Merge child energy-only snapshots into this enclosing frame (before whole block entities).
+    #[inline]
+    pub fn merge_energy_only(&mut self, child: &mut HashMap<Pos, KeptEnergy>) {
+        if child.is_empty() {
+            return;
+        }
+        for (pos, kept) in child.drain() {
+            if !self.block_entities.contains_key(&pos) {
+                self.energy_only.entry(pos).or_insert(kept);
+            }
+        }
+    }
+
     pub fn merge_level_writes(&mut self, child: &mut Self) {
         self.level_save_gate = self.level_save_gate.take().or(child.level_save_gate.take());
+        self.merge_energy_only(&mut child.energy_only);
         for (pos, biome) in std::mem::take(&mut child.biomes) {
             self.biomes.entry(pos).or_insert(biome);
         }
@@ -1260,17 +1380,18 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             if !self.world.block_entities.defers_retirement() {
                 self.world.block_entities.defer_retirement();
             }
-            let lifetimes = self.entity_journal_open();
+            let mark = sunrise_sim::join_seq::JoinSeq::upcoming();
+            let potions = self.potions.thrown.len();
             let common = self.common_mut();
             let parent_attachment_query_scope = common.transactions.attachment_query_scopes.enter();
-            common.transactions.push(Level {
-                frame: Some(frame),
-                parent_attachment_query_scope,
-                dimension: Some(common.dim),
-                packets: sunrise_sim::lan::conn::transaction_packets::Scope::nested(),
-                lifetimes,
-                ..Level::default()
-            });
+            let mut level = common.transactions.free_levels.pop().unwrap_or_default();
+            level.frame = Some(frame);
+            level.parent_attachment_query_scope = parent_attachment_query_scope;
+            level.dimension = Some(common.dim);
+            level.packets = sunrise_sim::lan::conn::transaction_packets::Scope::nested();
+            level.lifetimes.mark = mark;
+            level.lifetimes.potions = potions;
+            common.transactions.push(level);
             for slot in &common.transactions.retained_original_attachments {
                 slot.lock()
                     .unwrap_or_else(|e| e.into_inner())

@@ -280,6 +280,7 @@ fn stab_attack(
             attacker: Some(Who::Mob(m.id)),
             from: Some(from),
             direct: None,
+            direct_on_fire: false,
             attacker_species: Some(crate::mobs::species::vanilla_id(m.species())),
         },
         weapon: weapon.clone(),

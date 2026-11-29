@@ -73,6 +73,7 @@ impl crate::game::ClientGame<'_> {
             .as_mut()
             .and_then(|r| r.heard_level.take())
         {
+            self.notify_all_remote_entities_leave(&old);
             self.native_client_level_unload(&old);
         }
         self.client.packet_holds.borrow_mut().clear();
@@ -375,9 +376,17 @@ impl crate::game::ClientGame<'_> {
             self.clear_remote_projectiles();
             self.common.entities.dropped.clear();
             self.clear_client_level_particles();
-            if let Some(r) = self.client.remote.as_mut() {
-                r.heard_level = Some(spawn.dimension.clone());
+            let old_dim = self
+                .client
+                .remote
+                .as_mut()
+                .and_then(|r| r.heard_level.replace(spawn.dimension.clone()));
+            if let Some(old_dim) = old_dim {
+                self.notify_all_remote_entities_leave(&old_dim);
+            } else if let Some(r) = self.client.remote.as_mut() {
                 r.entities.clear();
+            }
+            if let Some(r) = self.client.remote.as_mut() {
                 r.synced_attributes.clear();
                 r.passenger_vehicles.clear();
                 r.lerps.clear();

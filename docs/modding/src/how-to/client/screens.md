@@ -443,6 +443,14 @@ Mount a single-line text field with `TextField::new(rect, max_length)` and confi
 `max_length` counts UTF-16 code units, following vanilla `EditBox.setMaxLength` and
 `EditBox.insertText`. An emoji represented by a surrogate pair needs two units.
 
+`.formatter(|run, offset| ...)` (`EditBox.addFormatter`) changes how the value is drawn
+without changing it: it gets each visible run and the character offset where the run starts and
+returns the text drawn in its place, such as one `*` per character for a password. The stored
+value, `on_change`, `on_submit` and copying the selection keep the real text.
+
+Narration is not formatted: as in vanilla's `EditBox.updateWidgetNarration`, it reads the raw
+value.
+
 The engine owns the `EditBox` layout, horizontal scroll, cursor, selection, and blink state
 locally—mods never round-trip layout records or forward screen input hooks manually. Focused
 mounted text fields support:
@@ -479,7 +487,9 @@ multiple of the step (its magnitude; zero means no snapping); while focused and 
 keys move by one step, Home and End jump to the bounds, and Enter or Space toggles keyboard editing.
 The label draws as `options.generic_value` of the label and value, sliding when too wide;
 `.label_format(|value| ...)` replaces it, and `.glyph_scale(scale)` on a `Button` scales its glyph
-label. Read `value()` or install `.on_change(|value, host| ...)`.
+label. Read `value()` or install `.on_change(|value, host| ...)`, which runs on every value step;
+`.on_release(|value, host| ...)` runs once with the final value when a mouse drag ends
+(at the moment vanilla's `AbstractSliderButton.onRelease` runs), the moment to commit a setting that is costly to apply.
 
 Mount [`ScrollPanel`] with `event.widgets.add_widget(Box::new(ScrollPanel::new(rect,
 content_height).content(|draw, viewport| { /* draw the content in viewport */ })))`. The panel owns

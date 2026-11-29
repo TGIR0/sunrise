@@ -413,6 +413,10 @@ impl SideOps for crate::game::client_side::ClientState {
             .prepared_items
             .borrow_mut()
             .retire_disabled(effective);
+        game.client
+            .text_meshes
+            .borrow_mut()
+            .retire_disabled(effective);
         if let Some(renderer) = &game.client.renderer.0 {
             renderer.retire_disabled_mod_meshes(effective);
             renderer.retire_disabled_mod_uniforms(effective);

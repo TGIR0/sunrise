@@ -727,8 +727,7 @@ pub use {
         fluid::FluidState,
         level::{
             Behaviours, BucketContent, EntityQuery, Landing, LevelAccess, LevelEvent, PlaceContext,
-            PlacementContext, PlayerContext, PlayerEffect, RandomTickMaskUpdate, Ticks,
-            flags as level_flags,
+            PlacementContext, PlayerContext, PlayerEffect, Ticks, flags as level_flags,
         },
         registry::BlockStateId,
     },
@@ -1871,6 +1870,7 @@ impl Dim {
     }
     pub fn from_id(id: &str) -> Self {
         match id {
+            "minecraft:overworld" => Self::Overworld,
             "minecraft:the_nether" => Self::Nether,
             "minecraft:the_end" => Self::End,
             _ => Self::extra(id).unwrap_or(Self::Overworld),

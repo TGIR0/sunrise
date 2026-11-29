@@ -1522,7 +1522,9 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "daily"]
     fn armor_stand_drop_does_not_swing() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        // The stand's chunk is loaded and ticking: `entity()` answers only for an entity whose
+        // position is accessible (#6847).
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
             game.entities
                 .armor_stands
                 .push(sunrise_sim::entities::ArmorStand::new(

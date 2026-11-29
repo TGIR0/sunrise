@@ -511,12 +511,12 @@ impl crate::game::CommonGame<'_> {
             for (j, attachment, offset) in seats {
                 let m = &mut self.entities.mobs[j];
                 m.seated(id, attachment, cart_box);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, cart_seat(pos, offset));
                 m.previous = cart_seat(prev, offset);
                 m.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }

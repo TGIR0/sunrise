@@ -28,7 +28,14 @@ pub fn set_pos(m: &mut Mob, at: Vec3) {
 /// `setPos` with a live section observer supplied by the owning mob tick.
 pub fn set_pos_with(m: &mut Mob, at: Vec3, observer: Option<super::section_writes::Observer>) {
     let from = m.position;
-    m.position = at;
+    if m.species() == super::super::Species::Shulker {
+        let peek = m.extra.counter;
+        super::super::shulker::set_pos(m, at);
+        m.needs_sync |= m.extra.counter != peek;
+    } else {
+        m.position = at;
+    }
+    let at = m.position;
     if let Some(emission) = &mut m.movement_emission {
         // Exclude only this write's displacement. A walk earlier in this
         // tick still contributes its distance and landing state.

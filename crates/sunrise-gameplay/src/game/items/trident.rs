@@ -872,6 +872,9 @@ impl crate::game::ServerGame<'_> {
                                             attacker: owner_who,
                                             from: from_pos,
                                             direct: Some("minecraft:trident"),
+                                            // A burning trident primes a sulfur cube in its
+                                            // hurt (`SulfurCube.hurtServer`, #6475).
+                                            direct_on_fire: t.fire_ticks > 0,
                                             attacker_species: None,
                                         },
                                         aim,

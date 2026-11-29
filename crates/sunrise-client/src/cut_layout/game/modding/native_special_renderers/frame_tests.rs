@@ -127,7 +127,12 @@ struct Stick(SpecialModelGeometry);
 impl SpecialModelRenderer for Stick {
     type Argument = u32;
 
-    fn extract_argument(&self, _: &dyn ClientHost, stack: &SpecialModelStack<'_>) -> u32 {
+    fn extract_argument(
+        &self,
+        _: &dyn ClientHost,
+        stack: &SpecialModelStack<'_>,
+        _: &SpecialModelContext,
+    ) -> u32 {
         stack.count()
     }
 

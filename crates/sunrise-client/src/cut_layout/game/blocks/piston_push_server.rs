@@ -505,8 +505,7 @@ pub(crate) mod h255_mob_piston_ground_tests {
                 crate::game::profile_resolver,
             )
             .unwrap();
-            game.native_lifecycle
-                .begin_open(Some(mod_api::Authority::IntegratedServer));
+            game.native_lifecycle.begin_open(role.native_authority());
             game.build_registries();
             game.set_allow_commands(true);
 

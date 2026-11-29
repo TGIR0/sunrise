@@ -2424,6 +2424,7 @@ mod tests {
     /// (`Dialog.DIRECT_CODEC` for each case, `RegistryDataLoader` for each pack),
     /// recorded by `tools/test_dialog_codec_parity.py`.
     #[test]
+    #[ignore = "daily"]
     fn dialog_admission_answers_as_the_real_codecs_do() {
         let fixture: Value = serde_json::from_str(DIALOG_FIXTURE).unwrap();
         let mut wrong = Vec::new();
