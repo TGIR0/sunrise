@@ -335,7 +335,7 @@ impl ServerGame<'_> {
         }
         for m in self.common.entities.mobs.iter().filter(|m| !m.removed) {
             if let Some(vehicle) = m.extra.mount {
-                riding.add(vehicle as i32, m.id as i32);
+                riding.add(vehicle as i32, m.core.id as i32);
             }
         }
         for (&vehicle, pass) in &mut riding.passengers {
@@ -349,7 +349,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == vehicle as u32)
+                .find(|m| m.core.id == vehicle as u32)
                 .and_then(|m| m.extra.rider)
                 && let Some(pos) = pass.iter().position(|&p| p == driver as i32)
                 && pos != 0
@@ -365,9 +365,9 @@ impl ServerGame<'_> {
                     .common
                     .persist
                     .removals
-                    .contains(&super::commands::Target::General(row.id))
+                    .contains(&super::commands::Target::General(row.core.id))
             {
-                riding.add(vehicle as i32, row.id as i32);
+                riding.add(vehicle as i32, row.core.id as i32);
                 mixed.insert(vehicle);
             }
         }
@@ -407,12 +407,18 @@ impl ServerGame<'_> {
             .filter(|g| hub.here(g))
             .map(|g| (g.uuid, g.entity_id))
             .collect();
-        for b in self.common.entities.boats.iter().filter(|b| b.id > after) {
-            let p = b.position;
+        for b in self
+            .common
+            .entities
+            .boats
+            .iter()
+            .filter(|b| b.core.id > after)
+        {
+            let p = b.core.position;
             let leash = self.boat_leash_link(b, &guests);
             let e = add_state(
                 out,
-                b.id,
+                b.core.id,
                 &b.entity_type(),
                 [p.x, p.y, p.z],
                 b.yaw,
@@ -420,7 +426,7 @@ impl ServerGame<'_> {
             );
             // Leashable.setLeashedTo / dropLeash: who holds the boat's lead.
             e.leash = leash;
-            e.velocity = [b.velocity.x, b.velocity.y, b.velocity.z];
+            e.velocity = [b.core.velocity.x, b.core.velocity.y, b.core.velocity.z];
             vehicle_meta(e, b.hurt_time, b.hurt_dir, b.damage);
             if b.fire_ticks > 0 {
                 e.meta.push((0, serializer::BYTE, Value::Byte(1)));
@@ -447,24 +453,24 @@ impl ServerGame<'_> {
         }
         let improvements = self.minecart_improvements();
         self.common.entities.carts.for_each_mut(|c| {
-            if c.id <= after {
+            if c.core.id <= after {
                 return;
             }
-            let p = c.position;
+            let p = c.core.position;
             let shown = c.custom_display.as_ref().and_then(|t| {
                 sunrise_sim::entity_nbt::state_from_nbt(self.common.pack.assets.registry, t)
             });
             let default = super::minecarts::default_display_offset(c.kind) as i32;
             let e = add_state(
                 out,
-                c.id,
+                c.core.id,
                 c.kind.id(),
                 [p.x, p.y, p.z],
                 c.yaw,
                 c.on_ground(),
             );
             e.pitch = c.pitch;
-            e.velocity = [c.velocity.x, c.velocity.y, c.velocity.z];
+            e.velocity = [c.core.velocity.x, c.core.velocity.y, c.core.velocity.z];
             if improvements {
                 // Joining another dimension only takes a spawn snapshot; its
                 // regular tracking tick still owns the unsent steps.
@@ -515,19 +521,19 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .filter(|a| a.id > after)
+            .filter(|a| a.core.id > after)
         {
-            let p = a.position;
+            let p = a.core.position;
             let e = add_state(
                 out,
-                a.id,
+                a.core.id,
                 "minecraft:armor_stand",
                 [p.x, p.y, p.z],
                 a.yaw,
                 a.ground.on_ground,
             );
             e.head_yaw = a.head_yaw;
-            e.velocity = [a.velocity.x, a.velocity.y, a.velocity.z];
+            e.velocity = [a.core.velocity.x, a.core.velocity.y, a.core.velocity.z];
             let mut flags = 0i8;
             if a.is_on_fire() {
                 flags |= 1;
@@ -816,21 +822,21 @@ impl ServerGame<'_> {
         self.forget_untied_knots();
         let next = &mut self.server.next_entity;
         use super::entity_residency::{assign_resident_core_ids, assign_resident_ids};
-        assign_resident_ids!(self.common.entities.tnts, t, next, None);
-        assign_resident_ids!(
+        assign_resident_core_ids!(self.common.entities.tnts, t, next, None);
+        assign_resident_core_ids!(
             self.common.entities.falling,
             f,
             next,
             Some(&f.attachment_lifetime)
         );
-        assign_resident_ids!(
+        assign_resident_core_ids!(
             self.common.entities.projectiles,
             p,
             next,
             Some(&p.attachment_lifetime)
         );
         assign_resident_core_ids!(self.common.entities.tridents, t, next, None);
-        assign_resident_ids!(self.common.entities.rockets, r, next, None);
+        assign_resident_core_ids!(self.common.entities.rockets, r, next, None);
         assign_resident_ids!(self.common.entities.crystals, c, next, None);
         assign_resident_ids!(
             self.common.entities.bolts,
@@ -852,17 +858,21 @@ impl ServerGame<'_> {
     fn collect_lan_general_states(&self, out: &mut States, after: u32) {
         let catalog = super::general::general_type_catalog();
         let rows = self.common.entities.general.rows.iter();
-        for row in rows.filter(|row| row.id > after) {
+        for row in rows.filter(|row| row.core.id > after) {
             let kind = catalog.key(row.type_slot);
             let e = out.add(
-                row.id as i32,
+                row.core.id as i32,
                 sunrise_sim::lan::playerdata::ints_uuid(row.uuid),
                 kind,
             );
-            let (p, v) = (row.position, row.velocity);
+            let (p, v) = (row.core.position, row.core.velocity);
             e.position = [p.x, p.y, p.z];
             e.velocity = [v.x, v.y, v.z];
-            e.sync_velocity = self.common.persist.sync_velocity_entities.contains(&row.id);
+            e.sync_velocity = self
+                .common
+                .persist
+                .sync_velocity_entities
+                .contains(&row.core.id);
             [e.yaw, e.pitch] = row.rotation;
             e.head_yaw = row.rotation[0];
             e.general = Some(catalog.tracking(row.type_slot));
@@ -996,31 +1006,43 @@ impl ServerGame<'_> {
                     .default_state("minecraft:tnt")
             })
             .flatten();
-        for t in self.common.entities.tnts.iter().filter(|t| t.id > after) {
+        for t in self
+            .common
+            .entities
+            .tnts
+            .iter()
+            .filter(|t| t.core.id > after)
+        {
             let e = add_state(
                 out,
-                t.id,
+                t.core.id,
                 "minecraft:tnt",
-                at(t.position),
+                at(t.core.position),
                 0.0,
                 t.ground.on_ground,
             );
-            e.velocity = at(t.velocity);
+            e.velocity = at(t.core.velocity);
             // PrimedTnt.DATA_FUSE_ID (80) and DATA_BLOCK_STATE_ID (`minecraft:tnt`);
             // requiresPrecisePosition while it touches a block.
             tnt_meta(e, t.fuse, t.block_state, default_tnt);
             e.precise = t.ground.on_ground;
         }
-        for f in self.common.entities.falling.iter().filter(|f| f.id > after) {
+        for f in self
+            .common
+            .entities
+            .falling
+            .iter()
+            .filter(|f| f.core.id > after)
+        {
             let e = add_state(
                 out,
-                f.id,
+                f.core.id,
                 "minecraft:falling_block",
-                at(f.position),
+                at(f.core.position),
                 0.0,
                 f.ground.on_ground,
             );
-            e.velocity = at(f.velocity);
+            e.velocity = at(f.core.velocity);
             e.sync_velocity = f.sync_velocity;
             // getAddEntityPacket: the block state; DATA_START_POS.
             e.data = f.state.0 as i32;
@@ -1037,7 +1059,7 @@ impl ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .filter(|p| p.id > after)
+            .filter(|p| p.core.id > after)
         {
             use sunrise_sim::projectiles::ProjectileKind as K;
             // A spectral arrow is its own entity type.
@@ -1046,9 +1068,16 @@ impl ServerGame<'_> {
                 Some(g) => g.entity_id,
                 None => owner(p.owner),
             };
-            let e = add_state(out, p.id, kind, at(p.position), p.yaw, p.ground.on_ground);
+            let e = add_state(
+                out,
+                p.core.id,
+                kind,
+                at(p.core.position),
+                p.yaw,
+                p.ground.on_ground,
+            );
             e.pitch = p.pitch;
-            e.velocity = at(p.velocity);
+            e.velocity = at(p.core.velocity);
             e.needs_sync = p.needs_sync;
             e.sync_velocity = p.sync_velocity;
             // Projectile.getAddEntityPacket: the owner's id.
@@ -1127,10 +1156,10 @@ impl ServerGame<'_> {
             // is paired as it joined with IN_GROUND=false, and its first update is deferred
             // to the next tick's send_changes so impact updates (e.g. point-blank wall
             // collision) arrive after the client's first tick has completed.
-            if !hub.tracks(p.id as i32)
+            if !hub.tracks(p.core.id as i32)
                 && crate::game::native_entity_refs::entity_section_accessible(
                     chunks,
-                    at(p.position),
+                    at(p.core.position),
                 )
                 && let Some(joined) = fresh_projectile_pairing_state(p, kind, data, uuid)
             {
@@ -1204,7 +1233,13 @@ impl ServerGame<'_> {
                 e.meta.push((12, serializer::BOOLEAN, Value::Bool(true)));
             }
         }
-        for r in self.common.entities.rockets.iter().filter(|r| r.id > after) {
+        for r in self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .filter(|r| r.core.id > after)
+        {
             let plain = &*r.item.item == "minecraft:firework_rocket"
                 && r.item.count == 1
                 && r.item.extra.is_none();
@@ -1219,13 +1254,13 @@ impl ServerGame<'_> {
             };
             let e = add_state(
                 out,
-                r.id,
+                r.core.id,
                 "minecraft:firework_rocket",
-                at(r.position),
+                at(r.core.position),
                 0.0,
                 r.ground.on_ground,
             );
-            e.velocity = at(r.velocity);
+            e.velocity = at(r.core.velocity);
             // Entity.DATA_SILENT (index 4): default listed so clearing Silent:1b syncs too.
             if r.silent {
                 e.meta.push((4, serializer::BOOLEAN, Value::Bool(true)));
@@ -1354,7 +1389,7 @@ fn fresh_projectile_pairing_state(
         return None;
     };
     let at = |p: sunrise_core::geometry::Vec3| [p.x, p.y, p.z];
-    let mut joined = state(p.id, kind, at(spawn_pos), yaw, false);
+    let mut joined = state(p.core.id, kind, at(spawn_pos), yaw, false);
     joined.pitch = pitch;
     joined.velocity = at(spawn_vel);
     joined.needs_sync = p.needs_sync;
@@ -1480,7 +1515,7 @@ mod tests {
             Vec3::new(8.0, 9.0, 10.0),
             None,
         );
-        p.id = 41;
+        p.core.id = 41;
         p.stuck = true;
         p.needs_sync = true;
         let a = p.arrow.as_deref_mut().unwrap();
@@ -1592,12 +1627,9 @@ mod tests {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
-                join: Default::default(),
+                core: sunrise_sim::entity_core::EntityCore::new(0, Vec3::ZERO, Vec3::ZERO),
                 no_gravity: false,
-                id: 0,
-                position: Vec3::ZERO,
                 previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
                 fuse: 80,
                 ticks: 0,
                 ground: Default::default(),
@@ -1614,14 +1646,11 @@ mod tests {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
-                join: Default::default(),
-                id: 0,
+                core: sunrise_sim::entity_core::EntityCore::new(0, Vec3::ZERO, Vec3::ZERO),
                 state: game.common.world.air,
                 blocks_building: false,
                 start_pos: Default::default(),
-                position: Vec3::ZERO,
                 previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
                 age: 0,
                 no_gravity: false,
                 portal: Default::default(),
@@ -1693,11 +1722,11 @@ mod tests {
             let next = game.server.next_entity;
             game.lan_assign_ids();
             let ids = [
-                game.common.entities.tnts[0].id,
-                game.common.entities.falling[0].id,
-                game.common.entities.projectiles[0].id,
+                game.common.entities.tnts[0].core.id,
+                game.common.entities.falling[0].core.id,
+                game.common.entities.projectiles[0].core.id,
                 game.common.entities.tridents[0].core.id,
-                game.common.entities.rockets[0].id,
+                game.common.entities.rockets[0].core.id,
                 game.common.entities.crystals[0].id,
                 game.common.entities.bolts[0].id,
                 game.common.entities.ominous_spawners[0].id,
@@ -1928,15 +1957,15 @@ mod tests {
                 &game.common.entities.armor_stands[0],
                 &game.common.entities.armor_stands[1],
             ];
-            assert_eq!((placed.id, dispensed.id), (next + 1, next + 2));
-            assert!(placed.join < dispensed.join);
+            assert_eq!((placed.core.id, dispensed.core.id), (next + 1, next + 2));
+            assert!(placed.core.join < dispensed.core.join);
             for stand in [placed, dispensed] {
                 assert!(stand.small);
                 assert_eq!(
                     stand.custom_name.as_ref().unwrap().plain(),
                     "Configured stand"
                 );
-                assert!(game.common.persist.uuids.contains_key(&stand.id));
+                assert!(game.common.persist.uuids.contains_key(&stand.core.id));
             }
         });
     }
@@ -2357,7 +2386,7 @@ mod tests {
                 None,
                 None,
             );
-            let blasted_wire_id = game.common.entities.tnts.last().unwrap().id as i32;
+            let blasted_wire_id = game.common.entities.tnts.last().unwrap().core.id as i32;
             let plain = game
                 .summon_with_nbt("minecraft:tnt", [5.0, 64.0, 5.0], "{}")
                 .unwrap();

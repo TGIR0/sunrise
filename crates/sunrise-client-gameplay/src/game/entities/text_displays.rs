@@ -967,22 +967,38 @@ impl ClientGame<'_> {
             .find_ref(&self.common.entities.mobs, id)
         {
             let m = &self.common.entities.mobs[i];
-            return Some(glam::DVec3::new(m.position.x, m.position.y, m.position.z));
+            return Some(glam::DVec3::new(
+                m.core.position.x,
+                m.core.position.y,
+                m.core.position.z,
+            ));
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
-            return Some(glam::DVec3::new(b.position.x, b.position.y, b.position.z));
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
+            return Some(glam::DVec3::new(
+                b.core.position.x,
+                b.core.position.y,
+                b.core.position.z,
+            ));
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
-            return Some(glam::DVec3::new(c.position.x, c.position.y, c.position.z));
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
+            return Some(glam::DVec3::new(
+                c.core.position.x,
+                c.core.position.y,
+                c.core.position.z,
+            ));
         }
         if let Some(a) = self
             .common
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
-            return Some(glam::DVec3::new(a.position.x, a.position.y, a.position.z));
+            return Some(glam::DVec3::new(
+                a.core.position.x,
+                a.core.position.y,
+                a.core.position.z,
+            ));
         }
         if let Some(i) = self.client.interactions.get(&(id as i32)) {
             return Some(glam::DVec3::new(i.position.x, i.position.y, i.position.z));

@@ -8,24 +8,24 @@ use sunrise_sim::join_seq::Joined;
 // Use the real NBT spawn loader, including its id allocation and join hooks,
 // while every list is held by the production take/restore boundary.
 macro_rules! restore_cases {
-    ($($name:ident: $kind:literal, $nbt:literal, $($field:ident).+ $(, $core:ident)?;)*) => {$ (
+    ($($name:ident: $kind:literal, $nbt:literal, $($field:ident).+;)*) => {$ (
         #[test]
         #[ignore = "needs prepared resources in SUNRISE_TEST_RESOURCES"]
         fn $name() {
             with_game(|game| {
                 game.summon_with_nbt($kind, [0.5, 70.0, 0.5], $nbt).unwrap();
                 game.lan_assign_ids();
-                let prefix: Vec<_> = game$(.$field)+.iter().map(|e| (e.$($core .)?id, e.join_seq())).collect();
+                let prefix: Vec<_> = game$(.$field)+.iter().map(|e| (e.core.id, e.join_seq())).collect();
                 assert_eq!(prefix.len(), 1);
                 let taken = game.take_entities();
                 game.summon_with_nbt($kind, [4.5, 70.0, 0.5], $nbt).unwrap();
                 game.lan_assign_ids();
-                let suffix: Vec<_> = game$(.$field)+.iter().map(|e| (e.$($core .)?id, e.join_seq())).collect();
+                let suffix: Vec<_> = game$(.$field)+.iter().map(|e| (e.core.id, e.join_seq())).collect();
                 assert_eq!(suffix.len(), 1);
                 assert!(prefix[0].1 < suffix[0].1);
                 assert_ne!(prefix[0].0, suffix[0].0);
                 game.restore_entities(taken);
-                let restored: Vec<_> = game$(.$field)+.iter().map(|e| (e.$($core .)?id, e.join_seq())).collect();
+                let restored: Vec<_> = game$(.$field)+.iter().map(|e| (e.core.id, e.join_seq())).collect();
                 assert_eq!(restored, [prefix, suffix].concat());
             });
         }
@@ -43,7 +43,7 @@ restore_cases! {
     restores_orb_spawns: "minecraft:experience_orb", "{Value:3s}", entities.orbs;
     restores_projectile_spawns: "minecraft:arrow", "{}", entities.projectiles;
     restores_rocket_spawns: "minecraft:firework_rocket", "{LifeTime:20}", entities.rockets;
-    restores_trident_spawns: "minecraft:trident", "{}", entities.tridents, core;
+    restores_trident_spawns: "minecraft:trident", "{}", entities.tridents;
 }
 
 static VALUE: AttachmentType<i32> = AttachmentType {
@@ -64,7 +64,7 @@ fn restoring_keeps_both_owners_bound_and_old_batches_immutable() {
         let mut values = Attachments::default();
         game.summon_with_nbt("minecraft:oak_boat", [0.5, 70.0, 0.5], "{}")
             .unwrap();
-        let original = game.entities.boats[0].id;
+        let original = game.entities.boats[0].core.id;
         let holder = game.entity(original).unwrap();
         VALUE
             .set(&mut values, Holder::Entity(original), 10)
@@ -78,7 +78,7 @@ fn restoring_keeps_both_owners_bound_and_old_batches_immutable() {
         assert_eq!(index.lock().unwrap().snapshot(&key).len(), 1);
         game.summon_with_nbt("minecraft:oak_boat", [4.5, 70.0, 0.5], "{}")
             .unwrap();
-        let spawned = game.entities.boats[0].id;
+        let spawned = game.entities.boats[0].core.id;
         let holder = game.entity(spawned).unwrap();
         let mut spawned_values = Attachments::default();
         VALUE
@@ -91,7 +91,11 @@ fn restoring_keeps_both_owners_bound_and_old_batches_immutable() {
         });
         game.restore_entities(taken);
         assert_eq!(
-            game.entities.boats.iter().map(|b| b.id).collect::<Vec<_>>(),
+            game.entities
+                .boats
+                .iter()
+                .map(|b| b.core.id)
+                .collect::<Vec<_>>(),
             [original, spawned]
         );
         assert_eq!(index.lock().unwrap().snapshot(&key).len(), 2);

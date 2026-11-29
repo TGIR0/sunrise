@@ -6798,13 +6798,54 @@ mod tests {
                 );
                 let key = format!("options.inactivityFpsLimit.{mode}.tooltip");
                 assert!(lang::has(&key));
-                let mut expected = HudBatch::scratch([480, 480]);
-                ui::tooltip(
-                    &mut expected,
-                    &atlas,
-                    &atlas.font.split(&tr(&key), 170.0),
-                    cursor,
+                // The tooltip text split 170 wide (`Button`'s tooltip width), worked out by hand:
+                // the test atlas's font advances every glyph 6 px, so a line is the longest run
+                // of words of at most 28 characters (168 px).
+                let lines: &[&str] = match mode {
+                    "afk" => &[
+                        "Limits framerate to 30 when",
+                        "the game is not getting any",
+                        "player input for more than a",
+                        "minute. Further limits it to",
+                        "10 after 9 more minutes.",
+                    ],
+                    _ => &[
+                        "Limits framerate only when",
+                        "the game window is",
+                        "minimized.",
+                    ],
+                };
+                let split = atlas.font.split(&tr(&key), 170.0);
+                assert_eq!(
+                    split.iter().map(Text::plain).collect::<Vec<_>>(),
+                    lines,
+                    "the tooltip's wrapped lines"
                 );
+                // Where vanilla's `MenuTooltipPositioner` puts a hovered widget's tooltip
+                // (`WidgetTooltipHolder`, #7411), worked out from its constants rather than our
+                // positioner: x is the pointer's + 12 (the box fits left of the screen's edge
+                // - 5); y is the pointer's + 3, then, with room below the widget, + `getOffset`
+                // = round(lerp(4 / 20, 20 - 3, 5)) = round(14.6) = 15 for a pointer 4 px below
+                // the 20 px widget's top.
+                let (w, h) = (
+                    lines
+                        .iter()
+                        .map(|l| atlas.font.width(l))
+                        .fold(0.0, f32::max),
+                    10.0 * lines.len() as f32,
+                );
+                assert_eq!(option.h, 20.0);
+                assert!(
+                    option.x + 13.0 + w <= 480.0 - 5.0,
+                    "fits right of the pointer"
+                );
+                assert!(
+                    option.y + 40.0 + h + 6.0 <= 480.0 - 5.0,
+                    "room below the widget"
+                );
+                let (x, y) = (cursor.0 + 12.0, cursor.1 + 3.0 + 15.0);
+                let mut expected = HudBatch::scratch([480, 480]);
+                ui::tooltip_box(&mut expected, &atlas, &split, x, y, w, h);
                 assert!(!expected.vertices.is_empty());
                 assert_eq!(
                     foreground_end,

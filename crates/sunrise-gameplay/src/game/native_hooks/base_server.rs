@@ -1848,6 +1848,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// A server lightning bolt is about to be created. `cause` is `weather`,
     /// `trident`, `command` or `mod` (a native mod's `strike_lightning`); `player` is the responsible player when known.
+    /// A bolt a monster spawner makes from its spawn data does not fire it.
     /// Set `cancel` to prevent the bolt and its effects.
     pub(in crate::game) fn native_lightning_strike(
         &mut self,

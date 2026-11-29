@@ -99,7 +99,7 @@ fn server_move_by_refuses_self_on_client_driven_boat_and_accepts_piston_and_unri
                 guest.vehicle_order = 1;
             })
             .unwrap();
-        let before = game.entities.boats[0].position;
+        let before = game.entities.boats[0].core.position;
         assert_eq!(
             boat.move_by(
                 game as &mut dyn ServerHost,
@@ -108,7 +108,7 @@ fn server_move_by_refuses_self_on_client_driven_boat_and_accepts_piston_and_unri
             ),
             Err(MoveWriteError::NotSimulatedHere)
         );
-        assert_eq!(game.entities.boats[0].position, before);
+        assert_eq!(game.entities.boats[0].core.position, before);
 
         // Vanilla `Entity.limitPistonMovement`: `Mth.clamp(1.0 + 0.0, -0.51, 0.51) - 0.0 = 0.51`;
         // `move_by` returns `(4.0 + 0.51) - 4.0 = 0.5099999999999998` in IEEE-754 double.
@@ -527,7 +527,7 @@ fn server_non_finite_movement_writes_refuse_without_drawing_random() {
         game.server.next_entity += 1;
         let pig_id = game.server.next_entity;
         let mut mob = Mob::new(pig_id, kind, Vec3::new(3.0, 64.0, 5.0), 0.0);
-        mob.velocity = Vec3::new(-0.5, 0.25, 0.5);
+        mob.core.velocity = Vec3::new(-0.5, 0.25, 0.5);
         game.entities.mobs.push(mob);
 
         let a = NativeServerGameExt1::player(game, 12).unwrap().entity();

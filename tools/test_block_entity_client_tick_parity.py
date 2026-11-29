@@ -282,7 +282,7 @@ def main():
         env = lab.game_env(os.environ, **homes, RUST_MIN_STACK='16777216')
         # The shared vanilla build (no Extras, no controllers), as the other harnesses of this test
         # binary take it; the parity workflow warms this feature variant before running the harnesses.
-        binaries = [lab.parity_fixtures(default_features=False)]
+        binaries = [lab.parity_fixtures(client=False)]
         env['SUNRISE_TEST_RESOURCES'] = str(args.resources.resolve())
         env['SUNRISE_CLIENT_TICK_CASES'] = str(inputs)
         env['SUNRISE_CLIENT_TICK_OUT'] = str(build / 'rust.jsonl')

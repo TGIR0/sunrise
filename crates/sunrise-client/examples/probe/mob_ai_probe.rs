@@ -353,7 +353,7 @@ fn summon_golem(
             .clone(),
     );
     let index = mobs.len() + born.len();
-    let p = mobs[a].position;
+    let p = mobs[a].core.position;
     let start = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
     let golem = villager::summon_golem(w, start, level_random, |random, at, yaw| {
         let mut m = Mob::new(100_000 + index as u32, kind.clone(), at, yaw);
@@ -386,7 +386,7 @@ fn villager_events(
     use sunrise_client::mobs::villager;
     let index = |mobs: &[Mob], id: u32| {
         mobs.iter()
-            .position(|m| m.id == id && m.species() == Species::Villager)
+            .position(|m| m.core.id == id && m.species() == Species::Villager)
     };
     let mut i = from;
     while i < events.len() {
@@ -426,7 +426,7 @@ fn villager_events(
                 mobs[b].extra.age = 6000;
                 let index = mobs.len() + born.len();
                 let kind = types.types.get("minecraft:villager").expect("villager");
-                let p = mobs[a].position;
+                let p = mobs[a].core.position;
                 let mut child = Mob::new(100_000 + index as u32, Arc::new(kind.clone()), p, 0.0);
                 child.persistent = true;
                 // The flat world is all plains (type 0).
@@ -518,7 +518,7 @@ fn settle_stabs(
         let mut raised = Vec::new();
         let landed = match target {
             Who::Player => true,
-            Who::Mob(target) => match mobs.iter_mut().find(|m| m.id == target) {
+            Who::Mob(target) => match mobs.iter_mut().find(|m| m.core.id == target) {
                 Some(t) => {
                     if deals_damage {
                         let attack = mob_attack(&source);
@@ -538,11 +538,11 @@ fn settle_stabs(
         };
         if landed
             && let Some(Who::Mob(id)) = source.attacker
-            && let Some(a) = mobs.iter_mut().find(|m| m.id == id)
+            && let Some(a) = mobs.iter_mut().find(|m| m.core.id == id)
         {
             for _ in powers.iter().filter(|&&pushes| pushes) {
-                a.velocity.x *= 0.6;
-                a.velocity.z *= 0.6;
+                a.core.velocity.x *= 0.6;
+                a.core.velocity.z *= 0.6;
             }
         }
         let n = raised.len();
@@ -569,18 +569,18 @@ impl HeartHost for Host<'_> {
         self.mobs
             .iter()
             .chain(self.added.iter())
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
     }
     fn mob_mut(&mut self, id: u32) -> Option<&mut Mob> {
         self.mobs
             .iter_mut()
             .chain(self.added.iter_mut())
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
     }
     fn mob_for_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
         self.mob(uuid[3] as u32)
             .filter(|m| !m.removed)
-            .map(|m| m.id)
+            .map(|m| m.core.id)
     }
     fn uuid_for(&mut self, id: u32) -> [i32; 4] {
         mob_uuid(id)
@@ -792,8 +792,8 @@ fn print(out: &mut String, t: i32, i: usize, m: &Mob, player_down: bool, now: i6
         return;
     }
     let _ = write!(out, "\tleashed {}", u8::from(m.extra.leash.is_some()));
-    let p = m.position;
-    let v = m.velocity;
+    let p = m.core.position;
+    let v = m.core.velocity;
     let _ = write!(
         out,
         "\tp {},{},{}\tv {},{},{}",
@@ -1468,7 +1468,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 if let Some((home, by_player)) = creaking::take_hurt(&mut mobs[i], &mut events)
                     && let Some((_, h)) = hearts.iter_mut().find(|(at, _)| *at == home)
                 {
-                    let id = mobs[i].id;
+                    let id = mobs[i].core.id;
                     let mut host = Host {
                         mobs: &mut mobs,
                         added: Vec::new(),
@@ -1548,7 +1548,7 @@ pub fn main() -> sunrise_client::Result<()> {
                         settle_stabs(&mut mobs, &mut test_level, &mut events, stabs);
                         // The game reads every mob again after a pause.
                         for m in mobs.iter() {
-                            if let Some(k) = snapshot.iter().position(|e| e.id == m.id) {
+                            if let Some(k) = snapshot.iter().position(|e| e.id == m.core.id) {
                                 snapshot[k] = seen(m, &items);
                                 snapshot[k].alive &= !m.removed;
                                 grid.update(k, snapshot[k].bounds);
@@ -1573,7 +1573,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 // Apply the same detach/drop event as Game::break_leash.
                 for event in &events[from..] {
                     if let MobEvent::LeashBreak { mob, drop, .. } = event
-                        && let Some(m) = mobs.iter_mut().find(|m| m.id == *mob)
+                        && let Some(m) = mobs.iter_mut().find(|m| m.core.id == *mob)
                         && sunrise_client::mobs::leash::remove(m).is_some()
                         && *drop
                     {
@@ -1625,7 +1625,7 @@ pub fn main() -> sunrise_client::Result<()> {
                         _ => (None, false),
                     };
                     if let Some((target, amount, source)) = hit
-                        && let Some(t) = mobs.iter_mut().find(|m| m.id == target)
+                        && let Some(t) = mobs.iter_mut().find(|m| m.core.id == target)
                         && t.damage(
                             &mut test_level.level().attacked_by(&mob_attack(&source)),
                             amount,
@@ -1633,7 +1633,7 @@ pub fn main() -> sunrise_client::Result<()> {
                         )
                     {
                         if toss {
-                            t.velocity.y +=
+                            t.core.velocity.y +=
                                 f64::from(0.4f32) * (1.0 - t.knockback_resistance()).max(0.0);
                         }
                         let raised = take_hurt_events(t);
@@ -1661,12 +1661,12 @@ pub fn main() -> sunrise_client::Result<()> {
                         _ => None,
                     };
                     if let Some(id) = attacker
-                        && let Some(b) = mobs.iter_mut().find(|m| m.id == id)
+                        && let Some(b) = mobs.iter_mut().find(|m| m.core.id == id)
                     {
                         if !player_hurt(player.as_ref(), &events[k]) {
                             sunrise_client::mobs::bee::sting_refused(b);
                         } else if sunrise_client::mobs::bee::sting_landed(b) {
-                            let at = [b.position.x, b.position.y, b.position.z];
+                            let at = [b.core.position.x, b.core.position.y, b.core.position.z];
                             events.insert(k + 1, MobEvent::Sound("entity.bee.sting", at, 1.0, 1.0));
                             k += 1;
                         }
@@ -1747,7 +1747,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 }
                 // ServerLevel ticks entities one after another: the ones
                 // after this mob see it as it is now.
-                if let Some(k) = snapshot.iter().position(|e| e.id == mobs[i].id) {
+                if let Some(k) = snapshot.iter().position(|e| e.id == mobs[i].core.id) {
                     snapshot[k] = seen(&mobs[i], &items);
                     snapshot[k].alive &= !mobs[i].removed;
                     grid.update(k, snapshot[k].bounds);

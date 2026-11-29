@@ -36,7 +36,7 @@ impl ClientGame<'_> {
                 .unwrap_or_else(|| a.kind.dimensions());
             let pos = glam::DVec3::from_array(at);
             let mut entity = super::native_render_state_modifiers::basic_entity_render_state(
-                a.id,
+                a.core.id,
                 partial,
                 a.age as f32 + partial,
                 a.previous_yaw + partial * (a.yaw - a.previous_yaw),
@@ -49,7 +49,7 @@ impl ClientGame<'_> {
             self.apply_render_state_modifiers(
                 entity_type,
                 None,
-                (a.id != 0).then_some(a.id),
+                (a.core.id != 0).then_some(a.core.id),
                 &mut entity,
             );
             if let Some(resolved) = resolved {
@@ -74,7 +74,7 @@ impl ClientGame<'_> {
             return false;
         };
         let mut owner = super::item_draw::owner_at(at, 0.0, a.kind.id());
-        owner.entity_id = Some(a.id);
+        owner.entity_id = Some(a.core.id);
         let state = self.resolve_item(&stack, DisplayContext::Ground, Some(&owner), 0);
         let pose =
             glam::Mat4::from_translation(c) * glam::Mat4::from_quat(self.camera_orientation());

@@ -54,8 +54,9 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
         .entities
         .mobs
         .iter()
-        .find(|m| game.persist.uuid_of(m.id) == Some([0, 0, 0, 99]))
+        .find(|m| game.persist.uuid_of(m.core.id) == Some([0, 0, 0, 99]))
         .unwrap()
+        .core
         .id;
     for line in [
         "scoreboard objectives add context dummy",

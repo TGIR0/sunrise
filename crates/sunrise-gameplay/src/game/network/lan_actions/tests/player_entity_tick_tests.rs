@@ -213,7 +213,7 @@ fn a_player_riding_a_pig_is_told_its_own_tick_as_the_pig_is() {
 
             *cancel.lock().unwrap() = None;
             heard.lock().unwrap().clear();
-            game.entities.mobs[0].position.x += 1.0;
+            game.entities.mobs[0].core.position.x += 1.0;
             game.tick_guests();
             assert_eq!(
                 *heard.lock().unwrap(),

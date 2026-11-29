@@ -86,12 +86,13 @@ impl ServerGame<'_> {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(
+                self.server.next_entity,
+                position,
+                Vec3::new(-rot.sin() * 0.02, f64::from(0.2f32), -rot.cos() * 0.02),
+            ),
             no_gravity: false,
-            id: self.server.next_entity,
-            position,
             previous: position,
-            velocity: Vec3::new(-rot.sin() * 0.02, f64::from(0.2f32), -rot.cos() * 0.02),
             fuse,
             ticks: 0,
             ground: Default::default(),
@@ -123,26 +124,30 @@ impl ServerGame<'_> {
             &self.common.world,
             &self.common.res.motion().blocks,
             &self.common.loop_context,
-            t.position,
+            t.core.position,
             None,
         );
-        t.velocity = sunrise_world::entity_move::scale_by_block_speed(t.velocity, factor);
+        t.core.velocity = sunrise_world::entity_move::scale_by_block_speed(t.core.velocity, factor);
         self.tnt_piston_block_effects(i, from);
     }
     /// `moveEntityByPiston`'s `applyEffectsFromBlocks(previousPos, position)`
     /// for primed TNT `i`, also run when `limitPistonMovement` left no push.
     pub(in crate::game) fn tnt_piston_block_effects(&mut self, i: usize, from: Vec3) {
         let t = &self.common.entities.tnts[i];
-        let (id, footprint, ground, mut velocity) =
-            (t.id, (t.position, t.bounds()), t.ground, t.velocity);
+        let (id, footprint, ground, mut velocity) = (
+            t.core.id,
+            (t.core.position, t.bounds()),
+            t.ground,
+            t.core.velocity,
+        );
         let writes = self.body_step_on((id, "minecraft:tnt"), footprint, &ground, &mut velocity);
         let side = server_game_side!(self);
         let t = &mut self.common.entities.tnts[i];
-        let known = t.velocity;
-        t.velocity = velocity;
+        let known = t.core.velocity;
+        t.core.velocity = velocity;
         super::entity::apply_contact_writes(
             writes,
-            &mut t.velocity,
+            &mut t.core.velocity,
             Some(&mut t.fall_distance),
             Some(&mut t.stuck),
             None,
@@ -160,7 +165,7 @@ impl ServerGame<'_> {
             from,
             None,
         );
-        let (to, bounds) = (t.position, t.bounds());
+        let (to, bounds) = (t.core.position, t.bounds());
         self.entity_powder_snow_particles(from, to, bounds, known, false);
         for pos in tops {
             self.bubble_column_particles(pos);
@@ -168,7 +173,7 @@ impl ServerGame<'_> {
     }
     pub(in crate::game::server_side) fn take_removed_tnt(&mut self, id: u32) -> Option<PrimedTnt> {
         self.with_destroying_vehicle(super::commands::Target::Tnt(id), |game| {
-            let i = game.entities.tnts.iter().position(|t| t.id == id)?;
+            let i = game.entities.tnts.iter().position(|t| t.core.id == id)?;
             crate::game::record_departure!(game.common.dim, id, "minecraft:tnt", Some("discarded"));
             Some(game.entities.tnts.remove(i))
         })?
@@ -192,19 +197,21 @@ impl ServerGame<'_> {
         };
         let (movement, recorded) =
             t.move_before_fall(motion, Some(self.common.border.geometry()), entities);
-        let (id, position, bounds) = (t.id, t.position, t.bounds());
+        let (id, position, bounds) = (t.core.id, t.core.position, t.bounds());
         if t.check_fall_damage(movement.moved.y) {
             self.nonliving_fall_on(id, position, movement.effect);
             self.post_landing_event(position, bounds, false);
         }
-        let Some(i) = super::native_ticks::place(&self.common.entities.tnts, i, |t| t.id == id)
+        let Some(i) =
+            super::native_ticks::place(&self.common.entities.tnts, i, |t| t.core.id == id)
         else {
             return Ok(());
         };
         let response = self.common.entities.tnts[i]
             .move_restitution(self.common.body_motion(&game_side!(self)), movement);
         let mut velocity = self.finish_body_restitution((id, "minecraft:tnt"), position, response);
-        let Some(i) = super::native_ticks::place(&self.common.entities.tnts, i, |t| t.id == id)
+        let Some(i) =
+            super::native_ticks::place(&self.common.entities.tnts, i, |t| t.core.id == id)
         else {
             return Ok(());
         };
@@ -220,10 +227,10 @@ impl ServerGame<'_> {
         );
         let side = server_game_side!(self);
         let t = &mut self.common.entities.tnts[i];
-        t.velocity = velocity;
+        t.core.velocity = velocity;
         super::entity::apply_contact_writes(
             writes,
-            &mut t.velocity,
+            &mut t.core.velocity,
             Some(&mut t.fall_distance),
             Some(&mut t.stuck),
             None,
@@ -241,7 +248,7 @@ impl ServerGame<'_> {
             &self.common.res.motion().fluids,
             recorded.then_some(movement.wanted),
         );
-        let snow = (t.previous, t.position, t.bounds(), t.velocity);
+        let snow = (t.previous, t.core.position, t.bounds(), t.core.velocity);
         self.entity_powder_snow_particles(snow.0, snow.1, snow.2, snow.3, false);
         // Its move is filed at once, also for one about to explode.
         let (from, to) = (snow.0, snow.1);
@@ -249,19 +256,20 @@ impl ServerGame<'_> {
         for pos in tops {
             self.bubble_column_particles(pos);
         }
-        let Some(i) = super::native_ticks::place(&self.common.entities.tnts, i, |t| t.id == id)
+        let Some(i) =
+            super::native_ticks::place(&self.common.entities.tnts, i, |t| t.core.id == id)
         else {
             return Ok(());
         };
         let t = &self.common.entities.tnts[i];
         if t.fuse <= 0 {
             let center = [
-                t.position.x,
-                t.position.y + PrimedTnt::SIZE * 0.0625,
-                t.position.z,
+                t.core.position.x,
+                t.core.position.y + PrimedTnt::SIZE * 0.0625,
+                t.core.position.z,
             ];
             let bounds = t.bounds();
-            let (id, owner, guest, power) = (t.id, t.owner, t.guest, t.power);
+            let (id, owner, guest, power) = (t.core.id, t.owner, t.guest, t.power);
             let used_portal = t.used_portal;
             let silent = self.entity_silent(id);
             let (owner, guest) = self.tnt_owner(id, owner, guest);
@@ -311,7 +319,7 @@ impl ServerGame<'_> {
     }
     /// The saved compound of primed TNT `i`: chunk saves, `/data get`, portals.
     pub fn tnt_nbt(&mut self, i: usize) -> sunrise_core::nbt::Tag {
-        let id = self.common.entities.tnts[i].id;
+        let id = self.common.entities.tnts[i].core.id;
         let uuid = self.uuid_for(id);
         let owner = self.tnt_owner_uuid(
             self.common.entities.tnts[i].owner,
@@ -319,8 +327,8 @@ impl ServerGame<'_> {
         );
         let t = &self.common.entities.tnts[i];
         sunrise_sim::entity_nbt::tnt_to_nbt(
-            t.position,
-            t.velocity,
+            t.core.position,
+            t.core.velocity,
             t.ground.on_ground,
             t.fall_distance,
             t.fuse,
@@ -349,7 +357,7 @@ impl ServerGame<'_> {
                     .map(|g| uuid_ints(g.uuid)),
                 None => self.common.level.player_uuid,
             },
-            Who::Mob(id) if self.common.entities.mobs.iter().any(|m| m.id == id) => {
+            Who::Mob(id) if self.common.entities.mobs.iter().any(|m| m.core.id == id) => {
                 Some(self.uuid_for(id))
             }
             Who::Mob(id) => self.common.persist.uuids.get(&id).copied(),
@@ -378,7 +386,7 @@ impl ServerGame<'_> {
             .entities
             .tnts
             .iter()
-            .find(|t| t.id == id)
+            .find(|t| t.core.id == id)
             .map_or((None, None), |t| (t.owner, t.guest));
         let (owner, guest) = self.tnt_owner(id, owner, guest);
         self.set_blast_owner(owner, guest);
@@ -590,11 +598,8 @@ pub mod tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id: 1,
-            position: Vec3::ZERO,
+            core: sunrise_sim::entity_core::EntityCore::new(1, Vec3::ZERO, Vec3::ZERO),
             previous: Vec3::ZERO,
-            velocity: Vec3::ZERO,
             fuse: 400,
             ticks: 0,
             ground: Default::default(),
@@ -616,8 +621,8 @@ pub mod tests {
         ] {
             tnt.block_state = state;
             let saved = sunrise_sim::entity_nbt::tnt_to_nbt(
-                tnt.position,
-                tnt.velocity,
+                tnt.core.position,
+                tnt.core.velocity,
                 tnt.ground.on_ground,
                 tnt.fall_distance,
                 tnt.fuse,
@@ -666,12 +671,13 @@ pub mod tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(
+                0,
+                Vec3::new(0.5, 1.0, 0.5),
+                Vec3::ZERO,
+            ),
             no_gravity: false,
-            id: 0,
-            position: Vec3::new(0.5, 1.0, 0.5),
             previous: Vec3::new(0.5, 1.0, 0.5),
-            velocity: Vec3::ZERO,
             fuse: 80,
             ticks: 0,
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -684,9 +690,9 @@ pub mod tests {
             used_portal: false,
             block_state: None,
         };
-        tnt.velocity = bounce_velocity(Direction::Up, tnt.velocity);
+        tnt.core.velocity = bounce_velocity(Direction::Up, tnt.core.velocity);
         tnt.ground.on_ground = false;
-        assert_eq!(tnt.velocity.y, 1.0);
+        assert_eq!(tnt.core.velocity.y, 1.0);
         assert!(!tnt.ground.on_ground);
     }
 

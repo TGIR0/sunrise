@@ -201,7 +201,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == *id)
+                    .find(|c| c.core.id == *id)
                     .map_or(0, |c| c.kind.slots());
                 for i in 0..size {
                     if matches_name(name, &format!("container.{i}")) {
@@ -478,7 +478,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .armor_stands
                         .iter()
-                        .find(|a| a.id == *id),
+                        .find(|a| a.core.id == *id),
                 ),
             ),
             Slot::Dragon(_, i) | Slot::Equipment(i) => (*i, Holder::Every),
@@ -487,7 +487,7 @@ impl crate::game::ServerGame<'_> {
             Slot::Mob(id, key) => match SLOT_NAMES.iter().position(|n| n == key) {
                 Some(index) => (
                     index,
-                    Holder::Mob(self.common.entities.mobs.iter().find(|m| m.id == *id)),
+                    Holder::Mob(self.common.entities.mobs.iter().find(|m| m.core.id == *id)),
                 ),
                 None => return true,
             },

@@ -44,11 +44,12 @@ pub(crate) mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id,
-            position: at,
+            core: sunrise_sim::entity_core::EntityCore::new(
+                id,
+                at,
+                sunrise_core::geometry::Vec3::ZERO,
+            ),
             previous: at,
-            velocity: sunrise_core::geometry::Vec3::ZERO,
             value: 3,
             age: 0,
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -642,7 +643,7 @@ pub(crate) mod fake_action_tests {
                 game.player_perform_action(player, interact),
                 Ok(ActionOutcome::Consumed)
             );
-            let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             // With no offers the menu never opens, and this test would say nothing.
             let offers = mob.extra.trade.as_ref().map_or(0, |t| t.offers.len());
             assert!(offers > 0, "a wandering trader has offers");
@@ -708,13 +709,13 @@ pub(crate) mod fake_action_tests {
                         .entities
                         .carts
                         .iter()
-                        .find(|c| c.id == id)
+                        .find(|c| c.core.id == id)
                         .map(|c| &c.items)
                         .or_else(|| {
                             game.entities
                                 .boats
                                 .iter()
-                                .find(|b| b.id == id)
+                                .find(|b| b.core.id == id)
                                 .map(|b| &b.items)
                         })
                         .unwrap();
@@ -815,7 +816,7 @@ pub(crate) mod fake_action_tests {
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == 6110)
+                .find(|c| c.core.id == 6110)
                 .unwrap()
                 .items;
             assert_eq!(
@@ -970,7 +971,7 @@ pub(crate) mod fake_action_tests {
             let item = game.entities.dropped.last().unwrap();
             assert_eq!(item.stack, ItemStack::new("test:missing", 1));
             assert_eq!(item.pickup_delay, 10);
-            assert_eq!((item.position.x, item.position.z), (0.5, 0.5));
+            assert_eq!((item.core.position.x, item.core.position.z), (0.5, 0.5));
         });
     }
     /// A join listener that keeps item entities out discards the returned stack as it would any

@@ -115,7 +115,7 @@ impl<'g> DatapackValuesSide<'g> for ClientGame<'g> {
                 |mob| {
                     &*mob.kind.id == "minecraft:player"
                         && remote.is_some_and(|r| {
-                            r.remote_player_info_game_mode(mob.id as i32) == Some(3)
+                            r.remote_player_info_game_mode(mob.core.id as i32) == Some(3)
                         })
                 },
             );

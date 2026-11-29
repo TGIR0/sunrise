@@ -326,7 +326,7 @@ impl ClientGame<'_> {
                 .entities
                 .armor_stands
                 .iter_mut()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
             {
                 apply_stand_data(a, *index, value);
             } else if let Some(i) = self.common.entities.bolts.iter().position(|b| b.id == id) {
@@ -354,7 +354,13 @@ impl ClientGame<'_> {
                 if let (8, Value::Id(color)) = (index, value) {
                     c.color = (*color).clamp(0, 15) as u8;
                 }
-            } else if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+            } else if let Some(i) = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == id)
+            {
                 self.common.entities.boats.update(i, |b| {
                     // VehicleEntity's hurt, direction and damage; the paddles and
                     // the bubble time.
@@ -371,7 +377,13 @@ impl ClientGame<'_> {
                         _ => {}
                     }
                 });
-            } else if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+            } else if let Some(i) = self
+                .common
+                .entities
+                .carts
+                .iter()
+                .position(|c| c.core.id == id)
+            {
                 self.common
                     .entities
                     .carts
@@ -427,7 +439,7 @@ impl ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .any(|a| a.id == id as u32)
+            .any(|a| a.core.id == id as u32)
         {
             return;
         }
@@ -440,7 +452,7 @@ impl ClientGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == id as u32)
+            .find(|a| a.core.id == id as u32)
         {
             for (slot, item) in items {
                 a.equipment.set(slot, item);
@@ -458,7 +470,13 @@ impl ClientGame<'_> {
         let id = id as u32;
         // The boat the player drives turns here (isLocalInstanceAuthoritative).
         let driven = self.common.riding.filter(|&id| self.controls_boat(id));
-        if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|b| b.core.id == id)
+        {
             self.common.entities.boats.update(i, |b| {
                 if Some(id) == driven {
                     return;
@@ -468,7 +486,12 @@ impl ClientGame<'_> {
                 // the boat's yaw at once, so only its ground state is taken here.
                 b.ground.on_ground = on_ground;
             });
-        } else if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id)
+        } else if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
             && let Some(yaw) = yaw
         {
             self.common.entities.carts.update(i, |c| c.yaw = yaw);
@@ -482,7 +505,7 @@ impl ClientGame<'_> {
             .entities
             .carts
             .iter()
-            .position(|c| c.id == id && c.kind == super::minecarts::CartKind::Tnt)
+            .position(|c| c.core.id == id && c.kind == super::minecarts::CartKind::Tnt)
         {
             self.common.entities.carts.update(i, |c| c.fuse = 80);
         }
@@ -502,12 +525,12 @@ impl ClientGame<'_> {
         let mut cart = 0;
         while cart < self.common.entities.carts.len() {
             let (id, from, to, kind, fuse, fuel) = self.common.entities.carts.update(cart, |c| {
-                let from = c.position;
-                c.previous = c.position;
+                let from = c.core.position;
+                c.previous = c.core.position;
                 c.previous_yaw = c.yaw;
                 c.previous_pitch = c.pitch;
                 if !lerp_cart(c) {
-                    c.position = step(c.id, c.position);
+                    c.core.position = step(c.core.id, c.core.position);
                 }
                 crate::game::client_side::minecarts_client::accumulate_rotation(c);
                 // MinecartTNT.tick on the client: the fuse counts down in smoke.
@@ -515,7 +538,7 @@ impl ClientGame<'_> {
                 if fuse {
                     c.fuse -= 1;
                 }
-                (c.id, from, c.position, c.kind, fuse, c.fuel)
+                (c.core.id, from, c.core.position, c.kind, fuse, c.fuel)
             });
             // NewMinecartBehavior.tick: sample the rail at the interpolated position,
             // even when this tick has no new movement.
@@ -557,17 +580,17 @@ impl ClientGame<'_> {
         let mut boat = 0;
         while boat < self.common.entities.boats.len() {
             let (id, from, to) = self.common.entities.boats.update(boat, |b| {
-                if Some(b.id) == driven {
-                    return (b.id, b.position, b.position);
+                if Some(b.core.id) == driven {
+                    return (b.core.id, b.core.position, b.core.position);
                 }
-                let from = b.position;
-                b.previous = b.position;
+                let from = b.core.position;
+                b.previous = b.core.position;
                 b.previous_yaw = b.yaw;
                 // `LinearInterpolationHandler.interpolate`: the rotation moves a
                 // step toward the server's with the position.
-                b.yaw = turn(b.id, b.yaw);
-                b.position = step(b.id, b.position);
-                (b.id, from, b.position)
+                b.yaw = turn(b.core.id, b.yaw);
+                b.core.position = step(b.core.id, b.core.position);
+                (b.core.id, from, b.core.position)
             });
             if from != to {
                 self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
@@ -578,9 +601,9 @@ impl ClientGame<'_> {
         while stand < self.common.entities.armor_stands.len() {
             let (id, from, to) = {
                 let a = &mut self.common.entities.armor_stands[stand];
-                let from = a.position;
-                a.position = step(a.id, a.position);
-                (a.id, from, a.position)
+                let from = a.core.position;
+                a.core.position = step(a.core.id, a.core.position);
+                (a.core.id, from, a.core.position)
             };
             if from != to {
                 self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
@@ -605,11 +628,11 @@ impl ClientGame<'_> {
         let at = |p: Vec3| [p.x, p.y, p.z];
         let mut out = Vec::new();
         for b in &self.common.entities.boats {
-            out.push(json!({"id": b.id, "kind": b.entity_type(), "position": at(b.position), "yaw": b.yaw}));
+            out.push(json!({"id": b.core.id, "kind": b.entity_type(), "position": at(b.core.position), "yaw": b.yaw}));
         }
         for c in &self.common.entities.carts {
             out.push(
-                json!({"id": c.id, "kind": c.kind.id(), "position": at(c.position), "yaw": c.yaw}),
+                json!({"id": c.core.id, "kind": c.kind.id(), "position": at(c.core.position), "yaw": c.yaw}),
             );
         }
         for a in &self.common.entities.armor_stands {
@@ -618,7 +641,7 @@ impl ClientGame<'_> {
                 .iter()
                 .map(|i| i.as_ref().map(|i| &*i.item))
                 .collect();
-            out.push(json!({"id": a.id, "kind": "minecraft:armor_stand", "position": at(a.position), "yaw": a.yaw,
+            out.push(json!({"id": a.core.id, "kind": "minecraft:armor_stand", "position": at(a.core.position), "yaw": a.yaw,
                 "small": a.small, "arms": a.show_arms, "no_base_plate": a.no_base_plate, "equipment": items}));
         }
         for c in &self.common.entities.cushions {
@@ -671,9 +694,12 @@ impl ClientGame<'_> {
         self.client.interactions.remove(&(id as i32));
         self.common.entities.ominous_spawners.retain(|s| s.id != id);
         self.client.remote_knots.remove(&id);
-        self.common.entities.carts.retain(|c| c.id != id);
-        self.common.entities.boats.retain(|b| b.id != id);
-        self.common.entities.armor_stands.retain(|a| a.id != id);
+        self.common.entities.carts.retain(|c| c.core.id != id);
+        self.common.entities.boats.retain(|b| b.core.id != id);
+        self.common
+            .entities
+            .armor_stands
+            .retain(|a| a.core.id != id);
         // `Entity.setRemoved`: the cushion's rider gets off where it sat
         // (`LivingEntity.dismountVehicle`), not inside the block below.
         if self.common.riding == Some(id)

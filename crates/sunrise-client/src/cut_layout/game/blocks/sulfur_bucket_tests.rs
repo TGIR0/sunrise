@@ -88,7 +88,11 @@ fn click(
             location: [0.0, 1.0, 0.0],
         }))
         .unwrap();
-    let there = game.entities.mobs.iter().any(|m| m.id == id && !m.removed);
+    let there = game
+        .entities
+        .mobs
+        .iter()
+        .any(|m| m.core.id == id && !m.removed);
     let held = game
         .inventory
         .iter()

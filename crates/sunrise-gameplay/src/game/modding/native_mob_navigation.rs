@@ -66,7 +66,13 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return false;
         };
-        let Some(index) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+        let Some(index) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        else {
             return false;
         };
         // The pathfinder reads terrain only. Take the mob list so its selected
@@ -106,7 +112,13 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return Err(MoveToPathError::Unavailable);
         };
-        let Some(index) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+        let Some(index) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        else {
             return Err(MoveToPathError::Unavailable);
         };
         let nodes: Vec<[f64; 3]> = nodes.iter().map(|n| [n.x, n.y, n.z]).collect();
@@ -130,7 +142,13 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return false;
         };
-        let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         mob.nav_stop();
@@ -148,7 +166,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)?
+                .find(|m| m.core.id == id)?
                 .ai
                 .nav
                 .is_done(),
@@ -168,7 +186,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)?
+                .find(|m| m.core.id == id)?
                 .ai
                 .nav
                 .speed_modifier,
@@ -185,7 +203,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         navigation_flags_supported(mob).then_some(mob.ai.nav.can_open_doors)
     }
 
@@ -199,7 +217,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         else {
             return false;
         };
@@ -220,7 +238,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         navigation_flags_supported(mob).then_some(mob.ai.nav.can_pass_doors)
     }
 
@@ -234,7 +252,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         else {
             return false;
         };
@@ -255,7 +273,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         navigation_flags_supported(mob).then_some(mob.ai.nav.can_float)
     }
 
@@ -269,7 +287,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         else {
             return false;
         };
@@ -297,7 +315,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .malus(kind),
         )
     }
@@ -323,7 +341,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.set_malus(kind, malus))
             .is_some()
     }
@@ -344,7 +362,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| m.ai.nav.speed_modifier = speed)
             .is_some()
     }

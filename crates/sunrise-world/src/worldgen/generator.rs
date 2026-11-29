@@ -3068,6 +3068,96 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
+    /// One mod world fluid, in a registry table of its own: the process's fluid table stays
+    /// untouched. `known` over it is what `registered_fluid` is over the process's table.
+    fn creosote_table() -> Vec<&'static crate::fluid::ModFluidType> {
+        vec![Box::leak(Box::new(crate::fluid::ModFluidType {
+            id: "mymod:creosote".into(),
+            flowing_id: "mymod:flowing_creosote".into(),
+            block_id: "mymod:creosote".into(),
+            bucket: None,
+            rules: crate::fluid::ModFluidRules {
+                tick_delay: 5,
+                drop_off: 1,
+                slope_find_distance: 4,
+                converts_to_source: false,
+            },
+        }))]
+    }
+
+    fn fluid_tags_with(
+        prepared: &str,
+        packs: &[(&str, &str)],
+        table: &[&crate::fluid::ModFluidType],
+    ) -> (BTreeMap<String, Vec<String>>, Vec<String>) {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(scratch.path().join("fluid_tags.json"), prepared).unwrap();
+        let mut overrides = WorldgenOverrides::default();
+        for (id, json) in packs {
+            overrides.add_tag("fluid_tags", id, "pack", (*json).to_owned());
+        }
+        let mut warnings = Vec::new();
+        let tags = data::load_fluid_tags_with(scratch.path(), &overrides, &mut warnings, |id| {
+            crate::fluid::FluidKind::from_name_in_test_table(table, id).is_some()
+        })
+        .unwrap();
+        (tags, warnings)
+    }
+
+    #[test]
+    fn a_mod_world_fluid_in_a_convention_tag_resolves() {
+        let (tags, warnings) = fluid_tags_with(
+            "{}",
+            &[
+                (
+                    "c:creosote",
+                    r#"{"values":["mymod:creosote","mymod:flowing_creosote"]}"#,
+                ),
+                (
+                    "c:partly",
+                    r#"{"values":["mymod:creosote",{"id":"mymod:unregistered","required":false}]}"#,
+                ),
+                ("c:bad", r#"{"values":["mymod:unregistered"]}"#),
+            ],
+            &creosote_table(),
+        );
+        assert_eq!(
+            tags["c:creosote"],
+            ["mymod:creosote", "mymod:flowing_creosote"]
+        );
+        // An optional entry nobody registered is skipped; a required one drops its tag.
+        assert_eq!(tags["c:partly"], ["mymod:creosote"]);
+        assert!(!tags.contains_key("c:bad"));
+        assert_eq!(
+            warnings,
+            [
+                r#"fluid_tags: tag c:bad names what is missing: TagEntry { id: "mymod:unregistered", tag: false, required: true } (pack)"#
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mod_world_fluid_listed_in_minecraft_water_joins_vanillas_entries() {
+        let (tags, warnings) = fluid_tags_with(
+            r#"{"minecraft:water":"{\"values\":[\"minecraft:water\",\"minecraft:flowing_water\"]}"}"#,
+            &[(
+                "minecraft:water",
+                r#"{"values":["mymod:creosote","mymod:flowing_creosote"]}"#,
+            )],
+            &creosote_table(),
+        );
+        assert_eq!(
+            tags["minecraft:water"],
+            [
+                "minecraft:water",
+                "minecraft:flowing_water",
+                "mymod:creosote",
+                "mymod:flowing_creosote"
+            ]
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
     #[test]
     fn prepared_worldgen_omits_unresolved_block_tags() {
         let scratch = tempfile::tempdir().unwrap();

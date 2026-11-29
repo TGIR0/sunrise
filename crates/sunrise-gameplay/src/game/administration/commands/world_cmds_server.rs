@@ -585,7 +585,13 @@ impl crate::game::ServerGame<'_> {
             match t {
                 Target::Player => self.swing_arm(),
                 Target::Mob(id) => {
-                    if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
+                    {
                         m.ai.swinging = true;
                         m.ai.swing_time = -1;
                     }
@@ -705,14 +711,14 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map(|b| b.entity_type()),
             Target::Cart(_) => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map(|c| c.kind.id().to_owned()),
             _ => None,
         };
@@ -751,14 +757,14 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .position(|b| b.id == id)
+                .position(|b| b.core.id == id)
                 .is_some_and(|i| self.hurt_boat_result(i, amount, creative).is_some()),
             Target::Cart(_) => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .position(|c| c.id == id)
+                .position(|c| c.core.id == id)
                 .is_some_and(|i| {
                     self.hurt_cart_result(
                         i,
@@ -777,7 +783,12 @@ impl crate::game::ServerGame<'_> {
         t: Target,
     ) -> Option<&mut sunrise_world::attributes::entity::EntityAttributes> {
         if let Target::Mob(id) = t {
-            let mob = self.common.entities.mobs.iter_mut().find(|m| m.id == id)?;
+            let mob = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)?;
             return sunrise_sim::mobs::finalize::attribute_map(
                 mob,
                 self.common.motion.attributes(),
@@ -853,7 +864,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == i)
+                        .find(|m| m.core.id == i)
                         .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species())),
                     _ => None,
                 };
@@ -934,7 +945,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .extra
                     .mount?
             }
@@ -948,17 +959,25 @@ impl crate::game::ServerGame<'_> {
             }
             _ => return None,
         };
-        Some(if self.common.entities.boats.iter().any(|b| b.id == id) {
-            Target::Boat(id)
-        } else if self.common.entities.carts.iter().any(|c| c.id == id) {
-            Target::Cart(id)
-        } else if self.common.entities.armor_stands.iter().any(|a| a.id == id) {
-            Target::Stand(id)
-        } else if self.server.others.0.iter().any(|o| o.id == id) {
-            Target::Other(id)
-        } else {
-            Target::Mob(id)
-        })
+        Some(
+            if self.common.entities.boats.iter().any(|b| b.core.id == id) {
+                Target::Boat(id)
+            } else if self.common.entities.carts.iter().any(|c| c.core.id == id) {
+                Target::Cart(id)
+            } else if self
+                .common
+                .entities
+                .armor_stands
+                .iter()
+                .any(|a| a.core.id == id)
+            {
+                Target::Stand(id)
+            } else if self.server.others.0.iter().any(|o| o.id == id) {
+                Target::Other(id)
+            } else {
+                Target::Mob(id)
+            },
+        )
     }
     pub(in crate::game::server_side) fn send_player_sound(
         &mut self,

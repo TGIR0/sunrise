@@ -383,7 +383,13 @@ impl crate::game::ServerGame<'_> {
                 }) == Some(true)
             }
             Target::Mob(id) => {
-                let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return false;
                 };
                 m.yaw = yaw;
@@ -424,14 +430,14 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .head_yaw,
             ),
             Target::Stand(id) => Some(
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .head_yaw,
             ),
             _ => Some(0.0),
@@ -445,14 +451,14 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .body_yaw,
             ),
             Target::Stand(id) => Some(
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .body_yaw,
             ),
             Target::Dragon(_) => Some(self.common.entities.dragon.as_ref()?.body_yaw),
@@ -469,7 +475,13 @@ impl crate::game::ServerGame<'_> {
     ) -> Result<bool, mod_api::LevelWriteError> {
         Ok(match self.native_entity_target(entity) {
             Some(Target::Mob(id)) => {
-                let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return Ok(false);
                 };
                 use sunrise_sim::mobs::Species;
@@ -484,7 +496,12 @@ impl crate::game::ServerGame<'_> {
                 true
             }
             Some(Target::Stand(id)) => {
-                let Some(a) = self.entities.armor_stands.iter_mut().find(|a| a.id == id) else {
+                let Some(a) = self
+                    .entities
+                    .armor_stands
+                    .iter_mut()
+                    .find(|a| a.core.id == id)
+                else {
                     return Ok(false);
                 };
                 a.previous_yaw = yaw;
@@ -515,7 +532,13 @@ impl crate::game::ServerGame<'_> {
         }
         match self.native_entity_target(entity) {
             Some(Target::Mob(id)) => {
-                match self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                match self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     Some(m) => {
                         m.head_yaw = yaw;
                         m.needs_sync = true;
@@ -844,7 +867,7 @@ pub(in crate::game) mod tests {
             mob.extra.mount = Some(42);
             mob.extra.passenger = true;
             mob.fall_distance = 5.0;
-            mob.velocity.y = -2.0;
+            mob.core.velocity.y = -2.0;
             fixture_resident_column(&mut game.world, (0, 0));
             game.entities.mobs.push(mob);
             let entity = game.entity(12).unwrap();
@@ -855,7 +878,7 @@ pub(in crate::game) mod tests {
             assert!(mob.extra.mount.is_none());
             assert!(!mob.extra.passenger);
             assert_eq!(mob.fall_distance, 5.0);
-            assert_eq!(mob.velocity.y, 0.0);
+            assert_eq!(mob.core.velocity.y, 0.0);
             assert_eq!(entity.position(game), Some([5.0, 70.0, -3.0]));
             assert_eq!(entity.rotation(game), Some([90.0, 90.0]));
             assert_eq!(entity.head_yaw(game), Some(90.0));

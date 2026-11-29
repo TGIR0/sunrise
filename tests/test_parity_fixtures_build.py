@@ -43,16 +43,16 @@ class ParityFixturesBuildTests(unittest.TestCase):
                   artifact('build-script-build', self.target / 'build-script'),
                   json.dumps(dict(reason='compiler-artifact', executable=None, target=dict(name='sunrise_client')))]
         with mock.patch.object(lab.subprocess, 'run', side_effect=self.cargo(*others)):
-            self.assertEqual(lab.parity_fixtures().read_text(), 'fixtures,client-defaults')
+            self.assertEqual(lab.parity_fixtures().read_text(), 'fixtures,client')
 
     def test_each_variant_builds_once_and_keeps_its_binary(self):
         with mock.patch.object(lab.subprocess, 'run', side_effect=self.cargo()) as cargo:
             for _ in range(2):
-                default = lab.parity_fixtures()
-                vanilla = lab.parity_fixtures(default_features=False)
+                client = lab.parity_fixtures()
+                server = lab.parity_fixtures(client=False)
                 # Building the other variant rewrote Cargo's path; each variant's binary stayed its own.
-                self.assertEqual(default.read_text(), 'fixtures,client-defaults')
-                self.assertEqual(vanilla.read_text(), 'fixtures')
+                self.assertEqual(client.read_text(), 'fixtures,client')
+                self.assertEqual(server.read_text(), 'fixtures')
         self.assertEqual(cargo.call_count, 2)
         for call in cargo.call_args_list:
             command = call.args[0]
@@ -79,7 +79,6 @@ class ParityFixturesManifestTests(unittest.TestCase):
     def test_the_thin_binary_gates_gameplay_and_test_platform_dependencies(self):
         import tomllib
         from tools.ci import parity_fixtures_manifest as manifest
-        client = tomllib.loads(manifest.CLIENT.read_text(encoding='utf-8'))
         fixtures = tomllib.loads(manifest.render())
         [binary] = fixtures['bin']
         self.assertEqual(binary['path'], 'src/main.rs')
@@ -99,10 +98,11 @@ class ParityFixturesManifestTests(unittest.TestCase):
             {'dep:mod_platform', 'dep:sunrise-gameplay-common', 'dep:sunrise-gameplay',
              'sunrise-gameplay-common/parity-fixtures', 'sunrise-gameplay/parity-fixtures'},
         )
-        client_defaults = set(fixtures['features']['client-defaults'])
-        self.assertTrue({'fixtures', 'dep:sunrise-client-gameplay', 'dep:sunrise-client',
-                         'sunrise-client-gameplay/parity-fixtures', 'sunrise-client/parity-fixtures'} <= client_defaults)
-        self.assertTrue({f'sunrise-client/{name}' for name in client['features']['default']} <= client_defaults)
+        # The client's fixtures build as the vanilla game does: sound, no extras.
+        self.assertEqual(set(fixtures['features']['client']),
+                         {'fixtures', 'dep:sunrise-client-gameplay', 'dep:sunrise-client',
+                          'sunrise-client-gameplay/parity-fixtures', 'sunrise-client/parity-fixtures',
+                          'sunrise-client/audio'})
         self.assertNotIn('default', fixtures['features'])
 
 

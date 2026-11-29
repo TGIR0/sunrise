@@ -345,11 +345,11 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
         fs::hard_link(target, at).or_else(|_| fs::copy(target, at).map(|_| ()))
     }
 }
-/// A directory junction (`sunrise_threads::junction`); the mirror falls back to copying the
+/// A directory junction (`sunrise_threads::junction::make`); the mirror falls back to copying the
 /// tree when it fails.
 #[cfg(windows)]
 fn junction(target: &Path, at: &Path) -> io::Result<()> {
-    sunrise_threads::junction(target, at)
+    sunrise_threads::junction::make(target, at)
 }
 #[cfg(not(windows))]
 fn junction(_: &Path, _: &Path) -> io::Result<()> {

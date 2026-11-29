@@ -86,7 +86,7 @@ fn resident_new_family_lifetimes_bind_move_and_retire() {
         game.summon_with_nbt("minecraft:tnt", [0.5, 70.0, 0.5], "{}")
             .unwrap();
         game.lan_assign_ids();
-        check_list!(game, entities.tnts);
+        check_list!(core: game, entities.tnts);
 
         game.server.next_entity += 1;
         let id = game.server.next_entity;
@@ -112,7 +112,7 @@ fn resident_new_family_lifetimes_bind_move_and_retire() {
         )
         .unwrap();
         game.lan_assign_ids();
-        check_list!(game, entities.rockets);
+        check_list!(core: game, entities.rockets);
 
         game.summon_with_nbt("minecraft:trident", [0.5, 70.0, 0.5], "{}")
             .unwrap();

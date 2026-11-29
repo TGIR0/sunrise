@@ -438,7 +438,7 @@ fn committed_effects_leave_unrelated_queues_intact_prevent_sound_recursion_and_k
                     game.entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == zombie_id)
+                        .find(|m| m.core.id == zombie_id)
                         .unwrap()
                         .set_equipment_stack(EquipmentSlot::Head as usize, Some(helmet));
                     let zombie_living = LivingRef::new(game.entity(zombie_id).unwrap());
@@ -1423,7 +1423,7 @@ fn cross_level_sound_listener_block_writes_journal_by_dimension_on_abort_commit_
                     let stack = sunrise_items::items::ItemStack::new("minecraft:stone", 1);
                     game.spawn_item(stack, at, [0.0; 3], 10);
                     let entity = game
-                        .entity(game.entities.dropped.last().unwrap().id)
+                        .entity(game.entities.dropped.last().unwrap().core.id)
                         .unwrap();
                     let item = game.item_entity(entity).unwrap();
                     let abandoned_abort = game.storage_transaction(|game, _| {

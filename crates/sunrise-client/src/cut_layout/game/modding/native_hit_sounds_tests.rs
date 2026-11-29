@@ -174,7 +174,7 @@ fn check(
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id as i32 == attacker)
+                    .find(|m| m.core.id as i32 == attacker)
                     .unwrap()
                     .random
                     .clone()
@@ -213,7 +213,7 @@ fn check(
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id as i32 == attacker)
+                    .find(|m| m.core.id as i32 == attacker)
                     .unwrap()
                     .random
                     .next_int()

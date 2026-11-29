@@ -6030,8 +6030,8 @@ fn edit_in_place(path: &Path, bytes: &[u8]) {
     file.write_all(bytes).unwrap();
 }
 
-/// The overlay looks like the base, and shares its files (a hard link on Windows, a symlink elsewhere) rather than
-/// holding copies of them.
+/// The overlay looks like the base, and shares its files (a junction or a hard link on Windows, a symlink elsewhere)
+/// rather than holding copies of them.
 #[test]
 fn the_overlay_shares_the_base_files() {
     let scratch = std::env::temp_dir().join(format!("sunrise-mod-share-{}", std::process::id()));
@@ -6121,6 +6121,191 @@ fn a_file_is_linked_or_else_copied() {
         |from, to| fs::hard_link(from, to),
     );
     assert!(missing.is_err());
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Whether `path` itself is a real folder, not a link to one.
+#[cfg(windows)]
+fn is_real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+/// Whether `path` itself is a directory link to the folder `to`. The overlay makes no directory symlinks on Windows,
+/// so a directory link there is a junction.
+#[cfg(windows)]
+fn links_to(path: &Path, to: &Path) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink_dir());
+    let (Ok(link), Ok(to)) = (fs::read_link(path), fs::canonicalize(to)) else {
+        return false;
+    };
+    is_link && fs::canonicalize(link).is_ok_and(|link| link == to)
+}
+
+/// On Windows a folder of the overlay is an NTFS junction to the base's (one name, made without the privilege a
+/// symlink needs), as it is a symlink elsewhere, not a folder of links file by file (#7144); a file is a hard link.
+#[cfg(windows)]
+#[test]
+fn the_overlay_links_the_base_folders_as_junctions() {
+    let scratch = std::env::temp_dir().join(format!("sunrise-mod-junction-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let (base, out) = (scratch.join("base"), scratch.join("root"));
+    small_base(&base);
+    Overlay::new(&base, &out).unwrap();
+    for name in ["assets", "data", "worldgen"] {
+        assert!(
+            links_to(&out.join(name), &base.join(name)),
+            "{name} is not a junction to the base's"
+        );
+    }
+    for name in ["items.json", "empty.log"] {
+        let meta = fs::symlink_metadata(out.join(name)).unwrap();
+        assert!(meta.is_file() && !meta.file_type().is_symlink(), "{name}");
+    }
+    assert_eq!(tree(&out), tree(&base));
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Writing under a junction makes each folder on the way real, holding junctions and links to the base's, so the
+/// base's own folder never sees the write and the folders nothing was written under stay junctions. `Overlay::dir`
+/// removes a junction with `remove_dir`: with `remove_file`, as for a file link, the first write here fails.
+#[cfg(windows)]
+#[test]
+fn writing_under_a_junction_makes_its_folder_real_and_leaves_the_base_alone() {
+    let scratch =
+        std::env::temp_dir().join(format!("sunrise-mod-junction-write-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let (base, out) = (scratch.join("base"), scratch.join("root"));
+    small_base(&base);
+    fs::create_dir_all(base.join("assets/minecraft/models")).unwrap();
+    fs::write(base.join("assets/minecraft/models/stone.json"), b"{}").unwrap();
+    let overlay = Overlay::new(&base, &out).unwrap();
+    let before = tree(&base);
+    assert!(links_to(&out.join("assets"), &base.join("assets")));
+    overlay
+        .write("assets/minecraft/lang/en_us.json", b"{\"a\": 9}")
+        .unwrap();
+    overlay
+        .write("assets/minecraft/lang/mod.json", b"{}")
+        .unwrap();
+    assert_eq!(tree(&base), before, "a write reached the base");
+    for folder in ["assets", "assets/minecraft", "assets/minecraft/lang"] {
+        assert!(
+            is_real_folder(&out.join(folder)),
+            "{folder} is still a link"
+        );
+    }
+    for folder in ["data", "worldgen", "assets/minecraft/models"] {
+        assert!(
+            links_to(&out.join(folder), &base.join(folder)),
+            "{folder} is not a junction to the base's"
+        );
+    }
+    assert_eq!(
+        fs::read(out.join("assets/minecraft/lang/en_us.json")).unwrap(),
+        b"{\"a\": 9}"
+    );
+    assert_eq!(
+        fs::read(base.join("assets/minecraft/lang/en_us.json")).unwrap(),
+        b"{\"a\": 1}"
+    );
+    assert_eq!(
+        fs::read(out.join("assets/minecraft/models/stone.json")).unwrap(),
+        b"{}"
+    );
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Removing an old root removes its junctions, not what they point at, both at the top and inside folders a write
+/// made real: std's `remove_dir_all` opens each entry without following a reparse point, so a junction is the empty
+/// folder it is to NTFS and is never followed into the base.
+#[cfg(windows)]
+#[test]
+fn removing_the_root_leaves_every_base_file_in_place() {
+    let scratch = std::env::temp_dir().join(format!(
+        "sunrise-mod-junction-remove-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&scratch);
+    let (base, out) = (scratch.join("base"), scratch.join("root"));
+    small_base(&base);
+    let before = tree(&base);
+    let overlay = Overlay::new(&base, &out).unwrap();
+    overlay
+        .write(
+            "data/minecraft/tags/item/planks.json",
+            b"{\"values\": [\"mod:planks\"]}",
+        )
+        .unwrap();
+    // The root being removed: junctions at the top, and a junction inside real folders.
+    for folder in ["assets", "worldgen", "data/minecraft/tags/block"] {
+        assert!(
+            links_to(&out.join(folder), &base.join(folder)),
+            "{folder} is not a junction to the base's"
+        );
+    }
+    for folder in ["data", "data/minecraft", "data/minecraft/tags"] {
+        assert!(is_real_folder(&out.join(folder)), "{folder} is not real");
+    }
+    fs::remove_dir_all(&out).unwrap();
+    assert!(fs::symlink_metadata(&out).is_err(), "the root stays");
+    assert_eq!(tree(&base), before, "removing the root reached the base");
+    // A rebuild over an old root: `Overlay::new` removes it first.
+    Overlay::new(&base, &out).unwrap();
+    Overlay::new(&base, &out).unwrap();
+    assert_eq!(tree(&base), before, "a rebuild reached the base");
+    assert_eq!(tree(&out), before);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Where no junction can be made a folder is linked file by file, as it always was on Windows: real folders holding
+/// hard links to the base's files. Here the base's path is too long for a reparse point, so `make` refuses every
+/// folder with `InvalidInput` before making anything.
+#[cfg(windows)]
+#[test]
+fn a_folder_is_linked_file_by_file_where_no_junction_can_be_made() {
+    let scratch = std::env::temp_dir().join(format!(
+        "sunrise-mod-junction-fallback-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    // A verbatim (`\\?\C:\…`) path of about 8,400 units: a reparse point holds a name of at most 8,182.
+    let mut base = fs::canonicalize(&scratch).unwrap();
+    for _ in 0..38 {
+        base.push("d".repeat(220));
+    }
+    let out = scratch.join("root");
+    small_base(&base);
+
+    let refused = sunrise_threads::junction::make(&base.join("assets"), &scratch.join("refused"))
+        .unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(
+        fs::symlink_metadata(scratch.join("refused")).is_err(),
+        "a refused junction left a folder"
+    );
+
+    Overlay::new(&base, &out).unwrap();
+    for folder in [
+        "assets",
+        "assets/minecraft",
+        "assets/minecraft/lang",
+        "data/minecraft/tags/block",
+        "worldgen/empty-folder",
+    ] {
+        assert!(is_real_folder(&out.join(folder)), "{folder} is a link");
+    }
+    assert_eq!(tree(&out), tree(&base));
+    edit_in_place(
+        &base.join("assets/minecraft/lang/en_us.json"),
+        b"{\"a\": 4}",
+    );
+    assert_eq!(
+        fs::read(out.join("assets/minecraft/lang/en_us.json")).unwrap(),
+        b"{\"a\": 4}",
+        "the file was copied, not hard-linked"
+    );
     let _ = fs::remove_dir_all(&scratch);
 }
 

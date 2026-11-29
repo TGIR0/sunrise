@@ -70,7 +70,7 @@ fn a_merge_reloads_an_arrows_own_save_data() {
 
     let uuid = [5007, 1, 2, 3];
     game.load_arrow(stuck("minecraft:arrow", uuid), Some(uuid), None);
-    let id = game.entities.projectiles.last().unwrap().id;
+    let id = game.entities.projectiles.last().unwrap().core.id;
     merge(
         &mut game,
         Target::Projectile(id),
@@ -83,7 +83,7 @@ fn a_merge_reloads_an_arrows_own_save_data() {
         ]),
     );
     let p = game.entities.projectiles.last().unwrap();
-    assert_eq!(p.id, id);
+    assert_eq!(p.core.id, id);
     let a = p.arrow.as_ref().unwrap();
     // The merged keys are read...
     assert_eq!((a.life, a.pickup, a.pierce), (0, Pickup::Allowed, 3));
@@ -104,7 +104,7 @@ fn a_merge_reloads_an_arrows_own_save_data() {
     // A spectral arrow stays one: `/data`'s compound has no `id` to read it from.
     let uuid = [5007, 4, 5, 6];
     game.load_arrow(stuck("minecraft:spectral_arrow", uuid), Some(uuid), None);
-    let id = game.entities.projectiles.last().unwrap().id;
+    let id = game.entities.projectiles.last().unwrap().core.id;
     merge(
         &mut game,
         Target::Projectile(id),

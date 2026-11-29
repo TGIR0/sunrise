@@ -354,7 +354,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .find(|c| c.id as i32 == pos.2)
+            .find(|c| c.core.id as i32 == pos.2)
         {
             cart.kind.id().to_owned()
         } else if let Some(boat) = self
@@ -362,7 +362,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .find(|b| b.id as i32 == pos.2)
+            .find(|b| b.core.id as i32 == pos.2)
         {
             if !boat.chest {
                 return MenuOpen::NoProvider;
@@ -395,10 +395,10 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id as i32 == pos.2 && b.chest);
+            .position(|b| b.core.id as i32 == pos.2 && b.chest);
         let spectator_pending = boat.is_some_and(|i| {
             host.hub.guest(conn).is_some_and(|g| g.spectator())
-                && self.boat_loot_pending(self.common.entities.boats[i].id)
+                && self.boat_loot_pending(self.common.entities.boats[i].core.id)
         });
         let denied = if spectator_pending {
             // ServerPlayer.openMenu: the refused spectator's action bar, red.
@@ -438,12 +438,18 @@ impl crate::game::ServerGame<'_> {
             return denied;
         }
         if let Some(i) = boat
-            && self.boat_loot_pending(self.common.entities.boats[i].id)
+            && self.boat_loot_pending(self.common.entities.boats[i].core.id)
         {
-            let id = self.common.entities.boats[i].id;
+            let id = self.common.entities.boats[i].core.id;
             self.unpack_boat_loot(i, true);
             // Advancement rewards can remove the boat while generating its loot.
-            if !self.common.entities.boats.iter().any(|boat| boat.id == id) {
+            if !self
+                .common
+                .entities
+                .boats
+                .iter()
+                .any(|boat| boat.core.id == id)
+            {
                 return MenuOpen::Stale;
             }
         }
@@ -754,20 +760,20 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .find(|b| b.id as i32 == key.2)
+            .find(|b| b.core.id as i32 == key.2)
         {
-            Some([b.position.x, b.position.y, b.position.z])
+            Some([b.core.position.x, b.core.position.y, b.core.position.z])
         } else if let Some(c) = self
             .common
             .entities
             .carts
             .iter()
-            .find(|c| c.id as i32 == key.2)
+            .find(|c| c.core.id as i32 == key.2)
         {
             (c.kind == sunrise_gameplay_common::game::minecarts::CartKind::Chest).then_some([
-                c.position.x,
-                c.position.y,
-                c.position.z,
+                c.core.position.x,
+                c.core.position.y,
+                c.core.position.z,
             ])
         } else {
             None

@@ -788,7 +788,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         {
             level.mob_health.entry((dim, id)).or_insert(KeptMobHealth {
                 health: mob.health,
@@ -815,7 +815,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|mob| mob.id == id && !mob.removed)?;
+            .find(|mob| mob.core.id == id && !mob.removed)?;
         let invalidation = if !self.common.transactions.is_empty() {
             self.common.transactions.writes = self.common.transactions.writes.wrapping_add(1);
             let level = self
@@ -1415,14 +1415,18 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == id && !m.removed)
+                        .find(|m| m.core.id == id && !m.removed)
                     {
                         mob.extra.equipment = *slots;
                         mob.extra.gear = gear;
                     }
                 }
                 KeptEquipment::Stand(slots) => {
-                    if let Some(stand) = game.entities.armor_stands.iter_mut().find(|a| a.id == id)
+                    if let Some(stand) = game
+                        .entities
+                        .armor_stands
+                        .iter_mut()
+                        .find(|a| a.core.id == id)
                     {
                         stand.equipment = *slots;
                     }
@@ -1432,7 +1436,7 @@ impl crate::game::ServerGame<'_> {
 
         for ((dim, id), kept) in level.mob_effects {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(mob) = game.entities.mobs.iter_mut().find(|mob| mob.id == id) {
+                if let Some(mob) = game.entities.mobs.iter_mut().find(|mob| mob.core.id == id) {
                     mob.extra.effects = kept.active;
                     mob.extra.effect_chains = kept.chains;
                     mob.extra.ambient_effects = kept.ambient;
@@ -1443,7 +1447,7 @@ impl crate::game::ServerGame<'_> {
         }
         for ((dim, id), kept) in level.effect_modifiers.into_iter().rev() {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(mob) = game.entities.mobs.iter_mut().find(|mob| mob.id == id) {
+                if let Some(mob) = game.entities.mobs.iter_mut().find(|mob| mob.core.id == id) {
                     kept.restore(mob);
                 }
             });
@@ -1455,7 +1459,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 {
                     super::living_attributes::undo_mob_modifiers(
                         common.motion.attributes(),
@@ -1638,7 +1642,7 @@ impl crate::game::ServerGame<'_> {
         }
         for ((dim, id), len) in level.mob_lengths {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
                     m.extra.items.truncate(len);
                 }
             });
@@ -1653,7 +1657,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(index) = general.locate(join) {
                 let row = &mut general[index];
                 if let Some(velocity) = kept.velocity {
-                    row.velocity = velocity;
+                    row.core.velocity = velocity;
                 }
                 if let Some(rotation) = kept.rotation {
                     row.rotation = rotation;
@@ -1767,7 +1771,7 @@ impl crate::game::ServerGame<'_> {
         }
         for ((dim, id), kept) in level.mob_health {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(mob) = game.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(mob) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
                     mob.health = kept.health;
                     mob.absorption = kept.absorption;
                     mob.needs_sync = kept.needs_sync;
@@ -2194,7 +2198,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .position(|e| e.id == id && e.stack.count == 0);
+                    .position(|e| e.core.id == id && e.stack.count == 0);
                 if let Some(i) = emptied {
                     self.remove_dropped(i);
                 }
@@ -2205,7 +2209,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 {
                     mob.needs_sync = true;
                 }
@@ -2408,7 +2412,13 @@ impl crate::game::ServerGame<'_> {
         journal: entities::EntityJournal,
     ) -> HashSet<u32> {
         for (id, was) in journal.mob_removed {
-            for mob in self.common.entities.mobs.iter_mut().filter(|m| m.id == id) {
+            for mob in self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .filter(|m| m.core.id == id)
+            {
                 mob.removed = was;
             }
         }

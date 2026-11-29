@@ -112,9 +112,9 @@ pub fn particles_around(m: &mut Mob, kind: &'static str, events: &mut Vec<MobEve
     let (w, h) = (f64::from(m.width()), f64::from(m.height()));
     for _ in 0..5 {
         let at = [
-            m.position.x + w * (2.0 * m.random.next_double() - 1.0),
-            m.position.y + h * m.random.next_double() + 1.0,
-            m.position.z + w * (2.0 * m.random.next_double() - 1.0),
+            m.core.position.x + w * (2.0 * m.random.next_double() - 1.0),
+            m.core.position.y + h * m.random.next_double() + 1.0,
+            m.core.position.z + w * (2.0 * m.random.next_double() - 1.0),
         ];
         events.push(MobEvent::Particles { kind, at, count: 0 });
     }
@@ -166,7 +166,7 @@ pub fn start_sleeping(m: &mut Mob, p: [i32; 3], w: &MobWorld, events: &mut Vec<M
         pos: p,
         occupied: true,
     });
-    m.velocity = sunrise_core::geometry::Vec3::ZERO;
+    m.core.velocity = sunrise_core::geometry::Vec3::ZERO;
     super::living::teleports::set_pos_with(
         m,
         crate::bed_geometry::pos_to_bed(p, 0.5625),
@@ -906,9 +906,9 @@ pub fn meet(
     }
     Meeting {
         thrown,
-        from: mobs[a].position,
+        from: mobs[a].core.position,
         eye: mobs[a].eye_y(),
-        to: mobs[b].position,
+        to: mobs[b].core.position,
         gossiped: ready,
     }
 }
@@ -1589,7 +1589,7 @@ mod tests {
         // Fresh official 26.3 occupied-bed interaction.
         assert_eq!(m.yaw, 89.99999);
         assert_eq!(m.head_pitch, 0.0);
-        assert_eq!(m.position, stand);
+        assert_eq!(m.core.position, stand);
     }
     /// A sleeper's box is 0.2 high, but `LivingEntityRenderer` moves it
     /// toward the foot of the bed by its standing eye height, so its head
@@ -1701,7 +1701,7 @@ mod tests {
                 stop_sleeping(&mut m, w, &mut events);
                 woke.push((
                     posed,
-                    m.position,
+                    m.core.position,
                     m.yaw,
                     m.head_pitch,
                     events,

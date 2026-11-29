@@ -119,7 +119,7 @@ impl sunrise_sim::block_contact::InsideWalk for ItemInside<'_, '_> {
     type Error = ();
     fn bounds_at(&self, at: Vec3) -> Aabb {
         let b = self.item.bounds();
-        let d = at.subtract(self.item.position);
+        let d = at.subtract(self.item.core.position);
         Aabb::new(
             b.min_position().add_vector(d),
             b.max_position().add_vector(d),
@@ -191,7 +191,7 @@ impl sunrise_sim::block_contact::InsideWalk for ItemInside<'_, '_> {
         precise: bool,
         effects: &mut mod_api::InsideEffects,
     ) -> std::result::Result<(), ()> {
-        let id = self.item.id;
+        let id = self.item.core.id;
         self.game
             .fire_batch_inside(id as i32, "minecraft:item", state, at, precise, effects);
         let block = &*self.game.common.res.facts().get(state).name;
@@ -220,7 +220,7 @@ impl sunrise_sim::block_contact::InsideWalk for ProjectileInside<'_, '_> {
     type Error = ();
     fn bounds_at(&self, at: Vec3) -> Aabb {
         let b = self.shot.bounds();
-        let d = at.subtract(self.shot.position);
+        let d = at.subtract(self.shot.core.position);
         Aabb::new(
             b.min_position().add_vector(d),
             b.max_position().add_vector(d),
@@ -293,7 +293,7 @@ impl sunrise_sim::block_contact::InsideWalk for ProjectileInside<'_, '_> {
         precise: bool,
         effects: &mut mod_api::InsideEffects,
     ) -> std::result::Result<(), ()> {
-        let (id, kind) = (self.shot.id, self.shot.entity_type());
+        let (id, kind) = (self.shot.core.id, self.shot.entity_type());
         self.game
             .fire_batch_inside(id as i32, kind, state, at, precise, effects);
         if self.builtins {
@@ -315,7 +315,7 @@ struct ItemInsideAccess<'a, 'g> {
 impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
     #[inline]
     fn id(&self) -> u32 {
-        self.item.id
+        self.item.core.id
     }
 
     #[inline]
@@ -331,18 +331,18 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
     #[inline]
     fn position(&self) -> [f64; 3] {
         [
-            self.item.position.x,
-            self.item.position.y,
-            self.item.position.z,
+            self.item.core.position.x,
+            self.item.core.position.y,
+            self.item.core.position.z,
         ]
     }
 
     #[inline]
     fn delta_movement(&self) -> [f64; 3] {
         [
-            self.item.velocity.x,
-            self.item.velocity.y,
-            self.item.velocity.z,
+            self.item.core.velocity.x,
+            self.item.core.velocity.y,
+            self.item.core.velocity.z,
         ]
     }
 
@@ -375,8 +375,9 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
         if !delta.iter().all(|v| v.is_finite()) {
             return false;
         }
-        self.item.velocity = self
+        self.item.core.velocity = self
             .item
+            .core
             .velocity
             .add_vector(Vec3::new(delta[0], delta[1], delta[2]));
         true
@@ -387,7 +388,7 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }
-        self.item.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        self.item.core.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
         true
     }
 
@@ -397,10 +398,10 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
             return false;
         }
         self.item.fall_distance = 0.0;
-        self.item.velocity = Vec3::new(
-            self.item.velocity.x * speed_multiplier[0],
-            self.item.velocity.y * speed_multiplier[1],
-            self.item.velocity.z * speed_multiplier[2],
+        self.item.core.velocity = Vec3::new(
+            self.item.core.velocity.x * speed_multiplier[0],
+            self.item.core.velocity.y * speed_multiplier[1],
+            self.item.core.velocity.z * speed_multiplier[2],
         );
         true
     }
@@ -430,8 +431,8 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
     ) -> bool {
         let subject_pos = self.position();
         let Some((direct, causing, from)) = self.game.resolve_inside_damage_sources(
-            self.item.id,
-            Target::Item(self.item.id),
+            self.item.core.id,
+            Target::Item(self.item.core.id),
             subject_pos,
             direct,
             causing,
@@ -499,7 +500,7 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
         match action {
             Action::PowderSnowMelt(pos) => {
                 if self.is_on_fire()
-                    && self.game.can_entity_grief(Some(self.item.id))
+                    && self.game.can_entity_grief(Some(self.item.core.id))
                     && let Some(level) = self.game.level(self.game.common.dim.id())
                 {
                     self.game
@@ -542,7 +543,7 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
                     let pitch = 2.0 + self.item.random.next_float() * 0.4;
                     self.game.server_play_sound(
                         "minecraft:entity.generic.burn",
-                        self.item.position.components(),
+                        self.item.core.position.components(),
                         0.4,
                         pitch,
                     );
@@ -563,7 +564,7 @@ struct ProjectileInsideAccess<'a, 'g> {
 impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
     #[inline]
     fn id(&self) -> u32 {
-        self.shot.id
+        self.shot.core.id
     }
 
     #[inline]
@@ -579,18 +580,18 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
     #[inline]
     fn position(&self) -> [f64; 3] {
         [
-            self.shot.position.x,
-            self.shot.position.y,
-            self.shot.position.z,
+            self.shot.core.position.x,
+            self.shot.core.position.y,
+            self.shot.core.position.z,
         ]
     }
 
     #[inline]
     fn delta_movement(&self) -> [f64; 3] {
         [
-            self.shot.velocity.x,
-            self.shot.velocity.y,
-            self.shot.velocity.z,
+            self.shot.core.velocity.x,
+            self.shot.core.velocity.y,
+            self.shot.core.velocity.z,
         ]
     }
 
@@ -623,8 +624,9 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
         if !delta.iter().all(|v| v.is_finite()) {
             return false;
         }
-        self.shot.velocity = self
+        self.shot.core.velocity = self
             .shot
+            .core
             .velocity
             .add_vector(Vec3::new(delta[0], delta[1], delta[2]));
         true
@@ -635,7 +637,7 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }
-        self.shot.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        self.shot.core.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
         true
     }
 
@@ -645,10 +647,10 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
             return false;
         }
         self.shot.fall_distance = 0.0;
-        self.shot.velocity = Vec3::new(
-            self.shot.velocity.x * speed_multiplier[0],
-            self.shot.velocity.y * speed_multiplier[1],
-            self.shot.velocity.z * speed_multiplier[2],
+        self.shot.core.velocity = Vec3::new(
+            self.shot.core.velocity.x * speed_multiplier[0],
+            self.shot.core.velocity.y * speed_multiplier[1],
+            self.shot.core.velocity.z * speed_multiplier[2],
         );
         true
     }
@@ -690,8 +692,8 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
         }
         let subject_pos = self.position();
         let Some((direct, causing, from)) = self.game.resolve_inside_damage_sources(
-            self.shot.id,
-            Target::Projectile(self.shot.id),
+            self.shot.core.id,
+            Target::Projectile(self.shot.core.id),
             subject_pos,
             direct,
             causing,
@@ -783,14 +785,16 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
             Action::LavaHurt => {
                 // Entity.lavaHurt: the burn plays when `hurtServer` returned true,
                 // which only a shulker bullet's does (unless silent).
-                if self.builtin_hurt("minecraft:lava") && !self.game.entity_silent(self.shot.id) {
+                if self.builtin_hurt("minecraft:lava")
+                    && !self.game.entity_silent(self.shot.core.id)
+                {
                     let pitch = 2.0 + self.shot.random.0.next_float() * 0.4;
                     self.game.server_play_sound(
                         "minecraft:entity.generic.burn",
                         [
-                            self.shot.position.x,
-                            self.shot.position.y,
-                            self.shot.position.z,
+                            self.shot.core.position.x,
+                            self.shot.core.position.y,
+                            self.shot.core.position.z,
                         ],
                         0.4,
                         pitch,
@@ -813,15 +817,15 @@ impl ProjectileInsideAccess<'_, '_> {
                     return false;
                 }
                 let at = [
-                    self.shot.position.x,
-                    self.shot.position.y,
-                    self.shot.position.z,
+                    self.shot.core.position.x,
+                    self.shot.core.position.y,
+                    self.shot.core.position.z,
                 ];
-                let silent = self.game.entity_silent(self.shot.id);
+                let silent = self.game.entity_silent(self.shot.core.id);
                 let ctx = sunrise_level::sculk::Context {
                     owner: self.shot.owner,
                     owner_uuid: self.shot.owner_uuid,
-                    ..self.game.entity_event_context(self.shot.id, None)
+                    ..self.game.entity_event_context(self.shot.core.id, None)
                 };
                 self.shot.destroyed = true;
                 self.game.shulker_bullet_hurt(at, silent);
@@ -920,8 +924,8 @@ impl crate::game::ServerGame<'_> {
     /// the vehicle is no longer in the level.
     pub fn vehicle_contact_hurt(&mut self, target: Target, damage_type: &str, amount: f32) -> bool {
         let present = |game: &crate::game::ServerGame<'_>| match target {
-            Target::Boat(id) => game.common.entities.boats.iter().any(|b| b.id == id),
-            Target::Cart(id) => game.common.entities.carts.iter().any(|c| c.id == id),
+            Target::Boat(id) => game.common.entities.boats.iter().any(|b| b.core.id == id),
+            Target::Cart(id) => game.common.entities.carts.iter().any(|c| c.core.id == id),
             _ => false,
         };
         let id = match target {
@@ -940,14 +944,14 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map(|b| b.entity_type()),
             Target::Cart(_) => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map(|c| c.kind.id().to_owned()),
             _ => None,
         };
@@ -972,12 +976,24 @@ impl crate::game::ServerGame<'_> {
         }
         match target {
             Target::Boat(_) => {
-                if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                {
                     self.hurt_boat_result(i, amount, false);
                 }
             }
             Target::Cart(_) => {
-                if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .position(|c| c.core.id == id)
+                {
                     self.hurt_cart_result(
                         i,
                         amount,
@@ -1132,10 +1148,10 @@ impl crate::game::ServerGame<'_> {
         sources: InsideSources<'_>,
     ) -> bool {
         for write in self.server_body_step_on(
-            (item.id, "minecraft:item"),
-            (item.position, item.bounds()),
+            (item.core.id, "minecraft:item"),
+            (item.core.position, item.bounds()),
             &item.ground,
-            &mut item.velocity,
+            &mut item.core.velocity,
         ) {
             self.apply_item_write(item, write);
             if item.health <= 0 {
@@ -1174,7 +1190,7 @@ impl crate::game::ServerGame<'_> {
         let mut inside = ItemInside { game: self, item };
         let movement = sunrise_world::entity_move::MovementRecord {
             from: inside.item.previous,
-            to: inside.item.position,
+            to: inside.item.core.position,
             original: None,
         };
         let mut visited = std::mem::take(&mut inside.game.server.inside_visited_scratch);
@@ -1196,7 +1212,7 @@ impl crate::game::ServerGame<'_> {
             sources,
         };
         effects.apply_and_clear(&mut access);
-        let at = access.item.position;
+        let at = access.item.core.position;
         if access
             .game
             .rain_falls_on(at, access.item.bounds().max_position().y)
@@ -1230,9 +1246,9 @@ impl crate::game::ServerGame<'_> {
         let triple = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
         match write {
             mod_api::EntityWrite::Push(v) => {
-                item.velocity = item.velocity.add_vector(triple(v));
+                item.core.velocity = item.core.velocity.add_vector(triple(v));
             }
-            mod_api::EntityWrite::SetMovement(v) => item.velocity = triple(v),
+            mod_api::EntityWrite::SetMovement(v) => item.core.velocity = triple(v),
             mod_api::EntityWrite::StuckIn(v) => {
                 item.stuck = triple(v);
                 item.fall_distance = 0.0;
@@ -1276,7 +1292,7 @@ impl crate::game::ServerGame<'_> {
         };
         let movement = sunrise_world::entity_move::MovementRecord {
             from: inside.shot.previous,
-            to: inside.shot.position,
+            to: inside.shot.core.position,
             original: None,
         };
         let mut visited = std::mem::take(&mut inside.game.server.inside_visited_scratch);
@@ -1300,11 +1316,15 @@ impl crate::game::ServerGame<'_> {
         if !builtins || !shot_alive(shot) {
             return;
         }
-        let in_rain = game.rain_falls_on(shot.position, shot.bounds().max_position().y);
+        let in_rain = game.rain_falls_on(shot.core.position, shot.bounds().max_position().y);
         if let Some(pitch) = shot.finish_block_effects(fire_before, was_on_fire, in_rain) {
             game.server_play_sound(
                 "minecraft:entity.generic.extinguish_fire",
-                [shot.position.x, shot.position.y, shot.position.z],
+                [
+                    shot.core.position.x,
+                    shot.core.position.y,
+                    shot.core.position.z,
+                ],
                 0.7,
                 pitch,
             );
@@ -1396,7 +1416,7 @@ impl crate::game::ServerGame<'_> {
         position: Option<[f64; 3]>,
     ) -> bool {
         let creative = self.creative_source_of(causing);
-        let vanilla = self.saved_refuses_damage(shot.id, damage_type, creative);
+        let vanilla = self.saved_refuses_damage(shot.core.id, damage_type, creative);
         let source = sunrise_sim::health::HurtSource {
             damage_type,
             causing: causing.and_then(|t| self.network_entity_id(t)).unwrap_or(0),
@@ -1404,7 +1424,7 @@ impl crate::game::ServerGame<'_> {
             position,
             direct_type: None,
         };
-        if !self.native_nonliving_invulnerable(shot.id, shot.entity_type(), source, vanilla) {
+        if !self.native_nonliving_invulnerable(shot.core.id, shot.entity_type(), source, vanilla) {
             shot.sync_velocity = true;
         }
         false
@@ -1700,7 +1720,7 @@ macro_rules! causer_decision {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id as i32 == causing)
+                    .position(|m| m.core.id as i32 == causing)
             })
             .flatten();
         let in_place = $game
@@ -1774,7 +1794,7 @@ macro_rules! player_victim_causer {
                 .entities
                 .mobs
                 .get_mut(index)
-                .filter(|m| m.id as i32 == causing)
+                .filter(|m| m.core.id as i32 == causing)
                 .and_then(|mob| sunrise_sim::health::HitLend::mob(mob)),
             None => parked.and_then(|conn| {
                 sunrise_sim::health::HitLend::parked_guest(
@@ -2222,7 +2242,7 @@ impl ServerEntity for Boat {
         ))
     }
     fn can_use_portal(&self, game: &crate::game::ServerGame<'_>) -> bool {
-        game.vehicle_can_use_portal(self.id)
+        game.vehicle_can_use_portal(self.core.id)
     }
 }
 
@@ -2263,7 +2283,7 @@ impl ServerEntity for Minecart {
         ))
     }
     fn can_use_portal(&self, game: &crate::game::ServerGame<'_>) -> bool {
-        game.vehicle_can_use_portal(self.id)
+        game.vehicle_can_use_portal(self.core.id)
     }
 }
 
@@ -2337,7 +2357,7 @@ impl ServerEntity for PrimedTnt {
         Some((0.98, 0.98))
     }
     fn can_use_portal(&self, game: &crate::game::ServerGame<'_>) -> bool {
-        game.tnt_can_use_portal(self.id)
+        game.tnt_can_use_portal(self.core.id)
     }
 }
 
@@ -2456,7 +2476,7 @@ impl ServerEntity for Projectile {
         Some(self.previous)
     }
     fn portal_sweeps(&self) -> bool {
-        !super::nether_portal::is_arrow(self) || !self.stuck || self.previous != self.position
+        !super::nether_portal::is_arrow(self) || !self.stuck || self.previous != self.core.position
     }
 }
 
@@ -2677,7 +2697,7 @@ pub(in crate::game) mod join_order_tests {
         assert!(matches!(lists.walk(), Err(JoinOrderError::OutOfOrder(_))));
         let (mut lists, _) = mixed();
         lists.stands.push(ArmorStand::new(9, at(), 0.0));
-        lists.stands[2].join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
+        lists.stands[2].core.join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
         assert_eq!(
             lists.walk(),
             Err(JoinOrderError::Unjoined(EntityHandle::ArmorStand(2)))
@@ -2698,12 +2718,13 @@ pub(in crate::game) mod set_rotation_tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(
+                0,
+                sunrise_core::geometry::Vec3::ZERO,
+                sunrise_core::geometry::Vec3::ZERO,
+            ),
             no_gravity: false,
-            id: 0,
-            position: sunrise_core::geometry::Vec3::ZERO,
             previous: sunrise_core::geometry::Vec3::ZERO,
-            velocity: sunrise_core::geometry::Vec3::ZERO,
             value: 1,
             age: 0,
             ground: Default::default(),
@@ -2763,16 +2784,16 @@ pub(in crate::game) mod scoped_edit_tests {
             entity.velocity_mut().x = 4.0;
         });
         assert_eq!(visited, [2, 3]);
-        assert_eq!(lists.boats[0].velocity.x, 0.0);
-        assert_eq!(lists.boats[1].velocity.x, 4.0);
-        assert_eq!(lists.carts[0].velocity.x, 4.0);
+        assert_eq!(lists.boats[0].core.velocity.x, 0.0);
+        assert_eq!(lists.boats[1].core.velocity.x, 4.0);
+        assert_eq!(lists.carts[0].core.velocity.x, 4.0);
         let previous = entity_access!(exclusive, lists.boats, 1, boat, {
-            let previous = boat.velocity.x;
-            boat.velocity.x = 7.0;
+            let previous = boat.core.velocity.x;
+            boat.core.velocity.x = 7.0;
             previous
         });
         assert_eq!(previous, 4.0);
-        assert_eq!(lists.boats[1].velocity.x, 7.0);
+        assert_eq!(lists.boats[1].core.velocity.x, 7.0);
     }
 }
 

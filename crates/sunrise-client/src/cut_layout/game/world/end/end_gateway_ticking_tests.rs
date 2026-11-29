@@ -19,9 +19,8 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
         fall_distance: 0.0,
         random: sunrise_core::random::LegacyRandom::new(0),
         rotation: [0.0, 0.0],
-        join: Default::default(),
+        core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::ZERO),
         no_gravity: true,
-        id,
         thrower: None,
         target: None,
         stack: ItemStack {
@@ -32,9 +31,7 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
         },
         health: 5,
         fire_ticks: 0,
-        position: at,
         previous: at,
-        velocity: Vec3::ZERO,
         ground: Default::default(),
         vertical_collision: false,
         age: 97,
@@ -100,7 +97,7 @@ fn items_past_the_simulation_distance_enter_no_end_gateway() {
     );
     // It waits there: the gateways' pass leaves it alone.
     game.handle_end_gateway_portals();
-    assert!(game.entities.dropped.iter().any(|d| d.id == 2));
+    assert!(game.entities.dropped.iter().any(|d| d.core.id == 2));
 }
 
 /// `TheEndGatewayBlockEntity.portalTick` counts the Age up in the block entity

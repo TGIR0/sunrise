@@ -271,6 +271,12 @@ fn stick_part<P: ItemPart + Clone>(id: &'static str, part: P) {
         false
     })
     .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
+    .unwrap();
 }
 
 /// Claims a use on stone, after telling the player what the block is.
@@ -637,6 +643,12 @@ fn an_inventory_tick_reaches_only_the_parts_of_the_ticked_item() {
         false
     })
     .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
+    .unwrap();
     let mut host = FakeHost::new();
     let stone = crate::__private::part_tests::stack("minecraft:stone", 1, 0);
     let diamond = crate::__private::part_tests::stack("minecraft:diamond", 1, 0);
@@ -754,6 +766,12 @@ fn an_item_update_reaches_only_the_parts_of_the_ticked_item_and_cancels_for_its_
     install_parts(&mods, &crate::__private::part_tests::rule_schema(), |_| {
         false
     })
+    .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
     .unwrap();
     let mut host = FakeHost::new();
     let entity = |id| EntityRef::new(WorldEpoch::new(1), id);
@@ -948,6 +966,12 @@ fn a_block_use_hears_the_hand_the_hit_and_the_player() {
     install_parts(&mods, &crate::__private::part_tests::rule_schema(), |_| {
         false
     })
+    .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
     .unwrap();
     let mut host = FakeHost::new();
     let mut result = None;

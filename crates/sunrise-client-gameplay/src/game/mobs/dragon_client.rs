@@ -535,12 +535,12 @@ impl ClientGame<'_> {
         let [right, up] = super::billboard_axes(self.camera_orientation());
         for b in self.common.entities.projectiles.iter().filter(|p| {
             p.kind == sunrise_sim::projectiles::ProjectileKind::DragonFireball
-                && !self.hides_as_camera(p.id)
+                && !self.hides_as_camera(p.core.id)
         }) {
             let p = glam::DVec3::new(
-                b.previous.x + (b.position.x - b.previous.x) * alpha,
-                b.previous.y + (b.position.y - b.previous.y) * alpha,
-                b.previous.z + (b.position.z - b.previous.z) * alpha,
+                b.previous.x + (b.core.position.x - b.previous.x) * alpha,
+                b.previous.y + (b.core.position.y - b.previous.y) * alpha,
+                b.previous.z + (b.core.position.z - b.previous.z) * alpha,
             ) - camera;
             // DragonFireballRenderer: scale 2, full bright.
             let h = 1.0;
@@ -802,8 +802,16 @@ impl ClientGame<'_> {
                 let w = f64::from(m.width()) / 2.0;
                 let h = f64::from(m.height());
                 touches(
-                    Vec3::new(m.position.x - w, m.position.y, m.position.z - w),
-                    Vec3::new(m.position.x + w, m.position.y + h, m.position.z + w),
+                    Vec3::new(
+                        m.core.position.x - w,
+                        m.core.position.y,
+                        m.core.position.z - w,
+                    ),
+                    Vec3::new(
+                        m.core.position.x + w,
+                        m.core.position.y + h,
+                        m.core.position.z + w,
+                    ),
                 )
             })
     }

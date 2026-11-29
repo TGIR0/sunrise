@@ -112,7 +112,43 @@ macro_rules! resident_owners {
 pub(crate) use resident_owners;
 
 macro_rules! resident_id {
+    (Mob, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Item, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Orb, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Stand, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Boat, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Cart, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Tnt, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Falling, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Rocket, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (General, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Projectile, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
     (Trident, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (@core, $entity:expr) => {
         $entity.core.id
     };
     ($kind:ident, $entity:expr) => {
@@ -163,7 +199,7 @@ macro_rules! define_resident_access {
                 $this.persist.uuids.bind(journal, dimension);
             }
             $(sunrise_gameplay_common::game::resident_state::bind_resident_list!($kind, $this$(.$field)+, journal, Owner { dimension, kind: Kind::$kind });)*
-            $this.entities.projectiles.bind_residency(journal, Owner { dimension, kind: Kind::Projectile }, |entity| (entity.id, entity.join_seq()));
+            $this.entities.projectiles.bind_residency(journal, Owner { dimension, kind: Kind::Projectile }, |entity| (entity.core.id, entity.join_seq()));
             $this.entities.dragon.bind_residency_specialized(journal, Owner { dimension, kind: Kind::Dragon }, |entity| (entity.id, entity.join_seq()), sunrise_sim::join_seq::residency::Source::Ordinary, Some((Kind::DragonPart, 8, |dragon, offset| dragon.parts.get(usize::from(offset)).map(|part| part.3))), None);
         }
         pub(in crate::game::server_side) fn with_resident_owner_slot<R>(
@@ -203,7 +239,7 @@ macro_rules! define_resident_access {
                 })*
                 Kind::Projectile => {
                     let index = $this.entities.projectiles.locate(at.join)?;
-                    let id = $this.entities.projectiles[index].id;
+                    let id = $this.entities.projectiles[index].core.id;
                     Some(SourceEntity { id, value: (Target::Projectile(id), true) })
                 }
                 Kind::Dragon => {

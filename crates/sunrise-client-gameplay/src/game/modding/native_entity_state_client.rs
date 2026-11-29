@@ -64,7 +64,7 @@ impl crate::game::ClientGame<'_> {
             }
             Target::Guest(_) => return None,
             Target::Mob(id) => {
-                let mob = common.entities.mobs.iter().find(|mob| mob.id == id)?;
+                let mob = common.entities.mobs.iter().find(|mob| mob.core.id == id)?;
                 (mob.fire_ticks, mob.fire_immune(), None)
             }
             Target::Stand(id) => {
@@ -72,11 +72,15 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|stand| stand.id == id)?;
+                    .find(|stand| stand.core.id == id)?;
                 (stand.fire_ticks, stand.mod_fire_immune, None)
             }
             Target::Item(id) => {
-                let item = common.entities.dropped.iter().find(|item| item.id == id)?;
+                let item = common
+                    .entities
+                    .dropped
+                    .iter()
+                    .find(|item| item.core.id == id)?;
                 let immune =
                     self.stack_can_be_hurt_by(&item.stack, "minecraft:in_fire") == Some(false);
                 (item.fire_ticks, immune, None)
@@ -86,7 +90,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .orbs
                     .iter()
-                    .find(|orb| orb.id == id)?
+                    .find(|orb| orb.core.id == id)?
                     .fire_ticks,
                 false,
                 None,
@@ -96,7 +100,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .find(|boat| boat.id == id)?
+                    .find(|boat| boat.core.id == id)?
                     .fire_ticks,
                 false,
                 None,
@@ -106,7 +110,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|shot| shot.id == id)?;
+                    .find(|shot| shot.core.id == id)?;
                 let kind = match shot.kind {
                     ProjectileKind::WitherSkull { .. } => Some(BuiltinKind::WitherSkull),
                     ProjectileKind::ShulkerBullet { .. } => Some(BuiltinKind::ShulkerBullet),
@@ -133,7 +137,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .falling
                     .iter()
-                    .find(|block| block.id == id)?
+                    .find(|block| block.core.id == id)?
                     .fire_ticks,
                 false,
                 None,
@@ -202,7 +206,12 @@ impl crate::game::ClientGame<'_> {
         Some(match self.native_entity_read_target(entity)? {
             Target::Player => self.own_player_is_spectator(),
             Target::Mob(id) => {
-                let mob = self.common.entities.mobs.iter().find(|mob| mob.id == id)?;
+                let mob = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|mob| mob.core.id == id)?;
                 &*mob.kind.id == "minecraft:player" && mob.extra.spectator
             }
             _ => false,
@@ -271,7 +280,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .main_arm_left(),
             Target::Stand(_) | Target::Dragon(_) => false,
             _ => return None,
@@ -296,7 +305,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == id && !m.removed)
+                        .find(|m| m.core.id == id && !m.removed)
                     else {
                         return false;
                     };
@@ -308,7 +317,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .armor_stands
                         .iter_mut()
-                        .find(|s| s.id == id)
+                        .find(|s| s.core.id == id)
                     else {
                         return false;
                     };
@@ -394,7 +403,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .invulnerable_time,
             ),
             _ => None,
@@ -409,7 +418,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .invulnerable,
             ),
             _ => None,

@@ -43,7 +43,7 @@ impl crate::game::ServerGame<'_> {
                     let Some(a) = shot.arrow.as_ref().filter(|a| !a.removed) else {
                         return true;
                     };
-                    let p = shot.position;
+                    let p = shot.core.position;
                     let bounds = Aabb::new(
                         Vec3::new(p.x - 0.25, p.y, p.z - 0.25),
                         Vec3::new(p.x + 0.25, p.y + 0.5, p.z + 0.25),
@@ -65,7 +65,7 @@ impl crate::game::ServerGame<'_> {
                     if taken {
                         crate::game::record_departure!(
                             game.common.dim,
-                            shot.id,
+                            shot.core.id,
                             shot.entity_type(),
                             Some("discarded")
                         );
@@ -78,10 +78,15 @@ impl crate::game::ServerGame<'_> {
         );
         for shot in picked {
             if let Some(arrow) = shot.arrow.as_ref() {
-                self.native_player_pickup_arrow(player, &name, shot.id, &arrow.pickup_item.item);
+                self.native_player_pickup_arrow(
+                    player,
+                    &name,
+                    shot.core.id,
+                    &arrow.pickup_item.item,
+                );
             }
             if let Some(host) = self.server.lan.as_ref() {
-                host.hub.take_item(shot.id as i32, id, 1, at);
+                host.hub.take_item(shot.core.id as i32, id, 1, at);
             }
         }
     }
@@ -137,12 +142,12 @@ impl crate::game::ServerGame<'_> {
             .iter()
             .enumerate()
             .filter(|(_, o)| {
-                o.position.x + 0.25 > min[0]
-                    && o.position.x - 0.25 < max[0]
-                    && o.position.y + 0.5 > min[1]
-                    && o.position.y < max[1]
-                    && o.position.z + 0.25 > min[2]
-                    && o.position.z - 0.25 < max[2]
+                o.core.position.x + 0.25 > min[0]
+                    && o.core.position.x - 0.25 < max[0]
+                    && o.core.position.y + 0.5 > min[1]
+                    && o.core.position.y < max[1]
+                    && o.core.position.z + 0.25 > min[2]
+                    && o.core.position.z - 0.25 < max[2]
             })
             .map(|(i, _)| i)
             .collect();
@@ -171,8 +176,8 @@ impl crate::game::ServerGame<'_> {
         index: usize,
     ) -> bool {
         // A merged orb gives its value once per count and goes at zero.
-        let join = self.common.entities.orbs[index].join;
-        let orb_id = self.common.entities.orbs[index].id;
+        let join = self.common.entities.orbs[index].core.join;
+        let orb_id = self.common.entities.orbs[index].core.id;
         // Swapping the guest in costs: only when a mod hears the pickup.
         let listened = (self.server.serving.is_some() || self.common.options.dedicated.is_some())
             && mod_api::__private::listened(mod_api::HookId::PickupXp);
@@ -204,7 +209,7 @@ impl crate::game::ServerGame<'_> {
         };
         let (orb_value, orb_pos) = {
             let orb = &self.common.entities.orbs[index];
-            (orb.value, orb.position)
+            (orb.value, orb.core.position)
         };
         // ExperienceOrb.playerTouch: delay, take, repair/award positive value,
         // then decrement count and discard at zero.
@@ -294,12 +299,12 @@ impl crate::game::ServerGame<'_> {
                         uuid,
                         mod_api::TriState::Default,
                     ))
-                    && (d.position.x - position[0]).abs() < 1.5
-                    && (d.position.z - position[2]).abs() < 1.5
-                    && d.position.y > position[1] - 0.6
-                    && d.position.y < position[1] + 2.4
+                    && (d.core.position.x - position[0]).abs() < 1.5
+                    && (d.core.position.z - position[2]).abs() < 1.5
+                    && d.core.position.y > position[1] - 0.6
+                    && d.core.position.y < position[1] + 2.4
             })
-            .map(|d| d.id)
+            .map(|d| d.core.id)
             .collect();
         let mut taken = Vec::new();
         for item_id in near.into_iter().rev() {

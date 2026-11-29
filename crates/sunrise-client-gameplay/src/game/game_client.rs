@@ -258,7 +258,7 @@ impl crate::game::ClientGame<'_> {
         } = *setup;
         let tables = &self.client.client_pack.context.mesh.tables;
         for f in &self.common.entities.falling[run] {
-            if self.hides_as_camera(f.id) {
+            if self.hides_as_camera(f.core.id) {
                 continue;
             }
             let p = f.model_origin(alpha, |state, x, z| tables.offset(state, x, z)) - camera;
@@ -289,9 +289,9 @@ impl crate::game::ClientGame<'_> {
             }
             // `FallingBlockEntity.blockPosition()`: the cell its feet are in.
             let (x, y, z) = (
-                f.position.x.floor() as i32,
-                f.position.y.floor() as i32,
-                f.position.z.floor() as i32,
+                f.core.position.x.floor() as i32,
+                f.core.position.y.floor() as i32,
+                f.core.position.z.floor() as i32,
             );
             if !sunrise_gameplay_common::game::falling_block_visible(
                 f.state,
@@ -302,15 +302,15 @@ impl crate::game::ClientGame<'_> {
             let Some((_, tint)) = self.falling_block_face_sprite(f.state) else {
                 continue;
             };
-            self.run_stock_render_state_modifiers("minecraft:falling_block", f.id, || {
+            self.run_stock_render_state_modifiers("minecraft:falling_block", f.core.id, || {
                 let partial = alpha as f32;
                 let at = [
-                    f.previous.x + (f.position.x - f.previous.x) * alpha,
-                    f.previous.y + (f.position.y - f.previous.y) * alpha,
-                    f.previous.z + (f.position.z - f.previous.z) * alpha,
+                    f.previous.x + (f.core.position.x - f.previous.x) * alpha,
+                    f.previous.y + (f.core.position.y - f.previous.y) * alpha,
+                    f.previous.z + (f.core.position.z - f.previous.z) * alpha,
                 ];
                 super::client_side::native_render_state_modifiers::basic_entity_render_state(
-                    f.id,
+                    f.core.id,
                     partial,
                     f.age as f32 + partial,
                     f.rotation[0],
@@ -326,7 +326,7 @@ impl crate::game::ClientGame<'_> {
             let start = out.len();
             self.mark_motion(
                 start,
-                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(f.id),
+                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(f.core.id),
             );
             self.falling_model_vertices(f.state, f.start_pos, o, packed, out);
             let tint = sunrise_client::mobs::render::abgr(tint);
@@ -649,11 +649,11 @@ impl crate::game::ClientGame<'_> {
         let item_now = std::time::Instant::now();
         let item_range_sq = self.dropped_item_range_sq();
         for item in &self.common.entities.dropped {
-            if self.hides_as_camera(item.id) {
+            if self.hides_as_camera(item.core.id) {
                 continue;
             }
             if self.dropped_item_is_on_fire(item) {
-                let at = item.previous.lerp(item.position, alpha);
+                let at = item.previous.lerp(item.core.position, alpha);
                 if !self.dropped_item_visible(
                     item,
                     [at.x, at.y, at.z],
@@ -678,10 +678,11 @@ impl crate::game::ClientGame<'_> {
         }
         laps.lap("eg_fire_items");
         for stand in &self.common.entities.armor_stands {
-            if self.hides_as_camera(stand.id) {
+            if self.hides_as_camera(stand.core.id) {
                 continue;
             }
-            if stand.is_on_fire_with_synced(self.tracked_entity_on_fire(stand.id)) && !stand.marker
+            if stand.is_on_fire_with_synced(self.tracked_entity_on_fire(stand.core.id))
+                && !stand.marker
             {
                 let scale = if stand.small { 0.5 } else { 1.0 };
                 let at = stand.render_position(alpha);
@@ -762,12 +763,12 @@ impl crate::game::ClientGame<'_> {
                     self.mark_entity(out.len(), "minecraft:experience_orb");
                     let live = self.common.entities.orbs[range]
                         .iter()
-                        .filter(|o| !self.hides_as_camera(o.id))
+                        .filter(|o| !self.hides_as_camera(o.core.id))
                         .map(|o| {
                             let at = [
-                                o.previous.x + (o.position.x - o.previous.x) * alpha,
-                                o.previous.y + (o.position.y - o.previous.y) * alpha,
-                                o.previous.z + (o.position.z - o.previous.z) * alpha,
+                                o.previous.x + (o.core.position.x - o.previous.x) * alpha,
+                                o.previous.y + (o.core.position.y - o.previous.y) * alpha,
+                                o.previous.z + (o.core.position.z - o.previous.z) * alpha,
                             ];
                             (o, at, alpha as f32)
                         });
@@ -826,15 +827,15 @@ impl crate::game::ClientGame<'_> {
         laps.lap("eg_other_creatures");
         // These billboards stay in their later pass, outside the ordered body runs.
         for m in &self.common.entities.mobs {
-            if self.hides_as_camera(m.id) {
+            if self.hides_as_camera(m.core.id) {
                 continue;
             }
             // Blaze.isOnFire: a charged blaze burns.
             let blazing = m.species() == sunrise_sim::mobs::Species::Blaze && m.extra.flag;
-            if (m.is_on_fire_with_synced(self.tracked_entity_on_fire(m.id)) || blazing)
+            if (m.is_on_fire_with_synced(self.tracked_entity_on_fire(m.core.id)) || blazing)
                 && !m.removed
             {
-                let at = m.previous.lerp(m.position, alpha);
+                let at = m.previous.lerp(m.core.position, alpha);
                 if !fire_visible([at.x, at.y, at.z], m.width(), m.height()) {
                     continue;
                 }
@@ -936,7 +937,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .filter(|m| !self.hides_as_camera(m.id)),
+                        .filter(|m| !self.hides_as_camera(m.core.id)),
                     self.client_res().client_mob_models(),
                     a,
                 )
@@ -948,9 +949,9 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .filter(|i| !self.hides_as_camera(i.id))
+                    .filter(|i| !self.hides_as_camera(i.core.id))
                     .map(|i| {
-                        let p = lerp(i.previous, i.position);
+                        let p = lerp(i.previous, i.core.position);
                         (p, p, item.0, item.1)
                     }),
             );
@@ -960,9 +961,9 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .orbs
                     .iter()
-                    .filter(|o| !self.hides_as_camera(o.id))
+                    .filter(|o| !self.hides_as_camera(o.core.id))
                     .map(|o| {
-                        let p = lerp(o.previous, o.position);
+                        let p = lerp(o.previous, o.core.position);
                         (p, p, orb.0, orb.1)
                     }),
             );
@@ -3696,7 +3697,7 @@ impl crate::game::ClientGame<'_> {
             if !m.removed {
                 let body = m.bounds();
                 if body.intersects(bounds) {
-                    m.position.y += lift_dy(body);
+                    m.core.position.y += lift_dy(body);
                 }
             }
         }
@@ -3707,7 +3708,7 @@ impl crate::game::ClientGame<'_> {
                 self.common
                     .entities
                     .dropped
-                    .update(i, |item| item.position.y += dy);
+                    .update(i, |item| item.core.position.y += dy);
             }
         }
         for i in 0..self.common.entities.boats.len() {
@@ -3717,7 +3718,7 @@ impl crate::game::ClientGame<'_> {
                 self.common
                     .entities
                     .boats
-                    .update(i, |boat| boat.position.y += dy);
+                    .update(i, |boat| boat.core.position.y += dy);
             }
         }
         for i in 0..self.common.entities.carts.len() {
@@ -3727,7 +3728,7 @@ impl crate::game::ClientGame<'_> {
                 self.common
                     .entities
                     .carts
-                    .update(i, |cart| cart.position.y += dy);
+                    .update(i, |cart| cart.core.position.y += dy);
             }
         }
         for i in 0..self.common.entities.armor_stands.len() {
@@ -3737,7 +3738,7 @@ impl crate::game::ClientGame<'_> {
                 self.common
                     .entities
                     .armor_stands
-                    .update(i, |stand| stand.position.y += dy);
+                    .update(i, |stand| stand.core.position.y += dy);
             }
         }
     }

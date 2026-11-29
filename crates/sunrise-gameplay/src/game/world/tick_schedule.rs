@@ -10,8 +10,10 @@ pub(in crate::game) fn stand_cut_before_mob(
 ) -> Option<StandCut> {
     stands
         .front()
-        .filter(|&&join| join < mob.join)
-        .map(|_| StandCut { before: mob.join })
+        .filter(|&&join| join < mob.core.join)
+        .map(|_| StandCut {
+            before: mob.core.join,
+        })
 }
 
 #[inline(always)]

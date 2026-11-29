@@ -392,17 +392,17 @@ pub(crate) mod tests {
                     assert_eq!(game.mob_object(held).unwrap().extra.mount, Some(root));
                     assert_eq!(game.mob_object(leaf).unwrap().extra.mount, Some(held));
                     assert_eq!(game.mob_object(sibling).unwrap().extra.mount, Some(root));
-                    assert_eq!(game.mob_object(root).unwrap().position, destination);
+                    assert_eq!(game.mob_object(root).unwrap().core.position, destination);
                     assert_eq!(
-                        game.mob_object(held).unwrap().position,
+                        game.mob_object(held).unwrap().core.position,
                         Vec3::new(32.0, 91.0, 48.0)
                     );
                     assert_eq!(
-                        game.mob_object(leaf).unwrap().position,
+                        game.mob_object(leaf).unwrap().core.position,
                         Vec3::new(32.0, 92.0, 48.0)
                     );
                     assert_eq!(
-                        game.mob_object(sibling).unwrap().position,
+                        game.mob_object(sibling).unwrap().core.position,
                         Vec3::new(32.0, 91.0, 48.0)
                     );
                     assert_eq!(game.persist.forced_meta.get(&leaf), Some(&[5, 6, 7, 8]));
@@ -421,7 +421,9 @@ pub(crate) mod tests {
                     // Another player from the same stack arrives without duplicating it.
                     game.arrive_vehicle(source, leaf, destination, 90.0);
                     assert_eq!(
-                        game.mob_objects().filter(|m| ids.contains(&m.id)).count(),
+                        game.mob_objects()
+                            .filter(|m| ids.contains(&m.core.id))
+                            .count(),
                         4
                     );
                     game.enter_level(source).unwrap();
@@ -471,8 +473,8 @@ pub(crate) mod tests {
                 assert!(game.entity(pig).is_some());
                 assert!(game.entity(chicken).is_some());
                 assert!(game.entity(root).is_none());
-                assert!(game.entities.boats.iter().all(|b| b.id != root));
-                assert!(game.entities.carts.iter().all(|c| c.id != root));
+                assert!(game.entities.boats.iter().all(|b| b.core.id != root));
+                assert!(game.entities.carts.iter().all(|c| c.core.id != root));
                 assert!(game.boat_object(root).is_some() || game.cart_object(root).is_some());
                 assert_eq!(game.mob_object(pig).unwrap().extra.mount, Some(root));
                 assert_eq!(game.mob_object(chicken).unwrap().extra.mount, Some(pig));
@@ -483,8 +485,8 @@ pub(crate) mod tests {
                     assert!(!game.persist.off_level.contains_key(&id));
                     assert!(game.mob_object(id).is_none());
                 }
-                assert!(game.entities.boats.iter().all(|b| b.id != root));
-                assert!(game.entities.carts.iter().all(|c| c.id != root));
+                assert!(game.entities.boats.iter().all(|b| b.core.id != root));
+                assert!(game.entities.carts.iter().all(|c| c.core.id != root));
             });
         }
     }
@@ -650,9 +652,14 @@ pub(crate) mod transfer_lifetime_tests {
                                     .entities
                                     .$list
                                     .iter()
-                                    .any(|e| e.id == id || e.join_seq() == old_join)
+                                    .any(|e| e.core.id == id || e.join_seq() == old_join)
                             );
-                            let arrived = game.entities.$list.iter().find(|e| e.id == id).unwrap();
+                            let arrived = game
+                                .entities
+                                .$list
+                                .iter()
+                                .find(|e| e.core.id == id)
+                                .unwrap();
                             assert!(arrived.join_seq().is_joined());
                             assert_ne!(arrived.join_seq(), old_join);
                             assert!(!game.entities.$list.iter().any(|e| e.join_seq() == old_join));

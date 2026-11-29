@@ -1158,7 +1158,7 @@ impl crate::game::ClientGame<'_> {
                 .client
                 .remote
                 .as_ref()
-                .and_then(|r| r.entity_on_fire(item.id as i32))
+                .and_then(|r| r.entity_on_fire(item.core.id as i32))
                 .unwrap_or(false);
         on_fire && sunrise_gameplay_common::game::entity_common::item_can_burn(self, item)
     }
@@ -1191,7 +1191,11 @@ impl crate::game::ClientGame<'_> {
         range_sq: f64,
         now: std::time::Instant,
     ) -> bool {
-        let q = glam::DVec3::new(item.position.x, item.position.y, item.position.z);
+        let q = glam::DVec3::new(
+            item.core.position.x,
+            item.core.position.y,
+            item.core.position.z,
+        );
         if !self.entity_section_visible(q, now) {
             return false;
         }
@@ -1228,9 +1232,9 @@ impl crate::game::ClientGame<'_> {
     ) {
         let live = self.common.entities.dropped[run]
             .iter()
-            .filter(|item| !self.hides_as_camera(item.id))
+            .filter(|item| !self.hides_as_camera(item.core.id))
             .map(|item| {
-                let (p, q) = (item.previous, item.position);
+                let (p, q) = (item.previous, item.core.position);
                 let at = [
                     p.x + (q.x - p.x) * alpha,
                     p.y + (q.y - p.y) * alpha,
@@ -1292,8 +1296,8 @@ impl crate::game::ClientGame<'_> {
         {
             let entity = pickup.is_none();
             let entity_start = out.len();
-            self.mark_motion(entity_start, (2 << 32) | u64::from(item.id));
-            let q = item.position;
+            self.mark_motion(entity_start, (2 << 32) | u64::from(item.core.id));
+            let q = item.core.position;
             let pos = glam::DVec3::from_array(at) - camera;
             if let Some((range_sq, now)) = live_visibility
                 && !self.dropped_item_visible(item, at, camera, range_sq, now)
@@ -1301,9 +1305,9 @@ impl crate::game::ClientGame<'_> {
                 continue;
             }
             if entity {
-                self.run_stock_render_state_modifiers("minecraft:item", item.id, || {
+                self.run_stock_render_state_modifiers("minecraft:item", item.core.id, || {
                     super::native_render_state_modifiers::basic_entity_render_state(
-                        item.id,
+                        item.core.id,
                         partial,
                         item.age as f32 + partial,
                         0.0,
@@ -1317,12 +1321,12 @@ impl crate::game::ClientGame<'_> {
             }
             // `extractItemGroupRenderState`: GROUND, seeded by the entity id.
             let mut owner = owner_at([q.x, q.y, q.z], 0.0, "minecraft:item");
-            owner.entity_id = Some(item.id);
+            owner.entity_id = Some(item.core.id);
             let state = self.resolve_item(
                 &item.stack,
                 DisplayContext::Ground,
                 Some(&owner),
-                item.id as i32,
+                item.core.id as i32,
             );
             if !state.is_empty() {
                 let age = item.age as f32 + partial;
@@ -1391,7 +1395,7 @@ impl crate::game::ClientGame<'_> {
                 }
                 // Vanilla `ItemPickupParticle` clears `outlineColor` on the captured state.
                 let outline = entity
-                    .then(|| self.thing_outline(item.id, "minecraft:item"))
+                    .then(|| self.thing_outline(item.core.id, "minecraft:item"))
                     .flatten();
                 // Posed on the GPU when every layer can be, its silhouette too when it glows.
                 let skinned = skinning
@@ -2778,7 +2782,7 @@ pub(in crate::game) mod tests {
                 game.client.settings.render_distance = 16;
                 game.client.settings.entity_distance = 1.0;
                 game.client.remote.as_mut().unwrap().view_distance = 16;
-                let item_pos = game.common.entities.dropped[0].position;
+                let item_pos = game.common.entities.dropped[0].core.position;
                 let cam_inside = glam::DVec3::new(item_pos.x, item_pos.y, item_pos.z + 31.0);
                 let mut range_verts = Vec::new();
                 game.dropped_item_geometry(cam_inside, 0.0, &mut range_verts, 0..1);

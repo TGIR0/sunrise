@@ -42,6 +42,14 @@ pub trait ScreensClientHost {
     /// no screen up.
     fn screen_exclusion(&self) -> Vec<[f32; 4]>;
     /// Side: client.
+    /// Where the visible toasts are (`ToastManager.visibleToasts`): one `[x, y, width, height]`
+    /// in GUI pixels per toast, in vanilla's draw order, as the last frame drew it, slide-in
+    /// included, so a toast still sliding in is partly or wholly off the right edge. A recipe
+    /// viewer reflows its top-right panel around them. Empty with no toast shown, and while F1
+    /// hides the GUI (and so ordinary toasts); the now-playing music toast at the top left is not
+    /// one of them.
+    fn visible_toasts(&self) -> Vec<[f32; 4]>;
+    /// Side: client.
     /// The full stack in the slot under the pointer on the open container or creative screen
     /// (`AbstractContainerScreen.getHoveredSlot().getItem()`), including creative catalog
     /// display slots; `None` over no slot, an empty slot, or with no container or creative

@@ -145,7 +145,7 @@ impl SpawnTree {
             let mount = parent.and_then(|i| ids[i]);
             let id = match node {
                 Node::Mob(mut mob) => {
-                    mob.id = commit_next_entity_id(&mut game.server.next_entity);
+                    mob.core.id = commit_next_entity_id(&mut game.server.next_entity);
                     mob.attach_mod_parts();
                     let tags = std::mem::take(&mut mob.extra.spawn_tags);
                     if !spawn_tags(&tag).eq(tags.iter().cloned())
@@ -206,9 +206,9 @@ impl crate::game::ServerGame<'_> {
                 ids.iter()
                     .find_map(|&(provisional, real)| (provisional == old).then_some(real))
             });
-            let provisional = body.id;
+            let provisional = body.core.id;
             body.extra.rider = None;
-            body.id = commit_next_entity_id(&mut self.server.next_entity);
+            body.core.id = commit_next_entity_id(&mut self.server.next_entity);
             let id =
                 self.install_loaded_mob((body, uuid), Tag::Compound(tag), mount, None, false, None);
             ids.push((provisional, id));

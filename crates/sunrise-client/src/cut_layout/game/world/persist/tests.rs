@@ -517,7 +517,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             game.entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == live)
+                .find(|mob| mob.core.id == live)
                 .unwrap()
                 .ai
                 .target,
@@ -527,7 +527,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             game.entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == absent)
+                .find(|mob| mob.core.id == absent)
                 .unwrap()
                 .ai
                 .target,
@@ -538,7 +538,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == enderman)
+            .find(|mob| mob.core.id == enderman)
             .unwrap();
         assert_eq!(
             enderman_state.ai.target,
@@ -937,7 +937,7 @@ fn deferred_zombie_finalization_keeps_unknown_profession_through_save_and_cure()
             );
         }
         let id = game.load_mob(tag, None).unwrap();
-        let zombie = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+        let zombie = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
         assert_eq!(zombie.extra.profession.id(), "example:engineer");
         let saved = entity_nbt::mob_to_nbt(
             zombie,
@@ -961,7 +961,7 @@ fn deferred_zombie_finalization_keeps_unknown_profession_through_save_and_cure()
                 .get("minecraft:villager")
                 .unwrap()
                 .clone(),
-            restored.position,
+            restored.core.position,
             0.0,
         );
         sunrise_gameplay::game::server_side::zombie_villagers::convert_to_villager(
@@ -1291,7 +1291,9 @@ fn an_older_save_loads_its_entities_attachments_back_onto_them() {
         .iter()
         .find(|(_, u)| **u == zombie)
         .map(|(id, _)| *id);
-    game.entities.mobs.retain(|mob| Some(mob.id) != zombie_id);
+    game.entities
+        .mobs
+        .retain(|mob| Some(mob.core.id) != zombie_id);
     game.prune_entity_attachments();
     for (kind, uuid, _) in uuids {
         let kept = game
@@ -1554,7 +1556,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
             .0,
             Some([9, 0, 0, 1]),
         );
-        let id = game.entities.orbs[0].id;
+        let id = game.entities.orbs[0].core.id;
         // One tick: the orb's own (ordered) tick, then Entity.handlePortal's
         // pass over the entities.
         game.server.ordered.announced = sunrise_sim::join_seq::JoinSeq::MAX;
@@ -1596,7 +1598,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
         assert_eq!(game.entities.orbs[0].air, 299, "and the air");
         let read = game
             .command_target_nbt(sunrise_gameplay_common::game::commands_common::Target::Orb(
-                game.entities.orbs[0].id,
+                game.entities.orbs[0].core.id,
             ))
             .unwrap();
         assert_eq!(read.get("PortalCooldown"), Some(&Tag::Int(19)));
@@ -1629,7 +1631,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
         );
         let read = game
             .command_target_nbt(sunrise_gameplay_common::game::commands_common::Target::Orb(
-                game.entities.orbs[0].id,
+                game.entities.orbs[0].core.id,
             ))
             .unwrap();
         assert_eq!(read.get("Invulnerable"), Some(&Tag::Byte(1)));

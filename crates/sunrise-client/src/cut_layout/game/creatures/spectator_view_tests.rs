@@ -324,12 +324,12 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
     let mut want_bow_skin_mats = Vec::with_capacity(illusioner::COPIES * bow_skin_job_count);
     for target in mirror_origins_f32 {
         let mut ref_mob = mob.clone();
-        ref_mob.position = Vec3::new(
+        ref_mob.core.position = Vec3::new(
             f64::from(target.x),
             f64::from(target.y),
             f64::from(target.z),
         );
-        ref_mob.previous = ref_mob.position;
+        ref_mob.previous = ref_mob.core.position;
         // Split bow-only vs bow+head vertices cleanly so we match exact layer submission order.
         let mut bow_only_mob = ref_mob.clone();
         bow_only_mob

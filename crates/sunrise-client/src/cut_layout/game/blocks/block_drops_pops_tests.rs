@@ -184,7 +184,7 @@ fn block_drops_on_keeps_the_pop() {
         if meal {
             // `Block.popResource`'s own offsets from the level random.
             let at = sunrise_gameplay_common::game::spill_common::pop_position(&mut expected, on);
-            let p = game.entities.dropped[0].position;
+            let p = game.entities.dropped[0].core.position;
             assert_eq!([p.x, p.y, p.z], at, "{block} pops where vanilla pops it");
         }
     }
@@ -350,7 +350,7 @@ fn a_harvest_reads_the_vehicle_the_player_rides() {
     let (_published, mut game) = harvest_game(&mut resources, table);
     assert!(harvest(&mut game).is_empty(), "no vehicle, no drop");
     assert!(game.run_command("summon minecraft:pig 12.5 100 2.5 {NoAI:1b}"));
-    game.riding = Some(game.entities.mobs.last().unwrap().id);
+    game.riding = Some(game.entities.mobs.last().unwrap().core.id);
     assert_eq!(harvest(&mut game), ["minecraft:apple"]);
 }
 

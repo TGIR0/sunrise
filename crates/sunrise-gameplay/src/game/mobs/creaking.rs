@@ -46,13 +46,16 @@ impl HeartHost for Host<'_> {
     fn mob(&self, id: u32) -> Option<&Mob> {
         match self.slot(id) {
             Some(slot) => Some(&self.mobs[slot]),
-            None => self.added.iter().find(|m| m.id == id && !m.removed),
+            None => self.added.iter().find(|m| m.core.id == id && !m.removed),
         }
     }
     fn mob_mut(&mut self, id: u32) -> Option<&mut Mob> {
         match self.slot(id) {
             Some(slot) => Some(&mut self.mobs[slot]),
-            None => self.added.iter_mut().find(|m| m.id == id && !m.removed),
+            None => self
+                .added
+                .iter_mut()
+                .find(|m| m.core.id == id && !m.removed),
         }
     }
     fn mob_for_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
@@ -190,7 +193,7 @@ impl crate::game::ServerGame<'_> {
     /// After `Creaking.hurtServer` posts ENTITY_ACTION, check the live protector, let
     /// a player-credited hit reach the heart, then play the mob's hurt sound.
     pub fn creaking_hurt(&mut self, home: [i32; 3], id: u32, by_player: bool) {
-        let Some(join) = self.common.mob_object(id).map(|m| m.join) else {
+        let Some(join) = self.common.mob_object(id).map(|m| m.core.join) else {
             return;
         };
         let [x, y, z] = home;
@@ -231,7 +234,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id && m.join == join && !m.removed)
+                .find(|m| m.core.id == id && m.core.join == join && !m.removed)
         {
             let mut events = Vec::new();
             sunrise_sim::mobs::creaking::sway(mob, &mut events);

@@ -289,7 +289,11 @@ pub(crate) struct Mesh {
     tile_layout: Vec<TileLayout>,
     cached_radius: Option<i32>,
     pub tiles: Vec<CloudTile>,
+    /// The last built mesh, until the renderer has uploaded it and calls
+    /// [`Mesh::release_vertices`]; the draw reads [`Mesh::vertex_count`] (#7430).
     pub vertices: Vec<crate::mesher::Vertex>,
+    /// How many vertices the last build made, kept after the vertices are released.
+    vertex_count: usize,
 }
 
 #[inline(always)]
@@ -416,6 +420,8 @@ impl Mesh {
         }
         self.vertices.clear();
         self.tiles.clear();
+        // The last build's size: a rebuild after `release_vertices` allocates once.
+        self.vertices.reserve(self.vertex_count);
 
         let (w, h, tex_cells) = input.texture;
         let (cell_x, cell_z) = (key.cell_x, key.cell_z);
@@ -470,6 +476,7 @@ impl Mesh {
         }
 
         self.key = Some(key);
+        self.vertex_count = self.vertices.len();
         (true, uniform)
     }
 
@@ -534,6 +541,18 @@ impl Mesh {
                 out.push(start..end);
             }
         }
+    }
+
+    /// The vertices of the mesh the last build made, which the draw reads whether or not the
+    /// CPU copy is still held.
+    pub fn vertex_count(&self) -> usize {
+        self.vertex_count
+    }
+
+    /// Give back the CPU copy of the vertices once the GPU buffer holds them (#7430). An
+    /// unchanged key keeps drawing the uploaded buffer; the next rebuild makes them again.
+    pub fn release_vertices(&mut self) {
+        self.vertices = Vec::new();
     }
 }
 
@@ -850,6 +869,45 @@ mod tests {
         assert!(reloaded.prepare(&input).0);
         assert!(reloaded.vertices.is_empty());
         assert!(!reloaded.prepare(&input).0);
+    }
+
+    /// After the upload the CPU copy is released while the count stays for the draw, an
+    /// unchanged key does not rebuild it, and a rebuild after the release makes the same
+    /// vertices a fresh mesh does (#7430).
+    #[test]
+    fn released_vertices_keep_their_count_and_rebuild_the_same() {
+        let texture = (8, 8, (0..64).map(|i| i % 3 != 0).collect());
+        let mut input = Input {
+            texture: &texture,
+            uv: [0.0; 2],
+            camera: glam::DVec3::new(1.0, 100.0, 1.0),
+            time: 0,
+            partial_tick: 0.0,
+            range: 2,
+            fast: false,
+            color: [1.0; 4],
+            height: CLOUD_HEIGHT,
+        };
+        let mut mesh = Mesh::default();
+        assert!(mesh.prepare(&input).0);
+        let count = mesh.vertices.len();
+        assert!(count > 0);
+        mesh.release_vertices();
+        assert_eq!((mesh.vertices.capacity(), mesh.vertex_count()), (0, count));
+        assert!(
+            !mesh.prepare(&input).0,
+            "an unchanged key draws the uploaded buffer"
+        );
+        assert_eq!(mesh.vertex_count(), count);
+        input.time = SNAP_CELLS * 400;
+        assert!(mesh.prepare(&input).0);
+        let mut fresh = Mesh::default();
+        fresh.prepare(&input);
+        assert_eq!(mesh.vertex_count(), fresh.vertices.len());
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&mesh.vertices),
+            bytemuck::cast_slice::<_, u8>(&fresh.vertices)
+        );
     }
 
     #[test]

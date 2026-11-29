@@ -167,7 +167,7 @@ impl<'r> crate::game::ServerGame<'r> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .and_then(|m| m.extra.mount)
                 })
                 .or_else(|| {
@@ -175,7 +175,7 @@ impl<'r> crate::game::ServerGame<'r> {
                         .entities
                         .armor_stands
                         .iter()
-                        .find(|a| a.id == id)
+                        .find(|a| a.core.id == id)
                         .and_then(|a| a.vehicle)
                 })
                 .or_else(|| self.common.entities.general.row(id).and_then(|r| r.mount))
@@ -235,7 +235,7 @@ impl<'r> crate::game::ServerGame<'r> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && m.alive() && !m.removed)
+                    .find(|m| m.core.id == id && m.alive() && !m.removed)
                 {
                     return Some(m.bounds());
                 }
@@ -266,14 +266,14 @@ impl<'r> crate::game::ServerGame<'r> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
                 {
                     return Some(a.bounds());
                 }
-                if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
+                if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
                     return Some(b.bounds());
                 }
-                if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
+                if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
                     return Some(c.bounds());
                 }
                 self.common
@@ -298,7 +298,7 @@ impl<'r> crate::game::ServerGame<'r> {
             .entities
             .projectiles
             .iter()
-            .position(|q| q.id == target_id && self.projectile_redirectable(q))
+            .position(|q| q.core.id == target_id && self.projectile_redirectable(q))
         else {
             return;
         };
@@ -360,19 +360,25 @@ impl<'r> crate::game::ServerGame<'r> {
                 if self.common.is_crystal_id(id) {
                     return Some("minecraft:end_crystal".to_owned());
                 }
-                if let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) {
+                if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
                     return Some(m.kind.id.clone());
                 }
                 if self.lan_guest_conn_by_id(id).is_some() {
                     return Some("minecraft:player".to_owned());
                 }
-                if self.common.entities.armor_stands.iter().any(|a| a.id == id) {
+                if self
+                    .common
+                    .entities
+                    .armor_stands
+                    .iter()
+                    .any(|a| a.core.id == id)
+                {
                     return Some("minecraft:armor_stand".to_owned());
                 }
-                if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
+                if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
                     return Some(b.entity_type());
                 }
-                if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
+                if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
                     return Some(c.kind.id().to_owned());
                 }
                 if let Some(f) = self.common.entities.item_frames.iter().find(|f| f.id == id) {
@@ -394,16 +400,22 @@ impl<'r> crate::game::ServerGame<'r> {
                 {
                     return Some("minecraft:leash_knot".to_owned());
                 }
-                if self.common.entities.falling.iter().any(|f| f.id == id) {
+                if self.common.entities.falling.iter().any(|f| f.core.id == id) {
                     return Some("minecraft:falling_block".to_owned());
                 }
-                if self.common.entities.tnts.iter().any(|t| t.id == id) {
+                if self.common.entities.tnts.iter().any(|t| t.core.id == id) {
                     return Some("minecraft:tnt".to_owned());
                 }
-                if let Some(p) = self.common.entities.projectiles.iter().find(|p| p.id == id) {
+                if let Some(p) = self
+                    .common
+                    .entities
+                    .projectiles
+                    .iter()
+                    .find(|p| p.core.id == id)
+                {
                     return Some(p.entity_type().to_owned());
                 }
-                if self.common.entities.dropped.iter().any(|i| i.id == id) {
+                if self.common.entities.dropped.iter().any(|i| i.core.id == id) {
                     return Some("minecraft:item".to_owned());
                 }
                 self.common
@@ -446,27 +458,27 @@ impl<'r> crate::game::ServerGame<'r> {
         let mut out = Vec::new();
         for b in self.common.entities.boats.iter() {
             if b.can_be_hit_by_projectile() {
-                out.push((Who::Mob(b.id), b.bounds()));
+                out.push((Who::Mob(b.core.id), b.bounds()));
             }
         }
         for c in self.common.entities.carts.iter() {
             if c.can_be_hit_by_projectile() {
-                out.push((Who::Mob(c.id), c.bounds()));
+                out.push((Who::Mob(c.core.id), c.bounds()));
             }
         }
         for a in self.common.entities.armor_stands.iter() {
             if a.can_be_hit_by_projectile() {
-                out.push((Who::Mob(a.id), a.bounds()));
+                out.push((Who::Mob(a.core.id), a.bounds()));
             }
         }
         for t in self.common.entities.tnts.iter() {
             if t.can_be_hit_by_projectile() {
-                out.push((Who::Mob(t.id), t.bounds()));
+                out.push((Who::Mob(t.core.id), t.bounds()));
             }
         }
         for f in self.common.entities.falling.iter() {
             if f.can_be_hit_by_projectile() {
-                out.push((Who::Mob(f.id), f.bounds()));
+                out.push((Who::Mob(f.core.id), f.bounds()));
             }
         }
         for f in self.common.entities.item_frames.iter() {
@@ -509,7 +521,7 @@ impl<'r> crate::game::ServerGame<'r> {
             .entities
             .armor_stands
             .iter()
-            .position(|a| a.id == id)
+            .position(|a| a.core.id == id)
         {
             let prev_fire = self.common.entities.armor_stands[i].fire_ticks;
             if let Some(secs) = info.ignite_seconds
@@ -538,7 +550,7 @@ impl<'r> crate::game::ServerGame<'r> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
             {
                 a.fire_ticks = prev_fire;
             }
@@ -691,7 +703,7 @@ impl<'r> crate::game::ServerGame<'r> {
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == id)
+            .position(|p| p.core.id == id)
         {
             if matches!(
                 self.entities.projectiles[i].kind,
@@ -711,7 +723,7 @@ impl<'r> crate::game::ServerGame<'r> {
                     .entities
                     .projectiles
                     .iter()
-                    .position(|p| p.id == id)
+                    .position(|p| p.core.id == id)
                 else {
                     return NonMobHit::Refused;
                 };
@@ -724,22 +736,34 @@ impl<'r> crate::game::ServerGame<'r> {
         }
 
         // FallingBlockEntity (`Entity.hurtServer`: always returns false).
-        if self.common.entities.falling.iter().any(|f| f.id == id) {
+        if self.common.entities.falling.iter().any(|f| f.core.id == id) {
             return NonMobHit::Refused;
         }
 
         // PrimedTnt (`Entity.hurtServer`: always returns false).
-        if self.common.entities.tnts.iter().any(|t| t.id == id) {
+        if self.common.entities.tnts.iter().any(|t| t.core.id == id) {
             return NonMobHit::Refused;
         }
 
         // Boat (`VehicleEntity.hurtServer`).
-        if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|b| b.core.id == id)
+        {
             let kind = self.common.entities.boats[i].entity_type();
             if self.object_refuses_projectile(info, id, &kind, causing_id, creative) {
                 return NonMobHit::Refused;
             }
-            let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) else {
+            let Some(i) = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == id)
+            else {
                 return NonMobHit::Refused;
             };
             self.hurt_boat(i, info.amount, creative);
@@ -747,12 +771,24 @@ impl<'r> crate::game::ServerGame<'r> {
         }
 
         // Minecart (`VehicleEntity.hurtServer`).
-        if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
+        {
             let kind = self.common.entities.carts[i].kind.id();
             if self.object_refuses_projectile(info, id, kind, causing_id, creative) {
                 return NonMobHit::Refused;
             }
-            let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) else {
+            let Some(i) = self
+                .common
+                .entities
+                .carts
+                .iter()
+                .position(|c| c.core.id == id)
+            else {
                 return NonMobHit::Refused;
             };
             if info.is_arrow && info.damage_type == "minecraft:arrow" {
@@ -861,7 +897,7 @@ impl<'r> crate::game::ServerGame<'r> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == id && !m.removed)
+                    .any(|m| m.core.id == id && !m.removed)
                     || self.lan_guest_conn_by_id(id).is_some()
                 {
                     Some(Who::Mob(id))
@@ -892,10 +928,10 @@ impl<'r> crate::game::ServerGame<'r> {
         for m in self.common.entities.mobs.iter() {
             if m.can_be_hit_by_projectile() && (!query.skip_no_physics || !m.no_physics(None)) {
                 visit(TargetCandidate {
-                    who: Who::Mob(m.id),
+                    who: Who::Mob(m.core.id),
                     bounds: m.bounds(),
-                    position: m.position,
-                    order: TargetOrder::entity(m.position, m.join.get()),
+                    position: m.core.position,
+                    order: TargetOrder::entity(m.core.position, m.core.join.get()),
                 });
             }
         }
@@ -957,65 +993,65 @@ impl<'r> crate::game::ServerGame<'r> {
         for b in self.common.entities.boats.iter() {
             if b.can_be_hit_by_projectile()
                 && (!query.skip_no_physics
-                    || !b.no_physics(self.common.persist.no_physics.get(&b.id).copied()))
+                    || !b.no_physics(self.common.persist.no_physics.get(&b.core.id).copied()))
             {
                 visit(TargetCandidate {
-                    who: Who::Mob(b.id),
+                    who: Who::Mob(b.core.id),
                     bounds: b.bounds(),
-                    position: b.position,
-                    order: TargetOrder::entity(b.position, b.join.get()),
+                    position: b.core.position,
+                    order: TargetOrder::entity(b.core.position, b.core.join.get()),
                 });
             }
         }
         for c in self.common.entities.carts.iter() {
             if c.can_be_hit_by_projectile()
                 && (!query.skip_no_physics
-                    || !c.no_physics(self.common.persist.no_physics.get(&c.id).copied()))
+                    || !c.no_physics(self.common.persist.no_physics.get(&c.core.id).copied()))
             {
                 visit(TargetCandidate {
-                    who: Who::Mob(c.id),
+                    who: Who::Mob(c.core.id),
                     bounds: c.bounds(),
-                    position: c.position,
-                    order: TargetOrder::entity(c.position, c.join.get()),
+                    position: c.core.position,
+                    order: TargetOrder::entity(c.core.position, c.core.join.get()),
                 });
             }
         }
         for a in self.common.entities.armor_stands.iter() {
             if a.can_be_hit_by_projectile()
                 && (!query.skip_no_physics
-                    || !a.no_physics(self.common.persist.no_physics.get(&a.id).copied()))
+                    || !a.no_physics(self.common.persist.no_physics.get(&a.core.id).copied()))
             {
                 visit(TargetCandidate {
-                    who: Who::Mob(a.id),
+                    who: Who::Mob(a.core.id),
                     bounds: a.bounds(),
-                    position: a.position,
-                    order: TargetOrder::entity(a.position, a.join.get()),
+                    position: a.core.position,
+                    order: TargetOrder::entity(a.core.position, a.core.join.get()),
                 });
             }
         }
         for t in self.common.entities.tnts.iter() {
             if t.can_be_hit_by_projectile()
                 && (!query.skip_no_physics
-                    || !t.no_physics(self.common.persist.no_physics.get(&t.id).copied()))
+                    || !t.no_physics(self.common.persist.no_physics.get(&t.core.id).copied()))
             {
                 visit(TargetCandidate {
-                    who: Who::Mob(t.id),
+                    who: Who::Mob(t.core.id),
                     bounds: t.bounds(),
-                    position: t.position,
-                    order: TargetOrder::entity(t.position, t.join.get()),
+                    position: t.core.position,
+                    order: TargetOrder::entity(t.core.position, t.core.join.get()),
                 });
             }
         }
         for f in self.common.entities.falling.iter() {
             if f.can_be_hit_by_projectile()
                 && (!query.skip_no_physics
-                    || !f.no_physics(self.common.persist.no_physics.get(&f.id).copied()))
+                    || !f.no_physics(self.common.persist.no_physics.get(&f.core.id).copied()))
             {
                 visit(TargetCandidate {
-                    who: Who::Mob(f.id),
+                    who: Who::Mob(f.core.id),
                     bounds: f.bounds(),
-                    position: f.position,
-                    order: TargetOrder::entity(f.position, f.join.get()),
+                    position: f.core.position,
+                    order: TargetOrder::entity(f.core.position, f.core.join.get()),
                 });
             }
         }
@@ -1082,20 +1118,20 @@ impl<'r> crate::game::ServerGame<'r> {
                     .common
                     .persist
                     .removals
-                    .contains(&Target::General(row.id))
+                    .contains(&Target::General(row.core.id))
                 && (!query.skip_no_physics || !row.no_physics(None))
             {
                 visit(TargetCandidate {
-                    who: Who::Mob(row.id),
+                    who: Who::Mob(row.core.id),
                     bounds: row.bounds(),
-                    position: row.position,
-                    order: TargetOrder::entity(row.position, row.join.get()),
+                    position: row.core.position,
+                    order: TargetOrder::entity(row.core.position, row.core.join.get()),
                 });
             }
         }
         // Pickable projectiles (`#redirectable_projectile` + `ShulkerBullet`).
         for q in self.common.entities.projectiles.iter() {
-            if query.skip_self_id == Some(q.id) || !self.projectile_is_pickable(q) {
+            if query.skip_self_id == Some(q.core.id) || !self.projectile_is_pickable(q) {
                 continue;
             }
             if query.skip_wind_charges
@@ -1106,14 +1142,14 @@ impl<'r> crate::game::ServerGame<'r> {
             {
                 continue;
             }
-            if !allows(q.id, false) {
+            if !allows(q.core.id, false) {
                 continue;
             }
             visit(TargetCandidate {
-                who: Who::Mob(q.id),
+                who: Who::Mob(q.core.id),
                 bounds: q.bounds(),
-                position: q.position,
-                order: TargetOrder::entity(q.position, q.join.get()),
+                position: q.core.position,
+                order: TargetOrder::entity(q.core.position, q.core.join.get()),
             });
         }
         for &c in extra_projectiles {
@@ -1126,12 +1162,12 @@ impl<'r> crate::game::ServerGame<'r> {
         }
         if query.include_items {
             for item in self.common.entities.dropped.iter() {
-                if item.health > 0 && allows(item.id, false) {
+                if item.health > 0 && allows(item.core.id, false) {
                     visit(TargetCandidate {
-                        who: Who::Mob(item.id),
+                        who: Who::Mob(item.core.id),
                         bounds: item.bounds(),
-                        position: item.position,
-                        order: TargetOrder::entity(item.position, item.join.get()),
+                        position: item.core.position,
+                        order: TargetOrder::entity(item.core.position, item.core.join.get()),
                     });
                 }
             }

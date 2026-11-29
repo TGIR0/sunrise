@@ -131,7 +131,7 @@ impl ClientGame<'_> {
                 out.finish()
             }
             Some(Target::Stand(_)) => entity_nbt::armor_stand_to_nbt(
-                c.entities.armor_stands.iter().find(|a| a.id == id)?,
+                c.entities.armor_stands.iter().find(|a| a.core.id == id)?,
                 uuid,
                 None,
                 items,
@@ -148,13 +148,13 @@ impl ClientGame<'_> {
                 None,
             ),
             Some(Target::Item(_)) => entity_nbt::item_entity_to_nbt(
-                c.entities.dropped.iter().find(|e| e.id == id)?,
+                c.entities.dropped.iter().find(|e| e.core.id == id)?,
                 uuid,
                 None,
                 items,
             ),
             Some(Target::Boat(_)) => {
-                let b = c.entities.boats.iter().find(|b| b.id == id)?;
+                let b = c.entities.boats.iter().find(|b| b.core.id == id)?;
                 let raw = b
                     .leash
                     .and_then(holder_tag)
@@ -165,13 +165,13 @@ impl ClientGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)?
+                .find(|c| c.core.id == id)?
                 .to_nbt(uuid, None, items),
             Some(Target::Orb(_)) => {
-                entity_nbt::orb_to_nbt(c.entities.orbs.iter().find(|o| o.id == id)?, uuid)
+                entity_nbt::orb_to_nbt(c.entities.orbs.iter().find(|o| o.core.id == id)?, uuid)
             }
             Some(Target::Projectile(_)) => {
-                let p = c.entities.projectiles.iter().find(|p| p.id == id)?;
+                let p = c.entities.projectiles.iter().find(|p| p.core.id == id)?;
                 let block = p
                     .arrow
                     .as_ref()
@@ -198,13 +198,13 @@ impl ClientGame<'_> {
                 .entities
                 .rockets
                 .iter()
-                .find(|r| r.id == id)?
+                .find(|r| r.core.id == id)?
                 .to_nbt(uuid, None, None, items),
             Some(Target::Tnt(_)) => {
-                let t = c.entities.tnts.iter().find(|t| t.id == id)?;
+                let t = c.entities.tnts.iter().find(|t| t.core.id == id)?;
                 entity_nbt::tnt_to_nbt(
-                    t.position,
-                    t.velocity,
+                    t.core.position,
+                    t.core.velocity,
                     t.ground.on_ground,
                     t.fall_distance,
                     t.fuse,
@@ -217,11 +217,11 @@ impl ClientGame<'_> {
                 )
             }
             Some(Target::Falling(_)) => {
-                let f = c.entities.falling.iter().find(|f| f.id == id)?;
+                let f = c.entities.falling.iter().find(|f| f.core.id == id)?;
                 let mut tag = entity_nbt::falling_block_to_nbt(
                     c.state_to_nbt(f.state),
-                    f.position,
-                    f.velocity,
+                    f.core.position,
+                    f.core.velocity,
                     f.age,
                     f.drop_item,
                     f.damage,

@@ -138,6 +138,7 @@ fn spawn(game: &mut ServerGame<'_>, type_key: &str, uuid: [i32; 4]) -> u32 {
         .iter()
         .find(|row| row.uuid == uuid)
         .unwrap()
+        .core
         .id
 }
 

@@ -215,7 +215,7 @@ fn blast(
 /// A projectile of `kind` owned by `owner`, at the origin.
 fn shot(kind: ProjectileKind, owner: Who) -> Projectile {
     let mut p = Projectile::new(kind, Vec3::new(0.5, 70.0, 0.5), Some(owner));
-    p.id = 912;
+    p.core.id = 912;
     p
 }
 
@@ -223,8 +223,9 @@ fn mob_at(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> Vec3 {
     game.entities
         .mobs
         .iter()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
+        .core
         .position
 }
 
@@ -232,8 +233,9 @@ fn move_mob(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, to: Vec3
     game.entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
+        .core
         .position = to;
 }
 
@@ -292,7 +294,7 @@ fn sting(game: &mut sunrise_gameplay::game::ServerGame<'_>, seen: &Mutex<Vec<See
     game.entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == fish)
+        .find(|m| m.core.id == fish)
         .unwrap()
         .extra
         .size = 2;
@@ -444,7 +446,7 @@ fn guest_post(
     game.entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == pig)
+        .find(|m| m.core.id == pig)
         .unwrap()
         .health = 0.5;
     mark.set(game, Holder::Player(12), 5).unwrap();

@@ -10,6 +10,8 @@ pub(crate) mod test_fixtures;
 mod test_game_dir;
 #[cfg(test)]
 mod test_log;
+#[cfg(test)]
+mod worldgen_fluid_tag_tests;
 
 pub use sunrise_assets::resource_source;
 pub use sunrise_assets::zip;

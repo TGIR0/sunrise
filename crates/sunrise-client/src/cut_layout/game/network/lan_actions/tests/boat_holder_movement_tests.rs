@@ -84,7 +84,7 @@ pub(in crate::game) fn walk_stop(assert_trajectory: bool) {
     for _ in 0..2 {
         g.tick_boats();
     }
-    let id = g.entities.boats[0].id;
+    let id = g.entities.boats[0].core.id;
     group(
         g,
         vec![S::Interact(play::Interact {
@@ -135,7 +135,7 @@ pub(in crate::game) fn walk_stop(assert_trajectory: bool) {
     assert!(g.entities.boats[0].leash.is_some());
     assert!(g.server.lan.as_ref().unwrap().play[&1].using.is_none());
     if assert_trajectory {
-        let p = g.entities.boats[0].position;
+        let p = g.entities.boats[0].core.position;
         let rounded = [p.x, p.y, p.z].map(|v| format!("{v:.4}").parse::<f64>().unwrap());
         assert_eq!(
             rounded,
@@ -160,7 +160,7 @@ fn walking_then_still_tick_end_preserves_the_accepted_displacement() {
     let mut resources = None;
     let (mut fixture, _rx) = scene(&mut resources);
     let g = fixture.game_mut();
-    let id = g.entities.boats[0].id;
+    let id = g.entities.boats[0].core.id;
     group(
         g,
         vec![S::Interact(play::Interact {

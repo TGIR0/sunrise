@@ -21,17 +21,35 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|e| e.id == id && !e.removed)
+            .position(|e| e.core.id == id && !e.removed)
         {
             return Some(EntityHandle::Mob(i));
         }
-        if let Some(i) = self.common.entities.dropped.iter().position(|e| e.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .position(|e| e.core.id == id)
+        {
             return Some(EntityHandle::Item(i));
         }
-        if let Some(i) = self.common.entities.boats.iter().position(|e| e.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|e| e.core.id == id)
+        {
             return Some(EntityHandle::Boat(i));
         }
-        if let Some(i) = self.common.entities.carts.iter().position(|e| e.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|e| e.core.id == id)
+        {
             return Some(EntityHandle::Cart(i));
         }
         if let Some(i) = self
@@ -39,17 +57,35 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .position(|e| e.id == id)
+            .position(|e| e.core.id == id)
         {
             return Some(EntityHandle::ArmorStand(i));
         }
-        if let Some(i) = self.common.entities.tnts.iter().position(|e| e.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .tnts
+            .iter()
+            .position(|e| e.core.id == id)
+        {
             return Some(EntityHandle::Tnt(i));
         }
-        if let Some(i) = self.common.entities.falling.iter().position(|e| e.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .position(|e| e.core.id == id)
+        {
             return Some(EntityHandle::Falling(i));
         }
-        if let Some(i) = self.common.entities.orbs.iter().position(|e| e.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .orbs
+            .iter()
+            .position(|e| e.core.id == id)
+        {
             return Some(EntityHandle::Orb(i));
         }
         if let Some(i) = self
@@ -57,11 +93,17 @@ impl crate::game::ClientGame<'_> {
             .entities
             .projectiles
             .iter()
-            .position(|e| e.id == id)
+            .position(|e| e.core.id == id)
         {
             return Some(EntityHandle::Projectile(i));
         }
-        if let Some(i) = self.common.entities.rockets.iter().position(|e| e.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .position(|e| e.core.id == id)
+        {
             return Some(EntityHandle::Rocket(i));
         }
         if let Some(i) = self
@@ -78,7 +120,7 @@ impl crate::game::ClientGame<'_> {
             .general
             .rows
             .iter()
-            .position(|e| e.id == id)
+            .position(|e| e.core.id == id)
             .map(EntityHandle::General)
     }
 

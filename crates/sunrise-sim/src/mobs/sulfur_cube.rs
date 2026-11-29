@@ -543,7 +543,7 @@ mod knockback_sync_tests {
         m.extra.set_body(Some("minecraft:tnt".into()));
         assert!(!m.needs_sync);
         m.damage(level, 5.0, Damage::player([2.0, 0.0, 0.0]));
-        assert!(m.velocity.x < 0.0, "velocity {:?}", m.velocity);
+        assert!(m.core.velocity.x < 0.0, "velocity {:?}", m.core.velocity);
         assert!(m.needs_sync);
     }
     /// `TemptGoal` scales its range by the player's visibility: an invisible
@@ -890,7 +890,7 @@ mod burning_arrow_tests {
     #[test]
     fn lighting_the_fuse_sounds_and_posts_prime_fuse_at_once() {
         let mut m = cube(Some("minecraft:tnt"));
-        m.position = Vec3::new(1.0, 2.0, 3.0);
+        m.core.position = Vec3::new(1.0, 2.0, 3.0);
         assert!(burning_arrow_hit(&mut m));
         let priming = |m: &mut Mob| -> Vec<_> {
             std::mem::take(&mut m.outbox)
@@ -1200,8 +1200,8 @@ pub fn prime_with_fuse(m: &mut Mob, imminent: bool, fuse: i32) -> bool {
     m.voice("entity.tnt.primed", &mut events);
     events.push(MobEvent::GameEvent {
         event: "minecraft:prime_fuse",
-        at: [m.position.x, m.position.y, m.position.z],
-        source: m.id,
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
+        source: m.core.id,
         state: sunrise_world::registry::BlockStateId(0),
     });
     m.outbox = events;
@@ -1413,9 +1413,9 @@ fn deal_default_knockback(m: &mut Mob, level: &mut DamageLevel<'_>, source: &Dam
     // else from the source's position.
     let (xd, zd) = match m.projectile_motion.take() {
         Some([x, z]) => (-x, -z),
-        None => source
-            .from
-            .map_or((0.0, 0.0), |f| (f[0] - m.position.x, f[2] - m.position.z)),
+        None => source.from.map_or((0.0, 0.0), |f| {
+            (f[0] - m.core.position.x, f[2] - m.core.position.z)
+        }),
     };
     m.knockback(level, f64::from(0.4_f32), xd, zd, source, damage);
 }
@@ -1441,23 +1441,23 @@ pub(super) fn knockback(
         ),
     };
     let aim = m.attacker_aim.take();
-    let from = from.unwrap_or([m.position.x, m.position.y, m.position.z]);
+    let from = from.unwrap_or([m.core.position.x, m.core.position.y, m.core.position.z]);
     let delta = launch(
         powers,
         resistance(knockback_resistance),
         damage,
         direction,
         aim.map_or(from, |a| a.feet),
-        [m.position.x, m.position.y, m.position.z],
+        [m.core.position.x, m.core.position.y, m.core.position.z],
         m.center(),
         m.height(),
         aim.map(|a| (a.eye, a.look)),
         effect_power.map_or(1.0, |p| p as f32 * 0.25),
     );
-    m.velocity = Vec3::new(
-        m.velocity.x + delta[0],
-        m.velocity.y + delta[1],
-        m.velocity.z + delta[2],
+    m.core.velocity = Vec3::new(
+        m.core.velocity.x + delta[0],
+        m.core.velocity.y + delta[1],
+        m.core.velocity.z + delta[2],
     );
     // needsSync: the push reaches the other players at once.
     m.needs_sync = true;
@@ -1482,14 +1482,18 @@ pub fn tick_fuse(m: &mut Mob, events: &mut Vec<MobEvent>) {
                 None => crate::text::Text::translate("entity.minecraft.sulfur_cube", &[]),
             };
             events.push(MobEvent::ExplosionSource {
-                mob: m.id,
+                mob: m.core.id,
                 charged: false,
                 name,
                 in_water: m.fluids.in_water,
                 kind: m.kind.id.clone(),
             });
             events.push(MobEvent::Explode(
-                [m.position.x, m.position.y + 0.0625, m.position.z],
+                [
+                    m.core.position.x,
+                    m.core.position.y + 0.0625,
+                    m.core.position.z,
+                ],
                 power,
                 m.species(),
                 m.silent,
@@ -1533,7 +1537,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         };
         let immersion = height - f64::from(m.height()) * 0.2 + f64::from(vibe);
         if immersion > 0.0 {
-            m.velocity.y += immersion.min(1.0) * f64::from(0.04f32);
+            m.core.velocity.y += immersion.min(1.0) * f64::from(0.04f32);
         }
     }
     if body && let Some(p) = w.selected_player() {
@@ -1550,12 +1554,13 @@ pub fn mob_contacts(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         return;
     };
     let bounds = m.bounds();
-    let own_team = w.teams.of(super::Who::Mob(m.id));
-    let attacker = contact
-        .attribute_to_source
-        .then_some((m.id, [m.position.x, m.position.y, m.position.z]));
+    let own_team = w.teams.of(super::Who::Mob(m.core.id));
+    let attacker = contact.attribute_to_source.then_some((
+        m.core.id,
+        [m.core.position.x, m.core.position.y, m.core.position.z],
+    ));
     for other in w.others_near(bounds) {
-        if other.id != m.id
+        if other.id != m.core.id
             && other.alive
             && other.pushable
             && other.bounds.intersects(bounds)
@@ -1581,9 +1586,12 @@ fn player_push(m: &mut Mob, p: &super::PlayerView, w: &MobWorld, events: &mut Ve
     if !m.bounds().intersects(touch) {
         return;
     }
-    let (dx, dz) = (m.position.x - p.position.x, m.position.z - p.position.z);
+    let (dx, dz) = (
+        m.core.position.x - p.position.x,
+        m.core.position.z - p.position.z,
+    );
     let horizontal = (dx * dx + dz * dz).sqrt();
-    let (bottom, top) = (m.position.y, m.position.y + f64::from(m.height()));
+    let (bottom, top) = (m.core.position.y, m.core.position.y + f64::from(m.height()));
     let player_top = p.bounds.max_position().y;
     if !(horizontal < f64::from(1.3f32) && p.position.y <= top && player_top > bottom) {
         return;
@@ -1609,11 +1617,11 @@ fn player_push(m: &mut Mob, p: &super::PlayerView, w: &MobWorld, events: &mut Ve
         m.extra.scratch[2] = (cooldown * 20.0) as i32;
         events.push(MobEvent::Sound(sound, m.center(), 1.0, 1.0));
     }
-    m.velocity = m.velocity.add_vector(push);
+    m.core.velocity = m.core.velocity.add_vector(push);
     if let Some(contact) = a.and_then(|a| a.contact_damage.clone()) {
         events.push(w.route_player_event(MobEvent::DamagePlayer {
             amount: contact.amount.sample(&mut m.random),
-            from: [m.position.x, m.position.y, m.position.z],
+            from: [m.core.position.x, m.core.position.y, m.core.position.z],
             kind: contact.damage_type,
             wielder: None,
         }));
@@ -2005,7 +2013,7 @@ mod fuse_anim_tests {
         assert!(m.invulnerable_flag);
         let (health, fuse_left) = (m.health, fuse(&m));
         m.damage(level, 5.0, crate::mobs::Damage::player([2.0, 0.0, 0.0]));
-        assert!(m.velocity.x < 0.0, "velocity {:?}", m.velocity);
+        assert!(m.core.velocity.x < 0.0, "velocity {:?}", m.core.velocity);
         assert_eq!(m.health, health);
         assert_eq!(fuse(&m), fuse_left);
     }
@@ -2041,7 +2049,7 @@ mod fuse_anim_tests {
         m.damage(level, 7.0, source);
         assert!((15..45).contains(&fuse(&m)), "fuse {}", fuse(&m));
         assert_eq!(m.health, health);
-        assert!(m.velocity.x < 0.0);
+        assert!(m.core.velocity.x < 0.0);
         // Without a block it takes the hit, records it and is knocked away
         // from the rocket.
         let mut m = cube();
@@ -2051,7 +2059,7 @@ mod fuse_anim_tests {
             m.last_damage.map(|(d, _)| d.kind),
             Some(DamageKind::Fireworks)
         );
-        assert!(m.velocity.x < 0.0);
+        assert!(m.core.velocity.x < 0.0);
     }
     #[test]
     fn knockback_plays_one_hit_sound_per_launch_at_feet_unless_silent() {
@@ -2068,14 +2076,14 @@ mod fuse_anim_tests {
         // Exercise the default launch without installing an archetype table. The
         // resource-backed living-knockback test also covers the explosive archetype.
         let mut m = cube();
-        m.position = Vec3::new(1.0, 2.0, 3.0);
+        m.core.position = Vec3::new(1.0, 2.0, 3.0);
         m.extra.set_body(Some("minecraft:iron_sword".into()));
         m.attrs.knockback_resistance = 0.9;
         knockback(&mut m, (1.0, 0.0), Some([2.0, 2.0, 3.0]), 4.0, None);
         let expected_h = 0.33_f32 * 2.0 * ((1.0_f64 - 0.9_f64) as f32) * 0.4;
-        assert_eq!(m.velocity.x, -f64::from(expected_h));
+        assert_eq!(m.core.velocity.x, -f64::from(expected_h));
         assert_ne!(
-            m.velocity.x,
+            m.core.velocity.x,
             -f64::from(0.33_f32 * 2.0 * (1.0_f32 - 0.9_f64 as f32) * 0.4)
         );
         knockback(&mut m, (1.0, 0.0), Some([2.0, 2.0, 3.0]), 4.0, Some(1.0));

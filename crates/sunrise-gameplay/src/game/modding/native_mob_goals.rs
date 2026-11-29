@@ -69,7 +69,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| (m.species(), m.ai.nav.kind))
         else {
             return false;
@@ -77,7 +77,13 @@ impl crate::game::ServerGame<'_> {
         let Some(goal) = self.boxed_goal(species, navigation, goal) else {
             return false;
         };
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         m.ai.goals.add_boxed(priority, goal);
@@ -95,7 +101,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| (m.species(), m.ai.nav.kind))
         else {
             return false;
@@ -103,7 +109,13 @@ impl crate::game::ServerGame<'_> {
         let Some(goal) = self.boxed_goal(species, navigation, goal) else {
             return false;
         };
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         m.ai.targets.add_boxed(priority, goal);
@@ -125,7 +137,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == entity)?;
+            .position(|m| m.core.id == entity)?;
         Some(self.remove_from_selector(index, id, false))
     }
 
@@ -144,7 +156,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == entity)?;
+            .position(|m| m.core.id == entity)?;
         Some(self.remove_from_selector(index, id, true))
     }
 
@@ -156,7 +168,7 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return None;
         };
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(
             m.ai.goals
                 .entries()
@@ -175,7 +187,7 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return None;
         };
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(
             m.ai.targets
                 .entries()
@@ -213,7 +225,7 @@ impl crate::game::ServerGame<'_> {
                 crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
                 let mut lent = sunrise_sim::health::LentLevel::take(&mut game.common.world);
                 let mut w = game.mob_world_base(&snapshot);
-                let pos = mobs[index].position;
+                let pos = mobs[index].core.position;
                 w.difficulty = game.common.local_difficulty([pos.x, pos.y, pos.z]);
                 let mut events = Vec::new();
                 let removed = {

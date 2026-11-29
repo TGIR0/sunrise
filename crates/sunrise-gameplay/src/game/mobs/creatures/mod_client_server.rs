@@ -15,7 +15,7 @@ impl ServerGame<'_> {
         {
             return false;
         }
-        let (id, at) = (m.id, m.position);
+        let (id, at) = (m.core.id, m.core.position);
         let feet = [at.x, at.y, at.z];
         let tool = self.common.held().cloned();
         let table = "minecraft:brush/armadillo";

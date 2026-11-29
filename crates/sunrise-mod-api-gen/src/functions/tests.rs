@@ -1001,7 +1001,7 @@ fn a_method_below_the_game_crate_is_named_by_its_types_module() {
     assert_eq!(
         marked
             .iter()
-            .map(|(_, path)| path.as_str())
+            .map(|item| item.target.as_str())
             .collect::<Vec<_>>(),
         [named]
     );
@@ -1077,11 +1077,12 @@ fn the_motion_tables_loader_is_replaceable() {
     assert!(
         marked
             .iter()
-            .any(|(_, path)| path == "sunrise_sim::motion::MotionResources::load_with_conditions"),
+            .any(|item| item.target == "sunrise_sim::motion::MotionResources::load_with_conditions"),
         "{:?}",
         marked
             .iter()
-            .filter(|(_, path)| path.starts_with("sunrise_sim::motion"))
+            .map(|item| &item.target)
+            .filter(|path| path.starts_with("sunrise_sim::motion"))
             .collect::<Vec<_>>()
     );
 }

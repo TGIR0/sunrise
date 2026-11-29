@@ -45,6 +45,14 @@ pub use mod_tint::{
 #[cfg(test)]
 pub(crate) use sides::sort_tinted;
 pub use sides::{Part, Sides, group_parts};
+
+/// Give back the calling thread's mesh sort and compact-layout buffers, which keep the
+/// capacity of the largest section that thread meshed. A meshing worker calls it when it goes
+/// idle, beside dropping its [`MeshScratch`] (#7429); the next section allocates them again.
+pub fn release_thread_scratch() {
+    sides::release_sort_scratch();
+    packed::release_records_scratch();
+}
 use std::sync::Arc;
 use sunrise_assets::model::Direction as ModelDirection;
 use sunrise_connected::{Axes as CtmAxes, Face as CtmFace};

@@ -126,6 +126,7 @@ fn a_sheared_mooshroom_leaves_a_cow_that_keeps_its_state() {
         .iter()
         .find(|m| m.species() == Species::Mooshroom)
         .expect("the mooshroom was summoned")
+        .core
         .id;
     game.inventory[0] = Some(ItemStack::new("minecraft:shears", 1));
     assert!(
@@ -146,7 +147,7 @@ fn a_sheared_mooshroom_leaves_a_cow_that_keeps_its_state() {
     assert!(cow.silent, "the silence is carried over");
     assert!(cow.no_ai, "the no-AI flag is carried over");
     assert!(!cow.persistent, "the summoned mooshroom was not persistent");
-    assert_eq!(cow.position, Vec3::new(2.5, 64.0, 2.5), "in its place");
+    assert_eq!(cow.core.position, Vec3::new(2.5, 64.0, 2.5), "in its place");
 }
 
 /// `Villager.thunderHit`: `single(this, false, false)`, then

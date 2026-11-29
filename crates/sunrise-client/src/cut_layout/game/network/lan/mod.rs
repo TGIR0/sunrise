@@ -348,7 +348,7 @@ pub(crate) mod mob_pickup_sync_tests {
         game.build_registries();
         game.set_allow_commands(true);
         assert!(game.run_command("summon piglin 8.5 80 8.5 {NoAI:1b,PersistenceRequired:1b}"));
-        let mob = game.entities.mobs[0].id;
+        let mob = game.entities.mobs[0].core.id;
         game.spawn_item(
             ItemStack::new("minecraft:gold_ingot", 3),
             [8.5, 80.0, 8.5],
@@ -361,7 +361,7 @@ pub(crate) mod mob_pickup_sync_tests {
         let sent = takes(&rx);
         assert!(
             sent.iter()
-                .any(|p| p.item == item.id as i32 && p.player == mob as i32 && p.amount == 3),
+                .any(|p| p.item == item.core.id as i32 && p.player == mob as i32 && p.amount == 3),
             "the take: {sent:?}"
         );
     }
@@ -459,7 +459,7 @@ pub(crate) mod mob_swing_sync_tests {
         let piglin = "{NoAI:1b,PersistenceRequired:1b}";
         assert!(game.run_command(&format!("summon piglin 8.5 80 8.5 {piglin}")));
         assert!(game.run_command(&format!("summon piglin 10.5 80 10.5 {piglin}")));
-        let (off, main) = (game.entities.mobs[0].id, game.entities.mobs[1].id);
+        let (off, main) = (game.entities.mobs[0].core.id, game.entities.mobs[1].core.id);
         let rx = guest_at(game, [8.5, 80.0, 8.5]);
         game.entities.mobs[0].swing_hand_modified(true, SwingAnimation::DEFAULT);
         game.entities.mobs[1].swing_hand_modified(false, SwingAnimation::DEFAULT);

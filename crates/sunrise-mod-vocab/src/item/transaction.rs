@@ -317,6 +317,11 @@ impl fmt::Debug for SnapshotJournalFrame {
 }
 
 impl SnapshotJournalFrame {
+    /// Whether no journal is enlisted at this depth.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Enlists `id` at this depth, invoking `capture` only if `id` is not yet present here.
     pub fn enlist(&mut self, id: SnapshotJournalId, capture: &mut dyn FnMut() -> SnapshotEntry) {
         if self.seen.contains(&id) {

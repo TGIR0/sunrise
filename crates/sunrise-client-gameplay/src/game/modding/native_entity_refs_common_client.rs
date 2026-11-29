@@ -99,7 +99,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == mob && !m.removed) =>
+                    .any(|m| m.core.id == mob && !m.removed) =>
             {
                 Err(EntityReadError::Unavailable)
             }
@@ -120,19 +120,25 @@ impl crate::game::ClientGame<'_> {
         {
             return Some(Target::Dragon(uid));
         }
-        if self.common.entities.mobs.iter().any(|m| m.id == uid) {
+        if self.common.entities.mobs.iter().any(|m| m.core.id == uid) {
             return Some(Target::Mob(uid));
         }
-        if self.common.entities.dropped.iter().any(|e| e.id == uid) {
+        if self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .any(|e| e.core.id == uid)
+        {
             return Some(Target::Item(uid));
         }
-        if self.common.entities.orbs.iter().any(|e| e.id == uid) {
+        if self.common.entities.orbs.iter().any(|e| e.core.id == uid) {
             return Some(Target::Orb(uid));
         }
-        if self.common.entities.boats.iter().any(|e| e.id == uid) {
+        if self.common.entities.boats.iter().any(|e| e.core.id == uid) {
             return Some(Target::Boat(uid));
         }
-        if self.common.entities.carts.iter().any(|e| e.id == uid) {
+        if self.common.entities.carts.iter().any(|e| e.core.id == uid) {
             return Some(Target::Cart(uid));
         }
         if self
@@ -140,20 +146,38 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .any(|e| e.id == uid)
+            .any(|e| e.core.id == uid)
         {
             return Some(Target::Stand(uid));
         }
-        if self.common.entities.tnts.iter().any(|e| e.id == uid) {
+        if self.common.entities.tnts.iter().any(|e| e.core.id == uid) {
             return Some(Target::Tnt(uid));
         }
-        if self.common.entities.falling.iter().any(|e| e.id == uid) {
+        if self
+            .common
+            .entities
+            .falling
+            .iter()
+            .any(|e| e.core.id == uid)
+        {
             return Some(Target::Falling(uid));
         }
-        if self.common.entities.projectiles.iter().any(|e| e.id == uid) {
+        if self
+            .common
+            .entities
+            .projectiles
+            .iter()
+            .any(|e| e.core.id == uid)
+        {
             return Some(Target::Projectile(uid));
         }
-        if self.common.entities.rockets.iter().any(|e| e.id == uid) {
+        if self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .any(|e| e.core.id == uid)
+        {
             return Some(Target::Rocket(uid));
         }
         if self

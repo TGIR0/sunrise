@@ -10,6 +10,7 @@ fn summoned_pig(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> u32 {
         .mobs
         .last()
         .expect("the pig is in the level")
+        .core
         .id
 }
 
@@ -47,7 +48,12 @@ fn facing_wraps_and_uses_mth_atan2() {
             )),
             "{target}"
         );
-        let mob = game.entities.mobs.iter().find(|m| m.id == pig).unwrap();
+        let mob = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == pig)
+            .unwrap();
         assert_eq!(mob.yaw.to_bits(), yaw, "yaw for {target}");
         if let Some(pitch) = pitch {
             assert_eq!(mob.head_pitch.to_bits(), pitch, "pitch for {target}");
@@ -85,7 +91,12 @@ fn over_world_surface_skips_cave_air_and_void_air() {
             "column {x}"
         );
     }
-    let heights: Vec<f64> = game.entities.mobs.iter().map(|m| m.position.y).collect();
+    let heights: Vec<f64> = game
+        .entities
+        .mobs
+        .iter()
+        .map(|m| m.core.position.y)
+        .collect();
     assert_eq!(heights, [61.0, 61.0, 61.0]);
 }
 

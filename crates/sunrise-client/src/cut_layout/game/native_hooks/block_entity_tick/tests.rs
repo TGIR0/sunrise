@@ -208,7 +208,7 @@ fn a_scope_transaction_aborts_subject_and_dropped_item_edits_together() {
             [0.0; 3],
             0,
         );
-        let drop_id = game.entities.dropped[0].id;
+        let drop_id = game.entities.dropped[0].core.id;
         let item = game.item_entity(game.entity(drop_id).unwrap()).unwrap();
         let count = item.with_stack(game, |stack| stack.count()).unwrap();
         game.world.modified.clear();

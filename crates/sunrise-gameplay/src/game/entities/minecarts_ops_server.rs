@@ -21,7 +21,7 @@ impl ServerGame<'_> {
             .common
             .entities
             .carts
-            .extract(self.common.entities.carts[index].join)
+            .extract(self.common.entities.carts[index].core.join)
             .unwrap();
         let result = work(self, &mut cart);
         self.common.entities.carts.put_back(index, cart);
@@ -30,12 +30,12 @@ impl ServerGame<'_> {
     /// `getDismountLocationForPassenger`: beside the cart's motion direction,
     /// else on top.
     pub(in crate::game) fn dismount_cart(&mut self, i: usize) {
-        let id = self.common.entities.carts[i].id;
+        let id = self.common.entities.carts[i].core.id;
         if self.common.riding == Some(id) && !self.native_may_leave(id) {
             return;
         }
         self.common.riding = None;
-        if self.dismount_in_portal(self.common.entities.carts[i].position) {
+        if self.dismount_in_portal(self.common.entities.carts[i].core.position) {
             return;
         }
         let target = self.cart_player_dismount_target(i);
@@ -56,7 +56,12 @@ impl ServerGame<'_> {
         id: u32,
         edit: impl FnOnce(&mut Vec<Option<ItemStack>>) -> R,
     ) -> Option<R> {
-        let i = self.common.entities.carts.iter().position(|c| c.id == id)?;
+        let i = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)?;
         self.unpack_loot(
             sunrise_gameplay_common::game::container_loot_level::LootTarget::Cart(id),
             None,
@@ -116,10 +121,10 @@ impl ServerGame<'_> {
             return;
         }
         c.fuse = 80;
-        let at = [c.position.x, c.position.y, c.position.z];
-        let id = c.id as i32;
+        let at = [c.core.position.x, c.core.position.y, c.core.position.z];
+        let id = c.core.id as i32;
         self.lan_entity_event(id, TNT_PRIME_EVENT, at);
-        if !self.entity_silent(c.id) {
+        if !self.entity_silent(c.core.id) {
             self.server_play_sound_on(BLOCKS, "minecraft:entity.tnt.primed", at, 1.0, 1.0);
         }
     }
@@ -166,8 +171,8 @@ impl ServerGame<'_> {
         fire: bool,
         hit: CartHit,
     ) -> bool {
-        let id = self.common.entities.carts[i].id;
-        let join = self.common.entities.carts[i].join;
+        let id = self.common.entities.carts[i].core.id;
+        let join = self.common.entities.carts[i].core.join;
         let target = crate::game::commands::Target::Cart(id);
         if self.common.persist.destroying_vehicles.contains(&target)
             || self
@@ -185,8 +190,8 @@ impl ServerGame<'_> {
             return false;
         }
         let Some(i) = self.common.entities.carts.iter().position(|c| {
-            c.id == id
-                && c.join == join
+            c.core.id == id
+                && c.core.join == join
                 && !self
                     .common
                     .persist
@@ -204,13 +209,13 @@ impl ServerGame<'_> {
             cart_is_destroyed(creative, c.damage, fire && c.kind == CartKind::Tnt)
         });
         // VehicleEntity.hurtServer: `gameEvent(ENTITY_DAMAGE, source.getEntity())`.
-        let hurt_at = self.common.entities.carts[i].position.components();
+        let hurt_at = self.common.entities.carts[i].core.position.components();
         self.entity_event_by("minecraft:entity_damage", hurt_at, hit.by);
         if destroyed {
-            let speed = self.common.entities.carts[i].velocity.x
-                * self.common.entities.carts[i].velocity.x
-                + self.common.entities.carts[i].velocity.z
-                    * self.common.entities.carts[i].velocity.z;
+            let speed = self.common.entities.carts[i].core.velocity.x
+                * self.common.entities.carts[i].core.velocity.x
+                + self.common.entities.carts[i].core.velocity.z
+                    * self.common.entities.carts[i].core.velocity.z;
             let tnt_prime = self.common.entities.carts[i].kind == CartKind::Tnt
                 && (fire || speed >= f64::from(0.01f32));
             if tnt_prime {
@@ -223,11 +228,13 @@ impl ServerGame<'_> {
                     }
                 });
             } else {
-                let join = self.common.entities.carts[i].join;
-                let at = self.common.entities.carts[i].position.components();
+                let join = self.common.entities.carts[i].core.join;
+                let at = self.common.entities.carts[i].core.position.components();
                 self.native_vehicle_destroy(self.common.entities.carts[i].kind.id(), at);
                 if !self.common.entities.carts.iter().any(|c| {
-                    c.id == id && c.join == join && !self.common.persist.removals.contains(&target)
+                    c.core.id == id
+                        && c.core.join == join
+                        && !self.common.persist.removals.contains(&target)
                 }) {
                     return true;
                 }
@@ -236,7 +243,7 @@ impl ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id && c.join == join)
+                    .find(|c| c.core.id == id && c.core.join == join)
                 else {
                     return true;
                 };

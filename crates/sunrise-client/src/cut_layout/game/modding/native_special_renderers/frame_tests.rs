@@ -293,7 +293,12 @@ fn a_special_renderer_is_never_asked_inside_a_lifted_pass_isolated() {
                 game.tick_creature_entities().unwrap();
             });
             assert!(balance.drain_balanced() > 0, "the tick lifted no mob pass");
-            let zombie = game.entities.mobs.iter().find(|m| m.id == ZOMBIE).unwrap();
+            let zombie = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == ZOMBIE)
+                .unwrap();
             assert_eq!(zombie.age, 1, "the zombie didn't tick");
             assert_eq!(
                 ASKED_IN_PASS.lock().unwrap().take(),

@@ -5,14 +5,9 @@
 //! - `ATan2Function`: output in **degrees** (`* Mth.RAD_TO_DEG`).
 //! - `ASinFunction`, `ACosFunction`, `ATanFunction`: output in **radians**.
 
-use mod_api::java_math;
+use mod_api::{java_math, mth};
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Vanilla `Mth.DEG_TO_RAD` (`(float) (Math.PI / 180.0)`).
-pub(crate) const DEG_TO_RAD_F32: f32 = std::f32::consts::PI / 180.0;
-/// Vanilla `Mth.RAD_TO_DEG` (`(float) (180.0 / Math.PI)`).
-pub(crate) const RAD_TO_DEG_F32: f32 = 180.0 / std::f32::consts::PI;
 
 /// Java `(int) d` narrowing conversion: NaN -> 0, out-of-range saturates to `i32::MIN..=i32::MAX`.
 #[inline]
@@ -212,7 +207,7 @@ impl BuiltinFunction {
                 if v == 0.0 { 0.0 } else { java_math::atan(v) }
             }
             // ATan2Function: Math.atan2(y, x) * Mth.RAD_TO_DEG
-            Self::ATan2 => java_math::atan2(a(0), a(1)) * f64::from(RAD_TO_DEG_F32),
+            Self::ATan2 => java_math::atan2(a(0), a(1)) * f64::from(mth::RAD_TO_DEG),
             // CeilFunction: Math.ceil(v)
             Self::Ceil => a(0).ceil(),
             // ClampFunction: Mth.clamp(v, min, max) -> v < min ? min : Math.min(v, max); never panics
@@ -227,10 +222,8 @@ impl BuiltinFunction {
                     val.min(max)
                 }
             }
-            // CosFunction: Mth.cos((float)v * Mth.DEG_TO_RAD) (vanilla 65536-entry sine table)
-            Self::Cos => f64::from(java_math::mth_cos(f64::from(
-                (a(0) as f32) * DEG_TO_RAD_F32,
-            ))),
+            // CosFunction: Mth.cos((float)v * Mth.DEG_TO_RAD) (shared vanilla 65536-entry sine table)
+            Self::Cos => f64::from(mth::cos(f64::from((a(0) as f32) * mth::DEG_TO_RAD))),
             // DieRollFunction: rolls = (int)Math.floor(a0), optional 4th arg seed
             Self::DieRoll => {
                 let rolls = java_to_int(a(0).floor());
@@ -381,7 +374,7 @@ impl BuiltinFunction {
             // RoundFunction: (double)Math.round(v)
             Self::Round => java_math::round(a(0)) as f64,
             // SinFunction: Math.sin(v * Mth.DEG_TO_RAD)
-            Self::Sin => java_math::sin(a(0) * f64::from(DEG_TO_RAD_F32)),
+            Self::Sin => java_math::sin(a(0) * f64::from(mth::DEG_TO_RAD)),
             // SqrtFunction: Math.sqrt(Math.max(0, v))
             Self::Sqrt => {
                 let v = a(0);

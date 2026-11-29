@@ -569,7 +569,7 @@ impl ClientGame<'_> {
                     && let Some(at) = sleep_at
                 {
                     // LivingEntity.onSyncedDataUpdated(SLEEPING_POS_ID): setPosToBed.
-                    m.position = at;
+                    m.core.position = at;
                 }
             }
             if let Some(code) = bed
@@ -1375,7 +1375,7 @@ pub mod tests {
         assert!(bat::resting(&m));
         client_defaults(&mut m);
         assert!(!bat::resting(&m));
-        m.velocity = velocity;
+        m.core.velocity = velocity;
         m.age = 1;
         bat::setup_animation_states(&mut m);
         m.age = 4;
@@ -1405,7 +1405,7 @@ pub mod tests {
         bat::setup_animation_states(&mut m);
         assert_eq!(m.anim.states[0].started, Some(7.0));
         assert_eq!(m.anim.states[1].started, None);
-        assert_eq!((m.position, m.velocity), (position, velocity));
+        assert_eq!((m.core.position, m.core.velocity), (position, velocity));
     }
 
     #[test]

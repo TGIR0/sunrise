@@ -79,7 +79,11 @@ impl ServerGame<'_> {
             return false;
         };
         if let Some(row) = self.common.general_row(id) {
-            let at = [row.position.x, row.position.y, row.position.z];
+            let at = [
+                row.core.position.x,
+                row.core.position.y,
+                row.core.position.z,
+            ];
             if answer.mark_hurt {
                 self.common.persist.sync_velocity_entities.insert(id);
             }

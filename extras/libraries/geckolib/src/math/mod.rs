@@ -10,7 +10,8 @@ pub mod functions;
 pub mod operator;
 pub mod queries;
 
-use functions::{BuiltinFunction, DEG_TO_RAD_F32};
+use functions::BuiltinFunction;
+use mod_api::mth;
 use operator::Operator;
 use queries::MolangQueries;
 use std::collections::{BTreeSet, HashMap};
@@ -227,11 +228,11 @@ impl MathValue {
     /// immutable.
     pub fn to_radians(self) -> Self {
         match self {
-            Self::Constant(v) => Self::Constant(v * f64::from(DEG_TO_RAD_F32)),
+            Self::Constant(v) => Self::Constant(v * f64::from(mth::DEG_TO_RAD)),
             Self::Program(ops) => {
                 let mut v = Vec::with_capacity(ops.len() + 2);
                 v.extend_from_slice(&ops);
-                v.push(Op::PushConst(f64::from(DEG_TO_RAD_F32)));
+                v.push(Op::PushConst(f64::from(mth::DEG_TO_RAD)));
                 v.push(Op::Bin(Operator::Mul));
                 Self::Program(Arc::from(v))
             }

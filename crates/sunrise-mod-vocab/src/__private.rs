@@ -187,7 +187,7 @@ pub fn block_entity_ticker_runs(kind: crate::BlockEntityTypeKey) -> bool {
         .for_hook(HookId::BlockEntityTick)
         .is_some_and(|table| {
             table
-                .block_entity_kind(|| crate::content::registry_keys::block_entity_type_name(kind))
+                .block_entity_kind_key(Some(kind))
                 .iter()
                 .any(|attached| {
                     crate::runtime::mod_index_on(attached.mod_index)
@@ -229,7 +229,13 @@ pub fn entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool 
     crate::parts::has_part_hook(hook)
         && crate::parts::parts(hook, name)
             .for_hook(hook)
-            .is_some_and(|table| !table.entity(|| Some(kind)).is_empty())
+            .is_some_and(|table| {
+                !table
+                    .entity_key(crate::content::registry_keys::resolved_entity_type_key(
+                        kind,
+                    ))
+                    .is_empty()
+            })
 }
 
 /// A read backend wrapper for a host the game builds narrowed: the mob tick's

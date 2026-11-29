@@ -330,29 +330,29 @@ fn assert_passive_unchanged(game: &ServerGame<'_>, dim: Dim, before: PassiveSnap
 #[inline(always)]
 fn body_identity(body: MembershipBody<'_>) -> (BodyTag, u32, JoinSeq) {
     match body {
-        MembershipBody::Mob(e) => (BodyTag::Mob, e.id, e.join_seq()),
-        MembershipBody::Item(e) => (BodyTag::Item, e.id, e.join_seq()),
-        MembershipBody::Orb(e) => (BodyTag::Orb, e.id, e.join_seq()),
-        MembershipBody::Projectile(e) => (BodyTag::Projectile, e.id, e.join_seq()),
-        MembershipBody::Stand(e) => (BodyTag::Stand, e.id, e.join_seq()),
+        MembershipBody::Mob(e) => (BodyTag::Mob, e.core.id, e.join_seq()),
+        MembershipBody::Item(e) => (BodyTag::Item, e.core.id, e.join_seq()),
+        MembershipBody::Orb(e) => (BodyTag::Orb, e.core.id, e.join_seq()),
+        MembershipBody::Projectile(e) => (BodyTag::Projectile, e.core.id, e.join_seq()),
+        MembershipBody::Stand(e) => (BodyTag::Stand, e.core.id, e.join_seq()),
         MembershipBody::Frame(e) => (BodyTag::Frame, e.id, e.join_seq()),
         MembershipBody::Painting(e) => (BodyTag::Painting, e.id, e.join_seq()),
-        MembershipBody::Boat(e) => (BodyTag::Boat, e.id, e.join_seq()),
-        MembershipBody::Cart(e) => (BodyTag::Cart, e.id, e.join_seq()),
+        MembershipBody::Boat(e) => (BodyTag::Boat, e.core.id, e.join_seq()),
+        MembershipBody::Cart(e) => (BodyTag::Cart, e.core.id, e.join_seq()),
         MembershipBody::Other(e) => (BodyTag::Other, e.id, e.join_seq()),
         MembershipBody::Fangs(e) => (BodyTag::Fangs, e.id, e.join_seq()),
         MembershipBody::Crystal(e) => (BodyTag::Crystal, e.id, e.join_seq()),
         MembershipBody::Dragon(e) => (BodyTag::Dragon, e.id, e.join_seq()),
-        MembershipBody::Tnt(e) => (BodyTag::Tnt, e.id, e.join_seq()),
-        MembershipBody::Falling(e) => (BodyTag::Falling, e.id, e.join_seq()),
-        MembershipBody::Rocket(e) => (BodyTag::Rocket, e.id, e.join_seq()),
+        MembershipBody::Tnt(e) => (BodyTag::Tnt, e.core.id, e.join_seq()),
+        MembershipBody::Falling(e) => (BodyTag::Falling, e.core.id, e.join_seq()),
+        MembershipBody::Rocket(e) => (BodyTag::Rocket, e.core.id, e.join_seq()),
         MembershipBody::Trident(e) => (BodyTag::Trident, e.core.id, e.join_seq()),
         MembershipBody::Spawner(e) => (BodyTag::Spawner, e.id, e.join_seq()),
         MembershipBody::Cloud(e) => (BodyTag::Cloud, e.id, e.join_seq()),
         MembershipBody::Bolt(e) => (BodyTag::Bolt, e.id, e.join_seq()),
         MembershipBody::Cushion(e) => (BodyTag::Cushion, e.id, e.join_seq()),
         MembershipBody::Knot(e) => (BodyTag::Knot, e.id, e.join_seq()),
-        MembershipBody::General(e) => (BodyTag::General, e.id, e.join_seq()),
+        MembershipBody::General(e) => (BodyTag::General, e.core.id, e.join_seq()),
         MembershipBody::InPlacePlayer(p) => (
             BodyTag::InPlacePlayer,
             p.entity_id as u32,
@@ -580,7 +580,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Item,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Item,
             plain,
         ));
@@ -590,7 +590,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Mob,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Mob,
             RowOverrides {
                 mob_removed: e.removed,
@@ -608,7 +608,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Projectile,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Projectile,
             RowOverrides {
                 save: Some(save),
@@ -621,7 +621,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Orb,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Orb,
             plain,
         ));
@@ -631,7 +631,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Falling,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Falling,
             plain,
         ));
@@ -661,7 +661,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Stand,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Stand,
             plain,
         ));
@@ -681,7 +681,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Boat,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Boat,
             plain,
         ));
@@ -691,7 +691,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Cart,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Cart,
             plain,
         ));
@@ -796,7 +796,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Rocket,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Rocket,
             plain,
         ));
@@ -816,7 +816,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::Tnt,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::Tnt,
             plain,
         ));
@@ -842,7 +842,7 @@ fn raw_storage_census(
             dim,
             &sources,
             Kind::General,
-            (e.id, e.join_seq()),
+            (e.core.id, e.join_seq()),
             BodyTag::General,
             RowOverrides {
                 save: Some(save),
@@ -1210,7 +1210,7 @@ fn raw_storage_census(
                             join: pearl.join_seq(),
                             source: Source::Ordinary,
                         },
-                        id: NonZeroU32::new(pearl.id),
+                        id: NonZeroU32::new(pearl.core.id),
                         storage: MembershipStorage::Transferred,
                     },
                     state: MembershipState::Transferred {
@@ -1500,18 +1500,15 @@ fn make_item(id: u32, pos: Vec3) -> ItemEntity {
         fall_distance: 0.0,
         random: LegacyRandom::new(0),
         rotation: [0.0, 0.0],
-        join: Default::default(),
+        core: sunrise_sim::entity_core::EntityCore::new(id, pos, Vec3::ZERO),
         no_gravity: false,
         health: 5,
         fire_ticks: 0,
         synced_fire: false,
-        id,
         stack: ItemStack::new("minecraft:stone", 1),
         thrower: None,
         target: None,
-        position: pos,
         previous: pos,
-        velocity: Vec3::ZERO,
         ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
         vertical_collision: false,
         age: 0,
@@ -1532,12 +1529,9 @@ fn make_tnt(id: u32, pos: Vec3, fuse: i32) -> PrimedTnt {
         size_answer: None,
         attachment_lifetime: Default::default(),
         rotation: [0.0; 2],
-        join: Default::default(),
+        core: sunrise_sim::entity_core::EntityCore::new(id, pos, Vec3::ZERO),
         no_gravity: false,
-        id,
-        position: pos,
         previous: pos,
-        velocity: Vec3::ZERO,
         fuse,
         ticks: 0,
         ground: Default::default(),
@@ -1558,14 +1552,11 @@ fn make_falling(game: &ServerGame<'_>, id: u32, pos: Vec3) -> FallingBlock {
         size_answer: None,
         attachment_lifetime: Default::default(),
         rotation: [0.0; 2],
-        join: Default::default(),
-        id,
+        core: sunrise_sim::entity_core::EntityCore::new(id, pos, Vec3::ZERO),
         state: game.common.world.air,
         blocks_building: false,
         start_pos: Default::default(),
-        position: pos,
         previous: pos,
-        velocity: Vec3::ZERO,
         age: 0,
         no_gravity: false,
         portal: Default::default(),
@@ -1835,7 +1826,7 @@ fn all_bound_families_and_actors_match_raw_storage_oracle() {
         let mob_id = game.take_entity_id();
         game.common.entities.mobs.push(make_pig(game, mob_id, pos));
         let mut proj = Projectile::new(ProjectileKind::Snowball, pos, None);
-        proj.id = game.take_entity_id();
+        proj.core.id = game.take_entity_id();
         game.common.entities.projectiles.push(proj);
         let orb_id = game.take_entity_id();
         game.common
@@ -2004,18 +1995,21 @@ fn all_bound_families_and_actors_match_raw_storage_oracle() {
 #[inline(always)]
 fn legacy_kind(game: &ServerGame<'_>, handle: EntityHandle) -> (Kind, u32) {
     match handle {
-        EntityHandle::Mob(i) => (Kind::Mob, game.common.entities.mobs[i].id),
-        EntityHandle::Item(i) => (Kind::Item, game.common.entities.dropped[i].id),
-        EntityHandle::Boat(i) => (Kind::Boat, game.common.entities.boats[i].id),
-        EntityHandle::Cart(i) => (Kind::Cart, game.common.entities.carts[i].id),
-        EntityHandle::ArmorStand(i) => (Kind::Stand, game.common.entities.armor_stands[i].id),
-        EntityHandle::Tnt(i) => (Kind::Tnt, game.common.entities.tnts[i].id),
-        EntityHandle::Falling(i) => (Kind::Falling, game.common.entities.falling[i].id),
-        EntityHandle::Orb(i) => (Kind::Orb, game.common.entities.orbs[i].id),
-        EntityHandle::Projectile(i) => (Kind::Projectile, game.common.entities.projectiles[i].id),
-        EntityHandle::Rocket(i) => (Kind::Rocket, game.common.entities.rockets[i].id),
+        EntityHandle::Mob(i) => (Kind::Mob, game.common.entities.mobs[i].core.id),
+        EntityHandle::Item(i) => (Kind::Item, game.common.entities.dropped[i].core.id),
+        EntityHandle::Boat(i) => (Kind::Boat, game.common.entities.boats[i].core.id),
+        EntityHandle::Cart(i) => (Kind::Cart, game.common.entities.carts[i].core.id),
+        EntityHandle::ArmorStand(i) => (Kind::Stand, game.common.entities.armor_stands[i].core.id),
+        EntityHandle::Tnt(i) => (Kind::Tnt, game.common.entities.tnts[i].core.id),
+        EntityHandle::Falling(i) => (Kind::Falling, game.common.entities.falling[i].core.id),
+        EntityHandle::Orb(i) => (Kind::Orb, game.common.entities.orbs[i].core.id),
+        EntityHandle::Projectile(i) => (
+            Kind::Projectile,
+            game.common.entities.projectiles[i].core.id,
+        ),
+        EntityHandle::Rocket(i) => (Kind::Rocket, game.common.entities.rockets[i].core.id),
         EntityHandle::Trident(i) => (Kind::Trident, game.common.entities.tridents[i].core.id),
-        EntityHandle::General(i) => (Kind::General, game.common.entities.general.rows[i].id),
+        EntityHandle::General(i) => (Kind::General, game.common.entities.general.rows[i].core.id),
     }
 }
 
@@ -2126,7 +2120,7 @@ fn twelve_family_restriction_matches_legacy_join_order_walk_and_survives_spawns_
             .orbs
             .push(ExperienceOrb::new(o_id, pos, Vec3::ZERO, 5));
         let mut proj = Projectile::new(ProjectileKind::Snowball, pos, None);
-        proj.id = id(game);
+        proj.core.id = id(game);
         game.common.entities.projectiles.push(proj);
         let r_id = id(game);
         game.common
@@ -2177,7 +2171,7 @@ fn twelve_family_restriction_matches_legacy_join_order_walk_and_survives_spawns_
             .entities
             .mobs
             .restore(taken, RestoreOrder::SpawnsFirst);
-        assert!(game.common.entities.mobs[0].join > game.common.entities.mobs[1].join);
+        assert!(game.common.entities.mobs[0].core.join > game.common.entities.mobs[1].core.join);
 
         let mut prefix = Vec::new();
         let err = entity_lists_of!(&game.common).walk_in_join_order(|handle, join| {
@@ -2420,12 +2414,12 @@ fn policy_routes_match_production_predicates_across_subtypes_and_states() {
 
         // Projectile subtypes: saved snowball vs unsaved trident projectile and arrow without state.
         let mut saved_proj = Projectile::new(ProjectileKind::Snowball, pos, None);
-        saved_proj.id = game.take_entity_id();
+        saved_proj.core.id = game.take_entity_id();
         assert!(saved_with_chunk(&saved_proj));
         game.common.entities.projectiles.push(saved_proj);
 
         let mut unsaved_proj = Projectile::new(ProjectileKind::Trident, pos, None);
-        unsaved_proj.id = game.take_entity_id();
+        unsaved_proj.core.id = game.take_entity_id();
         assert!(!saved_with_chunk(&unsaved_proj));
         game.common.entities.projectiles.push(unsaved_proj);
 
@@ -2801,7 +2795,13 @@ fn callback_vetoed_admission_and_provisional_probe_inside_callback() {
                 assert!(cows.next().is_none());
                 id
             };
-            assert!(game.common.entities.mobs.iter().any(|row| row.id == cow_id));
+            assert!(
+                game.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .any(|row| row.core.id == cow_id)
+            );
 
             // 2. Callback-vetoed natural-spawning candidate: stays detached in server.natural_admission.
             let sheep_id = game.take_entity_id();
@@ -3141,7 +3141,7 @@ fn exceptional_owners_and_passenger_tree_match_oracle() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == rider_id)
+            .position(|m| m.core.id == rider_id)
             .unwrap();
         game.common.entities.mobs[rider_idx].extra.mount = None;
         game.common.entities.mobs[rider_idx].extra.passenger = false;
@@ -3187,8 +3187,8 @@ fn exceptional_owners_and_passenger_tree_match_oracle() {
             .mobs
             .push(make_pig(game, end_mob_id, pos));
         let mut pearl = Projectile::new(ProjectileKind::EnderPearl, pos, None);
-        pearl.id = game.take_entity_id();
-        let pearl_id = pearl.id;
+        pearl.core.id = game.take_entity_id();
+        let pearl_id = pearl.core.id;
         game.common.entities.projectiles.push(pearl);
 
         // Gateway beyond radius 512 targets END_SPAWN (chunk 6, 0), which is unloaded so both arrivals queue.

@@ -38,7 +38,8 @@ SURFACE_DEPENDENCIES = {
     "sunrise-mod-vocab": {"sunrise-mod-api", "sunrise-mod-api-macros"},
 }
 MODS = ""
-CLIPPY = f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{pr_ready.CI_CLIPPY_SERVER} || status=$?\nexit "$status"'
+CLIPPY = (f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{pr_ready.CI_CLIPPY_SERVER} || status=$?\n'
+          f'{pr_ready.CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
 
 
 def args(host="local", quick=False, harnesses=False, full=False):
@@ -632,6 +633,15 @@ class PrReadyTests(unittest.TestCase):
                          "cargo test --locked -p core -p sunrise-client -p world --tests")
         self.assertEqual(by_name["doc tests"].command,
                          "cargo test --locked -p core -p sunrise-client -p world --doc")
+
+    def test_a_change_to_the_game_executable_alone_lints_the_vanilla_build(self):
+        # CI lints the vanilla game on every Rust change; nothing depends on sunrise-game, the crate it lints.
+        packages = {name: f"crates/{name}" for name in ("sunrise-client", "sunrise-game")}
+        dependencies = {"sunrise-game": {"sunrise-client"}, "sunrise-client": set()}
+        with mock.patch.object(pr_ready, "affected_here", return_value=[]):
+            steps = pr_ready.plan(args(), "origin/main", {"crates/sunrise-game/src/main.rs"},
+                                  packages, set(packages), dependencies)
+        self.assertEqual({step.name: step for step in steps}["clippy"].command, CLIPPY)
 
     def test_dependent_scope_handles_cycles_and_multiple_changed_crates(self):
         dependencies = {"a": {"b"}, "b": {"a"}, "c": {"b"}, "d": set()}

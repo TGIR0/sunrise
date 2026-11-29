@@ -1623,7 +1623,7 @@ impl Renderer {
         let cloud_quads = if let Some(input) = native_input {
             let (rebuilt, uniform) =
                 crate::spans::time("clouds", || self.cloud_mesh.prepare(input));
-            let vertices = self.cloud_mesh.vertices.len() as u64;
+            let vertices = self.cloud_mesh.vertex_count() as u64;
             if rebuilt && vertices > 0 {
                 if vertices > self.cloud_capacity {
                     self.cloud_capacity = vertices.next_power_of_two();
@@ -1641,6 +1641,8 @@ impl Renderer {
                     bytemuck::cast_slice(&self.cloud_mesh.vertices),
                 );
             }
+            // The GPU buffer holds them now: the draw reads the count, not the CPU copy.
+            self.cloud_mesh.release_vertices();
             self.uploads.buffer(
                 &mut encoder,
                 &self.cloud_uniform,

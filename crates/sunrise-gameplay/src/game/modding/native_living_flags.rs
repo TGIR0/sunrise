@@ -70,7 +70,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -107,7 +107,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -137,7 +137,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -160,7 +160,7 @@ impl crate::game::ServerGame<'_> {
                         crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
                         let w = game.mob_world_base(&[]);
                         let mut events = Vec::new();
-                        let slept = mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+                        let slept = mobs.iter_mut().find(|m| m.core.id == id).is_some_and(|m| {
                             let slept = villager::start_sleeping(m, pos, &w, &mut events);
                             if slept {
                                 sunrise_sim::mobs::living::teleports::set_pos(m, at);
@@ -198,7 +198,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -212,7 +212,7 @@ impl crate::game::ServerGame<'_> {
                         crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
                         let w = game.mob_world_base(&[]);
                         let mut events = Vec::new();
-                        if let Some(m) = mobs.iter_mut().find(|m| m.id == id) {
+                        if let Some(m) = mobs.iter_mut().find(|m| m.core.id == id) {
                             villager::stop_sleeping(m, &w, &mut events);
                         }
                         events
@@ -286,8 +286,8 @@ impl crate::game::ServerGame<'_> {
         let mut world = FlagClimbing {
             world: &self.common.world,
             context: &self.common.loop_context,
-            entity: mob.id,
-            position: BlockPos::containing(mob.position),
+            entity: mob.core.id,
+            position: BlockPos::containing(mob.core.position),
             spectator: false,
             gliding: mob.extra.fall_flying,
         };

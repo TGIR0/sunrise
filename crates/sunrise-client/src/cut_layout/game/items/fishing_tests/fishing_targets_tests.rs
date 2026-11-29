@@ -227,7 +227,7 @@ pub(crate) fn summon_target(
             assert!(game.run_command(
                 r#"summon minecraft:falling_block 3.5 65.0 4.5 {BlockState:"minecraft:sand",Time:1,Motion:[0.0d,0.0d,0.0d]}"#
             ));
-            TrackedTarget::Falling(game.entities.falling.last().unwrap().id)
+            TrackedTarget::Falling(game.entities.falling.last().unwrap().core.id)
         }
         "end_crystal" => {
             assert!(game.run_command("summon minecraft:end_crystal 4.5 64.0 4.5 {}"));
@@ -242,19 +242,19 @@ pub(crate) fn summon_target(
         }
         "armor_stand" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {}"));
-            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_marker" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {Marker:1b}"));
-            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_small" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {Small:1b}"));
-            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_nogravity" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {NoGravity:1b}"));
-            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "leash_knot" => {
             assert!(game.run_command("summon minecraft:leash_knot 3.5 64.375 4.5 {}"));
@@ -283,7 +283,7 @@ pub(crate) fn summon_target(
             assert!(game.run_command(
                 r#"summon minecraft:item 3.5 64.0 4.5 {Item:{id:"minecraft:diamond",count:1},Motion:[0.0d,0.0d,0.0d],PickupDelay:32767}"#
             ));
-            TrackedTarget::Item(game.entities.dropped.last().unwrap().id)
+            TrackedTarget::Item(game.entities.dropped.last().unwrap().core.id)
         }
         other => panic!("unexpected fishing witness target {other}"),
     }
@@ -298,20 +298,20 @@ pub(crate) fn target_kinematics(
             .entities
             .falling
             .iter()
-            .find(|f| f.id == id)
-            .map(|f| (f.position, f.velocity)),
+            .find(|f| f.core.id == id)
+            .map(|f| (f.core.position, f.core.velocity)),
         TrackedTarget::Stand(id) => game
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
-            .map(|a| (a.position, a.velocity)),
+            .find(|a| a.core.id == id)
+            .map(|a| (a.core.position, a.core.velocity)),
         TrackedTarget::Item(id) => game
             .entities
             .dropped
             .iter()
-            .find(|i| i.id == id)
-            .map(|i| (i.position, i.velocity)),
+            .find(|i| i.core.id == id)
+            .map(|i| (i.core.position, i.core.velocity)),
         _ => None,
     }
 }

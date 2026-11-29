@@ -116,17 +116,17 @@ impl OrderedCut {
             .entities
             .orbs
             .iter()
-            .for_each(|e| offer(e.join, Pending::Orb));
+            .for_each(|e| offer(e.core.join, Pending::Orb));
         game.common
             .entities
             .tnts
             .iter()
-            .for_each(|e| offer(e.join, Pending::Tnt));
+            .for_each(|e| offer(e.core.join, Pending::Tnt));
         game.common
             .entities
             .falling
             .iter()
-            .for_each(|e| offer(e.join, Pending::Falling));
+            .for_each(|e| offer(e.core.join, Pending::Falling));
         if let Some(dragon) = game.common.entities.dragon.as_ref() {
             offer(dragon.join, Pending::Dragon);
         }
@@ -257,13 +257,18 @@ impl crate::game::ServerGame<'_> {
                     let Some(i) = self.common.entities.tnts.locate(join) else {
                         continue;
                     };
-                    let at = self.common.entities.tnts[i].position;
+                    let at = self.common.entities.tnts[i].core.position;
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         && self.entity_position_accessible([at.x, at.y, at.z])
                     {
                         let t = &self.common.entities.tnts[i];
-                        crate::game::record_turn!(self.common.dim, t.id, "minecraft:tnt", None);
-                        let area = t.bounds().expand_towards(t.velocity);
+                        crate::game::record_turn!(
+                            self.common.dim,
+                            t.core.id,
+                            "minecraft:tnt",
+                            None
+                        );
+                        let area = t.bounds().expand_towards(t.core.velocity);
                         obstacles
                             .get_or_insert_with(|| {
                                 sunrise_sim::entities::ObstacleGrid::new(
@@ -284,7 +289,7 @@ impl crate::game::ServerGame<'_> {
                     let Some(i) = self.common.entities.falling.locate(join) else {
                         continue;
                     };
-                    let at = self.common.entities.falling[i].position;
+                    let at = self.common.entities.falling[i].core.position;
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         && self.entity_position_accessible([at.x, at.y, at.z])
                     {
@@ -292,11 +297,11 @@ impl crate::game::ServerGame<'_> {
                         let f = &self.common.entities.falling[i];
                         crate::game::record_turn!(
                             self.common.dim,
-                            f.id,
+                            f.core.id,
                             "minecraft:falling_block",
                             None
                         );
-                        let area = f.bounds().expand_towards(f.velocity);
+                        let area = f.bounds().expand_towards(f.core.velocity);
                         obstacles
                             .get_or_insert_with(|| {
                                 sunrise_sim::entities::ObstacleGrid::new(
@@ -324,7 +329,7 @@ impl crate::game::ServerGame<'_> {
                     let Some(i) = self.common.entities.orbs.locate(join) else {
                         continue;
                     };
-                    let at = self.common.entities.orbs[i].position;
+                    let at = self.common.entities.orbs[i].core.position;
                     if !entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         || !self.entity_position_accessible([at.x, at.y, at.z])
                     {
@@ -332,7 +337,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     crate::game::record_turn!(
                         self.common.dim,
-                        self.common.entities.orbs[i].id,
+                        self.common.entities.orbs[i].core.id,
                         "minecraft:experience_orb",
                         None
                     );
@@ -353,7 +358,7 @@ impl crate::game::ServerGame<'_> {
                     // A block of slack around the move: gravity and the pull
                     // towards a player change it before it is made.
                     let o = &self.common.entities.orbs[i];
-                    let area = o.bounds().expand_towards(o.velocity);
+                    let area = o.bounds().expand_towards(o.core.velocity);
                     obstacles
                         .get_or_insert_with(|| {
                             sunrise_sim::entities::ObstacleGrid::new(
@@ -361,7 +366,7 @@ impl crate::game::ServerGame<'_> {
                             )
                         })
                         .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut nearby);
-                    let orb_id = self.common.entities.orbs[i].id;
+                    let orb_id = self.common.entities.orbs[i].core.id;
                     let vanilla = self.saved_refuses_damage(orb_id, "minecraft:lava", false);
                     let server = self.common.is_logical_server();
                     let lava_random = &mut self.server.ordered.lava_random;
@@ -400,17 +405,17 @@ impl crate::game::ServerGame<'_> {
                     let entity = (orb_id, "minecraft:experience_orb");
                     let mut velocity = self.finish_body_restitution(
                         entity,
-                        self.common.entities.orbs[i].position,
+                        self.common.entities.orbs[i].core.position,
                         response,
                     );
                     let Some(mut i) = self.common.entities.orbs.locate(join) else {
                         continue;
                     };
                     let orb = &self.common.entities.orbs[i];
-                    let (footprint, ground) = ((orb.position, orb.bounds()), orb.ground);
+                    let (footprint, ground) = ((orb.core.position, orb.bounds()), orb.ground);
                     self.common
                         .body_motion(&game_side!(self))
-                        .apply_block_speed(orb.position, &mut velocity);
+                        .apply_block_speed(orb.core.position, &mut velocity);
                     if !tick.burnt_out {
                         let writes = self.body_step_on(entity, footprint, &ground, &mut velocity);
                         for write in writes {
@@ -480,7 +485,7 @@ impl crate::game::ServerGame<'_> {
                     let hooks = &self.common.damage_hooks;
                     let side = server_game_side!(self);
                     let o = &mut self.common.entities.orbs[i];
-                    o.velocity = velocity;
+                    o.core.velocity = velocity;
                     let pending_sounds = &mut self.server.pending_sounds;
                     let capture_active = self.server.audio_capture_active;
                     let lava_random = &mut self.server.ordered.lava_random;
@@ -543,7 +548,7 @@ impl crate::game::ServerGame<'_> {
                     );
                     // PowderSnowBlock.entityInside during the move, before an
                     // orb that is done is removed.
-                    let snow = (o.previous, o.position, o.bounds(), o.velocity);
+                    let snow = (o.previous, o.core.position, o.bounds(), o.core.velocity);
                     self.entity_powder_snow_particles(snow.0, snow.1, snow.2, snow.3, false);
                     // Its move is filed at once, also for an orb about to go.
                     let (from, to) = (snow.0, snow.1);
@@ -578,7 +583,7 @@ impl crate::game::ServerGame<'_> {
             self.common
                 .entities
                 .falling
-                .retain(|block| !landed.contains(&block.join));
+                .retain(|block| !landed.contains(&block.core.join));
             landed.clear();
         }
     }
@@ -601,7 +606,7 @@ impl crate::game::ServerGame<'_> {
         let effect = self
             .common
             .body_motion(&game_side!(self))
-            .legacy_contact(o.position, &o.ground);
+            .legacy_contact(o.core.position, &o.ground);
         self.orb_fall(i, step, effect);
     }
 
@@ -620,7 +625,7 @@ impl crate::game::ServerGame<'_> {
             fall -= f64::from(step.moved.y as f32);
         }
         if o.ground.on_ground {
-            let (id, position, bounds) = (o.id, o.position, o.bounds());
+            let (id, position, bounds) = (o.core.id, o.core.position, o.bounds());
             self.common.entities.orbs[i].fall_distance = 0.0;
             if fall > 0.0 {
                 self.nonliving_fall_on(id, position, effect);

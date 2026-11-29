@@ -636,7 +636,7 @@ fn the_dragons_killing_blow_fires_the_living_death_hooks() {
                 Vec3::new(0.0, 80.0, 0.0),
                 Some(Who::Player),
             );
-            shot.id = 912;
+            shot.core.id = 912;
             shot.arrow.as_mut().unwrap().fired_from_weapon = Some(bow);
             game.common.inventory[game.common.selected] =
                 Some(ItemStack::new("minecraft:stick", 1));

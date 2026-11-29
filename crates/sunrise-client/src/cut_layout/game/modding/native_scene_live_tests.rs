@@ -603,7 +603,7 @@ fn scene_entities_are_drawn_and_refused_as_draw_context_entity_refuses_them() {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == pig_id)
+            .find(|m| m.core.id == pig_id)
             .unwrap()
             .invisible = true;
         game.client.frames += 1;
@@ -621,7 +621,7 @@ fn scene_entities_are_drawn_and_refused_as_draw_context_entity_refuses_them() {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == pig_id)
+            .find(|m| m.core.id == pig_id)
             .unwrap()
             .removed = true;
         assert_eq!(

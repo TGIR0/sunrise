@@ -89,9 +89,9 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|stand| stand.id == eid)?;
+                    .find(|stand| stand.core.id == eid)?;
                 (width, height) = sunrise_gameplay_common::game::entity::armor_stand_size(stand);
-                let Vec3 { x, y, z } = stand.position;
+                let Vec3 { x, y, z } = stand.core.position;
                 [x, y, z]
             }
             "minecraft:area_effect_cloud" => {
@@ -174,28 +174,34 @@ impl crate::game::ClientGame<'_> {
             .mob_index
             .get_ref(&self.common.entities.mobs, eid)
         {
-            return Some([m.position.x, m.position.y, m.position.z]);
+            return Some([m.core.position.x, m.core.position.y, m.core.position.z]);
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == eid) {
-            return Some([b.position.x, b.position.y, b.position.z]);
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == eid) {
+            return Some([b.core.position.x, b.core.position.y, b.core.position.z]);
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == eid) {
-            return Some([c.position.x, c.position.y, c.position.z]);
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == eid) {
+            return Some([c.core.position.x, c.core.position.y, c.core.position.z]);
         }
-        if let Some(d) = self.common.entities.dropped.iter().find(|d| d.id == eid) {
-            return Some([d.position.x, d.position.y, d.position.z]);
+        if let Some(d) = self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .find(|d| d.core.id == eid)
+        {
+            return Some([d.core.position.x, d.core.position.y, d.core.position.z]);
         }
-        if let Some(o) = self.common.entities.orbs.iter().find(|o| o.id == eid) {
-            return Some([o.position.x, o.position.y, o.position.z]);
+        if let Some(o) = self.common.entities.orbs.iter().find(|o| o.core.id == eid) {
+            return Some([o.core.position.x, o.core.position.y, o.core.position.z]);
         }
         if let Some(p) = self
             .common
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id == eid)
+            .find(|p| p.core.id == eid)
         {
-            return Some([p.position.x, p.position.y, p.position.z]);
+            return Some([p.core.position.x, p.core.position.y, p.core.position.z]);
         }
         if let Some(t) = self
             .common
@@ -206,17 +212,23 @@ impl crate::game::ClientGame<'_> {
         {
             return Some([t.core.position.x, t.core.position.y, t.core.position.z]);
         }
-        if let Some(r) = self.common.entities.rockets.iter().find(|r| r.id == eid) {
-            return Some([r.position.x, r.position.y, r.position.z]);
+        if let Some(r) = self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .find(|r| r.core.id == eid)
+        {
+            return Some([r.core.position.x, r.core.position.y, r.core.position.z]);
         }
         if let Some(a) = self
             .common
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == eid)
+            .find(|a| a.core.id == eid)
         {
-            return Some([a.position.x, a.position.y, a.position.z]);
+            return Some([a.core.position.x, a.core.position.y, a.core.position.z]);
         }
         if let Some(c) = self.common.entities.cushions.iter().find(|c| c.id == eid) {
             return Some([c.position.x, c.position.y, c.position.z]);
@@ -246,11 +258,17 @@ impl crate::game::ClientGame<'_> {
         if let Some(c) = self.common.entities.crystals.iter().find(|c| c.id == eid) {
             return Some([c.position.x, c.position.y, c.position.z]);
         }
-        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.id == eid) {
-            return Some([t.position.x, t.position.y, t.position.z]);
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == eid) {
+            return Some([t.core.position.x, t.core.position.y, t.core.position.z]);
         }
-        if let Some(f) = self.common.entities.falling.iter().find(|f| f.id == eid) {
-            return Some([f.position.x, f.position.y, f.position.z]);
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == eid)
+        {
+            return Some([f.core.position.x, f.core.position.y, f.core.position.z]);
         }
         if let Some(c) = self
             .common
@@ -321,7 +339,7 @@ impl crate::game::ClientGame<'_> {
         }
         if kind == "minecraft:experience_orb" {
             // Its value (ExperienceOrb.DATA_VALUE) follows in SetEntityData.
-            self.common.entities.orbs.retain(|o| o.id != id as u32);
+            self.common.entities.orbs.retain(|o| o.core.id != id as u32);
             self.common
                 .entities
                 .orbs
@@ -339,7 +357,7 @@ impl crate::game::ClientGame<'_> {
             }
             (mob.yaw, mob.previous_yaw) = (yaw, yaw);
             (mob.head_pitch, mob.previous_head_pitch) = (pitch, pitch);
-            self.common.entities.mobs.retain(|m| m.id != id as u32);
+            self.common.entities.mobs.retain(|m| m.core.id != id as u32);
             self.common.entities.mobs.push(mob);
         }
         if let Some(r) = self.client.remote.as_mut() {
@@ -354,7 +372,7 @@ impl crate::game::ClientGame<'_> {
                 self.common
                     .entities
                     .dropped
-                    .retain(|item| item.id != id as u32);
+                    .retain(|item| item.core.id != id as u32);
                 r.pending_items.remove(&id);
             }
             if kind == "minecraft:item" {

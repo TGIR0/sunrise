@@ -580,7 +580,7 @@ pub trait NativeEntityRefsCommonGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == id)?
+                    .find(|mob| mob.core.id == id)?
                     .kind
                     .type_key
             }
@@ -600,7 +600,7 @@ pub trait NativeEntityRefsCommonGameExt4<'__sg>: crate::game::SideGame<'__sg> {
             Target::Player | Target::Guest(_) => super::native_living_body::PLAYER,
             Target::Mob(id) => {
                 super::native_living_body::body_kind_name(sunrise_sim::health::LivingBody::Mob(
-                    self.entities.mobs.iter().find(|mob| mob.id == id)?,
+                    self.entities.mobs.iter().find(|mob| mob.core.id == id)?,
                 ))
             }
             Target::Item(_) => "minecraft:item",
@@ -609,7 +609,7 @@ pub trait NativeEntityRefsCommonGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)?
+                .find(|p| p.core.id == id)?
                 .entity_type(),
             Target::Stand(_) => super::native_living_body::ARMOR_STAND,
             Target::General(id) => self.general_kind(id)?,
@@ -630,13 +630,13 @@ pub trait NativeEntityRefsCommonGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)?
+                .find(|b| b.core.id == id)?
                 .entity_type_name(),
             Target::Cart(id) => self
                 .entities
                 .carts
                 .iter()
-                .find(|cart| cart.id == id)?
+                .find(|cart| cart.core.id == id)?
                 .kind
                 .id(),
             Target::Other(id) => crate::game::side_ops::player::SideOps::side_other_entity_kind(
@@ -988,7 +988,7 @@ pub trait NativeEntityRefsCommonGameExt6<'__sg>: crate::game::SideGame<'__sg> {
         let Target::Mob(id) = self.native_entity_target(mob.entity())? else {
             return None;
         };
-        let mob = self.entities.mobs.iter().find(|m| m.id == id)?;
+        let mob = self.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(self.mob_portal_eligible(mob))
     }
 }
@@ -1025,7 +1025,7 @@ pub trait NativeEntityRefsCommonGameExt7<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
                     .and_then(|a| a.custom_name.as_ref())
             {
                 return Some(name.plain());
@@ -1044,7 +1044,7 @@ pub trait NativeEntityRefsCommonGameExt7<'__sg>: crate::game::SideGame<'__sg> {
         match self.native_entity_read_target(entity)? {
             Target::Player | Target::Guest(_) => None,
             Target::Mob(id) => {
-                let mob = self.entities.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.entities.mobs.iter().find(|m| m.core.id == id)?;
                 mob.custom_name_text.clone().or_else(|| {
                     mob.custom_name
                         .as_deref()
@@ -1056,7 +1056,7 @@ pub trait NativeEntityRefsCommonGameExt7<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)?
+                .find(|a| a.core.id == id)?
                 .custom_name
                 .clone(),
             Target::Frame(id) => decode(
@@ -1087,7 +1087,7 @@ pub trait NativeEntityRefsCommonGameExt7<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .falling
                 .iter()
-                .find(|f| f.id == id)
+                .find(|f| f.core.id == id)
                 .and_then(|f| f.saved.as_ref())
                 .and_then(|saved| saved.1.get("CustomName"))
                 .or_else(|| self.persist_raw(id)?.get("CustomName"))

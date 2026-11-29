@@ -7,6 +7,7 @@ use crate::game::ServerGame;
 use mod_api::{BlockSide, TransactionContext};
 use std::sync::LazyLock;
 use sunrise_core::nbt::{Compound, JavaString, Tag};
+use sunrise_gameplay_common::game::machine_containers::mod_energy_buffer;
 use sunrise_gameplay_common::game::transactions::{KeptEnergy, entities};
 use sunrise_level::containers::{BlockEntity, ModEnergyBuffer};
 
@@ -49,18 +50,15 @@ impl ServerGame<'_> {
             return None;
         }
         let [x, y, z] = at.pos;
-        let buffer = self
-            .common
-            .world
-            .block_entities
-            .mod_energy(self.common.world.block(x, y, z).0)?;
-        let reached = at.side.is_none_or(|face| {
-            buffer.insert_faces[face as usize] || buffer.extract_faces[face as usize]
-        });
-        match self.common.world.block_entities.get(&(x, y, z)) {
-            Some(BlockEntity::Mod(m)) if reached => Some((buffer, read_energy(&m.nbt))),
-            _ => None,
-        }
+        let world = &self.common.world;
+        let (buffer, entity) = mod_energy_buffer(
+            world,
+            world.block(x, y, z),
+            world.block_entities.get(&(x, y, z)),
+            at.side,
+        )
+        .flatten()?;
+        Some((&**buffer, read_energy(&entity.nbt)))
     }
     /// What the buffer at `at` takes (`insert`) or gives of up to `amount` through its side,
     /// written into its block entity, saved with its chunk and kept by the transaction.
@@ -244,12 +242,14 @@ mod tests {
                 .registry
                 .default_state("minecraft:stone")
                 .unwrap();
-            game.world
-                .block_entities
-                .set_mod_energy(FxHashMap::from_iter([(
-                    block.0,
-                    Arc::new(buffer(1000, 1000, 1000)),
-                )]));
+            // Neither a fill nor a drain by the bottom.
+            let mut faces = [true; 6];
+            faces[Direction::Down as usize] = false;
+            let declared = ModEnergyBuffer {
+                insert_faces: faces,
+                extract_faces: faces,
+                ..buffer(1000, 1000, 1000)
+            };
             let pos = [0, 64, 0];
             assert_eq!(
                 game.level_set_block(level, pos, block, BlockUpdateFlags::NEIGHBORS),
@@ -261,6 +261,44 @@ mod tests {
                 (0, 64, 0),
                 BlockEntity::Mod(Box::new(ModBlockEntity::new("test:battery".into(), fields))),
             );
+            use mod_api::LevelHost as _;
+            use sunrise_gameplay_common::game::GameGameExt1 as _;
+            // Before the block entity pass builds the declared-buffer table (as on a client,
+            // which never builds it), the view cannot resolve the game's buffer at the mod
+            // block entity, and still tells a block with none.
+            assert!(!game.world.block_entities.has_mod_energy_table());
+            game.with_level(|_, world, ticks| {
+                let view = world.view(ticks);
+                assert_eq!(view.has_energy_capability(pos, None), None);
+                assert_eq!(view.has_energy_capability([1, 64, 0], None), Some(false));
+            });
+            game.world
+                .block_entities
+                .set_mod_energy(FxHashMap::from_iter([(block.0, Arc::new(declared))]));
+            // A placement preview that staged a block at `pos` sees no block entity there, so
+            // the buffer does not answer; without the staged block it does.
+            let staged = sunrise_world::level::PreviewBlocks::from_iter([(
+                sunrise_core::position::BlockPos::new(0, 64, 0),
+                block,
+            )]);
+            game.with_placement_preview_level(|_, world, ticks| {
+                let preview = world.view(ticks).previewing(Some(&staged));
+                assert_eq!(preview.has_energy_capability(pos, None), Some(false));
+                let live = world.view(ticks).previewing(None);
+                assert_eq!(live.has_energy_capability(pos, None), Some(true));
+            });
+            // A read level (the one comparator signals and path hooks read) answers the same.
+            let read = sunrise_gameplay_common::game::native_level_signals::ReadLevel::new(
+                &*game,
+                level,
+                &game.world,
+            );
+            assert_eq!(read.has_energy_capability(pos, None), Some(true));
+            assert_eq!(
+                read.has_energy_capability(pos, Some(Direction::Down)),
+                Some(false)
+            );
+            assert_eq!(read.has_energy_capability([1, 64, 0], None), Some(false));
             for id in [13, 14] {
                 game.entities
                     .armor_stands
@@ -273,6 +311,30 @@ mod tests {
                 game.entity(14).unwrap(),
                 game.entity(15).unwrap(),
             );
+            // A level view asks presence without a host or a handler, by the same buffer rule
+            // as acquisition: the buffer answers unsided and from every side but the bottom; a
+            // neighbouring air block and an unloaded column do not.
+            for (at, side, expected) in [
+                (pos, None, Some(true)),
+                (pos, Some(Direction::Up), Some(true)),
+                (pos, Some(Direction::North), Some(true)),
+                (pos, Some(Direction::Down), Some(false)),
+                ([1, 64, 0], None, Some(false)),
+                ([16, 64, 0], None, None),
+            ] {
+                game.with_level(|_, world, ticks| {
+                    assert_eq!(
+                        world.view(ticks).has_energy_capability(at, side),
+                        expected,
+                        "{at:?} {side:?}"
+                    );
+                });
+                if expected.is_some() {
+                    let host: &mut dyn ServerHost = &mut *game;
+                    let acquired = level.capability(host, &ENERGY, at, side).is_some();
+                    assert_eq!(Some(acquired), expected, "{at:?} {side:?}");
+                }
+            }
             let host: &mut dyn ServerHost = game;
             assert!(pig.capability(host, &ENTITY_ENERGY, None).is_none());
             assert!(pig.capability(host, &ENTITY_FLUIDS, None).is_none());

@@ -48,7 +48,7 @@ impl crate::game::ServerGame<'_> {
                 )
             })
             .chain(self.common.entities.carts.iter().map(|c| {
-                let p = c.position;
+                let p = c.core.position;
                 (
                     [p.x - 0.49, p.y, p.z - 0.49],
                     [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -77,7 +77,8 @@ impl crate::game::ServerGame<'_> {
             scratch
                 .inside
                 .extend(sunrise_sim::entities::arrows::blocks_inside(
-                    p.previous, p.position,
+                    p.previous,
+                    p.core.position,
                 ));
         }
         for t in &self.common.entities.tridents {

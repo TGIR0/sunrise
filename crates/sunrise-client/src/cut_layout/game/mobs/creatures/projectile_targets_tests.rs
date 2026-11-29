@@ -166,13 +166,13 @@ pub(crate) fn summon_projectile(
 ) -> (TrackedProj, Option<u32>) {
     if proj == "arrow_skeleton" {
         assert!(game.run_command("summon minecraft:skeleton 0.5 64.0 2.5 {NoAI:1b,Silent:1b}"));
-        let skel_id = game.entities.mobs.last().unwrap().id;
+        let skel_id = game.entities.mobs.last().unwrap().core.id;
         let skel_uuid = Some(game.mob_uuid(skel_id));
         let cmd =
             format!("summon minecraft:arrow 1.5 {y0} 4.5 {{pickup:1b,Motion:[1.0d,0.0d,0.0d]}}");
         assert!(game.run_command(&cmd), "{cmd}");
         let idx = game.entities.projectiles.len() - 1;
-        let id = game.entities.projectiles[idx].id;
+        let id = game.entities.projectiles[idx].core.id;
         game.entities.projectiles.update(idx, |p| {
             p.entity_random().set_seed(proj_seed);
             p.owner = Some(Who::Mob(skel_id));
@@ -230,7 +230,7 @@ pub(crate) fn summon_projectile(
         (TrackedProj::Trident(id), None)
     } else {
         let idx = game.entities.projectiles.len() - 1;
-        let id = game.entities.projectiles[idx].id;
+        let id = game.entities.projectiles[idx].core.id;
         let owner_uuid = game.level.player_uuid;
         game.entities.projectiles.update(idx, |p| {
             p.entity_random().set_seed(proj_seed);
@@ -283,7 +283,7 @@ pub(crate) fn check_case(
         summon_projectile(game, &case.projectile, case.spawn_y, proj_seed);
     game.world.random.set_seed(level_seed);
     let mut seen_drops: std::collections::HashSet<u32> =
-        game.entities.dropped.iter().map(|d| d.id).collect();
+        game.entities.dropped.iter().map(|d| d.core.id).collect();
     let mut expected_drops: BTreeMap<String, u32> = BTreeMap::new();
     let mut actual_drops: BTreeMap<String, u32> = BTreeMap::new();
 
@@ -296,7 +296,7 @@ pub(crate) fn check_case(
 
         // Record new non-terrain item drops surviving the tick.
         for d in &game.entities.dropped {
-            if seen_drops.insert(d.id) {
+            if seen_drops.insert(d.core.id) {
                 let item = d.stack.item.to_string();
                 if item != "minecraft:oak_fence" && item != "minecraft:cobblestone" {
                     *actual_drops.entry(item).or_default() += d.stack.count;
@@ -312,7 +312,7 @@ pub(crate) fn check_case(
         // Check projectile alive and bit-exact kinematics while alive.
         match tracked_proj {
             TrackedProj::Projectile(id) => {
-                let live = game.entities.projectiles.iter().find(|p| p.id == id);
+                let live = game.entities.projectiles.iter().find(|p| p.core.id == id);
                 let alive = live.is_some();
                 if alive != expected.projectile.alive {
                     errors.push(format!(
@@ -321,18 +321,18 @@ pub(crate) fn check_case(
                     ));
                 }
                 if let Some(p) = live {
-                    let pos_b = vec_bits(p.position);
-                    let vel_b = vec_bits(p.velocity);
+                    let pos_b = vec_bits(p.core.position);
+                    let vel_b = vec_bits(p.core.velocity);
                     if pos_b != expected.projectile.pos_bits {
                         errors.push(format!(
                             "{label} t={}: proj pos expected {:?} got {:?} ({:?})",
-                            expected.tick, expected.projectile.pos_bits, pos_b, p.position
+                            expected.tick, expected.projectile.pos_bits, pos_b, p.core.position
                         ));
                     }
                     if vel_b != expected.projectile.vel_bits {
                         errors.push(format!(
                             "{label} t={}: proj vel expected {:?} got {:?} ({:?})",
-                            expected.tick, expected.projectile.vel_bits, vel_b, p.velocity
+                            expected.tick, expected.projectile.vel_bits, vel_b, p.core.velocity
                         ));
                     }
                     if let Some(exp_ig) = expected.projectile.in_ground {
@@ -400,7 +400,7 @@ pub(crate) fn check_case(
         }
         match tracked_target {
             TrackedTarget::Stand(id) => {
-                if let Some(a) = game.entities.armor_stands.iter().find(|a| a.id == id)
+                if let Some(a) = game.entities.armor_stands.iter().find(|a| a.core.id == id)
                     && a.fire_ticks != expected.target.fire_ticks
                 {
                     errors.push(format!(
@@ -439,7 +439,7 @@ pub(crate) fn check_case(
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == pig_id)
+                        .find(|m| m.core.id == pig_id)
                         .is_some_and(|m| matches!(m.extra.leash, Some(Holder::Knot(_))));
                     if leashed != exp_leashed {
                         errors.push(format!(

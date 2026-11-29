@@ -57,9 +57,9 @@ impl GatewayArrival {
     pub fn bind_membership(&mut self, journal: &Journal) {
         if self.membership.record().is_none()
             && let Arriving::Pearl(pearl) = &self.traveller
-            && let Some(id) = std::num::NonZeroU32::new(pearl.id)
+            && let Some(id) = std::num::NonZeroU32::new(pearl.core.id)
         {
-            let location = exceptional_location(Dim::End.key(), Kind::Projectile, pearl.join);
+            let location = exceptional_location(Dim::End.key(), Kind::Projectile, pearl.core.join);
             let details = IdentityDetails {
                 known_uuid: pearl.uuid,
                 ..IdentityDetails::default()

@@ -48,12 +48,12 @@ fn summoned_drowned_hold_shells_as_guaranteed_drops() {
         .mobs
         .iter()
         .filter(|m| m.species() == sunrise_sim::mobs::Species::Drowned)
-        .map(|m| m.id)
+        .map(|m| m.core.id)
         .collect();
     assert_eq!(drowned.len(), 400);
     let (mut live, mut saved, mut guaranteed, mut offhands) = (0, 0, 0, Vec::new());
     for id in drowned {
-        let m = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+        let m = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
         offhands.push(m.extra.off_hand_id().map(str::to_owned));
         if m.extra.off_hand_id() == Some("minecraft:nautilus_shell") {
             live += 1;

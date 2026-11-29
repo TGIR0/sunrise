@@ -142,7 +142,7 @@ impl anim::HumanoidSetup for crate::game::ClientGame<'_> {
             main_arm_pose: main.try_into_api().unwrap(),
             off_arm_pose: off.try_into_api().unwrap(),
         };
-        self.setup_humanoid_parts(mob.id, &mob.kind.id, &humanoid, state.partial, poses);
+        self.setup_humanoid_parts(mob.core.id, &mob.kind.id, &humanoid, state.partial, poses);
     }
 }
 

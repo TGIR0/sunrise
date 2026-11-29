@@ -66,8 +66,8 @@ pub(crate) mod tests {
         game.set_allow_commands(true);
         assert!(game.run_command("summon oak_boat 6.5 100 4.5 {UUID:[I;327,1,0,1]}"));
         let (id, expected) = game.entities.boats.update(0, |boat| {
-            boat.velocity = Vec3::new(0.25, -0.125, 0.5);
-            (boat.id, boat.velocity)
+            boat.core.velocity = Vec3::new(0.25, -0.125, 0.5);
+            (boat.core.id, boat.core.velocity)
         });
         let Held::At(state, quad) = game.boat_holder(Holder::Boat(id), None) else {
             panic!("actual boat holder must resolve");
@@ -76,8 +76,8 @@ pub(crate) mod tests {
         assert!(!quad);
         assert!(game.run_command("summon pig 4.5 100 4.5 {UUID:[I;327,2,0,1],NoAI:1b}"));
         let mob = &mut game.entities.mobs[0];
-        mob.velocity = Vec3::new(-0.5, 0.25, 0.125);
-        let (id, expected) = (mob.id, mob.velocity);
+        mob.core.velocity = Vec3::new(-0.5, 0.25, 0.125);
+        let (id, expected) = (mob.core.id, mob.core.velocity);
         let Held::At(state, quad) = game.boat_holder(Holder::Mob(id), None) else {
             panic!("actual mob holder must resolve");
         };

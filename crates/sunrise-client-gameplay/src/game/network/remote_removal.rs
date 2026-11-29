@@ -31,7 +31,7 @@ impl ClientGame<'_> {
                 include(id);
             }
             if m.extra.rider.is_some() {
-                include(m.id);
+                include(m.core.id);
             }
         }
         for id in self
@@ -54,7 +54,7 @@ impl ClientGame<'_> {
                     .boats
                     .iter()
                     .filter(|b| b.paddle_controller)
-                    .map(|b| b.id),
+                    .map(|b| b.core.id),
             )
             .chain(self.common.riding)
         {
@@ -110,11 +110,11 @@ impl ClientGame<'_> {
                 ids.first().is_none_or(|&removed| id != removed as u32)
             }
         };
-        self.common.entities.mobs.retain(|m| keep(m.id));
-        self.common.entities.orbs.retain(|o| keep(o.id));
-        self.common.entities.dropped.retain(|d| keep(d.id));
-        self.common.entities.falling.retain(|f| keep(f.id));
-        self.common.entities.tnts.retain(|t| keep(t.id));
+        self.common.entities.mobs.retain(|m| keep(m.core.id));
+        self.common.entities.orbs.retain(|o| keep(o.core.id));
+        self.common.entities.dropped.retain(|d| keep(d.core.id));
+        self.common.entities.falling.retain(|f| keep(f.core.id));
+        self.common.entities.tnts.retain(|t| keep(t.core.id));
         if let Some(r) = self.client.remote.as_mut() {
             r.passenger_vehicles.retain(|_, seat| keep(seat.vehicle));
         }

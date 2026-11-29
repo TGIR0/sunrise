@@ -46,14 +46,14 @@ impl crate::game::ClientGame<'_> {
         let vanilla = m.render_glowing(self).then(|| {
             let team = if &*m.kind.id == "minecraft:player" {
                 let names = self.remote_player_names();
-                let name = names.into_iter().find(|(id, _)| *id == m.id);
+                let name = names.into_iter().find(|(id, _)| *id == m.core.id);
                 name.and_then(|(_, name)| self.common.score.board.players_team(&name))
             } else {
                 self.client_mob_team_of(m)
             };
             team_color(team)
         });
-        self.entity_outline(m.id, &m.kind.id, vanilla)
+        self.entity_outline(m.core.id, &m.kind.id, vanilla)
     }
 
     /// Adds one glowing entity's geometry to the outline pass in `rgb`, the textures'

@@ -88,11 +88,11 @@ pub fn knot_bounds(fence: [i32; 3]) -> Aabb {
 }
 
 macro_rules! impl_vanilla_typed_projection {
-    ($($ty:ty $(=> $core:ident)?),+ $(,)?) => {$(
+    ($($ty:ty),+ $(,)?) => {$(
         impl EntityProjection for $ty {
             #[inline(always)]
             fn projected_position(&self) -> Vec3 {
-                self.$($core .)?position
+                self.core.position
             }
             #[inline(always)]
             fn projected_rotation(&self) -> Option<[f32; 2]> {
@@ -117,13 +117,13 @@ impl_vanilla_typed_projection!(
     FallingBlock,
     Projectile,
     Rocket,
-    ThrownTrident => core,
+    ThrownTrident,
 );
 
 impl EntityProjection for GeneralRow {
     #[inline(always)]
     fn projected_position(&self) -> Vec3 {
-        self.position
+        self.core.position
     }
     #[inline(always)]
     fn projected_rotation(&self) -> Option<[f32; 2]> {
@@ -391,31 +391,31 @@ pub fn with_common_entity_projection<R>(
             .entities
             .mobs
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Item(id) => common
             .entities
             .dropped
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Orb(id) => common
             .entities
             .orbs
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Projectile(id) => common
             .entities
             .projectiles
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Stand(id) => common
             .entities
             .armor_stands
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Frame(id) => common
             .entities
@@ -433,13 +433,13 @@ pub fn with_common_entity_projection<R>(
             .entities
             .boats
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Cart(id) => common
             .entities
             .carts
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Crystal(id) => common
             .entities
@@ -463,19 +463,19 @@ pub fn with_common_entity_projection<R>(
             .entities
             .tnts
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Falling(id) => common
             .entities
             .falling
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Rocket(id) => common
             .entities
             .rockets
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Cloud(id) => common
             .entities
@@ -541,17 +541,14 @@ mod tests {
             fall_distance: 0.0,
             random: LegacyRandom::new(0),
             rotation: [45.0, -10.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(101, p, Vec3::new(0.1, 0.2, -0.3)),
             health: 5,
             fire_ticks: 17,
             synced_fire: false,
-            id: 101,
             stack: ItemStack::new("minecraft:stone", 3),
             thrower: None,
             target: None,
-            position: p,
             previous: p,
-            velocity: Vec3::new(0.1, 0.2, -0.3),
             ground: sunrise_world::ground_support::GroundState {
                 on_ground: true,
                 ..Default::default()
@@ -573,7 +570,7 @@ mod tests {
     #[test]
     fn item_entity_projection_matches_body() {
         let item = test_item_entity();
-        assert_eq!(item.projected_position(), item.position);
+        assert_eq!(item.projected_position(), item.core.position);
         assert_eq!(item.projected_rotation(), Some(item.rotation));
         assert_eq!(item.projected_bounds(), Some(item.bounds()));
     }
@@ -587,7 +584,7 @@ mod tests {
             7,
         );
         orb.rotation = [12.5, -5.0];
-        assert_eq!(orb.projected_position(), orb.position);
+        assert_eq!(orb.projected_position(), orb.core.position);
         assert_eq!(orb.projected_rotation(), Some(orb.rotation));
         assert_eq!(orb.projected_bounds(), Some(orb.bounds()));
     }
@@ -596,7 +593,7 @@ mod tests {
     fn boat_projection_matches_body() {
         let mut boat = Boat::new(103, Arc::from("birch"), Vec3::new(3.0, 63.0, -4.0), 90.0);
         boat.pitch = 4.0;
-        assert_eq!(boat.projected_position(), boat.position);
+        assert_eq!(boat.projected_position(), boat.core.position);
         assert_eq!(boat.projected_rotation(), Some([boat.yaw, boat.pitch]));
         assert_eq!(boat.projected_bounds(), Some(boat.bounds()));
     }
@@ -606,7 +603,7 @@ mod tests {
         let mut cart = Minecart::new(104, CartKind::Chest, Vec3::new(4.5, 64.0, 5.5));
         cart.yaw = 180.0;
         cart.pitch = -3.0;
-        assert_eq!(cart.projected_position(), cart.position);
+        assert_eq!(cart.projected_position(), cart.core.position);
         assert_eq!(cart.projected_rotation(), Some([cart.yaw, cart.pitch]));
         assert_eq!(cart.projected_bounds(), Some(cart.bounds()));
     }
@@ -615,7 +612,7 @@ mod tests {
     fn armor_stand_projection_matches_body() {
         let mut stand = ArmorStand::new(105, Vec3::new(-1.0, 64.0, 2.0), 135.0);
         stand.pitch = 6.0;
-        assert_eq!(stand.projected_position(), stand.position);
+        assert_eq!(stand.projected_position(), stand.core.position);
         assert_eq!(stand.projected_rotation(), Some([stand.yaw, stand.pitch]));
         assert_eq!(stand.projected_bounds(), Some(stand.bounds()));
     }
@@ -626,11 +623,8 @@ mod tests {
         let tnt = PrimedTnt {
             attachment_lifetime: Default::default(),
             rotation: [30.0, 5.0],
-            join: Default::default(),
-            id: 106,
-            position: pos,
+            core: sunrise_sim::entity_core::EntityCore::new(106, pos, Vec3::new(0.02, 0.2, -0.02)),
             previous: pos,
-            velocity: Vec3::new(0.02, 0.2, -0.02),
             fuse: 80,
             ticks: 1,
             ground: sunrise_world::ground_support::GroundState {
@@ -648,7 +642,7 @@ mod tests {
             block_state: None,
             size_answer: None,
         };
-        assert_eq!(tnt.projected_position(), tnt.position);
+        assert_eq!(tnt.projected_position(), tnt.core.position);
         assert_eq!(tnt.projected_rotation(), Some(tnt.rotation));
         assert_eq!(tnt.projected_bounds(), Some(tnt.bounds()));
     }
@@ -660,14 +654,11 @@ mod tests {
         let falling = FallingBlock {
             attachment_lifetime: Default::default(),
             rotation: [15.0, -20.0],
-            join: Default::default(),
-            id: 107,
+            core: sunrise_sim::entity_core::EntityCore::new(107, pos, Vec3::new(0.0, -0.04, 0.0)),
             state: sunrise_world::registry::BlockStateId(0),
             blocks_building: true,
             start_pos: BlockPos::new(6, 70, 7),
-            position: pos,
             previous: pos,
-            velocity: Vec3::new(0.0, -0.04, 0.0),
             age: 3,
             no_gravity: false,
             portal: Default::default(),
@@ -689,7 +680,7 @@ mod tests {
             saved: Some(Box::new((uuid, Tag::Compound(Default::default())))),
             size_answer: None,
         };
-        assert_eq!(falling.projected_position(), falling.position);
+        assert_eq!(falling.projected_position(), falling.core.position);
         assert_eq!(falling.projected_rotation(), Some(falling.rotation));
         assert_eq!(falling.projected_bounds(), Some(falling.bounds()));
     }
@@ -697,10 +688,10 @@ mod tests {
     #[test]
     fn projectile_projection_matches_body() {
         let mut shot = Projectile::new(ProjectileKind::Snowball, Vec3::new(7.0, 65.0, 8.0), None);
-        shot.id = 108;
+        shot.core.id = 108;
         shot.yaw = 25.0;
         shot.pitch = -12.0;
-        assert_eq!(shot.projected_position(), shot.position);
+        assert_eq!(shot.projected_position(), shot.core.position);
         assert_eq!(shot.projected_rotation(), Some([shot.yaw, shot.pitch]));
         assert_eq!(shot.projected_bounds(), Some(shot.bounds()));
     }
@@ -709,7 +700,7 @@ mod tests {
     fn rocket_projection_matches_body() {
         let mut rocket = Rocket::remote(109, Vec3::new(8.0, 72.0, 9.0), Vec3::new(0.1, 0.6, 0.2));
         rocket.rotation = [60.0, -30.0];
-        assert_eq!(rocket.projected_position(), rocket.position);
+        assert_eq!(rocket.projected_position(), rocket.core.position);
         assert_eq!(rocket.projected_rotation(), Some(rocket.rotation));
         assert_eq!(rocket.projected_bounds(), Some(rocket.bounds()));
     }
@@ -732,13 +723,14 @@ mod tests {
         mod_platform::testing::with_mods(entries().into(), || {
             mod_platform::__private::part_tests::install_parts_fixture(&entries()).unwrap();
             let row = GeneralRow {
-                id: 111,
+                core: sunrise_sim::entity_core::EntityCore::new(
+                    111,
+                    Vec3::new(1.0, 64.0, 2.0),
+                    Vec3::new(0.1, 0.0, -0.1),
+                ),
                 uuid: [5, 6, 7, 8],
-                join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
                 type_slot: 0,
-                position: Vec3::new(1.0, 64.0, 2.0),
                 previous: Vec3::new(1.0, 64.0, 2.0),
-                velocity: Vec3::new(0.1, 0.0, -0.1),
                 rotation: [33.0, -11.0],
                 previous_rotation: [33.0, -11.0],
                 owner: None,
@@ -764,7 +756,7 @@ mod tests {
                 boarding_cooldown: 0,
                 attachment_lifetime: Default::default(),
             };
-            assert_eq!(row.projected_position(), row.position);
+            assert_eq!(row.projected_position(), row.core.position);
             assert_eq!(row.projected_rotation(), Some(row.rotation));
             assert_eq!(row.projected_bounds(), Some(Entity::bounds(&row)));
         });

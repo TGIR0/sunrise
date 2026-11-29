@@ -38,7 +38,7 @@ impl ServerGame<'_> {
             .dropped
             .iter()
             .rev()
-            .any(|d| d.id == id)
+            .any(|d| d.core.id == id)
             .then(|| EntityRef::new(level.epoch(), id))
     }
     /// Drops `stack` as a broken block drops it (`Block.popResource`): an

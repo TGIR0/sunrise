@@ -115,9 +115,9 @@ impl crate::game::ServerGame<'_> {
             .filter(|m| m.alive())
             .map(|m| {
                 [
-                    m.position.x.floor() as i32,
-                    m.position.y.floor() as i32,
-                    m.position.z.floor() as i32,
+                    m.core.position.x.floor() as i32,
+                    m.core.position.y.floor() as i32,
+                    m.core.position.z.floor() as i32,
                 ]
             })
             .filter(|p| (p[0] - x).abs() <= 3 && (p[2] - z).abs() <= 3 && p[1] >= top.y - 3)
@@ -229,16 +229,36 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == vehicle && !m.removed)
+            .find(|m| m.core.id == vehicle && !m.removed)
         {
-            let y = mob.position.y + f64::from(mob.height());
-            return Some([mob.position.x, y, mob.position.z]);
+            let y = mob.core.position.y + f64::from(mob.height());
+            return Some([mob.core.position.x, y, mob.core.position.z]);
         }
-        if let Some(boat) = self.common.entities.boats.iter().find(|b| b.id == vehicle) {
-            return Some([boat.position.x, boat.position.y + 0.35, boat.position.z]);
+        if let Some(boat) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|b| b.core.id == vehicle)
+        {
+            return Some([
+                boat.core.position.x,
+                boat.core.position.y + 0.35,
+                boat.core.position.z,
+            ]);
         }
-        if let Some(cart) = self.common.entities.carts.iter().find(|c| c.id == vehicle) {
-            return Some([cart.position.x, cart.position.y, cart.position.z]);
+        if let Some(cart) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .find(|c| c.core.id == vehicle)
+        {
+            return Some([
+                cart.core.position.x,
+                cart.core.position.y,
+                cart.core.position.z,
+            ]);
         }
         self.vehicle_position_by_id(vehicle)
     }
@@ -522,8 +542,13 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|m| m.alive() && !hit.contains(&m.id))
-            .filter(|m| in_viewer_box(at, [m.position.x, m.position.y, m.position.z]))
+            .filter(|m| m.alive() && !hit.contains(&m.core.id))
+            .filter(|m| {
+                in_viewer_box(
+                    at,
+                    [m.core.position.x, m.core.position.y, m.core.position.z],
+                )
+            })
             .map(|m| self.mob_entity(m))
             .collect();
         // The item entities in the box are viewers too (`getEntities` is every entity).
@@ -533,8 +558,13 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .filter(|e| !hit_items.contains(&e.id))
-                .filter(|e| in_viewer_box(at, [e.position.x, e.position.y, e.position.z]))
+                .filter(|e| !hit_items.contains(&e.core.id))
+                .filter(|e| {
+                    in_viewer_box(
+                        at,
+                        [e.core.position.x, e.core.position.y, e.core.position.z],
+                    )
+                })
                 .map(|e| self.item_entity_view(e)),
         );
         // The players are entities in that box too, unless the bolt struck
@@ -713,8 +743,8 @@ impl crate::game::ServerGame<'_> {
                 Species::Villager if !peaceful => Some("minecraft:witch"),
                 _ => None,
             };
-            state.hit.push(self.common.entities.mobs[i].id);
-            if !self.lightning_may_strike(self.common.entities.mobs[i].id, bolt) {
+            state.hit.push(self.common.entities.mobs[i].core.id);
+            if !self.lightning_may_strike(self.common.entities.mobs[i].core.id, bolt) {
                 continue;
             }
             if let Some(outcome) = outcome {
@@ -731,11 +761,11 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             let m = &mut self.common.entities.mobs[i];
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             match m.species() {
                 Species::Mooshroom => {
-                    if !state.converted.contains(&m.id) {
-                        state.converted.push(m.id);
+                    if !state.converted.contains(&m.core.id) {
+                        state.converted.push(m.core.id);
                         m.extra.variant = 1 - m.extra.variant.min(1);
                         self.server_play_sound("minecraft:entity.mooshroom.convert", at, 2.0, 1.0);
                     }
@@ -757,18 +787,18 @@ impl crate::game::ServerGame<'_> {
                 }
                 Species::Creeper => {
                     m.extra.charged = true;
-                    powered.push(m.id);
+                    powered.push(m.core.id);
                 }
                 // CopperGolem.thunderHit (after Entity.thunderHit's fire and
                 // damage): once per bolt, an oxidized golem goes back one step
                 // and its weathering timer (or wax, -2) is reset to -1.
-                Species::CopperGolem if !state.converted.contains(&m.id) => {
-                    state.converted.push(m.id);
+                Species::CopperGolem if !state.converted.contains(&m.core.id) => {
+                    state.converted.push(m.core.id);
                     if m.extra.variant > 0 {
                         m.extra.vector[0] = -1.0;
                         m.extra.variant =
                             sunrise_sim::mobs::copper_golem::weather_previous(m.extra.variant);
-                        self.common.persist.force_meta(m.id, 16);
+                        self.common.persist.force_meta(m.core.id, 16);
                     }
                 }
                 _ => {}
@@ -808,9 +838,11 @@ impl crate::game::ServerGame<'_> {
             {
                 let before = self.common.entities.dropped.len();
                 self.break_cushion(i, false);
-                state
-                    .spared
-                    .extend(self.common.entities.dropped[before..].iter().map(|e| e.id));
+                state.spared.extend(
+                    self.common.entities.dropped[before..]
+                        .iter()
+                        .map(|e| e.core.id),
+                );
             }
         }
         // Vehicles, then orbs: `VehicleEntity.hurtServer` for 5 damage (x 10
@@ -834,7 +866,7 @@ impl crate::game::ServerGame<'_> {
             }
             match h {
                 EntityHandle::Boat(i) => {
-                    let id = self.common.entities.boats[i].id;
+                    let id = self.common.entities.boats[i].core.id;
                     let kind = self.common.entities.boats[i].entity_type();
                     let source = sunrise_sim::health::HurtSource {
                         damage_type: "minecraft:lightning_bolt",
@@ -850,7 +882,7 @@ impl crate::game::ServerGame<'_> {
                 }
                 EntityHandle::Cart(i) => {
                     let (id, kind) = (
-                        self.common.entities.carts[i].id,
+                        self.common.entities.carts[i].core.id,
                         self.common.entities.carts[i].kind.id(),
                     );
                     let source = sunrise_sim::health::HurtSource {
@@ -866,7 +898,7 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
                 EntityHandle::Orb(i) => {
-                    let id = self.common.entities.orbs[i].id;
+                    let id = self.common.entities.orbs[i].core.id;
                     let source = sunrise_sim::health::HurtSource {
                         damage_type: "minecraft:lightning_bolt",
                         causing: bolt as i32,
@@ -928,8 +960,8 @@ impl crate::game::ServerGame<'_> {
             }
             left -= 1;
             let e = &self.common.entities.dropped[i];
-            state.hit_items.push(e.id);
-            if !self.lightning_may_strike(e.id, bolt) {
+            state.hit_items.push(e.core.id);
+            if !self.lightning_may_strike(e.core.id, bolt) {
                 continue;
             }
             let e = &mut self.common.entities.dropped[i];
@@ -938,10 +970,10 @@ impl crate::game::ServerGame<'_> {
                 e.fire_ticks = 160;
             }
             // Cushion spare stands in for vanilla's invulnerableTime window.
-            if e.age < 20 && state.spared.contains(&e.id) {
+            if e.age < 20 && state.spared.contains(&e.core.id) {
                 continue;
             }
-            let id = e.id;
+            let id = e.core.id;
             self.hurt_item_entity(
                 id,
                 5.0,
@@ -1020,7 +1052,12 @@ impl crate::game::ServerGame<'_> {
                 let at = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
                 // ServerLevel.tickChunk: a trap horse waits for a player.
                 if let Some(id) = self.spawn_mob_raw("minecraft:skeleton_horse", at, false)
-                    && let Some(h) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+                    && let Some(h) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
                 {
                     h.extra.trap = true;
                     h.extra.age = 0;
@@ -1186,7 +1223,7 @@ mod strike_tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id && !m.removed)
+                        .find(|m| m.core.id == id && !m.removed)
                         .map(|m| m.species())
                 };
                 assert_eq!(kind(game, spared), Some(Species::Pig));
@@ -1195,7 +1232,7 @@ mod strike_tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == spared && !m.removed)
+                    .find(|m| m.core.id == spared && !m.removed)
                     .unwrap();
                 assert!(spared_pig.fire_ticks <= 0, "no fire");
                 let mut heard = heard.lock().unwrap().clone();

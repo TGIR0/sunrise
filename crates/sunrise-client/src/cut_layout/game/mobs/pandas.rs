@@ -103,7 +103,7 @@ pub(crate) mod pickup_tests {
             g.entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && m.extra.main_hand_id() == Some("minecraft:bamboo"))
+                .any(|m| m.core.id == id && m.extra.main_hand_id() == Some("minecraft:bamboo"))
         };
         for _ in 0..20 {
             if holding(&*game) {

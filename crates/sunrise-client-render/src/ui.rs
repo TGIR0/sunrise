@@ -1873,7 +1873,7 @@ pub fn tooltip_sprites(
     }
     true
 }
-fn tooltip_box(
+pub(crate) fn tooltip_box(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
     lines: &[Text],

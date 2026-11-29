@@ -141,8 +141,8 @@ pub(in crate::game) struct DirectHit<'a> {
 impl<'a> DirectHit<'a> {
     pub(in crate::game) fn from_projectile(p: &'a Projectile) -> Self {
         Self {
-            id: p.id,
-            position: p.position,
+            id: p.core.id,
+            position: p.core.position,
             kind: Some(&p.kind),
             projectile: Some(p),
             entity_type: None,
@@ -1563,7 +1563,7 @@ impl crate::game::ServerGame<'_> {
         if id >= SPECIAL
             && mod_api::__private::enabled_listened(mod_api::HookId::LivingDeath)
             && let Some(shot) = direct
-            && self.server.combat.0.attack().projectile != Some(shot.id as i32)
+            && self.server.combat.0.attack().projectile != Some(shot.core.id as i32)
         {
             let attack = self.projectile_attack(shot);
             self.with_attack(attack, hit)
@@ -1738,7 +1738,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|q| q.id == p)
+                .find(|q| q.core.id == p)
                 .map(|q| q.kind.clone()),
             Some(Target::Trident(_)) => Some(ProjectileKind::Trident),
             _ => None,
@@ -1971,7 +1971,7 @@ impl crate::game::ServerGame<'_> {
                 kind,
                 DragonHitOrigin {
                     direct: direct.map(|p| &p.kind),
-                    entity_id: direct.map(|p| p.id as i32),
+                    entity_id: direct.map(|p| p.core.id as i32),
                     from,
                     invulnerability_checked: false,
                     hook_source: None,
@@ -1982,7 +1982,7 @@ impl crate::game::ServerGame<'_> {
         };
         if hooks.death
             && let Some(shot) = direct
-            && self.server.combat.0.attack().projectile != Some(shot.id as i32)
+            && self.server.combat.0.attack().projectile != Some(shot.core.id as i32)
         {
             let attack = self.projectile_attack(shot);
             self.with_attack(attack, hit)
@@ -3141,7 +3141,7 @@ impl crate::game::ServerGame<'_> {
             // part's list in turn, so Thorns' level and dragon draws follow it.
             for part in 0..4 {
                 for (index, &allowed) in allowed.iter().enumerate() {
-                    let id = self.common.entities.mobs[index].id;
+                    let id = self.common.entities.mobs[index].core.id;
                     let plan = self.prepare_knockback_credit(
                         id as i32,
                         Some(Who::Mob(frame.dragon_id)),
@@ -3243,7 +3243,7 @@ impl crate::game::ServerGame<'_> {
                     .mobs
                     .iter()
                     .filter(|m| m.alive())
-                    .map(|m| (m.bounds(), m.position)),
+                    .map(|m| (m.bounds(), m.core.position)),
             )
             .collect();
         let id = self.take_entity_id();
@@ -3323,7 +3323,7 @@ impl crate::game::ServerGame<'_> {
                             "instant_damage",
                         )
                 })
-                .map(|m| (m.id, m.bounds(), m.position))
+                .map(|m| (m.core.id, m.bounds(), m.core.position))
                 .collect()
         };
         let mut harmed: Vec<(FightWho, f32)> = Vec::new();
@@ -3928,8 +3928,16 @@ impl crate::game::ServerGame<'_> {
                 let w = f64::from(m.width()) / 2.0;
                 let h = f64::from(m.height());
                 touches(
-                    Vec3::new(m.position.x - w, m.position.y, m.position.z - w),
-                    Vec3::new(m.position.x + w, m.position.y + h, m.position.z + w),
+                    Vec3::new(
+                        m.core.position.x - w,
+                        m.core.position.y,
+                        m.core.position.z - w,
+                    ),
+                    Vec3::new(
+                        m.core.position.x + w,
+                        m.core.position.y + h,
+                        m.core.position.z + w,
+                    ),
                 )
             })
     }
@@ -4553,7 +4561,7 @@ impl crate::game::ServerGame<'_> {
             owner,
         );
         p.acceleration = 0.1;
-        p.velocity = Vec3::new(n.x * 0.1, n.y * 0.1, n.z * 0.1);
+        p.core.velocity = Vec3::new(n.x * 0.1, n.y * 0.1, n.z * 0.1);
         self.add_fresh_projectile(p);
     }
 }
@@ -5481,13 +5489,17 @@ pub(in crate::game) mod tests {
         let melee = source(DamageKind::PlayerAttack, Some(12), None);
         assert_eq!(melee, ("minecraft:player_attack", 12, 12));
         let mut arrow = Projectile::new(ProjectileKind::Trident, Vec3::ZERO, None);
-        arrow.id = 37;
-        let shot = source(DamageKind::Arrow, Some(12), Some(arrow.id as i32));
+        arrow.core.id = 37;
+        let shot = source(DamageKind::Arrow, Some(12), Some(arrow.core.id as i32));
         assert_eq!(shot, ("minecraft:arrow", 12, 37));
-        let skull = source(DamageKind::WitherSkull, Some(12), Some(arrow.id as i32));
+        let skull = source(
+            DamageKind::WitherSkull,
+            Some(12),
+            Some(arrow.core.id as i32),
+        );
         assert_eq!(skull, ("minecraft:wither_skull", 12, 37));
         // DamageSources.magic(): an ownerless skull names no direct entity.
-        let magic = source(DamageKind::Magic, None, Some(arrow.id as i32));
+        let magic = source(DamageKind::Magic, None, Some(arrow.core.id as i32));
         assert_eq!(magic, ("minecraft:magic", 0, 0));
         let blast = source(DamageKind::Explosion, Some(12), None);
         assert_eq!(blast, ("minecraft:player_explosion", 12, 0));

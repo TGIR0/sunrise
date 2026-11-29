@@ -184,7 +184,7 @@ impl crate::game::ServerGame<'_> {
         cells: &SeenGrid,
         near: &mut Vec<u32>,
     ) -> bool {
-        if !cells.candidates(reach.around(m.position), near) {
+        if !cells.candidates(reach.around(m.core.position), near) {
             near.clear();
             near.extend(0..self.common.entities.carts.len() as u32);
         }
@@ -212,7 +212,7 @@ impl crate::game::ServerGame<'_> {
     /// under water.
     pub(in crate::game) fn server_boat_has_room(&self, i: usize) -> bool {
         let b = &self.common.entities.boats[i];
-        self.seated_passenger_count(b.id) < b.max_passengers() && !b.under_water()
+        self.seated_passenger_count(b.core.id) < b.max_passengers() && !b.under_water()
     }
     /// Where the player in place sits in boat `i` (`AbstractBoat.positionRider`).
     pub(in crate::game) fn server_player_boat_seat(&self, i: usize) -> Vec3 {
@@ -225,7 +225,7 @@ impl crate::game::ServerGame<'_> {
     /// of a first passenger that isn't a player, else last.
     pub(in crate::game) fn server_boat_seat_of(&self, i: usize, rider: u32) -> Vec3 {
         let b = &self.common.entities.boats[i];
-        let seated = self.seated_passengers(b.id);
+        let seated = self.seated_passengers(b.core.id);
         let (index, count) = match seated.iter().position(|&(_, id, _)| id == rider) {
             Some(index) => (index, seated.len()),
             None => match seated.first() {
@@ -255,7 +255,13 @@ impl crate::game::ServerGame<'_> {
                 break;
             };
             root = Some(v);
-            match self.common.entities.mobs.iter().position(|m| m.id == v) {
+            match self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == v)
+            {
                 Some(k) => j = k,
                 None => break,
             }
@@ -297,7 +303,7 @@ impl crate::game::ServerGame<'_> {
     pub fn boat_contacts(&mut self, mut i: usize) {
         let (id, bb, max) = {
             let b = &self.common.entities.boats[i];
-            (b.id, b.bounds(), b.max_passengers())
+            (b.core.id, b.bounds(), b.max_passengers())
         };
         let area = bb.inflate(Vec3::new(
             f64::from(0.2_f32),
@@ -336,13 +342,13 @@ impl crate::game::ServerGame<'_> {
                     return None;
                 }
                 let mb = m.bounds();
-                let team = teams.of(Who::Mob(m.id));
+                let team = teams.of(Who::Mob(m.core.id));
                 let touched = mb.intersects(area) && pushable_by(None, team, true);
                 // Bats push nothing (Bat.pushEntities).
                 let pushes = m.species() != Species::Bat
                     && mb.intersects(bb)
                     && pushable_by(team, None, true);
-                (touched || pushes).then_some((m.id, touched, pushes))
+                (touched || pushes).then_some((m.core.id, touched, pushes))
             })
             .collect();
         let player_team = teams.of(Who::Player);
@@ -363,7 +369,13 @@ impl crate::game::ServerGame<'_> {
         for (mob, touched, pushes) in mobs {
             // By id: a mod's mount hook may have removed mobs since the list
             // was made, which moves the others' indices.
-            let Some(j) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+            let Some(j) = self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == mob)
+            else {
                 continue;
             };
             if touched {
@@ -388,19 +400,22 @@ impl crate::game::ServerGame<'_> {
                         // ends), count its passengers again, and board the
                         // mob only if it is still there, not removed and not
                         // riding.
-                        let Some(now) = self.common.entities.boats.iter().position(|b| b.id == id)
+                        let Some(now) = self
+                            .common
+                            .entities
+                            .boats
+                            .iter()
+                            .position(|b| b.core.id == id)
                         else {
                             return;
                         };
                         i = now;
                         count = self.seated_passenger_count(id);
                         if count < self.common.entities.boats[i].max_passengers()
-                            && let Some(m) = self
-                                .common
-                                .entities
-                                .mobs
-                                .iter_mut()
-                                .find(|m| m.id == mob && !m.removed && m.extra.mount.is_none())
+                            && let Some(m) =
+                                self.common.entities.mobs.iter_mut().find(|m| {
+                                    m.core.id == mob && !m.removed && m.extra.mount.is_none()
+                                })
                         {
                             sunrise_sim::mobs::shulker::on_start_riding(m);
                             m.extra.mount = Some(id);
@@ -423,7 +438,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         for (pb, own, touched, pushes) in players {
-            let Some(v) = push_impulse(self.common.entities.boats[i].position, pb.center())
+            let Some(v) = push_impulse(self.common.entities.boats[i].core.position, pb.center())
                 .filter(|_| boat_pushes(bb, pb, false))
             else {
                 continue;
@@ -433,7 +448,7 @@ impl crate::game::ServerGame<'_> {
                     self.common
                         .entities
                         .boats
-                        .update(i, |b| b.velocity = b.velocity.subtract(v));
+                        .update(i, |b| b.core.velocity = b.core.velocity.subtract(v));
                 }
                 if own && let Some(p) = self.common.player.as_mut() {
                     p.velocity = p.velocity.add_vector(v);
@@ -446,8 +461,8 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             let Some(v) = push_impulse(
-                self.common.entities.boats[i].position,
-                self.common.entities.boats[k].position,
+                self.common.entities.boats[i].core.position,
+                self.common.entities.boats[k].core.position,
             ) else {
                 continue;
             };
@@ -455,13 +470,13 @@ impl crate::game::ServerGame<'_> {
                 self.common
                     .entities
                     .boats
-                    .update(i, |b| b.velocity = b.velocity.subtract(v));
+                    .update(i, |b| b.core.velocity = b.core.velocity.subtract(v));
             }
-            if !self.has_seated_passengers(self.common.entities.boats[k].id) {
+            if !self.has_seated_passengers(self.common.entities.boats[k].core.id) {
                 self.common
                     .entities
                     .boats
-                    .update(k, |b| b.velocity = b.velocity.add_vector(v));
+                    .update(k, |b| b.core.velocity = b.core.velocity.add_vector(v));
             }
         }
         for c in 0..self.common.entities.carts.len() {
@@ -470,8 +485,8 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             let Some(v) = push_impulse(
-                self.common.entities.boats[i].position,
-                self.common.entities.carts[c].position,
+                self.common.entities.boats[i].core.position,
+                self.common.entities.carts[c].core.position,
             ) else {
                 continue;
             };
@@ -479,13 +494,13 @@ impl crate::game::ServerGame<'_> {
                 self.common
                     .entities
                     .boats
-                    .update(i, |b| b.velocity = b.velocity.subtract(v));
+                    .update(i, |b| b.core.velocity = b.core.velocity.subtract(v));
             }
-            if !self.has_seated_passengers(self.common.entities.carts[c].id) {
+            if !self.has_seated_passengers(self.common.entities.carts[c].core.id) {
                 self.common
                     .entities
                     .carts
-                    .update(c, |c| c.velocity = c.velocity.add_vector(v));
+                    .update(c, |c| c.core.velocity = c.core.velocity.add_vector(v));
             }
         }
     }
@@ -498,18 +513,18 @@ impl crate::game::ServerGame<'_> {
         if !boat_pushes(b.bounds(), m.bounds(), false) {
             return;
         }
-        let Some(v) = push_impulse(b.position, m.position) else {
+        let Some(v) = push_impulse(b.core.position, m.core.position) else {
             return;
         };
         if count == 0 {
             self.common
                 .entities
                 .boats
-                .update(i, |b| b.velocity = b.velocity.subtract(v));
+                .update(i, |b| b.core.velocity = b.core.velocity.subtract(v));
         }
         let m = &mut self.common.entities.mobs[j];
         if moved_by_push(m) {
-            m.velocity = m.velocity.add_vector(v);
+            m.core.velocity = m.core.velocity.add_vector(v);
             m.needs_sync = true;
         }
     }
@@ -551,7 +566,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .position(|b| b.id == id)
+                .position(|b| b.core.id == id)
                 .map(|i| {
                     crate::game::record_departure!(
                         self.common.dim,
@@ -566,7 +581,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .position(|c| c.id == id)
+                .position(|c| c.core.id == id)
                 .map(|i| {
                     crate::game::record_departure!(
                         self.common.dim,
@@ -610,31 +625,36 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .position(|b| b.id == id)
+                .position(|b| b.core.id == id)
                 .map(|i| {
                     self.common
                         .entities
                         .boats
-                        .update(i, |b| take(b.position, &mut b.items))
+                        .update(i, |b| take(b.core.position, &mut b.items))
                 }),
             _ => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .position(|c| c.id == id)
+                .position(|c| c.core.id == id)
                 .map(|i| {
                     self.common
                         .entities
                         .carts
-                        .update(i, |c| take(c.position, &mut c.items))
+                        .update(i, |c| take(c.core.position, &mut c.items))
                 }),
         };
         if let Some((at, items)) = slots {
             self.drop_vehicle_contents(at, &items);
         }
         if matches!(target, Target::Boat(_))
-            && let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id)
+            && let Some(i) = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == id)
         {
             self.drop_removed_boat_lead(i);
         }
@@ -643,7 +663,7 @@ impl crate::game::ServerGame<'_> {
     /// `ejectPassengers` when a submerged boat is no longer rideable.
     pub(in crate::game::server_side) fn eject_boat_mobs(&mut self, i: usize) {
         let b = &self.common.entities.boats[i];
-        let (id, y) = (b.id, b.position.y);
+        let (id, y) = (b.core.id, b.core.position.y);
         for rider in self.mob_passenger_ids(id) {
             if self
                 .common
@@ -662,11 +682,12 @@ impl crate::game::ServerGame<'_> {
             else {
                 continue;
             };
-            let at = if let Some(boat) = self.common.entities.boats.iter().find(|b| b.id == id) {
+            let at = if let Some(boat) = self.common.entities.boats.iter().find(|b| b.core.id == id)
+            {
                 self.boat_dismount_target(boat, f64::from(m.width()), m.yaw)
             } else {
                 self.common.removed_vehicle_dismount_point(
-                    m.position,
+                    m.core.position,
                     f64::from(m.width()),
                     f64::from(m.height()),
                     y,

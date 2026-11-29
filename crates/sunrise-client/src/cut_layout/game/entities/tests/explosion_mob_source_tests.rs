@@ -30,7 +30,7 @@ fn blast_boat(
         .unwrap();
     assert_eq!(game.entities.boats.len(), 1, "the boat survives the blast");
     let boat = &game.entities.boats[0];
-    (boat.damage, boat.velocity)
+    (boat.damage, boat.core.velocity)
 }
 
 #[test]

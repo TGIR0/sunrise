@@ -30,6 +30,7 @@ impl ServerGame<'_> {
             game: self,
             subject,
             kind,
+            kind_key: mod_api::__private::resolved_entity_type_key(kind),
         };
         native_general_entity_hurt(mod_api::__private::GeneralEntityHurtCall {
             kind,
