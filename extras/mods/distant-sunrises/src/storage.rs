@@ -1632,9 +1632,9 @@ impl LodIoWorker {
         let st = self.shared.state.lock().unwrap();
         st.pending_octree_loads
             .iter()
-            .filter_map(|(_, (_, dim, pos))| {
-                (dim == dimension)
-                    .then(|| SectionPos::new(pos.detail, pos.x.div_euclid(2), pos.z.div_euclid(2)))
+            .filter(|(_, (_, dim, _))| dim == dimension)
+            .map(|(_, (_, _, pos))| {
+                SectionPos::new(pos.detail, pos.x.div_euclid(2), pos.z.div_euclid(2))
             })
             .collect()
     }

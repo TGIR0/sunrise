@@ -379,6 +379,7 @@ impl Pipeline {
     /// missing leaves and their coarser ancestor chain through `MAX_OCTREE_DETAIL` so saved
     /// coarser sections survive movement or quality increases. Advance `cursor` only after
     /// every cell and ancestor probe of the current leaf is stored or requested.
+    #[cfg(test)]
     fn collect_stored_requests_for_leaves(
         &mut self,
         dim: &str,
