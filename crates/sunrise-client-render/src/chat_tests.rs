@@ -984,33 +984,24 @@ fn refresh_filtered_preserves_scroll_and_replace_by_id_updates_in_place() {
     chat.scroll_by(5, true);
     assert_eq!(chat.scroll, 5);
     // Visibility filter hides half the messages without resetting scroll.
-    chat.rewrap_filtered(&font, &mut |m| m.added % 2 == 0);
+    let mask: Vec<bool> = chat.messages.iter().map(|m| m.added % 2 == 0).collect();
+    chat.rewrap_with_mask(&font, Some(&mask));
     chat.scroll = chat.scroll.min(chat.lines.len());
     assert_eq!(chat.lines.len(), 20);
     assert_eq!(chat.scroll, 5);
     // Replacing a message in place updates its text and optionally refreshes its added tick.
     let target_id = chat.messages[0].id;
     let old_added = chat.messages[0].added;
-    assert!(chat.replace_by_id_with(
-        &font,
-        target_id,
-        Text::literal("updated silent"),
-        99,
-        true,
-        false,
-        &mut |_| true,
-    ));
+    let state = chat
+        .begin_replace_by_id(target_id, Text::literal("updated silent"), 99, false)
+        .expect("target id exists");
+    chat.finish_replace_with(&font, state, true, false, None);
     assert_eq!(chat.messages[0].added, old_added);
     assert_eq!(chat.messages[0].content.plain(), "updated silent");
-    assert!(chat.replace_by_id_with(
-        &font,
-        target_id,
-        Text::literal("updated loud"),
-        99,
-        true,
-        true,
-        &mut |_| true,
-    ));
+    let state = chat
+        .begin_replace_by_id(target_id, Text::literal("updated loud"), 99, true)
+        .expect("target id exists");
+    chat.finish_replace_with(&font, state, true, true, None);
     assert_eq!(chat.messages[0].added, 99);
     assert_eq!(chat.messages[0].content.plain(), "updated loud");
 }

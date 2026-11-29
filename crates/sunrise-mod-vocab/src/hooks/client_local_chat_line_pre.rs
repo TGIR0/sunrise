@@ -9,8 +9,10 @@ pub trait Hooks {
     /// from `ChatListener` for server-sent lines (`client_chat_received`), so
     /// this hook covers every `ChatComponent.addMessage` call site that did not
     /// pass through `client_chat_received`, with no line reported twice:
-    /// - `ClientHost::chat_line` and new `ClientHost::chat_line_tagged` lines
-    ///   (`ChatComponent.addClientSystemMessage`), connected or offline;
+    /// - `ClientHost::chat_line` and `ClientHost::chat_line_tagged` when
+    ///   inserting a new line (`ChatComponent.addClientSystemMessage`), connected
+    ///   or offline (an in-place `chat_line_tagged` replacement updates the
+    ///   existing line directly and does not fire this hook);
     /// - client-generated system notices (`client_system_message`, demo/menu
     ///   notices, screenshot save/cancel notices);
     /// - offline local player chat (`handle_chat_input` with no remote);
@@ -23,8 +25,7 @@ pub trait Hooks {
     /// line, or set `cancel` to suppress insertion and its accounting. Receives
     /// `&mut dyn ClientHost` so a listener can update an earlier stored line
     /// (such as [`ClientHost::chat_replace_message`]) in the same moment it
-    /// cancels a repeat; nested `chat_line` calls from inside a listener do not
-    /// re-enter this hook. Dispatched only when subscribed. Client-side.
+    /// cancels a repeat. Dispatched only when subscribed. Client-side.
     #[hook(
         dispatch = "api_carrier",
         side = "client",

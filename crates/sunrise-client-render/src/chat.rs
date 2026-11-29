@@ -226,6 +226,21 @@ pub struct LineStyle {
     pub show_indicator: bool,
 }
 
+/// Scroll-preservation state captured between [`Chat::begin_replace_by_id`] (or
+/// [`Chat::begin_replace_keyed`]) and [`Chat::finish_replace`].
+#[derive(Clone, Copy, Debug)]
+pub struct ReplaceScrollState {
+    index: usize,
+    newer: usize,
+    old: usize,
+}
+
+enum DeleteOutcome {
+    Replaced,
+    Delayed(u64),
+    NotFound,
+}
+
 #[derive(Clone, Debug)]
 struct Message {
     id: u64,
@@ -406,6 +421,15 @@ impl Chat {
         self.recent.drain(..excess);
         self.scroll = self.scroll.min(self.lines.len());
     }
+    /// Number of stored messages in `allMessages` (newest first).
+    pub fn message_count(&self) -> usize {
+        self.messages.len()
+    }
+    /// Snapshot of stored message `index` if the player's Chat visibility option lets it through.
+    pub fn stored_message_if_shown(&self, index: usize) -> Option<StoredMessage> {
+        let m = self.messages.get(index)?;
+        self.abilities.shows(m.source).then(|| m.to_stored())
+    }
     /// A line a mod keeps under `key`, in the mod `owner`'s own keys: the line already added
     /// under it takes `content` in place (its position among the messages is kept; it counts as
     /// new for the fade, and the lines are wrapped again as `refreshTrimmedMessages` does) and
@@ -434,55 +458,43 @@ impl Chat {
         ticks: u64,
         focused: bool,
     ) -> bool {
-        let Some(index) = self.messages.iter().position(|m| {
+        let Some(state) = self.begin_replace_keyed(owner, key, content, ticks) else {
+            return false;
+        };
+        self.finish_replace_with(font, state, focused, true, None);
+        true
+    }
+    /// First half of an in-place keyed replacement: updates the stored message without rewrapping
+    /// so the caller can evaluate `Hooks::chat_message_visible` with `Chat` in place, then call
+    /// [`Chat::finish_replace`].
+    pub fn begin_replace_keyed(
+        &mut self,
+        owner: &str,
+        key: &str,
+        content: Text,
+        ticks: u64,
+    ) -> Option<ReplaceScrollState> {
+        let index = self.messages.iter().position(|m| {
             m.key
                 .as_ref()
                 .is_some_and(|k| &*k.0 == owner && &*k.1 == key)
-        }) else {
-            return false;
-        };
+        })?;
         let id = self.messages[index].id;
-        self.replace_by_id_with(font, id, content, ticks, focused, true, &mut |_| true)
+        self.begin_replace_by_id(id, content, ticks, true)
     }
-    /// Replaces a stored message by `id` in place (`ChatComponent.deleteMessageOrDelay`'s
-    /// `iterator.set` + `refreshTrimmedMessages`), preserving position, source, tag, signature,
-    /// and scroll. With `refresh_fade = true`, refreshes `added` to `ticks`, logs `[CHAT]`,
-    /// and increments `received`. Returns `false` if `id` is not in history.
-    #[allow(clippy::too_many_arguments)]
-    pub fn replace_by_id(
+    /// First half of an in-place replacement by `id` (`ChatComponent.deleteMessageOrDelay`'s
+    /// `iterator.set`): updates the stored message without rewrapping so the caller can evaluate
+    /// `Hooks::chat_message_visible` with `Chat` in place, then call [`Chat::finish_replace`].
+    /// With `refresh_fade = true`, refreshes `added` to `ticks`, logs `[CHAT]`, and increments
+    /// `received`. Returns `None` if `id` is not in history.
+    pub fn begin_replace_by_id(
         &mut self,
-        atlas: &HudAtlas,
         id: u64,
         content: Text,
         ticks: u64,
-        focused: bool,
         refresh_fade: bool,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) -> bool {
-        self.replace_by_id_with(
-            &atlas.font,
-            id,
-            content,
-            ticks,
-            focused,
-            refresh_fade,
-            visible,
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn replace_by_id_with(
-        &mut self,
-        font: &crate::font::Font,
-        id: u64,
-        content: Text,
-        ticks: u64,
-        focused: bool,
-        refresh_fade: bool,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) -> bool {
-        let Some(index) = self.messages.iter().position(|m| m.id == id) else {
-            return false;
-        };
+    ) -> Option<ReplaceScrollState> {
+        let index = self.messages.iter().position(|m| m.id == id)?;
         if refresh_fade {
             self.log_message(&content);
             self.received += 1;
@@ -497,24 +509,45 @@ impl Chat {
         }
         message.inline_images = None;
         self.inline_images_pending = true;
-        self.rewrap_filtered(font, visible);
-        let new = self.messages[index].wrapped;
+        Some(ReplaceScrollState { index, newer, old })
+    }
+    /// Second half of an in-place replacement: rewraps through optional visibility `mask` and
+    /// preserves the reader's scroll position.
+    pub fn finish_replace(
+        &mut self,
+        atlas: &HudAtlas,
+        state: ReplaceScrollState,
+        focused: bool,
+        refresh_fade: bool,
+        mask: Option<&[bool]>,
+    ) {
+        self.finish_replace_with(&atlas.font, state, focused, refresh_fade, mask);
+    }
+    fn finish_replace_with(
+        &mut self,
+        font: &crate::font::Font,
+        state: ReplaceScrollState,
+        focused: bool,
+        refresh_fade: bool,
+        mask: Option<&[bool]>,
+    ) {
+        self.rewrap_with_mask(font, mask);
+        let new = self.messages.get(state.index).map_or(0, |m| m.wrapped);
         // A reader scrolled up keeps their view: a view that ends below the message's lines moves
         // by the lines the message gained or lost, one that ends inside them stays inside, and a
         // reader at the bottom stays there.
         self.scroll = if self.scroll == 0 {
             0
-        } else if self.scroll >= newer + old {
-            (self.scroll + new).saturating_sub(old)
+        } else if self.scroll >= state.newer + state.old {
+            (self.scroll + new).saturating_sub(state.old)
         } else {
-            self.scroll.min(newer + new)
+            self.scroll.min(state.newer + new)
         };
         if refresh_fade && focused && self.scroll > 0 {
             self.new_since_scroll = true;
         }
         // The lines may now be too few for the scroll position.
         self.scroll_by(0, focused);
-        true
     }
     /// Marks the next message added as `owner`'s line `key` (for [`Chat::replace_keyed`] and
     /// [`Chat::remove_keyed`]). Clear the mark afterwards with [`Chat::clear_next_key`]: a
@@ -527,19 +560,24 @@ impl Chat {
     pub fn clear_next_key(&mut self) {
         self.next_key = None;
     }
-    /// Removes `owner`'s lines kept under `key` from the messages and the wrapped lines; how
-    /// many messages went. Another mod's lines and unkeyed lines are never touched.
-    pub fn remove_keyed(&mut self, atlas: &HudAtlas, owner: &str, key: &str) -> usize {
-        self.remove_keyed_with(&atlas.font, owner, key)
-    }
-    fn remove_keyed_with(&mut self, font: &crate::font::Font, owner: &str, key: &str) -> usize {
+    /// Removes `owner`'s lines kept under `key` from `allMessages` without rewrapping; returns
+    /// how many messages went.
+    pub fn remove_keyed_messages(&mut self, owner: &str, key: &str) -> usize {
         let before = self.messages.len();
         self.messages.retain(|m| {
             !m.key
                 .as_ref()
                 .is_some_and(|k| &*k.0 == owner && &*k.1 == key)
         });
-        let removed = before - self.messages.len();
+        before - self.messages.len()
+    }
+    /// Removes `owner`'s lines kept under `key` from the messages and the wrapped lines; how
+    /// many messages went. Another mod's lines and unkeyed lines are never touched.
+    pub fn remove_keyed(&mut self, atlas: &HudAtlas, owner: &str, key: &str) -> usize {
+        self.remove_keyed_with(&atlas.font, owner, key)
+    }
+    fn remove_keyed_with(&mut self, font: &crate::font::Font, owner: &str, key: &str) -> usize {
+        let removed = self.remove_keyed_messages(owner, key);
         if removed > 0 {
             self.rewrap(font);
             self.scroll = self.scroll.min(self.lines.len());
@@ -572,35 +610,28 @@ impl Chat {
         let tag = indicator.map(|color| std::sync::Arc::new(Tag::system_single_player(color)));
         self.add_message(&atlas.font, content, tag, source, ticks, focused);
     }
-    /// [`Self::add`] with a mod visibility filter (`ChatComponent.visibleMessageFilter`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_filtered(
+    /// First half of [`Self::add`] when `Hooks::chat_message_visible` is listened: inserts the
+    /// message into `allMessages` (logging and counting it) without wrapping lines yet so the
+    /// caller can evaluate visibility with `Chat` in place, then call [`Self::wrap_newest`].
+    pub fn push_unwrapped(
         &mut self,
-        atlas: &HudAtlas,
         content: Text,
         indicator: Option<u32>,
         source: ChatSource,
         ticks: u64,
-        focused: bool,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) {
+    ) -> bool {
         let tag = indicator.map(|color| std::sync::Arc::new(Tag::system_single_player(color)));
-        self.push_message_filtered(
-            &atlas.font,
-            Message {
-                id: 0,
-                added: ticks,
-                wrapped: 0,
-                content,
-                inline_images: None,
-                tag,
-                source,
-                signature: None,
-                key: None,
-            },
-            focused,
-            visible,
-        );
+        self.insert_message_unwrapped(Message {
+            id: 0,
+            added: ticks,
+            wrapped: 0,
+            content,
+            inline_images: None,
+            tag,
+            source,
+            signature: None,
+            key: None,
+        })
     }
     /// `add` of a player message with its signature, which a server's
     /// deletion names it by (`GuiMessage.signature`).
@@ -615,34 +646,42 @@ impl Chat {
     ) {
         self.add_player_message(&atlas.font, content, signature, tag, ticks, focused);
     }
-    /// [`Self::add_signed`] with a mod visibility filter (`ChatComponent.visibleMessageFilter`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_signed_filtered(
+    /// First half of [`Self::add_signed`] when `Hooks::chat_message_visible` is listened.
+    pub fn push_signed_unwrapped(
         &mut self,
-        atlas: &HudAtlas,
         content: Text,
         signature: Option<Signature>,
         tag: Option<Tag>,
         ticks: u64,
-        focused: bool,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) {
-        self.push_message_filtered(
-            &atlas.font,
-            Message {
-                id: 0,
-                added: ticks,
-                wrapped: 0,
-                content,
-                inline_images: None,
-                tag: tag.map(std::sync::Arc::new),
-                source: ChatSource::Player,
-                signature: signature.map(Box::new),
-                key: None,
-            },
-            focused,
-            visible,
-        );
+    ) -> bool {
+        self.insert_message_unwrapped(Message {
+            id: 0,
+            added: ticks,
+            wrapped: 0,
+            content,
+            inline_images: None,
+            tag: tag.map(std::sync::Arc::new),
+            source: ChatSource::Player,
+            signature: signature.map(Box::new),
+            key: None,
+        })
+    }
+    /// Wraps the newest stored message (`self.messages[0]`) into `trimmedMessages`.
+    pub fn wrap_newest(&mut self, atlas: &HudAtlas, focused: bool) {
+        self.wrap_newest_with(&atlas.font, focused);
+    }
+    fn wrap_newest_with(&mut self, font: &crate::font::Font, focused: bool) {
+        let Some(first) = self.messages.first() else {
+            return;
+        };
+        let content = self.message_text(first);
+        let id = first.id;
+        let added = first.added;
+        let tag = first.tag.clone();
+        let count = self.add_lines_parts(font, id, added, &content, tag.as_ref(), focused);
+        if let Some(first) = self.messages.first_mut() {
+            first.wrapped = count;
+        }
     }
     #[cfg(test)]
     fn add_signed_message(
@@ -665,22 +704,19 @@ impl Chat {
         ticks: u64,
         focused: bool,
     ) {
-        self.push_message_filtered(
-            font,
-            Message {
-                id: 0,
-                added: ticks,
-                wrapped: 0,
-                content,
-                inline_images: None,
-                tag: tag.map(std::sync::Arc::new),
-                source: ChatSource::Player,
-                signature: signature.map(Box::new),
-                key: None,
-            },
-            focused,
-            &mut |_| true,
-        );
+        if self.insert_message_unwrapped(Message {
+            id: 0,
+            added: ticks,
+            wrapped: 0,
+            content,
+            inline_images: None,
+            tag: tag.map(std::sync::Arc::new),
+            source: ChatSource::Player,
+            signature: signature.map(Box::new),
+            key: None,
+        }) {
+            self.wrap_newest_with(font, focused);
+        }
     }
     fn add_message(
         &mut self,
@@ -691,45 +727,32 @@ impl Chat {
         ticks: u64,
         focused: bool,
     ) {
-        self.push_message_filtered(
-            font,
-            Message {
-                id: 0,
-                added: ticks,
-                wrapped: 0,
-                content,
-                inline_images: None,
-                tag,
-                source,
-                signature: None,
-                key: None,
-            },
-            focused,
-            &mut |_| true,
-        );
+        if self.insert_message_unwrapped(Message {
+            id: 0,
+            added: ticks,
+            wrapped: 0,
+            content,
+            inline_images: None,
+            tag,
+            source,
+            signature: None,
+            key: None,
+        }) {
+            self.wrap_newest_with(font, focused);
+        }
     }
-    fn push_message_filtered(
-        &mut self,
-        font: &crate::font::Font,
-        mut message: Message,
-        focused: bool,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) {
+    fn insert_message_unwrapped(&mut self, mut message: Message) -> bool {
         if !self.abilities.shows(message.source) {
-            return;
+            return false;
         }
         message.id = self.alloc_id();
         self.log_message(&message.content);
         message.key = self.next_key.take();
         self.received += 1;
-        message.wrapped = if visible(&message.to_stored()) {
-            self.add_lines(font, &message, focused)
-        } else {
-            0
-        };
         self.inline_images_pending = true;
         self.messages.insert(0, message);
         self.messages.truncate(self.history_limit());
+        true
     }
     /// `ChatComponent.logChatMessage`: every message shown is in the log.
     fn log_message(&self, content: &Text) {
@@ -741,16 +764,34 @@ impl Chat {
     }
     /// The lines `message` wraps to, added newest first.
     fn add_lines(&mut self, font: &crate::font::Font, message: &Message, focused: bool) -> usize {
+        let content = self.message_text(message);
+        self.add_lines_parts(
+            font,
+            message.id,
+            message.added,
+            &content,
+            message.tag.as_ref(),
+            focused,
+        )
+    }
+    fn add_lines_parts(
+        &mut self,
+        font: &crate::font::Font,
+        id: u64,
+        added: u64,
+        content: &Text,
+        tag: Option<&std::sync::Arc<Tag>>,
+        focused: bool,
+    ) -> usize {
         let mut count = 0;
         // GuiMessage.splitLines: room for the tag's icon (its width, 4 before and 2 after).
-        let icon = if message.tag.as_ref().is_some_and(|tag| tag.icon) {
+        let icon = if tag.is_some_and(|tag| tag.icon) {
             9 + 4 + 2
         } else {
             0
         };
         let width = self.max_width() - icon;
-        let content = self.message_text(message);
-        for line in font.wrap_components(&content, width) {
+        for line in font.wrap_components(content, width) {
             count += 1;
             if focused && self.scroll > 0 {
                 self.new_since_scroll = true;
@@ -759,10 +800,10 @@ impl Chat {
             self.lines.insert(
                 0,
                 Line {
-                    id: message.id,
-                    added: message.added,
+                    id,
+                    added,
                     content: line,
-                    tag: message.tag.clone(),
+                    tag: tag.cloned(),
                 },
             );
         }
@@ -794,14 +835,14 @@ impl Chat {
             || revision.is_some() && self.inline_images_pending
     }
 
-    /// Prepare image substitutions on stored messages, without changing their source or tags.
-    /// Refreshing the displayed lines also updates their click and hover positions.
-    pub fn refresh_inline_images(
+    /// Prepare image substitutions on stored messages without rewrapping; returns `true` if any
+    /// stored message's cached substitution changed so the caller can rewrap through
+    /// `Hooks::chat_message_visible`.
+    pub fn update_inline_images(
         &mut self,
-        atlas: &HudAtlas,
         revision: Option<[u64; 3]>,
         substitute: impl Fn(&Text) -> Option<Text>,
-    ) {
+    ) -> bool {
         let revision = revision.map(|rev| (rev, self.options.colors));
         let refresh_all = self.inline_images_revision != revision;
         self.inline_images_revision = revision;
@@ -817,51 +858,53 @@ impl Chat {
                 != image_text.as_ref().and_then(Option::as_ref);
             self.messages[i].inline_images = image_text;
         }
-        if changed {
+        changed
+    }
+    /// Prepare image substitutions on stored messages, without changing their source or tags.
+    /// Refreshing the displayed lines also updates their click and hover positions.
+    pub fn refresh_inline_images(
+        &mut self,
+        atlas: &HudAtlas,
+        revision: Option<[u64; 3]>,
+        substitute: impl Fn(&Text) -> Option<Text>,
+    ) {
+        if self.update_inline_images(revision, substitute) {
             self.rewrap(&atlas.font);
         }
     }
 
-    /// `ChatComponent.refreshTrimmedMessages` through a mod visibility filter, without
-    /// resetting scroll (`ChatComponent.setVisibleMessageFilter`).
-    pub fn refresh_filtered(
-        &mut self,
-        atlas: &HudAtlas,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) {
-        self.rewrap_filtered(&atlas.font, visible);
+    /// `ChatComponent.refreshTrimmedMessages` through an optional precomputed visibility `mask`
+    /// (indexed like `self.messages`), without resetting scroll.
+    pub fn refresh_with_mask(&mut self, atlas: &HudAtlas, mask: Option<&[bool]>) {
+        self.rewrap_with_mask(&atlas.font, mask);
         self.scroll = self.scroll.min(self.lines.len());
     }
     /// Re-wrap after a width or scale change (`ChatComponent.rescaleChat`):
     /// `resetChatScroll`, then the messages the Chat option shows.
     pub fn rescale(&mut self, atlas: &HudAtlas) {
-        self.rescale_filtered(atlas, &mut |_| true);
+        self.rescale_with_mask(atlas, None);
     }
-    /// [`Self::rescale`] with a mod visibility filter.
-    pub fn rescale_filtered(
-        &mut self,
-        atlas: &HudAtlas,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) {
+    /// [`Self::rescale`] with an optional precomputed visibility `mask`.
+    pub fn rescale_with_mask(&mut self, atlas: &HudAtlas, mask: Option<&[bool]>) {
         self.scroll = 0;
         self.new_since_scroll = false;
-        self.rewrap_filtered(&atlas.font, visible);
+        self.rewrap_with_mask(&atlas.font, mask);
     }
     /// `ChatComponent.refreshTrimmedMessages`: the lines are laid out again
     /// where the reader was (`chatScrollbarPos` survives a filter change);
     /// `rescale` resets the scroll itself, as `rescaleChat` does.
     fn rewrap(&mut self, font: &crate::font::Font) {
-        self.rewrap_filtered(font, &mut |_| true);
+        self.rewrap_with_mask(font, None);
     }
-    fn rewrap_filtered(
-        &mut self,
-        font: &crate::font::Font,
-        visible: &mut dyn FnMut(&StoredMessage) -> bool,
-    ) {
+    /// `ChatComponent.refreshTrimmedMessages` using an optional visibility `mask` evaluated
+    /// while `Chat` remained in place (no `StoredMessage` clones when `mask` is `None`).
+    pub fn rewrap_with_mask(&mut self, font: &crate::font::Font, mask: Option<&[bool]>) {
         self.lines.clear();
         let mut messages = std::mem::take(&mut self.messages);
-        for m in messages.iter_mut().rev() {
-            m.wrapped = if self.abilities.shows(m.source) && visible(&m.to_stored()) {
+        for (i, m) in messages.iter_mut().enumerate().rev() {
+            let show = self.abilities.shows(m.source)
+                && mask.is_none_or(|mask| mask.get(i).copied().unwrap_or(true));
+            m.wrapped = if show {
                 self.add_lines(font, m, false)
             } else {
                 0
@@ -869,11 +912,19 @@ impl Chat {
         }
         self.messages = messages;
     }
+    /// Updates `self.abilities` without rewrapping; returns `true` when the abilities changed.
+    pub fn update_abilities(&mut self, abilities: ChatAbilities) -> bool {
+        if self.abilities != abilities {
+            self.abilities = abilities;
+            true
+        } else {
+            false
+        }
+    }
     /// `ChatComponent.setVisibleMessageFilter`: the Chat option changed;
     /// the messages it now hides leave the chat, those it shows again return.
     pub fn set_abilities(&mut self, font: &crate::font::Font, abilities: ChatAbilities) {
-        if self.abilities != abilities {
-            self.abilities = abilities;
+        if self.update_abilities(abilities) {
             self.rewrap(font);
         }
     }
@@ -887,6 +938,19 @@ impl Chat {
         self.deletions.clear();
         self.scroll = 0;
     }
+    /// First half of [`Self::delete_message`]: replaces the matching message with the deleted
+    /// marker (or queues a delayed deletion) without rewrapping; returns `true` if a message was
+    /// replaced and the caller must rewrap.
+    pub fn delete_message_unwrapped(&mut self, signature: &Signature, ticks: u64) -> bool {
+        match self.delete_or_delay_unwrapped(signature, ticks) {
+            DeleteOutcome::Delayed(delayed) => {
+                self.deletions.push((Box::new(*signature), delayed));
+                false
+            }
+            DeleteOutcome::Replaced => true,
+            DeleteOutcome::NotFound => false,
+        }
+    }
     /// `ChatComponent.deleteMessage`: the server deleted a message. One
     /// shown for 60 ticks becomes the grey "deleted" marker now; a newer
     /// one waits until then (`messageDeletionQueue`).
@@ -894,9 +958,30 @@ impl Chat {
         self.delete_message_with(&atlas.font, signature, ticks);
     }
     fn delete_message_with(&mut self, font: &crate::font::Font, signature: &Signature, ticks: u64) {
-        if let Some(delayed) = self.delete_or_delay(font, signature, ticks) {
-            self.deletions.push((Box::new(*signature), delayed));
+        if self.delete_message_unwrapped(signature, ticks) {
+            self.rewrap(font);
         }
+    }
+    /// First half of [`Self::tick`]: processes delayed deletions without rewrapping; returns
+    /// `true` if any message was replaced and the caller must rewrap.
+    pub fn tick_deletions_unwrapped(&mut self, ticks: u64) -> bool {
+        let mut deletions = std::mem::take(&mut self.deletions);
+        let mut replaced = false;
+        deletions.retain(|(signature, after)| {
+            if ticks < *after {
+                return true;
+            }
+            match self.delete_or_delay_unwrapped(signature, ticks) {
+                DeleteOutcome::Delayed(_) => true,
+                DeleteOutcome::Replaced => {
+                    replaced = true;
+                    false
+                }
+                DeleteOutcome::NotFound => false,
+            }
+        });
+        self.deletions = deletions;
+        replaced
     }
     /// `ChatComponent.tick` (`processMessageDeletionQueue`): the delayed
     /// deletions whose message has shown long enough.
@@ -904,28 +989,24 @@ impl Chat {
         self.process_deletions(&atlas.font, ticks);
     }
     fn process_deletions(&mut self, font: &crate::font::Font, ticks: u64) {
-        let mut deletions = std::mem::take(&mut self.deletions);
-        deletions.retain(|(signature, after)| {
-            ticks < *after || self.delete_or_delay(font, signature, ticks).is_some()
-        });
-        self.deletions = deletions;
+        if self.tick_deletions_unwrapped(ticks) {
+            self.rewrap(font);
+        }
     }
     /// `ChatComponent.deleteMessageOrDelay`: the newest message with this
     /// signature, replaced by `createDeletedMarker` once 60 ticks have
     /// passed since it was added; otherwise the tick to retry from.
-    fn delete_or_delay(
-        &mut self,
-        font: &crate::font::Font,
-        signature: &Signature,
-        ticks: u64,
-    ) -> Option<u64> {
-        let message = self
+    fn delete_or_delay_unwrapped(&mut self, signature: &Signature, ticks: u64) -> DeleteOutcome {
+        let Some(message) = self
             .messages
             .iter_mut()
-            .find(|m| m.signature.as_deref() == Some(signature))?;
+            .find(|m| m.signature.as_deref() == Some(signature))
+        else {
+            return DeleteOutcome::NotFound;
+        };
         let deletable = message.added + DELETION_DELAY;
         if ticks < deletable {
-            return Some(deletable);
+            return DeleteOutcome::Delayed(deletable);
         }
         *message = Message {
             id: message.id,
@@ -939,9 +1020,7 @@ impl Chat {
             key: None,
         };
         self.inline_images_pending = true;
-        // refreshTrimmedMessages.
-        self.rewrap(font);
-        None
+        DeleteOutcome::Replaced
     }
     /// `ChatComponent.DELETED_CHAT_MESSAGE`: grey, italic.
     fn deleted_marker() -> Text {

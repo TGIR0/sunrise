@@ -8,7 +8,7 @@ pub mod history;
 pub mod search;
 pub mod settings;
 
-use crate::history::{ChatHistory, IncomingAction, local_time};
+use crate::history::{ChatHistory, IncomingAction, IncomingMessage, local_time};
 use crate::search::SearchState;
 use crate::settings::{ChatPlusSettings, Snapshot};
 use mod_api::{
@@ -67,12 +67,12 @@ impl ChatPlusMod {
     }
 
     fn open_search(&self, host: &mut dyn ClientHost, screen_size: [f32; 2]) {
-        let built = self
+        let Some(field) = self
             .state
             .lock()
             .ok()
-            .and_then(|st| st.search.build_open(screen_size));
-        let Some((rect, field)) = built else {
+            .and_then(|st| st.search.build_open(screen_size))
+        else {
             return;
         };
         let Some(widgets) = host.screen_widgets() else {
@@ -81,7 +81,7 @@ impl ChatPlusMod {
         let id = widgets.add_text_field(field);
         widgets.set_initial_focus(id);
         if let Ok(mut st) = self.state.lock() {
-            st.search.finish_open(id, rect);
+            st.search.finish_open(id);
         }
     }
 
@@ -116,20 +116,20 @@ impl ChatPlusMod {
         };
         let raw = message.clone();
         let resolved_plain = host.text_string(&raw);
+        let incoming = IncomingMessage {
+            raw: &raw,
+            resolved_plain: &resolved_plain,
+            source,
+            signed,
+            has_tag,
+            time,
+        };
         let action = {
             let Ok(mut st) = self.state.lock() else {
                 return Flow::Continue;
             };
-            st.history.on_incoming(
-                &raw,
-                &resolved_plain,
-                source,
-                signed,
-                has_tag,
-                time,
-                snap.timestamps,
-                snap.compact,
-            )
+            st.history
+                .on_incoming(&incoming, snap.timestamps, snap.compact)
         };
         match action {
             IncomingAction::MergeInto { id, formatted } => {
@@ -137,15 +137,9 @@ impl ChatPlusMod {
                     return Flow::Cancel;
                 }
                 if let Ok(mut st) = self.state.lock()
-                    && let Some(decorated) = st.history.fallback_after_missing_target(
-                        &raw,
-                        &resolved_plain,
-                        source,
-                        signed,
-                        has_tag,
-                        time,
-                        snap.timestamps,
-                    )
+                    && let Some(decorated) = st
+                        .history
+                        .fallback_after_missing_target(&incoming, snap.timestamps)
                 {
                     *message = decorated;
                 }
@@ -186,6 +180,7 @@ impl mod_api::Hooks for ChatPlusMod {
                 return;
             };
             st.settings.migrate_if_needed(host);
+            st.history.clear_pending();
             let snap = st.settings.snapshot(host);
             let reformat = if st.last_timestamps != Some(snap.timestamps) {
                 let first = st.last_timestamps.is_none();
@@ -243,16 +238,21 @@ impl mod_api::Hooks for ChatPlusMod {
 
     fn chat_message_visible(&self, host: &dyn ClientHost, event: &mut ChatMessageVisibleEvent<'_>) {
         let limit = host.chat_history_limit() as usize;
-        let query = {
-            let Ok(mut st) = self.state.lock() else {
+        let (needs_text, query) = {
+            let Ok(st) = self.state.lock() else {
                 return;
             };
-            st.history.observe_stored(event.message.id, limit);
-            st.search.query()
+            let query = st.search.query();
+            (st.history.has_pending() || query.is_some(), query)
         };
-        if let Some(query) = query {
-            let displayed = host.text_string(&event.message.content);
-            if let Ok(st) = self.state.lock()
+        let displayed = if needs_text {
+            host.text_string(&event.message.content)
+        } else {
+            String::new()
+        };
+        if let Ok(mut st) = self.state.lock() {
+            st.history.observe_stored(event.message, &displayed, limit);
+            if let Some(query) = query
                 && !st
                     .history
                     .matches_query(event.message.id, &displayed, &query)
@@ -297,22 +297,9 @@ impl mod_api::Hooks for ChatPlusMod {
             }
             return Flow::Cancel;
         }
-        if is_open {
-            if event.key == "key.keyboard.escape" {
-                self.close_search(host);
-                return Flow::Cancel;
-            }
-            if matches!(event.key, "key.keyboard.enter" | "key.keyboard.kp.enter")
-                && let Some(rect) = self.state.lock().ok().and_then(|st| st.search.rect())
-            {
-                let search_focused = host.screen_focus().is_some_and(|f| {
-                    (f.rect[0] - rect[0]).abs() < 1.0 && (f.rect[1] - rect[1]).abs() < 1.0
-                });
-                if search_focused {
-                    self.close_search(host);
-                    return Flow::Cancel;
-                }
-            }
+        if is_open && event.key == "key.keyboard.escape" {
+            self.close_search(host);
+            return Flow::Cancel;
         }
         Flow::Continue
     }

@@ -137,8 +137,6 @@ pub struct ChatUiState {
     pub chat_screen: Option<ChatScreen>,
     /// `ChatComponent.latestDraft`.
     pub chat_draft: Option<ChatDraft>,
-    /// Re-entrancy guard for `Hooks::client_local_chat_line_pre`.
-    pub(in crate::game) in_local_chat_line_pre: bool,
     /// When the chat screen opened (its input took the focus: the cursor blink).
     pub chat_opened: Option<std::time::Instant>,
     /// The chat screen is `InBedChatScreen`: the sleeper's, with a Leave Bed button.
@@ -574,6 +572,7 @@ impl crate::game::ClientGame<'_> {
             .chat_ui
             .chat
             .set_history_limit(usize::try_from(limit).unwrap_or(usize::MAX));
+        self.refresh_chat();
     }
 
     /// Convert engine `ChatSource` to API `ChatLineSource`.
@@ -620,28 +619,41 @@ impl crate::game::ClientGame<'_> {
         visible
     }
 
+    /// Evaluate `Hooks::chat_message_visible` across all currently stored messages with
+    /// `self.client.chat_ui.chat` intact in place. Returns `None` when no mod subscribes,
+    /// avoiding any `StoredMessage` clones.
+    pub(in crate::game) fn chat_visibility_mask(&self) -> Option<Vec<bool>> {
+        if !mod_api::__private::listened(mod_api::HookId::ChatMessageVisible) {
+            return None;
+        }
+        let count = self.client.chat_ui.chat.message_count();
+        let mut mask = vec![false; count];
+        for i in (0..count).rev() {
+            if let Some(stored) = self.client.chat_ui.chat.stored_message_if_shown(i) {
+                mask[i] = self.chat_message_visible_hook(&stored);
+            }
+        }
+        Some(mask)
+    }
+
     /// `Hooks::client_local_chat_line_pre`: returns `false` when cancelled.
     pub(in crate::game) fn local_chat_line_pre(
         &mut self,
         source: ChatSource,
         text: &mut Text,
     ) -> bool {
-        if self.client.chat_ui.in_local_chat_line_pre
-            || !mod_api::__private::listened(mod_api::HookId::ClientLocalChatLinePre)
-        {
+        if !mod_api::__private::listened(mod_api::HookId::ClientLocalChatLinePre) {
             return true;
         }
         let Ok(mut message) = sunrise_sim::api_text::to_api(text) else {
             return true;
         };
         let mut cancel = false;
-        self.client.chat_ui.in_local_chat_line_pre = true;
         self.native_client_local_chat_line_pre(mod_api::__private::ClientLocalChatLinePreCall {
             source: Self::api_chat_source(source),
             message: &mut message,
             cancel: &mut cancel,
         });
-        self.client.chat_ui.in_local_chat_line_pre = false;
         if cancel {
             return false;
         }
@@ -681,54 +693,80 @@ impl crate::game::ClientGame<'_> {
         let ticks = self.visual_ticks();
         let focused = self.client.screen == Screen::Chat;
         let plain = refresh_fade.then(|| text.plain());
-        let replaced = if mod_api::__private::listened(mod_api::HookId::ChatMessageVisible) {
-            let mut chat = std::mem::take(&mut self.client.chat_ui.chat);
-            let ok = chat.replace_by_id(
-                &self.client.gui.atlas,
-                id.raw(),
-                text,
-                ticks,
-                focused,
-                refresh_fade,
-                &mut |m| self.chat_message_visible_hook(m),
-            );
-            self.client.chat_ui.chat = chat;
-            ok
-        } else {
-            self.client.chat_ui.chat.replace_by_id(
-                &self.client.gui.atlas,
-                id.raw(),
-                text,
-                ticks,
-                focused,
-                refresh_fade,
-                &mut |_| true,
-            )
+        let Some(state) =
+            self.client
+                .chat_ui
+                .chat
+                .begin_replace_by_id(id.raw(), text, ticks, refresh_fade)
+        else {
+            return false;
         };
-        if replaced && let Some(plain) = plain {
+        let mask = self.chat_visibility_mask();
+        self.client.chat_ui.chat.finish_replace(
+            &self.client.gui.atlas,
+            state,
+            focused,
+            refresh_fade,
+            mask.as_deref(),
+        );
+        if let Some(plain) = plain {
             self.record_received_chat(plain);
         }
-        replaced
+        true
     }
 
     /// `ClientHost::refresh_chat` (`ChatComponent.setVisibleMessageFilter` /
     /// `refreshTrimmedMessages`, preserving scroll).
     pub(in crate::game) fn refresh_chat(&mut self) {
-        if mod_api::__private::listened(mod_api::HookId::ChatMessageVisible) {
-            let mut chat = std::mem::take(&mut self.client.chat_ui.chat);
-            chat.refresh_filtered(&self.client.gui.atlas, &mut |m| {
-                self.chat_message_visible_hook(m)
-            });
-            self.client.chat_ui.chat = chat;
-        } else {
-            self.client
-                .chat_ui
-                .chat
-                .refresh_filtered(&self.client.gui.atlas, &mut |_| true);
+        let mask = self.chat_visibility_mask();
+        self.client
+            .chat_ui
+            .chat
+            .refresh_with_mask(&self.client.gui.atlas, mask.as_deref());
+    }
+
+    /// `ChatComponent.rescaleChat`: resets scroll and rewraps through `Hooks::chat_message_visible`.
+    pub fn rescale_chat(&mut self) {
+        let mask = self.chat_visibility_mask();
+        self.client
+            .chat_ui
+            .chat
+            .rescale_with_mask(&self.client.gui.atlas, mask.as_deref());
+    }
+
+    /// `ChatComponent.setVisibleMessageFilter` for the player's Chat option, preserving
+    /// `Hooks::chat_message_visible` on rewrap.
+    pub fn set_chat_abilities(&mut self, abilities: sunrise_client::chat::ChatAbilities) {
+        if self.client.chat_ui.chat.update_abilities(abilities) {
+            self.refresh_chat();
         }
     }
 
-    /// Insert a chat line into `Chat`, applying `Hooks::chat_message_visible` when subscribed.
+    /// `ChatComponent.deleteMessage`, preserving `Hooks::chat_message_visible` on rewrap.
+    pub fn delete_chat_message(
+        &mut self,
+        signature: &sunrise_protocol::secure_chat::Signature,
+        ticks: u64,
+    ) {
+        if self
+            .client
+            .chat_ui
+            .chat
+            .delete_message_unwrapped(signature, ticks)
+        {
+            self.refresh_chat();
+        }
+    }
+
+    /// `ChatComponent.tick` (`processMessageDeletionQueue`), preserving
+    /// `Hooks::chat_message_visible` on rewrap.
+    pub fn tick_chat(&mut self, ticks: u64) {
+        if self.client.chat_ui.chat.tick_deletions_unwrapped(ticks) {
+            self.refresh_chat();
+        }
+    }
+
+    /// Insert a chat line into `Chat`, applying `Hooks::chat_message_visible` with `Chat` in place.
     pub(in crate::game) fn chat_add_line(
         &mut self,
         content: Text,
@@ -738,17 +776,25 @@ impl crate::game::ClientGame<'_> {
         focused: bool,
     ) {
         if mod_api::__private::listened(mod_api::HookId::ChatMessageVisible) {
-            let mut chat = std::mem::take(&mut self.client.chat_ui.chat);
-            chat.add_filtered(
-                &self.client.gui.atlas,
-                content,
-                indicator,
-                source,
-                ticks,
-                focused,
-                &mut |m| self.chat_message_visible_hook(m),
-            );
-            self.client.chat_ui.chat = chat;
+            if self
+                .client
+                .chat_ui
+                .chat
+                .push_unwrapped(content, indicator, source, ticks)
+            {
+                let show = self
+                    .client
+                    .chat_ui
+                    .chat
+                    .stored_message_if_shown(0)
+                    .is_none_or(|stored| self.chat_message_visible_hook(&stored));
+                if show {
+                    self.client
+                        .chat_ui
+                        .chat
+                        .wrap_newest(&self.client.gui.atlas, focused);
+                }
+            }
         } else {
             self.client.chat_ui.chat.add(
                 &self.client.gui.atlas,
@@ -787,14 +833,20 @@ impl crate::game::ClientGame<'_> {
         let ticks = self.visual_ticks();
         let focused = self.client.screen == Screen::Chat;
         let plain = text.plain();
-        if self.client.chat_ui.chat.replace_keyed(
-            &self.client.gui.atlas,
-            owner,
-            tag,
-            text.clone(),
-            ticks,
-            focused,
-        ) {
+        if let Some(state) =
+            self.client
+                .chat_ui
+                .chat
+                .begin_replace_keyed(owner, tag, text.clone(), ticks)
+        {
+            let mask = self.chat_visibility_mask();
+            self.client.chat_ui.chat.finish_replace(
+                &self.client.gui.atlas,
+                state,
+                focused,
+                true,
+                mask.as_deref(),
+            );
             self.record_received_chat(plain);
             return;
         }
@@ -808,10 +860,11 @@ impl crate::game::ClientGame<'_> {
         let Some(owner) = mod_api::content::crash::current_native_mod() else {
             return 0;
         };
-        self.client
-            .chat_ui
-            .chat
-            .remove_keyed(&self.client.gui.atlas, owner, tag)
+        let removed = self.client.chat_ui.chat.remove_keyed_messages(owner, tag);
+        if removed > 0 {
+            self.refresh_chat();
+        }
+        removed
     }
     /// A client-side system message written directly to `ui.chat`.
     pub fn client_system_message(&mut self, text: Text) {
@@ -1378,12 +1431,13 @@ impl crate::game::ClientGame<'_> {
         }
         let revision = self.inline_images_revision();
         if self.client.chat_ui.chat.inline_images_stale(revision) {
-            // Layout borrows a read-only Host while asking listeners.
             let mut chat = std::mem::take(&mut self.client.chat_ui.chat);
-            chat.refresh_inline_images(&self.client.gui.atlas, revision, |text| {
-                self.substitute_inline_images(text)
-            });
+            let changed =
+                chat.update_inline_images(revision, |text| self.substitute_inline_images(text));
             self.client.chat_ui.chat = chat;
+            if changed {
+                self.refresh_chat();
+            }
         }
         self.client.chat_ui.chat.hide_indicator = !self.client.settings.extras.chat_indicator;
         let now = self.visual_ticks() as f32 + self.common.clock.fraction() as f32;
@@ -1395,8 +1449,7 @@ impl crate::game::ClientGame<'_> {
         self.native_customize_chat_overlay(width, height, focused, &mut x, &mut y);
         let offset = [(x - home_x) as f32, (y - home_y) as f32];
         if mod_api::__private::listened(mod_api::HookId::CustomizeChatLine) {
-            let chat = std::mem::take(&mut self.client.chat_ui.chat);
-            chat.draw_at_with(
+            self.client.chat_ui.chat.draw_at_with(
                 batch,
                 &self.client.gui.atlas,
                 now,
@@ -1415,7 +1468,6 @@ impl crate::game::ClientGame<'_> {
                     });
                 }),
             );
-            self.client.chat_ui.chat = chat;
         } else {
             self.client
                 .chat_ui

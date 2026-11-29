@@ -14,10 +14,11 @@ pub trait Hooks {
     /// `alpha` arrives as vanilla computed it (`AlphaCalculator.timeBased`, or
     /// `1.0` when focused); scale it rather than recomputing vanilla's fade.
     /// `x_offset` and `y_offset` start at `0.0` (in chat-scaled GUI pixels) and
-    /// `show_indicator` starts `true`. The resulting `alpha`, `x_offset`,
-    /// `y_offset` and `show_indicator` are computed once per visible line and
-    /// applied to its background, text, and indicator tag alike across both
-    /// render passes. Client-side.
+    /// `show_indicator` starts as the engine's current indicator visibility
+    /// (`true` unless indicators are hidden by settings). The resulting `alpha`,
+    /// `x_offset`, `y_offset` and `show_indicator` are computed once per visible
+    /// line and applied to its background, text, and indicator tag alike across
+    /// both render passes. Client-side.
     #[hook(
         receiver = "read",
         dispatch = "api_carrier",

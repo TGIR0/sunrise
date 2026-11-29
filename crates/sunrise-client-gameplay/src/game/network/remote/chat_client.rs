@@ -35,11 +35,7 @@ impl crate::game::ClientGame<'_> {
         true
     }
     /// A received server system chat line that already passed through `client_chat_received`.
-    pub(in crate::game::client_side) fn add_received_system_chat_line(
-        &mut self,
-        content: Text,
-        source: ChatSource,
-    ) -> bool {
+    pub fn add_received_system_chat_line(&mut self, content: Text, source: ChatSource) -> bool {
         if !self.client.chat_ui.chat.shows(source) {
             return false;
         }
@@ -145,10 +141,7 @@ impl crate::game::ClientGame<'_> {
         r.secure_chat.ignore_pending(&signature);
         if !r.remove_queued_chat(&signature) {
             let ticks = self.visual_ticks();
-            self.client
-                .chat_ui
-                .chat
-                .delete_message(&self.client.gui.atlas, &signature, ticks);
+            self.delete_chat_message(&signature, ticks);
         }
         Ok(())
     }
@@ -165,17 +158,25 @@ impl crate::game::ClientGame<'_> {
         let ticks = self.visual_ticks();
         if source == ChatSource::Player {
             if mod_api::__private::listened(mod_api::HookId::ChatMessageVisible) {
-                let mut chat = std::mem::take(&mut self.client.chat_ui.chat);
-                chat.add_signed_filtered(
-                    &self.client.gui.atlas,
-                    content,
-                    signature,
-                    tag,
-                    ticks,
-                    focused,
-                    &mut |m| self.chat_message_visible_hook(m),
-                );
-                self.client.chat_ui.chat = chat;
+                if self
+                    .client
+                    .chat_ui
+                    .chat
+                    .push_signed_unwrapped(content, signature, tag, ticks)
+                {
+                    let show = self
+                        .client
+                        .chat_ui
+                        .chat
+                        .stored_message_if_shown(0)
+                        .is_none_or(|stored| self.chat_message_visible_hook(&stored));
+                    if show {
+                        self.client
+                            .chat_ui
+                            .chat
+                            .wrap_newest(&self.client.gui.atlas, focused);
+                    }
+                }
             } else {
                 self.client.chat_ui.chat.add_signed(
                     &self.client.gui.atlas,

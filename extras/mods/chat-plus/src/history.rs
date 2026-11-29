@@ -1,9 +1,19 @@
 //! Tracked chat message history for timestamps, grouped repeats, copy-on-click, and search.
-use mod_api::{ChatLineSource, ChatMessageId, Text};
+use mod_api::{ChatLineSource, ChatMessageId, ChatMessageInfo, Text};
 use std::collections::VecDeque;
 
 /// Grey colour (`ChatFormatting.GRAY`) for timestamps and repeat counters.
 const GRAY: &str = "gray";
+
+/// Metadata and content of an incoming chat line evaluated by [`ChatHistory`].
+pub struct IncomingMessage<'a> {
+    pub raw: &'a Text,
+    pub resolved_plain: &'a str,
+    pub source: ChatLineSource,
+    pub signed: bool,
+    pub has_tag: bool,
+    pub time: (u8, u8),
+}
 
 /// A tracked message's original unformatted state before Chat+ decoration.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +56,7 @@ pub struct ChatHistory {
     records: VecDeque<MessageRecord>,
     pending: Option<PendingInsert>,
     last_id: Option<ChatMessageId>,
+    max_seen_id: u64,
 }
 
 /// Strip Minecraft legacy `§<code>` formatting sequences from a plain string.
@@ -99,87 +110,105 @@ impl ChatHistory {
     /// latest tracked unsigned message (same `raw`, `source`, and `has_tag`),
     /// returns [`IncomingAction::MergeInto`] with the updated formatted text.
     /// Otherwise stages a pending insert and returns [`IncomingAction::InsertNew`].
-    #[allow(clippy::too_many_arguments)]
     pub fn on_incoming(
         &mut self,
-        raw: &Text,
-        resolved_plain: &str,
-        source: ChatLineSource,
-        signed: bool,
-        has_tag: bool,
-        time: (u8, u8),
+        msg: &IncomingMessage<'_>,
         timestamps: bool,
         compact: bool,
     ) -> IncomingAction {
         if compact
-            && !signed
+            && !msg.signed
             && let Some(last_id) = self.last_id
             && let Some(last) = self.records.front_mut()
             && last.id == last_id
             && !last.signed
-            && last.source == source
-            && last.has_tag == has_tag
-            && last.raw == *raw
+            && last.source == msg.source
+            && last.has_tag == msg.has_tag
+            && last.raw == *msg.raw
         {
             last.repeats = last.repeats.saturating_add(1);
-            last.time = time;
+            last.time = msg.time;
             let formatted = format_message(&last.raw, last.time, last.repeats, timestamps);
             return IncomingAction::MergeInto {
                 id: last_id,
                 formatted,
             };
         }
-        let clean_plain = strip_legacy(resolved_plain);
+        let clean_plain = strip_legacy(msg.resolved_plain);
         self.pending = Some(PendingInsert {
-            raw: raw.clone(),
+            raw: msg.raw.clone(),
             clean_plain,
-            time,
-            source,
-            signed,
-            has_tag,
+            time: msg.time,
+            source: msg.source,
+            signed: msg.signed,
+            has_tag: msg.has_tag,
         });
-        let formatted = timestamps.then(|| format_message(raw, time, 1, true));
+        let formatted = timestamps.then(|| format_message(msg.raw, msg.time, 1, true));
         IncomingAction::InsertNew { formatted }
     }
 
     /// Roll back a `MergeInto` when `chat_replace_message` reported `Ok(false)`
     /// (for example after chat was cleared via F3+D or a reconnect), and stage
     /// the message as a fresh insert instead.
-    #[allow(clippy::too_many_arguments)]
     pub fn fallback_after_missing_target(
         &mut self,
-        raw: &Text,
-        resolved_plain: &str,
-        source: ChatLineSource,
-        signed: bool,
-        has_tag: bool,
-        time: (u8, u8),
+        msg: &IncomingMessage<'_>,
         timestamps: bool,
     ) -> Option<Text> {
         self.last_id = None;
         self.records.clear();
-        let clean_plain = strip_legacy(resolved_plain);
+        let clean_plain = strip_legacy(msg.resolved_plain);
         self.pending = Some(PendingInsert {
-            raw: raw.clone(),
+            raw: msg.raw.clone(),
             clean_plain,
-            time,
-            source,
-            signed,
-            has_tag,
+            time: msg.time,
+            source: msg.source,
+            signed: msg.signed,
+            has_tag: msg.has_tag,
         });
-        timestamps.then(|| format_message(raw, time, 1, true))
+        timestamps.then(|| format_message(msg.raw, msg.time, 1, true))
+    }
+
+    /// Whether an incoming message is awaiting its engine-assigned [`ChatMessageId`].
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Drop any unconsumed pending insert (for example when a later listener
+    /// cancelled the line after Chat+ saw it).
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
     }
 
     /// Bind a newly stored message's [`ChatMessageId`] (called from `chat_message_visible`).
-    pub fn observe_stored(&mut self, id: ChatMessageId, max_records: usize) {
+    ///
+    /// Existing messages re-evaluated on a rewrap (`id <= max_seen_id`) never
+    /// consume a pending insert and clear any stale pending slot left by a
+    /// cancelled line.
+    pub fn observe_stored(
+        &mut self,
+        info: &ChatMessageInfo,
+        displayed_plain: &str,
+        max_records: usize,
+    ) {
+        let raw_id = info.id.raw();
+        if raw_id <= self.max_seen_id {
+            self.pending = None;
+            return;
+        }
+        self.max_seen_id = raw_id;
         let Some(pending) = self.pending.take() else {
             return;
         };
-        if self.records.front().is_some_and(|r| r.id == id) {
+        if pending.source != info.source
+            || pending.signed != info.signed
+            || pending.has_tag != info.has_tag
+            || !strip_legacy(displayed_plain).contains(&pending.clean_plain)
+        {
             return;
         }
         self.records.push_front(MessageRecord {
-            id,
+            id: info.id,
             raw: pending.raw,
             clean_plain: pending.clean_plain,
             time: pending.time,
@@ -189,7 +218,7 @@ impl ChatHistory {
             has_tag: pending.has_tag,
         });
         self.records.truncate(max_records.max(1));
-        self.last_id = Some(id);
+        self.last_id = Some(info.id);
     }
 
     /// Clean plain text of `id` (without timestamp, repeat count, or legacy `§` codes).
@@ -230,6 +259,16 @@ impl ChatHistory {
 mod tests {
     use super::*;
 
+    fn info_for(
+        id: ChatMessageId,
+        text: &str,
+        source: ChatLineSource,
+        signed: bool,
+        has_tag: bool,
+    ) -> ChatMessageInfo {
+        ChatMessageInfo::new(id, Text::literal(text), 0, source, signed, has_tag)
+    }
+
     #[test]
     fn strip_legacy_removes_section_codes_only() {
         assert_eq!(strip_legacy("He§cllo"), "Hello");
@@ -243,34 +282,29 @@ mod tests {
         let mut h = ChatHistory::default();
         let id1 = ChatMessageId::from_raw(1);
         let msg = Text::literal("He§cllo");
+        let inc1 = IncomingMessage {
+            raw: &msg,
+            resolved_plain: "He§cllo",
+            source: ChatLineSource::Server,
+            signed: false,
+            has_tag: true,
+            time: (9, 5),
+        };
 
-        let a1 = h.on_incoming(
-            &msg,
-            "He§cllo",
-            ChatLineSource::Server,
-            false,
-            true,
-            (9, 5),
-            true,
-            true,
-        );
+        let a1 = h.on_incoming(&inc1, true, true);
         assert!(matches!(
             a1,
             IncomingAction::InsertNew { formatted: Some(_) }
         ));
-        h.observe_stored(id1, 100);
+        let info1 = info_for(id1, "[09:05] He§cllo", ChatLineSource::Server, false, true);
+        h.observe_stored(&info1, "[09:05] He§cllo", 100);
         assert_eq!(h.clean_plain(id1), Some("Hello"));
 
-        let a2 = h.on_incoming(
-            &msg,
-            "He§cllo",
-            ChatLineSource::Server,
-            false,
-            true,
-            (9, 6),
-            true,
-            true,
-        );
+        let inc2 = IncomingMessage {
+            time: (9, 6),
+            ..inc1
+        };
+        let a2 = h.on_incoming(&inc2, true, true);
         match a2 {
             IncomingAction::MergeInto { id, formatted } => {
                 assert_eq!(id, id1);
@@ -289,29 +323,20 @@ mod tests {
         let mut h = ChatHistory::default();
         let id1 = ChatMessageId::from_raw(1);
         let msg = Text::literal("hi");
+        let inc = IncomingMessage {
+            raw: &msg,
+            resolved_plain: "hi",
+            source: ChatLineSource::Player,
+            signed: true,
+            has_tag: false,
+            time: (10, 0),
+        };
 
-        let _ = h.on_incoming(
-            &msg,
-            "hi",
-            ChatLineSource::Player,
-            true,
-            false,
-            (10, 0),
-            false,
-            true,
-        );
-        h.observe_stored(id1, 100);
+        let _ = h.on_incoming(&inc, false, true);
+        let info1 = info_for(id1, "hi", ChatLineSource::Player, true, false);
+        h.observe_stored(&info1, "hi", 100);
 
-        let a2 = h.on_incoming(
-            &msg,
-            "hi",
-            ChatLineSource::Player,
-            true,
-            false,
-            (10, 0),
-            false,
-            true,
-        );
+        let a2 = h.on_incoming(&inc, false, true);
         assert!(matches!(a2, IncomingAction::InsertNew { .. }));
     }
 
@@ -321,43 +346,94 @@ mod tests {
         let id1 = ChatMessageId::from_raw(1);
         let id2 = ChatMessageId::from_raw(2);
         let msg = Text::literal("gg");
+        let inc1 = IncomingMessage {
+            raw: &msg,
+            resolved_plain: "gg",
+            source: ChatLineSource::Server,
+            signed: false,
+            has_tag: true,
+            time: (9, 5),
+        };
 
-        let _ = h.on_incoming(
-            &msg,
-            "gg",
-            ChatLineSource::Server,
-            false,
-            true,
-            (9, 5),
-            false,
-            true,
-        );
-        h.observe_stored(id1, 100);
+        let _ = h.on_incoming(&inc1, false, true);
+        let info1 = info_for(id1, "gg", ChatLineSource::Server, false, true);
+        h.observe_stored(&info1, "gg", 100);
+        let inc2 = IncomingMessage {
+            time: (9, 6),
+            ..inc1
+        };
         assert!(matches!(
-            h.on_incoming(
-                &msg,
-                "gg",
-                ChatLineSource::Server,
-                false,
-                true,
-                (9, 6),
-                false,
-                true
-            ),
+            h.on_incoming(&inc2, false, true),
             IncomingAction::MergeInto { id, .. } if id == id1
         ));
         // Simulate chat_replace_message returning Ok(false).
-        let _ = h.fallback_after_missing_target(
-            &msg,
-            "gg",
-            ChatLineSource::Server,
-            false,
-            true,
-            (9, 6),
-            false,
-        );
-        h.observe_stored(id2, 100);
+        let _ = h.fallback_after_missing_target(&inc2, false);
+        let info2 = info_for(id2, "gg", ChatLineSource::Server, false, true);
+        h.observe_stored(&info2, "gg", 100);
         assert_eq!(h.clean_plain(id1), None);
         assert_eq!(h.clean_plain(id2), Some("gg"));
+    }
+
+    #[test]
+    fn stale_pending_not_bound_on_rewrap_or_unrelated_insert() {
+        let mut h = ChatHistory::default();
+        let id1 = ChatMessageId::from_raw(1);
+        let id2 = ChatMessageId::from_raw(2);
+
+        let first = Text::literal("first");
+        let _ = h.on_incoming(
+            &IncomingMessage {
+                raw: &first,
+                resolved_plain: "first",
+                source: ChatLineSource::Client,
+                signed: false,
+                has_tag: true,
+                time: (8, 0),
+            },
+            false,
+            false,
+        );
+        let info1 = info_for(id1, "first", ChatLineSource::Client, false, true);
+        h.observe_stored(&info1, "first", 100);
+        assert_eq!(h.clean_plain(id1), Some("first"));
+
+        // Stage a message that is then cancelled by another listener (never stored).
+        let cancelled = Text::literal("cancelled");
+        let _ = h.on_incoming(
+            &IncomingMessage {
+                raw: &cancelled,
+                resolved_plain: "cancelled",
+                source: ChatLineSource::Client,
+                signed: false,
+                has_tag: true,
+                time: (8, 1),
+            },
+            false,
+            false,
+        );
+        assert!(h.has_pending());
+
+        // A refresh re-evaluates existing id1: must NOT bind `cancelled` to id1 and must clear pending.
+        h.observe_stored(&info1, "first", 100);
+        assert_eq!(h.clean_plain(id1), Some("first"));
+        assert!(!h.has_pending());
+
+        // Another cancelled message followed by an unrelated new message id2: must NOT bind.
+        let _ = h.on_incoming(
+            &IncomingMessage {
+                raw: &cancelled,
+                resolved_plain: "cancelled",
+                source: ChatLineSource::Client,
+                signed: false,
+                has_tag: true,
+                time: (8, 2),
+            },
+            false,
+            false,
+        );
+        let info2 = info_for(id2, "unrelated", ChatLineSource::Client, false, true);
+        h.observe_stored(&info2, "unrelated", 100);
+        assert_eq!(h.clean_plain(id2), None);
+        assert!(!h.has_pending());
     }
 }
