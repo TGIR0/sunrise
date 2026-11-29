@@ -41,7 +41,7 @@ impl crate::game::ServerGame<'_> {
         let id = orb.entity().id();
         // `native_orb_mut` also finds an orb of a parked level: as for an item, only an orb of
         // the level in place is touched, and another level's is stale.
-        if !self.common.entities.orbs.iter().any(|o| o.id == id) {
+        if !self.common.entities.orbs.iter().any(|o| o.core.id == id) {
             return Err(PickupError::Stale);
         }
         // A callback of this orb's own pickup (`pickup_xp`, the cooldown notice, Mending's, the
@@ -760,11 +760,11 @@ mod tests {
             );
             game.add_orb([3.0, 64.0, 5.0], 7);
             let item = game
-                .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                 .unwrap();
             let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                 game,
-                game.entity(game.entities.orbs[0].id).unwrap(),
+                game.entity(game.entities.orbs[0].core.id).unwrap(),
             )
             .unwrap()
             .unwrap();
@@ -846,7 +846,7 @@ mod tests {
                     0,
                 );
                 let item = game
-                    .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                    .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                     .unwrap();
                 *nested.player.lock().unwrap() = Some(inner);
                 assert_eq!(outer.touch_item(game, item), Ok(8));
@@ -911,7 +911,7 @@ mod tests {
                 let orb = |game: &crate::game::ServerGame<'_>, i: usize| {
                     mod_api::prelude::EntitiesServerHost::experience_orb(
                         game,
-                        game.entity(game.entities.orbs[i].id).unwrap(),
+                        game.entity(game.entities.orbs[i].core.id).unwrap(),
                     )
                     .unwrap()
                     .unwrap()
@@ -984,7 +984,7 @@ mod tests {
                 game.add_orb([3.0, 64.0, 5.0], 7);
                 let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[0].id).unwrap(),
+                    game.entity(game.entities.orbs[0].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap();
@@ -1053,6 +1053,7 @@ mod tests {
                         .iter()
                         .find(|d| d.stack.count == 8)
                         .unwrap()
+                        .core
                         .id;
                     let item = game.item_entity(game.entity(id).unwrap()).unwrap();
                     assert_eq!(player.touch_item(game, item), Ok(5), "post edit {mode}");
@@ -1081,7 +1082,7 @@ mod tests {
                     0,
                 );
                 let item = game
-                    .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                    .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                     .unwrap();
                 assert_eq!(guest.touch_item(game, item), Ok(5));
                 let first = game
@@ -1140,7 +1141,7 @@ mod tests {
                 game.add_orb([8.0, 64.0, 8.0], 7);
                 let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[0].id).unwrap(),
+                    game.entity(game.entities.orbs[0].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap();
@@ -1155,7 +1156,7 @@ mod tests {
                 game.add_orb([3.0, 64.0, 5.0], 7);
                 let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[0].id).unwrap(),
+                    game.entity(game.entities.orbs[0].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap();
@@ -1178,7 +1179,7 @@ mod tests {
             game.enter_level(Dim::Nether).unwrap();
             fixture_resident_column(&mut game.world, (0, 0));
             game.add_orb([3.0, 64.0, 5.0], 7);
-            let id = game.entities.orbs[0].id;
+            let id = game.entities.orbs[0].core.id;
             let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                 game,
                 game.entity(id).unwrap(),
@@ -1202,7 +1203,7 @@ mod tests {
             let before = state(game);
             assert_eq!(guest.touch_orb(game, orb), Err(mod_api::PickupError::Stale));
             assert_eq!(state(game), before);
-            assert!(game.entities.orbs.iter().all(|o| o.id != id));
+            assert!(game.entities.orbs.iter().all(|o| o.core.id != id));
             let parked = |game: &crate::game::ServerGame<'_>| {
                 game.server
                     .levels
@@ -1210,7 +1211,7 @@ mod tests {
                     .parked
                     .values()
                     .flat_map(|level| level.entities.orbs.iter())
-                    .find(|o| o.id == id)
+                    .find(|o| o.core.id == id)
                     .map(|o| (o.value, o.count))
             };
             assert_eq!(parked(game), Some((7, 1)), "the parked orb is whole");
@@ -1266,7 +1267,7 @@ mod tests {
                 game.add_orb([8.0, 64.0, 8.0], 7);
                 let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[0].id).unwrap(),
+                    game.entity(game.entities.orbs[0].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap();
@@ -1342,6 +1343,7 @@ mod tests {
                         .iter()
                         .find(|d| &*d.stack.item == "minecraft:apple")
                         .unwrap()
+                        .core
                         .id;
                     track_entity(game, id, "minecraft:item");
                     let item = game.item_entity(game.entity(id).unwrap()).unwrap();
@@ -1361,14 +1363,14 @@ mod tests {
                             .entities
                             .dropped
                             .iter()
-                            .find(|d| d.id == id)
+                            .find(|d| d.core.id == id)
                             .map(|d| (String::from(&*d.stack.item), d.stack.count));
                         assert_eq!(kept, Some(("minecraft:stone".to_owned(), 3)));
                         let left = game
                             .entities
                             .dropped
                             .iter()
-                            .position(|d| d.id == id)
+                            .position(|d| d.core.id == id)
                             .unwrap();
                         game.remove_dropped(left);
                     }
@@ -1434,10 +1436,11 @@ mod tests {
                 [0.0; 3],
                 0,
             );
-            let item_id = game.entities.dropped[0].id;
+            let item_id = game.entities.dropped[0].core.id;
             game.add_orb([3.0, 64.0, 5.0], 7);
             game.add_orb([3.0, 64.0, 5.0], 3);
-            let (first_orb, second_orb) = (game.entities.orbs[0].id, game.entities.orbs[1].id);
+            let (first_orb, second_orb) =
+                (game.entities.orbs[0].core.id, game.entities.orbs[1].core.id);
             let track = |g: &mut sunrise_sim::lan::guest::Guest| {
                 g.placed = true;
                 g.tracker.track_for_test(item_id as i32, "minecraft:item");
@@ -1520,7 +1523,7 @@ mod tests {
                 [0.0; 3],
                 0,
             );
-            let passed = game.entities.dropped.last().unwrap().id;
+            let passed = game.entities.dropped.last().unwrap().core.id;
             track_entity(game, passed, "minecraft:item");
             game.guest_pickups(gi);
             let seen = (vec![(passed as i32, id12, 5)], 0);
@@ -1583,7 +1586,7 @@ mod tests {
                 game.add_orb([3.0, 64.0, 5.0], 7);
                 let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[0].id).unwrap(),
+                    game.entity(game.entities.orbs[0].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap();
@@ -1634,7 +1637,7 @@ mod tests {
                 let collector = game.player(12).unwrap();
                 let (rx12, rx13, _) = observers(game);
                 game.add_orb([3.0, 64.0, 5.0], 7);
-                let orb_id = game.entities.orbs[0].id;
+                let orb_id = game.entities.orbs[0].core.id;
                 track_entity(game, orb_id, "minecraft:experience_orb");
                 let xp = |game: &crate::game::ServerGame<'_>| {
                     game.server
@@ -1755,8 +1758,8 @@ mod tests {
                     crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
                     game.server.xp_delay = 0;
                     game.add_orb([8.5, 64.0, 8.5], 7);
-                    game.entities.orbs[0].position = Vec3::new(8.5, 64.0, 8.5);
-                    let orb = game.entities.orbs[0].id;
+                    game.entities.orbs[0].core.position = Vec3::new(8.5, 64.0, 8.5);
+                    let orb = game.entities.orbs[0].core.id;
                     let (rx12, rx13, _) = observers(game);
                     track_entity(game, orb, "minecraft:experience_orb");
                     game.tick_experience();
@@ -1799,7 +1802,7 @@ mod tests {
                 [0.0; 3],
                 0,
             );
-            let item_id = game.entities.dropped[0].id;
+            let item_id = game.entities.dropped[0].core.id;
             let (rx12, rx13, _) = observers(game);
             track_entity(game, item_id, "minecraft:item");
             game.server.ticked_entities_through = u32::MAX;
@@ -1818,7 +1821,7 @@ mod tests {
                 ),
                 (seen.clone(), seen)
             );
-            assert!(game.entities.dropped.iter().all(|d| d.id != item_id));
+            assert!(game.entities.dropped.iter().all(|d| d.core.id != item_id));
         });
     }
 
@@ -1839,7 +1842,7 @@ mod tests {
                 0.0,
             );
             trident.pickup = sunrise_sim::entities::arrows::Pickup::Allowed;
-            track_entity(game, trident.id, "minecraft:trident");
+            track_entity(game, trident.core.id, "minecraft:trident");
             let by = crate::game::server_side::trident::Catcher {
                 guest: Some(12),
                 id: id12,
@@ -1851,7 +1854,7 @@ mod tests {
             };
             assert!(game.trident_taken(&trident, &by));
             game.lan_broadcast_effects();
-            let seen = (vec![(trident.id as i32, id12, 1)], 0);
+            let seen = (vec![(trident.core.id as i32, id12, 1)], 0);
             assert_eq!(
                 (
                     takes_and_sounds(&received(&rx12)),
@@ -1887,7 +1890,7 @@ mod tests {
                 [0.0; 3],
                 0,
             );
-            let item_id = game.entities.dropped[0].id;
+            let item_id = game.entities.dropped[0].core.id;
             track_entity(game, item_id, "minecraft:item");
             let picked_up = |game: &crate::game::ServerGame<'_>| {
                 game.server
@@ -1963,9 +1966,9 @@ mod tests {
                     [0.0; 3],
                     0,
                 );
-                let item_id = game.entities.dropped[0].id;
+                let item_id = game.entities.dropped[0].core.id;
                 game.add_orb([3.0, 64.0, 5.0], 7);
-                let orb_id = game.entities.orbs[0].id;
+                let orb_id = game.entities.orbs[0].core.id;
                 let (_rx12, rx13, id12) = observers(game);
                 track_entity(game, item_id, "minecraft:item");
                 track_entity(game, orb_id, "minecraft:experience_orb");
@@ -2070,8 +2073,8 @@ mod tests {
                     };
                     let (first_before, second_before) = (xp(game, 12), xp(game, 13));
                     game.add_orb([3.0, 64.0, 5.0], 7);
-                    game.entities.orbs[0].position = Vec3::new(3.0, 64.0, 5.0);
-                    let orb_id = game.entities.orbs[0].id;
+                    game.entities.orbs[0].core.position = Vec3::new(3.0, 64.0, 5.0);
+                    let orb_id = game.entities.orbs[0].core.id;
                     let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                         game,
                         game.entity(orb_id).unwrap(),
@@ -2247,9 +2250,9 @@ mod tests {
         for orb in case["orbs"].as_array().unwrap() {
             game.add_orb([at.x, at.y, at.z], orb[0].as_u64().unwrap() as u32);
             let added = game.entities.orbs.last_mut().unwrap();
-            added.position = at;
+            added.core.position = at;
             added.count = orb[1].as_u64().unwrap() as u32;
-            let id = added.id;
+            let id = added.core.id;
             ids.push(id);
             track_entity(game, id, "minecraft:experience_orb");
         }
@@ -2292,7 +2295,7 @@ mod tests {
         for tick in 1..=case["ticks"].as_u64().unwrap() {
             let present = |game: &crate::game::ServerGame<'_>| -> Vec<bool> {
                 ids.iter()
-                    .map(|id| game.entities.orbs.iter().any(|o| o.id == *id))
+                    .map(|id| game.entities.orbs.iter().any(|o| o.core.id == *id))
                     .collect()
             };
             let before = present(game);
@@ -2318,10 +2321,12 @@ mod tests {
             }
             let orbs: String = ids
                 .iter()
-                .map(|id| match game.entities.orbs.iter().find(|o| o.id == *id) {
-                    Some(o) => format!(" {}:{}", o.value, o.count),
-                    None => " x".to_owned(),
-                })
+                .map(
+                    |id| match game.entities.orbs.iter().find(|o| o.core.id == *id) {
+                        Some(o) => format!(" {}:{}", o.value, o.count),
+                        None => " x".to_owned(),
+                    },
+                )
                 .collect();
             let (delay, points, main, feet) = state(game);
             lines.push(format!(
