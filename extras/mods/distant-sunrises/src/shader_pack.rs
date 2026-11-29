@@ -384,9 +384,17 @@ impl DhPackSlot {
         }
     }
 
+    /// Pass slot for each DH program.
+    ///
+    /// `Terrain` runs at `AfterSky` (before vanilla `gbuffers_terrain`), matching Iris + Distant
+    /// Horizons (`MixinChunkSectionsToRender.java:68-86,131-158`, `FabricClientProxy.java:222-242`):
+    /// `dh_terrain` writes to its own `Aux` depth plane (`dhDepthTex`) without testing vanilla
+    /// `depthtex0`, so vanilla solid terrain must draw after it and overwrite `colortex0..N`
+    /// wherever vanilla geometry exists. `Water` stays at `AfterTranslucentGbuffers` because pack
+    /// `dh_water` programs explicitly sample `depthtex0` and discard where `depthtex0 < 1.0`.
     pub const fn pass_slot(self) -> PackPassSlot {
         match self {
-            DhPackSlot::Terrain => PackPassSlot::AfterOpaqueGbuffers,
+            DhPackSlot::Terrain => PackPassSlot::AfterSky,
             DhPackSlot::Water => PackPassSlot::AfterTranslucentGbuffers,
             DhPackSlot::Shadow => PackPassSlot::Shadow,
         }
@@ -683,7 +691,7 @@ mod tests {
         }
         let t = DhPackSlot::Terrain.pack_binding();
         assert_eq!(t.programs, vec!["dh_terrain"]);
-        assert_eq!(t.slot, Some(PackPassSlot::AfterOpaqueGbuffers));
+        assert_eq!(t.slot, Some(PackPassSlot::AfterSky));
         assert_eq!(t.depth_target, Some(expected_aux.clone()));
         let w = DhPackSlot::Water.pack_binding();
         assert_eq!(w.programs, vec!["dh_water", "dh_terrain"]);

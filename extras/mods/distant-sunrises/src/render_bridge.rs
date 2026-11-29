@@ -1425,7 +1425,9 @@ pub fn submit_pack_uniforms(
         return;
     }
     let rd_blocks = cfg.render_distance_blocks().max(256.0);
-    let far_dh = (rd_blocks * 1.4).max(1024.0);
+    // Matches Iris `DHCompatInternal.getFarPlane()` (`DHCompatInternal.java:124`):
+    // `(lodBlockDist + 512) * sqrt(2)` so far-corner LODs are never clipped by `dhFarPlane`.
+    let far_dh = ((rd_blocks + 512.0) * std::f32::consts::SQRT_2).max(1024.0);
     let aspect = host
         .window_size()
         .filter(|&[w, h]| w > 0 && h > 0)
