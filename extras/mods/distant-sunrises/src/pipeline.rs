@@ -1770,21 +1770,24 @@ mod tests {
 
     fn drain_fixture_meshes(p: &mut Pipeline, dim: &str) -> Vec<BuiltSection> {
         use crate::bakery::ModelMeta;
-        p.meta_snapshot = Arc::new(MetaTable(vec![
-            ModelMeta::EMPTY,
-            ModelMeta {
-                model_id: 1,
-                face_exists: 0x3f,
-                face_occludes: 0x3f,
-                ..ModelMeta::EMPTY
-            },
-            ModelMeta {
-                model_id: 2,
-                face_exists: 0x3f,
-                face_occludes: 0x3f,
-                ..ModelMeta::EMPTY
-            },
-        ]));
+        p.meta_snapshot = Arc::new(MetaTable {
+            water_model_id: None,
+            metas: vec![
+                ModelMeta::EMPTY,
+                ModelMeta {
+                    model_id: 1,
+                    face_exists: 0x3f,
+                    face_occludes: 0x3f,
+                    ..ModelMeta::EMPTY
+                },
+                ModelMeta {
+                    model_id: 2,
+                    face_exists: 0x3f,
+                    face_occludes: 0x3f,
+                    ..ModelMeta::EMPTY
+                },
+            ],
+        });
         let mut submitted = Vec::new();
         while !p.dirty[dim].is_empty() {
             let dispatched = p.dispatch_meshes(dim, 0);
@@ -2657,11 +2660,11 @@ mod tests {
 
         let d0_leaf = SectionPos::new(0, 0, 0);
         let d1_leaf = SectionPos::from_block(1, 384, 0);
-        let y_bounds = (-64, 320);
+        let y_bounds: (i32, i32) = (-64, 320);
 
         // Session 1: write complete detail-0 and detail-1 `.dhoct` stacks to disk and flush.
         {
-            let io = LodIoWorker::new();
+            let io = LodIoWorker::spawn();
             let mapping = OctreeMapping {
                 blocks: std::collections::BTreeMap::from([(1u32, "minecraft:stone".to_owned())]),
                 biomes: std::collections::BTreeMap::from([(0u16, "minecraft:plains".to_owned())]),
@@ -2698,7 +2701,7 @@ mod tests {
             .entry(dim.to_owned())
             .or_default()
             .set_y_bounds(y_bounds);
-        let io = LodIoWorker::new();
+        let io = LodIoWorker::spawn();
         let mut cache = crate::DesiredCache {
             center: [0, 0],
             config: DhConfig::default(),
