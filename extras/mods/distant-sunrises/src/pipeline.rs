@@ -198,14 +198,82 @@ impl crate::bakery::ModelLookup for MetaTable {
     }
 }
 
+/// Meshing pool size matching the old engine LOD (`lod.rs:70`, `meshing_threads(cores)`): half
+/// the cores minus the sampling share `(cores / 4).clamp(1, 8)`, clamped to `1..=16` (1 thread on
+/// ≤ 4 cores, 2 on 8 cores, 4 on 16 cores; Distant Sunrises has no separate coordinator thread).
+pub fn meshing_threads(cores: usize) -> usize {
+    let sampling = (cores / 4).clamp(1, 8);
+    (cores / 2).saturating_sub(sampling).clamp(1, 16)
+}
+
+/// Priority for mesh dispatch and worker pop: nearest 64-block horizontal band first, then
+/// coarsest detail level first within each band, then newer epoch first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MeshPriority {
+    band: u32,
+    detail: u8,
+    epoch: u64,
+}
+
+impl MeshPriority {
+    fn for_section(pos: OctreeSectionPos, camera: [f64; 3], epoch: u64) -> Self {
+        let dist = crate::kept::horizontal_min_dist_sq(pos, camera[0], camera[2]).sqrt();
+        let band = (dist / 64.0).floor().clamp(0.0, u32::MAX as f64) as u32;
+        Self {
+            band,
+            detail: pos.detail,
+            epoch,
+        }
+    }
+}
+
+impl Ord for MeshPriority {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Max-heap (`BinaryHeap`): smaller `band` is higher priority; within a band, larger
+        // `detail` (coarser) is higher priority; then newer `epoch`.
+        other
+            .band
+            .cmp(&self.band)
+            .then_with(|| self.detail.cmp(&other.detail))
+            .then_with(|| self.epoch.cmp(&other.epoch))
+    }
+}
+
+impl PartialOrd for MeshPriority {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 struct MeshJob {
     dim: String,
     pos: OctreeSectionPos,
     epoch: u64,
+    priority: MeshPriority,
     section: OctreeSection,
     complete: bool,
     borders: NeighborBorders,
     metas: Arc<MetaTable>,
+}
+
+impl PartialEq for MeshJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.priority == other.priority
+    }
+}
+
+impl Eq for MeshJob {}
+
+impl Ord for MeshJob {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.priority.cmp(&other.priority)
+    }
+}
+
+impl PartialOrd for MeshJob {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 #[derive(Default)]
@@ -229,36 +297,59 @@ impl MeshJob {
 }
 
 struct MeshWorker {
-    queue: Arc<(Mutex<VecDeque<MeshJob>>, std::sync::Condvar)>,
+    queue: Arc<(
+        Mutex<std::collections::BinaryHeap<MeshJob>>,
+        std::sync::Condvar,
+    )>,
+    /// Latest queued epoch per `(dim, pos)` so workers skip cancelled/superseded jobs before
+    /// spending CPU meshing them.
+    latest_epoch: Arc<Mutex<HashMap<(String, OctreeSectionPos), u64>>>,
     done: Arc<Mutex<Vec<MeshDone>>>,
 }
 
 impl MeshWorker {
     fn new() -> Self {
         let queue = Arc::new((
-            Mutex::new(VecDeque::<MeshJob>::new()),
+            Mutex::new(std::collections::BinaryHeap::<MeshJob>::new()),
             std::sync::Condvar::new(),
         ));
+        let latest_epoch = Arc::new(Mutex::new(HashMap::<(String, OctreeSectionPos), u64>::new()));
         let done = Arc::new(Mutex::new(Vec::<MeshDone>::new()));
-        let q_bg = Arc::clone(&queue);
-        let d_bg = Arc::clone(&done);
-        let _ = std::thread::Builder::new()
-            .name("dh-mesher".to_owned())
-            .spawn(move || {
-                loop {
-                    let job = {
-                        let (lock, cv) = &*q_bg;
-                        let mut q = lock.lock().unwrap();
-                        while q.is_empty() {
-                            q = cv.wait(q).unwrap();
+        let threads = meshing_threads(crate::gen_worker::logical_cpus());
+        for idx in 0..threads {
+            let q_bg = Arc::clone(&queue);
+            let e_bg = Arc::clone(&latest_epoch);
+            let d_bg = Arc::clone(&done);
+            let _ = std::thread::Builder::new()
+                .name(format!("ds-mesher-{idx}"))
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            let (lock, cv) = &*q_bg;
+                            let mut q = lock.lock().unwrap();
+                            while q.is_empty() {
+                                q = cv.wait(q).unwrap();
+                            }
+                            q.pop().unwrap()
+                        };
+                        let current = e_bg
+                            .lock()
+                            .unwrap()
+                            .get(&(job.dim.clone(), job.pos))
+                            .copied();
+                        if current != Some(job.epoch) {
+                            continue;
                         }
-                        q.pop_front().unwrap()
-                    };
-                    let done = job.build();
-                    d_bg.lock().unwrap().push(done);
-                }
-            });
-        Self { queue, done }
+                        let done = job.build();
+                        d_bg.lock().unwrap().push(done);
+                    }
+                });
+        }
+        Self {
+            queue,
+            latest_epoch,
+            done,
+        }
     }
 
     fn pending_len(&self) -> usize {
@@ -266,17 +357,26 @@ impl MeshWorker {
     }
 
     fn push(&self, job: MeshJob) {
+        self.latest_epoch
+            .lock()
+            .unwrap()
+            .insert((job.dim.clone(), job.pos), job.epoch);
         let (lock, cv) = &*self.queue;
-        lock.lock().unwrap().push_back(job);
+        lock.lock().unwrap().push(job);
         cv.notify_one();
     }
 
     fn clear_dim(&self, dim: &str) {
+        self.latest_epoch
+            .lock()
+            .unwrap()
+            .retain(|(d, _), _| d != dim);
         self.queue.0.lock().unwrap().retain(|j| j.dim != dim);
         self.done.lock().unwrap().retain(|(d, _, _, _)| d != dim);
     }
 
     fn clear_all(&self) {
+        self.latest_epoch.lock().unwrap().clear();
         self.queue.0.lock().unwrap().clear();
         self.done.lock().unwrap().clear();
     }
@@ -516,9 +616,29 @@ impl Pipeline {
         }
     }
 
+    #[cfg(test)]
     fn dispatch_meshes(&mut self, dim: &str, pending: usize) -> DispatchedMeshes {
+        self.dispatch_meshes_for_camera(dim, pending, [0.0, 64.0, 0.0])
+    }
+
+    fn dispatch_meshes_for_camera(
+        &mut self,
+        dim: &str,
+        pending: usize,
+        camera: [f64; 3],
+    ) -> DispatchedMeshes {
         let mut dispatched = DispatchedMeshes::default();
         let metas = Arc::clone(&self.meta_snapshot);
+        if let Some(dirty) = self.dirty.get_mut(dim)
+            && dirty.len() > 1
+        {
+            // Order dirty queue nearest 64-block band first, coarsest detail first within a band.
+            let slice = dirty.make_contiguous();
+            slice.sort_by(|a, b| {
+                MeshPriority::for_section(*b, camera, 0)
+                    .cmp(&MeshPriority::for_section(*a, camera, 0))
+            });
+        }
         for _ in 0..MESHES_PER_TICK {
             if pending + dispatched.jobs.len() >= MAX_PENDING_MESH_JOBS {
                 break;
@@ -552,10 +672,12 @@ impl Pipeline {
             self.next_epoch = self.next_epoch.wrapping_add(1);
             let epoch = self.next_epoch;
             self.section_epoch.insert((dim.to_owned(), pos), epoch);
+            let priority = MeshPriority::for_section(pos, camera, epoch);
             dispatched.jobs.push(MeshJob {
                 dim: dim.to_owned(),
                 pos,
                 epoch,
+                priority,
                 section,
                 complete,
                 borders,
@@ -994,8 +1116,9 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
         crate::render_bridge::queue_biome_tints(tint_words);
     }
     if p.baked == p.mapper.states.len() {
+        let camera = host.camera().map_or([0.0, 64.0, 0.0], |c| c.position);
         p.apply_mesh_completions(Some(dim), MESH_WORKER.drain_done(), submit_built_section);
-        let dispatched = p.dispatch_meshes(dim, MESH_WORKER.pending_len());
+        let dispatched = p.dispatch_meshes_for_camera(dim, MESH_WORKER.pending_len(), camera);
         for (key, built) in dispatched.empty_submissions {
             submit_built_section(key, built);
         }
@@ -1005,6 +1128,26 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
     }
     drop(guard);
     crate::render_bridge::upload_pending(host, active_dim, y_bounds);
+}
+
+/// Per-detail live section counts (`[d0, d1, d2, d3, d4]`) and kept-cache section count for `dim`,
+/// reported in `/ds status` for fill-time and kept-cache telemetry.
+pub fn detail_section_counts(dim: &str) -> ([usize; 5], usize) {
+    let Ok(guard) = PIPELINE.try_lock() else {
+        return ([0; 5], 0);
+    };
+    let mut by_detail = [0usize; 5];
+    if let Some(store) = guard.stores.get(dim) {
+        for pos in store.section_positions() {
+            let idx = (pos.detail as usize).min(4);
+            by_detail[idx] += 1;
+        }
+    }
+    let kept = guard
+        .kept
+        .get(dim)
+        .map_or(0, crate::kept::KeptSections::len);
+    (by_detail, kept)
 }
 
 /// Evict clean out-of-range sections beyond `max_dist_blocks * 20/19 + 128` into the bounded
@@ -2804,5 +2947,21 @@ mod tests {
             leaves.len(),
             "missing .dhoct regions must advance cursor immediately so generation starts at once"
         );
+    }
+
+    #[test]
+    fn mesh_priority_orders_nearest_band_then_coarsest_and_sizes_pool() {
+        assert_eq!(meshing_threads(4), 1);
+        assert_eq!(meshing_threads(8), 2);
+        assert_eq!(meshing_threads(16), 4);
+
+        let cam = [0.0, 64.0, 0.0];
+        let near_d0 = MeshPriority::for_section(OctreeSectionPos::new(0, 0, 2, 0), cam, 1);
+        let near_d2 = MeshPriority::for_section(OctreeSectionPos::new(2, 0, 0, 0), cam, 1);
+        let far_d4 = MeshPriority::for_section(OctreeSectionPos::new(4, 2, 0, 0), cam, 1);
+        // Same distance band (band 0): coarsest (d2) outranks finest (d0).
+        assert!(near_d2 > near_d0);
+        // Closer band (band 0) outranks far band even when far is coarser (d4).
+        assert!(near_d0 > far_d4);
     }
 }

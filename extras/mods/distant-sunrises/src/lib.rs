@@ -1122,6 +1122,19 @@ fn pick_distant_target(
     pick_distant_target_within(cache, legacy, custom, in_flight, octree, usize::MAX)
 }
 
+/// True when `pos` or any of its coarser ancestors is present in `set`, so a pending coarser
+/// `.dhoct` disk load also holds back finer leaves under it until the ancestor arrives.
+fn has_self_or_ancestor(pos: SectionPos, set: &HashSet<SectionPos>) -> bool {
+    let mut cur = Some(pos);
+    while let Some(p) = cur {
+        if set.contains(&p) {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
 fn pick_distant_target_within(
     cache: &mut DesiredCache,
     legacy: &DimensionLodStore,
@@ -1133,7 +1146,7 @@ fn pick_distant_target_within(
     let limit = cache.list.len().min(disk_probed_limit);
     for scan in cache.sample_cursor..limit {
         let pos = cache.list[scan];
-        if in_flight.contains(&pos) {
+        if has_self_or_ancestor(pos, in_flight) {
             continue;
         }
         let custom = custom
@@ -1263,9 +1276,16 @@ fn sample_distant_sections(
         save_root.is_some()
     };
 
+    // On > 4-core machines, keep up to `SAMPLE_JOBS = 4` jobs dispatching per tick during
+    // `near_loading` (matching old engine LOD `lod.rs:36`, `const SAMPLE_JOBS: usize = 4`).
+    const NEAR_LOADING_MAX_ENQUEUES: usize = 4;
     let small_machine = gen_worker::is_small_machine();
     let max_enqueues_this_tick = if near_loading {
-        if small_machine { 1 } else { 4 }
+        if small_machine {
+            1
+        } else {
+            NEAR_LOADING_MAX_ENQUEUES
+        }
     } else {
         usize::MAX
     };

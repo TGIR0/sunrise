@@ -448,6 +448,7 @@ fn send_status(host: &mut dyn ClientHost) {
         "distantsunrises.command.state_off"
     };
     let (arena_sections, arena_bytes) = arena_usage();
+    let (by_detail, kept_sections) = crate::pipeline::detail_section_counts(&dim);
     let pack_active = u32::from(host.shader_pack_active());
     let assets = host.render_assets();
     let is_bound = |name: &str| {
@@ -474,7 +475,12 @@ fn send_status(host: &mut dyn ClientHost) {
         ],
     )
     .append(Text::literal(format!(
-        " arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
+        " details={}/{}/{}/{}/{} kept={kept_sections} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
+        by_detail[0],
+        by_detail[1],
+        by_detail[2],
+        by_detail[3],
+        by_detail[4],
         s.compute_dispatches
     )));
     let _ = host.chat_line(status);

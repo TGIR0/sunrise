@@ -107,8 +107,15 @@ pub struct GenWorkerPool {
     max_in_flight: AtomicUsize,
 }
 
-/// Logical processor count (DH `Runtime.availableProcessors()`).
-fn logical_cpus() -> usize {
+/// Effective worker core count: respects `SUNRISE_WORKER_THREADS` (matching
+/// `sunrise_threads::worker_count()`), falling back to `available_parallelism()`.
+pub fn logical_cpus() -> usize {
+    if let Ok(raw) = std::env::var("SUNRISE_WORKER_THREADS")
+        && let Ok(n) = raw.trim().parse::<usize>()
+        && n >= 1
+    {
+        return n;
+    }
     thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)
