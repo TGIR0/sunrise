@@ -215,11 +215,7 @@ impl Routing {
     }
 
     pub(crate) fn load_catalog(root: &Path) -> Result<Catalog, String> {
-        if root.join(ROUTING).is_file() {
-            Self::load(root)?.catalog(root)
-        } else {
-            Catalog::load(root).map_err(|error| error.to_string())
-        }
+        Self::load(root)?.catalog(root)
     }
 
     pub(crate) fn catalog(&self, root: &Path) -> Result<Catalog, String> {

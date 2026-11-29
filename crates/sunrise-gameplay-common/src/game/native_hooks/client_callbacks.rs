@@ -40,12 +40,11 @@ pub fn native_load_hooks(
 /// Owner-side worldgen hook bindings for `sunrise-world`, combined with shell-owned
 /// `on_tree_grow` and non-hook `feature` runner supplied by startup.
 #[inline(always)]
-#[allow(clippy::option_option)]
 pub fn native_worldgen_hooks(
     on_tree_grow: fn(
         &mut dyn sunrise_world::native_worldgen_hooks::TreeGrowAccess,
         [i32; 3],
-    ) -> Option<Option<sunrise_world::registry::BlockStateId>>,
+    ) -> sunrise_world::native_worldgen_hooks::BelowTrunk,
     feature: fn(&mut dyn FnMut()),
 ) -> sunrise_world::native_worldgen_hooks::NativeWorldgenHooks {
     sunrise_world::native_worldgen_hooks::NativeWorldgenHooks {
