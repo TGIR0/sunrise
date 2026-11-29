@@ -22,6 +22,7 @@ pub mod config;
 pub mod dh_v2;
 pub mod gen_worker;
 pub mod gpu_arena;
+pub mod kept;
 pub mod lod;
 pub mod mesh;
 pub mod network;
@@ -52,7 +53,7 @@ pub fn mod_hooks() -> Box<dyn mod_api::Hooks> {
 use crate::gen_worker::GenOutcome;
 use crate::lod::{
     DimensionLodStore, LodColumn, SECTION_CELLS, SECTION_SIZE, SOURCE_DISTANT_SURFACE,
-    SOURCE_LOADED_CHUNK, SectionPos,
+    SOURCE_LOADED_CHUNK, SectionPos, ZoomCone,
 };
 use crate::octree::MAX_OCTREE_DETAIL;
 use crate::octree_ingest::OctreeIngestStore;
@@ -328,7 +329,7 @@ impl Hooks for DistantHorizonsMod {
             .and_then(|lvl| lvl.weather(host))
             .unwrap_or((0.0, 0.0));
 
-        let remote_batch = {
+        let (remote_batch, kept_args) = {
             let mut st = rt.inner.lock().unwrap();
             st.config = DhConfig::read_from_host(host);
             st.vanilla_render_distance_chunks = gfx_opts.render_distance.max(2);
@@ -342,12 +343,21 @@ impl Hooks for DistantHorizonsMod {
             }
 
             let active_dim = st.active_dimension.clone();
-            if cfg.enabled && st.has_camera {
+            let kept_args = (cfg.enabled && st.has_camera).then(|| {
+                (
+                    active_dim.clone(),
+                    st.camera_pos,
+                    cfg.render_distance_blocks() as f64,
+                    cfg.render_distance_chunks,
+                )
+            });
+            let remote_batch = if cfg.enabled && st.has_camera {
                 if let Some(provider) = st.remote_providers.get(&active_dim).cloned() {
-                    let desired = DimensionLodStore::desired_sections_coarse_to_fine(
+                    let desired = DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(
                         st.camera_pos[0],
                         st.camera_pos[2],
                         cfg,
+                        st.vanilla_render_distance_chunks.max(0) as u32,
                     );
                     let mut to_request = Vec::with_capacity(4);
                     for pos in desired {
@@ -378,8 +388,13 @@ impl Hooks for DistantHorizonsMod {
                 }
             } else {
                 None
-            }
+            };
+            (remote_batch, kept_args)
         };
+
+        if let Some((dim, pos, max_dist, rd_chunks)) = kept_args {
+            pipeline::maintain_kept_and_bring_back(&dim, pos, max_dist, rd_chunks);
+        }
 
         if let Some((provider, dim, positions)) = remote_batch {
             for pos in positions {
@@ -557,6 +572,8 @@ fn enqueue_chunk(dimension: &str, chunk: [i32; 2]) {
             .entry(dimension.to_owned())
             .or_default()
             .push_back(chunk);
+        st.near_chunk_activity_at
+            .insert(dimension.to_owned(), std::time::Instant::now());
     }
 }
 
@@ -636,8 +653,15 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
 
     // 2. If time remains and distant generation is on, sample distant terrain around connected
     //    players in `dim` (round-robin, supporting dedicated & LAN servers) or the local camera.
-    let (distant_on, cam, cfg, active_dim, rr_cursor) = {
+    let (distant_on, cam, cfg, active_dim, rr_cursor, near_loading) = {
         let st = rt.inner.lock().unwrap();
+        let pending_len = st.pending_chunks.get(dim).map_or(0, VecDeque::len);
+        let near_loading = pending_len >= 4
+            || (pending_len > 0
+                && st
+                    .near_chunk_activity_at
+                    .get(dim)
+                    .is_some_and(|t| t.elapsed() < HELD_SAMPLE_STEP));
         (
             st.config.enabled && st.config.distant_generation,
             if st.has_camera {
@@ -648,8 +672,10 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             st.config,
             st.active_dimension.clone(),
             st.server_player_round_robin.get(dim).copied().unwrap_or(0),
+            near_loading,
         )
     };
+    rt.gen_pool.set_near_loading(near_loading);
 
     if distant_on && host.server_has_time() {
         let dim_id = mod_api::Identifier::parse(dim).ok();
@@ -665,7 +691,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             for offset in 0..n {
                 let idx = (rr_cursor + offset) % n;
                 let (player_key, center) = player_centers[idx];
-                match sample_distant_sections(host, dim, player_key, center, cfg) {
+                match sample_distant_sections(host, dim, player_key, center, cfg, near_loading) {
                     SampleOutcome::Cooldown => break,
                     SampleOutcome::Sampled => {
                         let mut st = rt.inner.lock().unwrap();
@@ -683,7 +709,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         } else if dim == active_dim
             && let Some(center) = cam
         {
-            let _ = sample_distant_sections(host, dim, 0, center, cfg);
+            let _ = sample_distant_sections(host, dim, 0, center, cfg, near_loading);
         }
     }
 
@@ -737,19 +763,24 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         });
         if save_root.is_some() {
             let caches = &st.desired_cache;
+            let vanilla_rd = st.vanilla_render_distance_chunks.max(0) as u32;
+            let active_zoom = active_camera_zoom(st);
+            let active_dim_ref = st.active_dimension.as_str();
             let chosen = pick_disk_reload_target(
                 &reload_targets,
                 budget,
                 &mut st.disk_reload_cursor,
                 |d, key, pos| {
+                    let zoom = (d == active_dim_ref).then_some(active_zoom).flatten();
                     caches.get(&(d.to_owned(), key)).is_some_and(|c| {
-                        c.octree_disk_cursor >= c.list.len() && desired_cache_matches(c, pos, cfg)
+                        c.octree_disk_cursor >= c.list.len()
+                            && desired_cache_matches(c, pos, cfg, vanilla_rd, zoom)
                     })
                 },
             );
             if let Some((target_dim, target_key, center)) = chosen {
                 let key = (target_dim, target_key);
-                let cache = ensure_desired_cache(st, key.clone(), center, cfg);
+                let (cache, _) = ensure_desired_cache(st, key.clone(), center, cfg);
                 reload = Some((key, Arc::clone(&cache.list), cache.octree_disk_cursor));
             }
         }
@@ -983,39 +1014,78 @@ enum SampleOutcome {
     Sampled,
 }
 
-fn desired_cache_matches(cache: &DesiredCache, cam: [f64; 3], cfg: DhConfig) -> bool {
-    cache.config == cfg
-        && cache.center[0]
-            .abs_diff(cam[0].floor() as i32)
-            .saturating_add(cache.center[1].abs_diff(cam[2].floor() as i32))
-            < SECTION_SIZE as u32
+/// Minimum interval between distant-generation dispatches while vanilla near terrain is actively
+/// loading so far generation steps behind near chunks.
+const HELD_SAMPLE_STEP: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn active_camera_zoom(st: &DhState) -> Option<ZoomCone> {
+    st.camera
+        .and_then(|c| ZoomCone::from_camera(c.yaw, c.fov_degrees))
 }
 
-/// Rebuilds the desired leaves after a config change or movement of at least 64 blocks
-/// Manhattan distance, matching DH's `QuadTree.setCenterBlockPos` node-clearing threshold
-/// `FullDataSourceV2.WIDTH`.
+fn desired_cache_matches(
+    cache: &DesiredCache,
+    cam: [f64; 3],
+    cfg: DhConfig,
+    vanilla_rd_chunks: u32,
+    zoom: Option<ZoomCone>,
+) -> bool {
+    let cx = cam[0].floor() as i32;
+    let cz = cam[2].floor() as i32;
+    cache.config == cfg
+        && cache.vanilla_rd_chunks == vanilla_rd_chunks
+        && cache.zoom == zoom
+        && cx.div_euclid(16) == cache.center[0].div_euclid(16)
+        && cz.div_euclid(16) == cache.center[1].div_euclid(16)
+}
+
+/// Rebuilds the desired leaves when config, vanilla render distance, zoom cone, or the camera's
+/// chunk changes, carrying forward the previous `split` set for 5% (`20/19`) hysteresis so tiles
+/// near ring boundaries do not flicker. Returns `(cache, recentered)` where `recentered` is true
+/// when an existing cache was replaced.
 fn ensure_desired_cache(
     st: &mut DhState,
     cache_key: (String, u128),
     cam: [f64; 3],
     cfg: DhConfig,
-) -> &mut DesiredCache {
-    let rebuild = || DesiredCache {
-        center: [cam[0].floor() as i32, cam[2].floor() as i32],
-        config: cfg,
-        list: DimensionLodStore::desired_sections_coarse_to_fine(cam[0], cam[2], cfg).into(),
-        disk_cursor: 0,
-        octree_disk_cursor: 0,
-        sample_cursor: 0,
+) -> (&mut DesiredCache, bool) {
+    let vanilla_rd = st.vanilla_render_distance_chunks.max(0) as u32;
+    let zoom = (cache_key.0 == st.active_dimension)
+        .then(|| active_camera_zoom(st))
+        .flatten();
+    let build = |prev_splits: &HashSet<SectionPos>| {
+        let plan = DimensionLodStore::plan_desired_sections(
+            cam[0],
+            cam[2],
+            cfg,
+            vanilla_rd,
+            prev_splits,
+            zoom,
+        );
+        DesiredCache {
+            center: [cam[0].floor() as i32, cam[2].floor() as i32],
+            config: cfg,
+            vanilla_rd_chunks: vanilla_rd,
+            zoom,
+            split: plan.split,
+            list: plan.leaves.into(),
+            disk_cursor: 0,
+            octree_disk_cursor: 0,
+            sample_cursor: 0,
+        }
     };
-    st.desired_cache
+    let mut recentered = false;
+    let cache = st
+        .desired_cache
         .entry(cache_key)
         .and_modify(|cache| {
-            if !desired_cache_matches(cache, cam, cfg) {
-                *cache = rebuild();
+            if !desired_cache_matches(cache, cam, cfg, vanilla_rd, zoom) {
+                *cache = build(&cache.split);
+                recentered = true;
             }
         })
-        .or_insert_with(rebuild)
+        .or_insert_with(|| build(&HashSet::new()));
+    (cache, recentered)
 }
 
 enum DistantTarget {
@@ -1103,6 +1173,7 @@ fn sample_distant_sections(
     player_key: u128,
     cam: [f64; 3],
     cfg: DhConfig,
+    near_loading: bool,
 ) -> SampleOutcome {
     let rt = runtime();
     let cache_key = (dim.to_owned(), player_key);
@@ -1119,13 +1190,23 @@ fn sample_distant_sections(
         let Some(mut st) = lock_current_world_generator(&rt.inner, epoch) else {
             return SampleOutcome::Cooldown;
         };
-        ensure_desired_cache(&mut st, cache_key.clone(), cam, cfg);
+        let (_, recentered) = ensure_desired_cache(&mut st, cache_key.clone(), cam, cfg);
+        if recentered {
+            // Evict stale waiting jobs from the previous center so the newly centered detail-0
+            // ring starts immediately (matching DH `LodQuadTree.updateAllRenderSections`).
+            rt.gen_pool.drop_queued_for_dim(dim);
+        }
         let save_root = st.world_dir.clone();
         let now = std::time::Instant::now();
         let sample_due = st
             .next_distant_sample
             .get(dim)
             .is_none_or(|&next| now >= next);
+        let held_by_near = near_loading
+            && st
+                .last_held_sample_at
+                .get(dim)
+                .is_some_and(|t| t.elapsed() < HELD_SAMPLE_STEP);
 
         let st_ref = &mut *st;
         let cache = st_ref.desired_cache.get_mut(&cache_key).unwrap();
@@ -1141,8 +1222,11 @@ fn sample_distant_sections(
             }
         }
 
-        if !sample_due {
+        if !sample_due || held_by_near {
             return SampleOutcome::Cooldown;
+        }
+        if near_loading {
+            st_ref.last_held_sample_at.insert(dim.to_owned(), now);
         }
     }
 
@@ -1243,6 +1327,9 @@ fn sample_distant_sections(
             cells,
         ) {
             ran_any = true;
+            if near_loading {
+                break;
+            }
         } else {
             break;
         }

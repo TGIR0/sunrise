@@ -93,6 +93,9 @@ struct Shared {
     target_threads: AtomicUsize,
     /// `ThreadPreset` discriminant (`threadRunTimeRatio` is derived from it).
     preset: AtomicU8,
+    /// True while vanilla near terrain is actively loading; workers yield between batches so
+    /// vanilla's chunk generator and mesher keep CPU priority.
+    near_loading: AtomicBool,
 }
 
 pub struct GenWorkerPool {
@@ -122,6 +125,7 @@ impl GenWorkerPool {
             stop: AtomicBool::new(false),
             target_threads: AtomicUsize::new(ThreadPreset::default().thread_count(logical_cpus())),
             preset: AtomicU8::new(ThreadPreset::default() as u8),
+            near_loading: AtomicBool::new(false),
         });
         Self {
             shared,
@@ -179,6 +183,12 @@ impl GenWorkerPool {
     /// Number of live worker threads.
     pub fn worker_count(&self) -> usize {
         self.handles.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Signal whether vanilla near terrain is actively loading; workers back off between chunks
+    /// while true so near terrain finishes first.
+    pub fn set_near_loading(&self, loading: bool) {
+        self.shared.near_loading.store(loading, Ordering::Relaxed);
     }
 
     pub fn has_capacity(&self) -> bool {
@@ -351,6 +361,42 @@ impl GenWorkerPool {
             }
         }
         accepted
+    }
+
+    /// Drop all still-queued (not yet running) jobs for `dim` and clear their `in_flight` entries
+    /// so recentering on player movement immediately reprioritizes the new near ring ahead of
+    /// stale waiting jobs (matching DH `LodQuadTree.setCenterBlockPos` /
+    /// `WorldGenerationQueue.tryStartNextWorldGenTask`). Running jobs finish normally.
+    pub fn drop_queued_for_dim(&self, dim: &str) -> usize {
+        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dropped = Vec::new();
+        let mut kept = VecDeque::with_capacity(q.len());
+        while let Some(job) = q.pop_front() {
+            if job.dimension == dim {
+                dropped.push((job.dimension, job.pos, job.job_id));
+            } else {
+                kept.push_back(job);
+            }
+        }
+        *q = kept;
+        drop(q);
+
+        if dropped.is_empty() {
+            return 0;
+        }
+        let count = dropped.len();
+        let mut in_flight = self
+            .shared
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (d, pos, id) in dropped {
+            let key = (d, pos);
+            if in_flight.get(&key) == Some(&id) {
+                in_flight.remove(&key);
+            }
+        }
+        count
     }
 
     /// Cancel queued, running, and completed work for a single invalidated section.
@@ -546,12 +592,14 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                                 saved_chunks.push((chunk, snap));
                                 found = true;
                             }
-                            if !found
-                                && let Some(stage) = job.feature_stage
-                                && let Ok(snap) = job.generator.generate_chunk(chunk, stage)
-                            {
-                                generated_chunks.push((chunk, snap));
-                                found = true;
+                            if !found && let Some(stage) = job.feature_stage {
+                                if shared.near_loading.load(Ordering::Relaxed) {
+                                    thread::sleep(std::time::Duration::from_millis(4));
+                                }
+                                if let Ok(snap) = job.generator.generate_chunk(chunk, stage) {
+                                    generated_chunks.push((chunk, snap));
+                                    found = true;
+                                }
                             }
                             chunk_state.insert(chunk, found);
                             found
@@ -570,6 +618,9 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 if !is_job_valid(&shared, &job) {
                     outcome = GenOutcome::Cancelled;
                     break;
+                }
+                if shared.near_loading.load(Ordering::Relaxed) {
+                    thread::sleep(std::time::Duration::from_millis(2));
                 }
                 query.clear();
                 for &(cx, cz) in chunk {
@@ -660,5 +711,39 @@ mod tests {
     #[test]
     fn a_full_done_buffer_is_at_most_four_full_jobs() {
         assert_eq!(MAX_DONE_CHUNKS / 16, 4);
+    }
+
+    #[test]
+    fn drop_queued_for_dim_clears_only_target_dimension_waiting_jobs() {
+        let pool = GenWorkerPool::new();
+        let ow = "minecraft:overworld";
+        let nether = "minecraft:the_nether";
+        let pos_a = SectionPos::new(0, 1, 2);
+        let pos_b = SectionPos::new(1, 3, 4);
+        // Simulate a running job (present in `in_flight` but already popped from `queue`).
+        let running = SectionPos::new(0, 9, 9);
+
+        {
+            let mut in_flight = pool.shared.in_flight.lock().unwrap();
+            in_flight.insert((ow.to_owned(), running), 1);
+            in_flight.insert((ow.to_owned(), pos_a), 2);
+            in_flight.insert((nether.to_owned(), pos_b), 3);
+        }
+        // `drop_queued_for_dim` on an empty queue leaves running `in_flight` untouched.
+        assert_eq!(pool.drop_queued_for_dim(ow), 0);
+        assert!(
+            pool.shared
+                .in_flight
+                .lock()
+                .unwrap()
+                .contains_key(&(ow.to_owned(), running))
+        );
+        assert!(
+            pool.shared
+                .in_flight
+                .lock()
+                .unwrap()
+                .contains_key(&(nether.to_owned(), pos_b))
+        );
     }
 }

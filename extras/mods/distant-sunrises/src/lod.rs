@@ -648,7 +648,101 @@ impl DimensionLodStore {
         }
         updated
     }
+}
 
+/// Hysteresis ratio (`20/19`, +5.26%) applied to nodes that were already split in the previous
+/// plan so tiles near a ring boundary do not flicker between detail levels as the camera moves.
+pub const SPLIT_HYSTERESIS_NUM: f64 = 20.0;
+pub const SPLIT_HYSTERESIS_DEN: f64 = 19.0;
+
+/// Baseline vertical FOV (degrees) at which zoom boost is `1.0`.
+const BASELINE_FOV_DEGREES: f32 = 70.0;
+/// Minimum magnification factor before zoom-cone splitting activates.
+const MIN_ZOOM_BOOST: f32 = 1.5;
+/// Upper bound on zoom-cone distance magnification.
+const MAX_ZOOM_BOOST: f32 = 10.0;
+/// Yaw quantization step (degrees) so small mouse nudges while zoomed do not trigger replans.
+const ZOOM_YAW_STEP_DEGREES: f32 = 5.0;
+
+/// Quantized view cone for a zoomed camera (narrow FOV / spyglass). Distant Horizons has no zoom
+/// handling of its own; sections inside this cone multiply their split distances by `boost()` so
+/// detail-0 and finer rings extend along the zoomed sightline while the rest of the horizon keeps
+/// its normal DH rings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ZoomCone {
+    /// Quantized yaw bucket (`0..72`, 5° per step).
+    yaw_bucket: u16,
+    /// Quantized boost in half-steps (`3..=20` representing `1.5..=10.0`).
+    boost_halves: u8,
+    /// Quantized half-angle of the horizontal cone in whole degrees.
+    half_angle_deg: u8,
+}
+
+impl ZoomCone {
+    /// Build a zoom cone from the camera's yaw and vertical FOV (both in degrees). Returns `None`
+    /// when the camera is not meaningfully zoomed (`boost < 1.5`) or inputs are non-finite.
+    pub fn from_camera(yaw_degrees: f32, fov_degrees: f32) -> Option<Self> {
+        if !yaw_degrees.is_finite() || !fov_degrees.is_finite() || fov_degrees <= 0.5 {
+            return None;
+        }
+        let base_tan = (BASELINE_FOV_DEGREES.to_radians() * 0.5).tan();
+        let cur_tan = (fov_degrees.to_radians() * 0.5).tan();
+        if cur_tan <= 1e-5 {
+            return None;
+        }
+        let raw_boost = (base_tan / cur_tan).min(MAX_ZOOM_BOOST);
+        if raw_boost < MIN_ZOOM_BOOST {
+            return None;
+        }
+        let boost_halves = (raw_boost * 2.0).round().clamp(3.0, MAX_ZOOM_BOOST * 2.0) as u8;
+        let buckets = (360.0 / ZOOM_YAW_STEP_DEGREES).round() as u16;
+        let yaw_bucket =
+            (yaw_degrees.rem_euclid(360.0) / ZOOM_YAW_STEP_DEGREES).round() as u16 % buckets;
+        // Scale vertical half-FOV up to cover a widescreen horizontal frustum with panning margin.
+        let half_angle_deg = (fov_degrees * 0.5 * 1.6).clamp(12.0, 55.0).round() as u8;
+        Some(Self {
+            yaw_bucket,
+            boost_halves,
+            half_angle_deg,
+        })
+    }
+
+    /// Distance magnification factor for sections inside the cone.
+    pub fn boost(self) -> f64 {
+        f64::from(self.boost_halves) * 0.5
+    }
+
+    /// True if `pos`'s horizontal footprint intersects this view cone from `(cam_x, cam_z)`.
+    pub fn covers(self, pos: SectionPos, cam_x: f64, cam_z: f64) -> bool {
+        let (ox, oz) = pos.block_origin();
+        let half = (pos.block_span() as f64) * 0.5;
+        let dx = (ox as f64 + half) - cam_x;
+        let dz = (oz as f64 + half) - cam_z;
+        let dist_sq = dx * dx + dz * dz;
+        let radius = half * std::f64::consts::SQRT_2;
+        if dist_sq <= radius * radius {
+            return true;
+        }
+        let dist = dist_sq.sqrt();
+        // Minecraft/Sunrise yaw: 0° faces +Z (south), -90° faces +X (east).
+        let yaw_rad = (f64::from(self.yaw_bucket) * f64::from(ZOOM_YAW_STEP_DEGREES)).to_radians();
+        let fwd_x = -yaw_rad.sin();
+        let fwd_z = yaw_rad.cos();
+        let cos_angle = (dx * fwd_x + dz * fwd_z) / dist;
+        let cone_angle = f64::from(self.half_angle_deg).to_radians() + (radius / dist).atan();
+        cos_angle >= cone_angle.min(std::f64::consts::PI).cos()
+    }
+}
+
+/// Output of planning the desired LOD quadtree around a camera: leaf sections ordered for
+/// generation plus the set of split ancestors carried into the next plan for hysteresis.
+#[derive(Clone, Debug, Default)]
+pub struct DesiredPlan {
+    pub leaves: Vec<SectionPos>,
+    pub split: HashSet<SectionPos>,
+}
+
+impl DimensionLodStore {
     /// Returns the **leaf** sections to populate, mirroring DH's inside-out `LodQuadTree`: each
     /// distance ring is queued only at its target detail level (a node inside its split distance
     /// is replaced by its four children, never queued alongside them). The ring right outside
@@ -665,13 +759,38 @@ impl DimensionLodStore {
         cam_z: f64,
         config: DhConfig,
     ) -> Vec<SectionPos> {
+        Self::desired_sections_coarse_to_fine_with_vanilla(cam_x, cam_z, config, 0)
+    }
+
+    /// Same as [`Self::desired_sections_coarse_to_fine`], flooring the detail-0 split ring at
+    /// `vanilla_rd_chunks + 12` chunks so detail 0 extends past the vanilla render distance.
+    pub fn desired_sections_coarse_to_fine_with_vanilla(
+        cam_x: f64,
+        cam_z: f64,
+        config: DhConfig,
+        vanilla_rd_chunks: u32,
+    ) -> Vec<SectionPos> {
+        let empty = HashSet::new();
+        Self::plan_desired_sections(cam_x, cam_z, config, vanilla_rd_chunks, &empty, None).leaves
+    }
+
+    /// Plan desired leaf sections with 5% split hysteresis (`20/19`) against `previous_splits`
+    /// and optional zoomed view-cone refinement (`zoom`).
+    pub fn plan_desired_sections(
+        cam_x: f64,
+        cam_z: f64,
+        config: DhConfig,
+        vanilla_rd_chunks: u32,
+        previous_splits: &HashSet<SectionPos>,
+        zoom: Option<ZoomCone>,
+    ) -> DesiredPlan {
         let max_dist = config.render_distance_blocks() as f64;
         let root_span = SectionPos::new(MAX_DETAIL, 0, 0).block_span() as f64;
         let radius_roots = (max_dist / root_span).ceil() as i32 + 1;
         let center_root =
             SectionPos::from_block(MAX_DETAIL, cam_x.floor() as i32, cam_z.floor() as i32);
 
-        let mut leaves = Vec::new();
+        let mut plan = DesiredPlan::default();
         for rz in (center_root.z - radius_roots)..=(center_root.z + radius_roots) {
             for rx in (center_root.x - radius_roots)..=(center_root.x + radius_roots) {
                 collect_leaf_nodes(
@@ -680,17 +799,20 @@ impl DimensionLodStore {
                     cam_z,
                     max_dist,
                     config,
-                    &mut leaves,
+                    vanilla_rd_chunks,
+                    previous_splits,
+                    zoom,
+                    &mut plan,
                 );
             }
         }
-        leaves.sort_by(|a, b| {
+        plan.leaves.sort_by(|a, b| {
             generation_priority_score(*a, cam_x, cam_z)
                 .total_cmp(&generation_priority_score(*b, cam_x, cam_z))
                 .then_with(|| b.detail.cmp(&a.detail))
                 .then_with(|| (a.x, a.z).cmp(&(b.x, b.z)))
         });
-        leaves
+        plan
     }
 }
 
@@ -707,30 +829,56 @@ fn generation_priority_score(p: SectionPos, cam_x: f64, cam_z: f64) -> f64 {
     chebyshev / (p.detail as f64 + DH_SECTION_MIN_DETAIL_LEVEL)
 }
 
-/// Leaf-only traversal: a node inside its split distance is replaced by its children; any other
+/// Leaf-only traversal: a node inside its split distance (with 20/19 hysteresis when previously
+/// split, and zoom-cone magnification when inside `zoom`) is replaced by its children; any other
 /// in-range node is the target leaf for its ring and is emitted.
+#[allow(clippy::too_many_arguments)]
 fn collect_leaf_nodes(
     pos: SectionPos,
     cam_x: f64,
     cam_z: f64,
     max_dist: f64,
     config: DhConfig,
-    leaves: &mut Vec<SectionPos>,
+    vanilla_rd_chunks: u32,
+    previous_splits: &HashSet<SectionPos>,
+    zoom: Option<ZoomCone>,
+    plan: &mut DesiredPlan,
 ) {
     let dist = pos.min_horizontal_distance(cam_x, cam_z);
     if dist > max_dist {
         return;
     }
+    let mut split_dist =
+        config.detail_split_distance_blocks_with_vanilla(pos.detail, vanilla_rd_chunks) as f64;
+    if let Some(cone) = zoom
+        && cone.covers(pos, cam_x, cam_z)
+    {
+        split_dist *= cone.boost();
+    }
+    if previous_splits.contains(&pos) {
+        split_dist *= SPLIT_HYSTERESIS_NUM / SPLIT_HYSTERESIS_DEN;
+    }
     if pos.detail > 0
-        && dist < config.detail_split_distance_blocks(pos.detail) as f64
+        && dist < split_dist
         && let Some(children) = pos.children()
     {
+        plan.split.insert(pos);
         for child in children {
-            collect_leaf_nodes(child, cam_x, cam_z, max_dist, config, leaves);
+            collect_leaf_nodes(
+                child,
+                cam_x,
+                cam_z,
+                max_dist,
+                config,
+                vanilla_rd_chunks,
+                previous_splits,
+                zoom,
+                plan,
+            );
         }
         return;
     }
-    leaves.push(pos);
+    plan.leaves.push(pos);
 }
 
 #[cfg(test)]
@@ -881,5 +1029,78 @@ mod tests {
             last_d0 < first_d4,
             "all detail-0 leaves (last idx {last_d0}) must sort before detail-4 (first idx {first_d4})"
         );
+    }
+
+    #[test]
+    fn split_hysteresis_holds_previously_split_node_until_five_percent_past_ring() {
+        let cfg = DhConfig::default();
+        // Medium detail-1 split distance is 384 blocks (12 * 16 * 2).
+        // Section (1, 3, 0) spans x = [384, 512), z = [0, 128).
+        let target = SectionPos::new(1, 3, 0);
+        // From cam_x = 1.0, min distance to target is 383 < 384 -> splits on fresh plan.
+        let p0 = DimensionLodStore::plan_desired_sections(1.0, 64.0, cfg, 0, &HashSet::new(), None);
+        assert!(p0.split.contains(&target));
+
+        // Move camera slightly away so min distance is 390 (between 384 and 384 * 20/19 = 404.2).
+        // Without hysteresis it would coarsen; with `p0.split` it stays split.
+        let p_fresh =
+            DimensionLodStore::plan_desired_sections(-6.0, 64.0, cfg, 0, &HashSet::new(), None);
+        assert!(!p_fresh.split.contains(&target));
+
+        let p_held = DimensionLodStore::plan_desired_sections(-6.0, 64.0, cfg, 0, &p0.split, None);
+        assert!(p_held.split.contains(&target));
+
+        // Move camera past 384 * 20/19 = 404.2 (min dist 410) -> finally coarsens.
+        let p_far = DimensionLodStore::plan_desired_sections(-26.0, 64.0, cfg, 0, &p0.split, None);
+        assert!(!p_far.split.contains(&target));
+    }
+
+    #[test]
+    fn zoom_cone_refines_sections_ahead_and_leaves_behind_unchanged() {
+        assert_eq!(ZoomCone::from_camera(0.0, 70.0), None);
+        assert_eq!(ZoomCone::from_camera(0.0, 60.0), None);
+        assert_eq!(ZoomCone::from_camera(0.0, f32::NAN), None);
+        // Small mouse nudge stays in the same yaw bucket.
+        assert_eq!(
+            ZoomCone::from_camera(1.0, 30.0),
+            ZoomCone::from_camera(2.0, 30.0)
+        );
+
+        let cfg = DhConfig::default();
+        // Facing +Z (yaw 0) at FOV 30°: boost is ~2.5x, so detail 0 reaches ~960 blocks along +Z.
+        let cone = ZoomCone::from_camera(0.0, 30.0).expect("FOV 30 must activate zoom cone");
+        let plan =
+            DimensionLodStore::plan_desired_sections(0.0, 0.0, cfg, 0, &HashSet::new(), Some(cone));
+        // Ahead at z = +600 (past normal 384 split ring) -> detail 0.
+        let ahead = SectionPos::from_block(0, 0, 600);
+        assert!(
+            plan.leaves.contains(&ahead),
+            "section ahead in FOV-30 cone must split to detail 0"
+        );
+        // Behind at z = -600 -> stays coarse (not detail 0).
+        let behind = SectionPos::from_block(0, 0, -600);
+        assert!(
+            !plan.leaves.contains(&behind),
+            "section behind camera must not split to detail 0"
+        );
+    }
+
+    #[test]
+    fn vanilla_floor_and_extreme_quality_extend_detail_zero_ring() {
+        let med = DhConfig {
+            horizontal_quality: 1,
+            ..DhConfig::default()
+        };
+        // Medium base detail-1 split is 384 (24 chunks); at vanilla RD 20, floor is (20+12)*16 = 512.
+        assert_eq!(med.detail_split_distance_blocks_with_vanilla(1, 8), 384.0);
+        assert_eq!(med.detail_split_distance_blocks_with_vanilla(1, 20), 512.0);
+
+        // DH `EDhApiHorizontalQuality.EXTREME`: quadraticBase = 2.2, distanceUnitInBlocks = 20*16 = 320.
+        // Detail 1 split = 320 * 2.2 = 704 blocks.
+        let extreme = DhConfig {
+            horizontal_quality: 3,
+            ..DhConfig::default()
+        };
+        assert!((extreme.detail_split_distance_blocks_with_vanilla(1, 8) - 704.0).abs() < 1e-3);
     }
 }

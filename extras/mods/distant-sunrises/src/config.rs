@@ -154,7 +154,7 @@ fn distant_generation_stage_spec() -> SettingSpec {
 pub struct DhConfig {
     pub enabled: bool,
     pub render_distance_chunks: u32,
-    /// 0 = Low, 1 = Medium, 2 = High.
+    /// 0 = Low, 1 = Medium, 2 = High, 3 = Extreme (DH `EDhApiHorizontalQuality`).
     pub horizontal_quality: u32,
     pub distant_generation: bool,
     pub distant_generation_stage: DistantGenerationStage,
@@ -192,23 +192,37 @@ impl DhConfig {
         (self.render_distance_chunks as f32) * 16.0
     }
 
-    /// Distance in blocks at which `detail` (0..=6) should subdivide to `detail - 1`.
+    /// Distance in blocks at which `detail` (0..=6) should subdivide to `detail - 1`, matching
+    /// DH `EDhApiHorizontalQuality` (`EDhApiHorizontalQuality.java:39-42`) and
+    /// `LodQuadTree.calcDetailLevelFromDistance` (`LodQuadTree.java:1237-1259`):
+    /// `distanceUnitInBlocks * 16 * quadraticBase^detail`, with `detail == 1` floored at
+    /// `vanilla_rd_chunks + 12` chunks so detail 0 always extends cleanly past the vanilla edge.
+    pub fn detail_split_distance_blocks_with_vanilla(
+        self,
+        detail: u8,
+        vanilla_rd_chunks: u32,
+    ) -> f32 {
+        if detail == 0 {
+            return 0.0;
+        }
+        let (quadratic_base, unit_chunks): (f32, f32) = match self.horizontal_quality {
+            0 => (2.0, 8.0),  // EDhApiHorizontalQuality.LOW
+            2 => (2.2, 16.0), // EDhApiHorizontalQuality.HIGH
+            3 => (2.2, 20.0), // EDhApiHorizontalQuality.EXTREME
+            _ => (2.0, 12.0), // EDhApiHorizontalQuality.MEDIUM
+        };
+        let split = unit_chunks * 16.0 * quadratic_base.powi(i32::from(detail));
+        if detail == 1 && vanilla_rd_chunks > 0 {
+            split.max((vanilla_rd_chunks + 12) as f32 * 16.0)
+        } else {
+            split
+        }
+    }
+
+    /// Distance in blocks at which `detail` (0..=6) should subdivide to `detail - 1` (without a
+    /// vanilla-RD floor).
     pub fn detail_split_distance_blocks(self, detail: u8) -> f32 {
-        let quality_scale = match self.horizontal_quality {
-            0 => 0.75,
-            2 => 1.5,
-            _ => 1.0,
-        };
-        let base_chunks = match detail {
-            0 => 0.0,
-            1 => 20.0,
-            2 => 44.0,
-            3 => 88.0,
-            4 => 160.0,
-            5 => 320.0,
-            _ => 640.0,
-        };
-        base_chunks * 16.0 * quality_scale
+        self.detail_split_distance_blocks_with_vanilla(detail, 0)
     }
 
     pub fn register_settings(registrar: &mut dyn Registrar) {
@@ -231,6 +245,7 @@ impl DhConfig {
                     "distantsunrises.setting.quality.low",
                     "distantsunrises.setting.quality.medium",
                     "distantsunrises.setting.quality.high",
+                    "distantsunrises.setting.quality.extreme",
                 ],
                 1,
             )

@@ -330,6 +330,47 @@ impl OctreeIngestStore {
         self.sections.insert(pos, section);
     }
 
+    /// Remove up to `limit` clean (already saved / non-dirty) sections that lie strictly beyond
+    /// `evict_dist_blocks` from `(cam_x, cam_z)` and are not excluded by `skip`, so the caller
+    /// can move them into the bounded `KeptSections` cache and free their GPU arena slots.
+    pub fn take_evictable_out_of_range(
+        &mut self,
+        cam_x: f64,
+        cam_z: f64,
+        evict_dist_blocks: f64,
+        limit: usize,
+        mut skip: impl FnMut(OctreeSectionPos) -> bool,
+    ) -> Vec<(OctreeSection, bool)> {
+        if limit == 0 || self.sections.is_empty() {
+            return Vec::new();
+        }
+        let max_sq = evict_dist_blocks * evict_dist_blocks;
+        let candidates: Vec<OctreeSectionPos> = self
+            .sections
+            .keys()
+            .copied()
+            .filter(|&pos| {
+                !self.dirty.contains(&pos)
+                    && !skip(pos)
+                    && crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z) > max_sq
+            })
+            .take(limit)
+            .collect();
+        let mut out = Vec::with_capacity(candidates.len());
+        for pos in candidates {
+            let complete = self.complete_sections.remove(&pos).is_some();
+            self.covered_subchunks.remove(&pos);
+            if pos.detail >= 1 {
+                self.partial_column_stacks
+                    .remove(&(pos.detail, pos.x, pos.z));
+            }
+            if let Some(section) = self.sections.remove(&pos) {
+                out.push((section, complete));
+            }
+        }
+        out
+    }
+
     pub(crate) fn mark_coarse_target_unavailable(&mut self, pos: SectionPos) {
         self.terminal_coarse_targets.insert(pos);
     }

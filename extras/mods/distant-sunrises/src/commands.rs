@@ -194,6 +194,9 @@ fn dispatch_client_command(host: &mut dyn ClientHost, sub: &str, arg: Option<&st
             Some("high") => {
                 set_quality(host, 2);
             }
+            Some("extreme") => {
+                set_quality(host, 3);
+            }
             _ => {
                 let _ = host.chat_line(Text::translate(
                     "distantsunrises.command.usage_quality",
@@ -233,7 +236,7 @@ fn dispatch_client_command(host: &mut dyn ClientHost, sub: &str, arg: Option<&st
                 host,
                 QualityPreset {
                     radius: 512,
-                    h_qual: 2,
+                    h_qual: 3,
                     ssao_on: true,
                     label_key: "distantsunrises.setting.quality.extreme",
                 },
@@ -357,6 +360,7 @@ fn quality_label_key(q: u32) -> &'static str {
     match q {
         0 => "distantsunrises.setting.quality.low",
         2 => "distantsunrises.setting.quality.high",
+        3 => "distantsunrises.setting.quality.extreme",
         _ => "distantsunrises.setting.quality.medium",
     }
 }
@@ -379,7 +383,7 @@ fn toggle_enabled(host: &mut dyn ClientHost) -> bool {
 
 fn cycle_horizontal_quality(host: &mut dyn ClientHost) -> u32 {
     let cur = DhConfig::read_from_host(host).horizontal_quality;
-    let next = (cur + 1) % 3;
+    let next = (cur + 1) % 4;
     write_setting(
         host,
         KEY_HORIZONTAL_QUALITY,

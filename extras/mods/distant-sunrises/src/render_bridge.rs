@@ -1533,20 +1533,26 @@ pub struct DhState {
     /// generation (per dimension so two dimensions with equal player counts do not alias).
     pub server_player_round_robin: HashMap<String, usize>,
     /// Cached desired-section order keyed by `(dimension, player_uuid)` (`0` for local camera),
-    /// rebuilt when config changes or the camera moves at least `SECTION_SIZE` (64) blocks
-    /// Manhattan distance (matching DH's `QuadTree.setCenterBlockPos` threshold
-    /// `FullDataSourceV2.WIDTH`).
+    /// rebuilt when config, vanilla render distance, zoom cone, or camera chunk changes.
     pub desired_cache: HashMap<(String, u128), DesiredCache>,
     /// Rotating index over sorted active `(dimension, player)` targets for full-RD `.dhoct` reload.
     pub disk_reload_cursor: usize,
     /// Earliest instant the next synchronous distant-sampling batch may run for each dimension.
     pub next_distant_sample: HashMap<String, Instant>,
+    /// Last time a near vanilla chunk loaded into `pending_chunks` for each dimension (used to
+    /// back off far generation while near terrain is actively streaming).
+    pub near_chunk_activity_at: HashMap<String, Instant>,
+    /// Last time a paced distant generation batch ran while near terrain was loading.
+    pub last_held_sample_at: HashMap<String, Instant>,
 }
 
-/// Cached result of `DimensionLodStore::desired_sections_coarse_to_fine`.
+/// Cached result of `DimensionLodStore::plan_desired_sections`.
 pub struct DesiredCache {
     pub center: [i32; 2],
     pub config: DhConfig,
+    pub vanilla_rd_chunks: u32,
+    pub zoom: Option<crate::lod::ZoomCone>,
+    pub split: HashSet<SectionPos>,
     pub list: Arc<[SectionPos]>,
     pub disk_cursor: usize,
     pub octree_disk_cursor: usize,
@@ -1581,6 +1587,8 @@ impl Default for DhState {
             desired_cache: HashMap::new(),
             disk_reload_cursor: 0,
             next_distant_sample: HashMap::new(),
+            near_chunk_activity_at: HashMap::new(),
+            last_held_sample_at: HashMap::new(),
         }
     }
 }
@@ -1592,6 +1600,8 @@ impl DhState {
         self.pending_chunk_set.remove(dimension);
         self.server_player_round_robin.remove(dimension);
         self.next_distant_sample.remove(dimension);
+        self.near_chunk_activity_at.remove(dimension);
+        self.last_held_sample_at.remove(dimension);
         self.desired_cache.retain(|(dim, _), _| dim != dimension);
     }
 
@@ -1604,6 +1614,8 @@ impl DhState {
         self.pending_chunk_set.clear();
         self.server_player_round_robin.clear();
         self.next_distant_sample.clear();
+        self.near_chunk_activity_at.clear();
+        self.last_held_sample_at.clear();
     }
 
     pub fn clear_client_session_state(&mut self) {

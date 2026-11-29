@@ -303,6 +303,8 @@ struct Pipeline {
     unsaved: HashMap<String, HashSet<OctreeSectionPos>>,
     /// Sections already asked of disk or of the server, per dimension.
     requested: HashMap<String, HashSet<OctreeSectionPos>>,
+    /// Bounded RLE cache of sections evicted beyond render distance, restored coarsest-first.
+    kept: HashMap<String, crate::kept::KeptSections>,
 }
 
 static PIPELINE: LazyLock<Mutex<Pipeline>> = LazyLock::new(Default::default);
@@ -313,6 +315,7 @@ impl Pipeline {
         self.forget_gpu_residency(dim);
         self.unsaved.remove(dim);
         self.requested.remove(dim);
+        self.kept.remove(dim);
     }
 
     fn forget_gpu_residency(&mut self, dim: &str) {
@@ -331,6 +334,7 @@ impl Pipeline {
         self.meshed.clear();
         self.unsaved.clear();
         self.requested.clear();
+        self.kept.clear();
         self.uploaded_biomes = None;
         // Keep next_epoch so a mesh still in flight cannot match a reopened world's section.
     }
@@ -966,6 +970,90 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
     }
     drop(guard);
     crate::render_bridge::upload_pending(host, active_dim, y_bounds);
+}
+
+/// Evict clean out-of-range sections beyond `max_dist_blocks * 20/19 + 128` into the bounded
+/// `KeptSections` cache (retiring their GPU arena slots), and restore any kept sections that are
+/// back in range **coarsest detail level first** when the mesh worker backlog is low.
+pub fn maintain_kept_and_bring_back(
+    dim: &str,
+    cam: [f64; 3],
+    max_dist_blocks: f64,
+    rd_chunks: u32,
+) {
+    const EVICT_PER_TICK: usize = 64;
+    const BRING_BACK_PER_TICK: usize = 16;
+    const BRING_BACK_BACKLOG_CAP: usize = 32;
+
+    let evict_dist = max_dist_blocks
+        * (crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN)
+        + 128.0;
+
+    let mut retire_gpu = Vec::new();
+    {
+        let mut guard = PIPELINE.lock().unwrap();
+        let p = &mut *guard;
+
+        // 1. Evict clean out-of-range sections from `OctreeIngestStore` into `KeptSections`.
+        let evicted = if let Some(store) = p.stores.get_mut(dim) {
+            let unsaved = p.unsaved.get(dim);
+            store.take_evictable_out_of_range(cam[0], cam[2], evict_dist, EVICT_PER_TICK, |pos| {
+                unsaved.is_some_and(|u| u.contains(&pos))
+            })
+        } else {
+            Vec::new()
+        };
+        if !evicted.is_empty() {
+            let kept = p.kept.entry(dim.to_owned()).or_default();
+            kept.fit_to_render_distance(rd_chunks);
+            for (section, complete) in evicted {
+                let pos = section.pos;
+                kept.keep(&section, complete);
+                if let Some(m) = p.meshed.get_mut(dim) {
+                    m.remove(&pos);
+                }
+                if let Some(r) = p.requested.get_mut(dim) {
+                    r.remove(&pos);
+                }
+                p.next_epoch = p.next_epoch.wrapping_add(1);
+                p.section_epoch.insert((dim.to_owned(), pos), p.next_epoch);
+                retire_gpu.push(pos);
+            }
+            kept.trim();
+        } else if let Some(kept) = p.kept.get_mut(dim) {
+            kept.fit_to_render_distance(rd_chunks);
+            if kept.trim_due() {
+                kept.trim();
+            }
+        }
+
+        // 2. Bring back in-range kept sections coarsest-first when mesh backlog is low.
+        if MESH_WORKER.pending_len() <= BRING_BACK_BACKLOG_CAP
+            && let Some(kept) = p.kept.get_mut(dim)
+        {
+            let returning =
+                kept.take_coarsest_in_range(cam[0], cam[2], max_dist_blocks, BRING_BACK_PER_TICK);
+            if !returning.is_empty() {
+                let mut adopted = Vec::with_capacity(returning.len());
+                {
+                    let store = p.stores.entry(dim.to_owned()).or_default();
+                    for (section, complete) in returning {
+                        let pos = section.pos;
+                        if store.adopt_section(section, complete) {
+                            adopted.push(pos);
+                        }
+                    }
+                }
+                if !adopted.is_empty() {
+                    p.queue(dim, adopted);
+                }
+            }
+        }
+    }
+
+    for pos in retire_gpu {
+        submit_built_section((dim.to_owned(), pos), empty_section(pos, false));
+    }
 }
 
 fn empty_section(pos: OctreeSectionPos, complete: bool) -> BuiltSection {
