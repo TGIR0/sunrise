@@ -99,7 +99,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .is_some_and(|t| self.trident_is_pickable(t)),
             Some(Target::Rocket(_)) => self.rocket_is_pickable(),
             // LivingEntity: not removed. ArmorStand: not a marker.

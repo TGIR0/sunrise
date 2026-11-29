@@ -340,8 +340,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == p.item as u32)
-                .map(|t| t.position)
+                .find(|t| t.core.id == p.item as u32)
+                .map(|t| t.core.position)
         });
         let at = match (item, shot) {
             (Some(d), _) => Some([d.position.x, d.position.y, d.position.z]),
@@ -423,7 +423,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .tridents
             .iter()
-            .position(|t| t.id == p.item as u32)
+            .position(|t| t.core.id == p.item as u32)
         {
             // So does a trident: a server's client keeps them apart.
             let trident = self.common.entities.tridents.remove(i);

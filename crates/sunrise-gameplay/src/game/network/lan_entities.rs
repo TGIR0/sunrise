@@ -815,7 +815,7 @@ impl ServerGame<'_> {
         // `notifyLeasheeRemoved` discards it once the last lead is gone.
         self.forget_untied_knots();
         let next = &mut self.server.next_entity;
-        use super::entity_residency::assign_resident_ids;
+        use super::entity_residency::{assign_resident_core_ids, assign_resident_ids};
         assign_resident_ids!(self.common.entities.tnts, t, next, None);
         assign_resident_ids!(
             self.common.entities.falling,
@@ -829,7 +829,7 @@ impl ServerGame<'_> {
             next,
             Some(&p.attachment_lifetime)
         );
-        assign_resident_ids!(self.common.entities.tridents, t, next, None);
+        assign_resident_core_ids!(self.common.entities.tridents, t, next, None);
         assign_resident_ids!(self.common.entities.rockets, r, next, None);
         assign_resident_ids!(self.common.entities.crystals, c, next, None);
         assign_resident_ids!(
@@ -1170,7 +1170,7 @@ impl ServerGame<'_> {
             .entities
             .tridents
             .iter()
-            .filter(|t| t.id > after)
+            .filter(|t| t.core.id > after)
         {
             let data = match t.guest.and_then(|conn| hub.guest(conn)) {
                 Some(g) => g.entity_id,
@@ -1178,14 +1178,14 @@ impl ServerGame<'_> {
             };
             let e = add_state(
                 out,
-                t.id,
+                t.core.id,
                 "minecraft:trident",
-                at(t.position),
+                at(t.core.position),
                 t.yaw,
                 t.ground.on_ground,
             );
             e.pitch = t.pitch;
-            e.velocity = at(t.velocity);
+            e.velocity = at(t.core.velocity);
             e.needs_sync = t.needs_sync;
             // Projectile.getAddEntityPacket: the owner's id, the guest's that
             // threw it.
@@ -1696,7 +1696,7 @@ mod tests {
                 game.common.entities.tnts[0].id,
                 game.common.entities.falling[0].id,
                 game.common.entities.projectiles[0].id,
-                game.common.entities.tridents[0].id,
+                game.common.entities.tridents[0].core.id,
                 game.common.entities.rockets[0].id,
                 game.common.entities.crystals[0].id,
                 game.common.entities.bolts[0].id,

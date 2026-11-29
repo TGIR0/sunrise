@@ -979,7 +979,12 @@ impl crate::game::ServerGame<'_> {
         {
             VEHICLE_DELAY
         } else if self.common.entities.projectiles.iter().any(|p| p.id == id)
-            || self.common.entities.tridents.iter().any(|t| t.id == id)
+            || self
+                .common
+                .entities
+                .tridents
+                .iter()
+                .any(|t| t.core.id == id)
             || self.common.entities.rockets.iter().any(|r| r.id == id)
         {
             PROJECTILE_DELAY
@@ -1171,8 +1176,8 @@ impl crate::game::ServerGame<'_> {
         if only.is_none() {
             for index in 0..self.common.entities.tridents.len() {
                 let t = &self.common.entities.tridents[index];
-                if !t.in_ground || t.previous != t.position {
-                    super::entity_residency::assign_resident_id!(
+                if !t.in_ground || t.previous != t.core.position {
+                    super::entity_residency::assign_resident_core_id!(
                         self.common.entities.tridents,
                         index,
                         t,
@@ -1376,8 +1381,14 @@ impl crate::game::ServerGame<'_> {
         if let Some(t) = self.common.entities.tnts.iter().find(|t| t.id == id) {
             return Some((t.position, 0.98, 0.98));
         }
-        if let Some(t) = self.common.entities.tridents.iter().find(|t| t.id == id) {
-            return Some((t.position, 0.5, 0.5));
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == id)
+        {
+            return Some((t.core.position, 0.5, 0.5));
         }
         if let Some(r) = self.common.entities.rockets.iter().find(|r| r.id == id) {
             return Some((r.position, 0.25, 0.25));
@@ -1603,7 +1614,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .position(|t| t.id == id)
+                .position(|t| t.core.id == id)
             {
                 let uuid = self.uuid_for(id);
                 let tag = self.common.entities.tridents[i].to_nbt(

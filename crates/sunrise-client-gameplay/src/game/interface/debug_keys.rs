@@ -1450,12 +1450,12 @@ impl crate::game::ClientGame<'_> {
             );
         }
         for t in &self.common.entities.tridents {
-            if hide_camera == Some(t.id) {
+            if hide_camera == Some(t.core.id) {
                 continue;
             }
-            let (size, eye) = sized(t.id, (0.5, 0.5), 0.13);
+            let (size, eye) = sized(t.core.id, (0.5, 0.5), 0.13);
             g.hitbox(
-                at(t.previous, t.position),
+                at(t.previous, t.core.position),
                 size,
                 eye,
                 false,

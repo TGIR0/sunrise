@@ -30,7 +30,7 @@ impl crate::game::ServerGame<'_> {
                 .position(|p| p.id == id)
                 .map(Backing::List),
             Target::Trident(id) => (self.common.entities.tridents.iter())
-                .position(|t| t.id == id)
+                .position(|t| t.core.id == id)
                 .map(Backing::Trident),
             Target::Rocket(id) => (self.common.entities.rockets.iter())
                 .position(|r| r.id == id)
@@ -251,8 +251,10 @@ impl crate::game::ServerGame<'_> {
                     return false;
                 }
                 let t = &mut self.common.entities.tridents[i];
-                if let Some((velocity, rotation)) = turn.apply(t.velocity, power, &mut t.random) {
-                    t.velocity = velocity;
+                if let Some((velocity, rotation)) =
+                    turn.apply(t.core.velocity, power, &mut t.random)
+                {
+                    t.core.velocity = velocity;
                     t.yaw += rotation;
                 }
                 t.guest = owner.2;

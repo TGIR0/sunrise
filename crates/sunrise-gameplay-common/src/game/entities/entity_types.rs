@@ -414,6 +414,37 @@ macro_rules! stored_motion {
 #[allow(unused_imports)]
 pub(in crate::game) use stored_motion;
 
+macro_rules! stored_core_motion {
+    () => {
+        #[inline(always)]
+        fn id(&self) -> u32 {
+            self.core.id
+        }
+        #[inline(always)]
+        fn position(&self) -> Vec3 {
+            self.core.position
+        }
+        #[inline(always)]
+        fn position_mut(&mut self) -> &mut Vec3 {
+            &mut self.core.position
+        }
+        #[inline(always)]
+        fn previous_position(&self) -> Vec3 {
+            self.previous
+        }
+        #[inline(always)]
+        fn velocity(&self) -> Vec3 {
+            self.core.velocity
+        }
+        #[inline(always)]
+        fn velocity_mut(&mut self) -> &mut Vec3 {
+            &mut self.core.velocity
+        }
+    };
+}
+#[allow(unused_imports)]
+pub(in crate::game) use stored_core_motion;
+
 /// Apply the common non-damage `Entity` writes to the state the mover actually owns.
 /// An absent field means this mover does not track that effect.
 pub fn apply_contact_writes(
@@ -1501,9 +1532,9 @@ impl Entity for ThrownTrident {
     fn native_type(&self) -> Cow<'_, str> {
         "minecraft:trident".into()
     }
-    stored_motion!();
+    stored_core_motion!();
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::Trident(self.id))
+        Some(Target::Trident(self.core.id))
     }
     /// Like any arrow (`AbstractArrow.push`) not pushed while in the ground.
     fn pushed_by_explosion(&self) -> bool {
@@ -1514,7 +1545,7 @@ impl Entity for ThrownTrident {
         f64::from(0.13_f32)
     }
     fn bounds(&self) -> Aabb {
-        let p = self.position;
+        let p = self.core.position;
         let vanilla = Aabb::new(
             Vec3::new(p.x - 0.25, p.y, p.z - 0.25),
             Vec3::new(p.x + 0.25, p.y + 0.5, p.z + 0.25),

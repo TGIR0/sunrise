@@ -69,7 +69,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .tridents
             .iter()
-            .position(|e| e.id == id)
+            .position(|e| e.core.id == id)
         {
             return Some(EntityHandle::Trident(i));
         }

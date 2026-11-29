@@ -335,20 +335,23 @@ impl crate::game::ServerGame<'_> {
         #[cfg(feature = "state-digest")]
         if crate::game::state_transcript::is_recording() {
             for t in self.common.entities.tridents.iter() {
-                if gone(t.position) {
+                if gone(t.core.position) {
                     crate::game::state_transcript::record_departure(
                         dim,
-                        t.id,
+                        t.core.id,
                         "minecraft:trident",
                         Some("unloaded_to_chunk"),
                     );
                 }
             }
         }
-        self.common
-            .entities
-            .tridents
-            .retain(|t| keep_row(t.id, t.position, &mut self.common.persist.transient));
+        self.common.entities.tridents.retain(|t| {
+            keep_row(
+                t.core.id,
+                t.core.position,
+                &mut self.common.persist.transient,
+            )
+        });
         #[cfg(feature = "state-digest")]
         if crate::game::state_transcript::is_recording() {
             for t in self.common.entities.tnts.iter() {
@@ -395,7 +398,7 @@ impl crate::game::ServerGame<'_> {
         ridden_roots: &HashSet<u32>,
         removed: &mut Vec<u32>,
     ) {
-        self.common.persist.off_level.retain(|id, _| {
+        self.common.persist.retain_off_level_payloads(|id, _| {
             let keep = !leaving.contains(id);
             if !keep {
                 removed.push(*id);
@@ -418,7 +421,7 @@ impl crate::game::ServerGame<'_> {
                 )
                 .chain(ridden_roots.iter().copied())
                 .collect();
-            self.common.persist.off_level.retain(|id, object| {
+            self.common.persist.retain_off_level_payloads(|id, object| {
                 let keep = object.as_mob().is_some() || ridden.contains(id);
                 if !keep {
                     removed.push(*id);

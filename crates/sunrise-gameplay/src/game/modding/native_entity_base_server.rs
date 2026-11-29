@@ -202,7 +202,12 @@ impl ServerGame<'_> {
                 }
             }
             Target::Trident(id) => {
-                let t = self.common.entities.tridents.iter().find(|t| t.id == id)?;
+                let t = self
+                    .common
+                    .entities
+                    .tridents
+                    .iter()
+                    .find(|t| t.core.id == id)?;
                 base.fire_ticks = t.fire_ticks;
                 base.no_gravity = t.no_gravity;
                 (FIRE | NO_GRAVITY, false)
@@ -379,7 +384,7 @@ impl ServerGame<'_> {
                     .entities
                     .tridents
                     .iter()
-                    .position(|t| t.id == id)
+                    .position(|t| t.core.id == id)
                 else {
                     return false;
                 };

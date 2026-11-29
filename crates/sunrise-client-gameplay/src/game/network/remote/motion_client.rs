@@ -191,9 +191,9 @@ impl crate::game::ClientGame<'_> {
             .entities
             .tridents
             .iter_mut()
-            .find(|t| t.id == id as u32)
+            .find(|t| t.core.id == id as u32)
         {
-            t.velocity = v;
+            t.core.velocity = v;
             // AbstractArrow.lerpMotion (ThrownTrident keeps it): `life`
             // restarts, and a trident set moving leaves its block.
             t.in_ground_time = 0;
@@ -474,10 +474,10 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter_mut()
-                .find(|t| t.id == id as u32)
+                .find(|t| t.core.id == id as u32)
             {
                 if path.is_some() {
-                    t.position = Vec3::new(position[0], position[1], position[2]);
+                    t.core.position = Vec3::new(position[0], position[1], position[2]);
                 }
                 if let Some((yaw, pitch)) = rotation {
                     t.yaw = yaw;
@@ -659,7 +659,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .any(|t| t.id == entity_id)
+                .any(|t| t.core.id == entity_id)
             || self
                 .common
                 .entities

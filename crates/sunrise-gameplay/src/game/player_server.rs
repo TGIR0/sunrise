@@ -279,7 +279,7 @@ impl crate::game::ServerGame<'_> {
         }
         for t in self.common.entities.tridents.iter() {
             if self.trident_is_pickable(t) {
-                emit(t.id, t.bounds(), 1.0);
+                emit(t.core.id, t.bounds(), 1.0);
             }
         }
         if self.rocket_is_pickable() {

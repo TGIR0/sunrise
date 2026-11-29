@@ -315,7 +315,12 @@ impl crate::game::ServerGame<'_> {
                 Target::Trident(id) => {
                     #[cfg(feature = "state-digest")]
                     if crate::game::state_transcript::is_recording()
-                        && self.common.entities.tridents.iter().any(|t| t.id == id)
+                        && self
+                            .common
+                            .entities
+                            .tridents
+                            .iter()
+                            .any(|t| t.core.id == id)
                     {
                         crate::game::state_transcript::record_departure(
                             self.common.dim,
@@ -324,7 +329,7 @@ impl crate::game::ServerGame<'_> {
                             Some("discarded"),
                         );
                     }
-                    self.common.entities.tridents.retain(|t| t.id != id);
+                    self.common.entities.tridents.retain(|t| t.core.id != id);
                     self.forget_entity(id);
                 }
                 Target::Boat(_) | Target::Cart(_)

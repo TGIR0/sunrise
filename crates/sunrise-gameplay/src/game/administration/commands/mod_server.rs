@@ -1612,7 +1612,12 @@ impl crate::game::ServerGame<'_> {
             Target::Trident(id) => {
                 #[cfg(feature = "state-digest")]
                 if crate::game::state_transcript::is_recording()
-                    && self.common.entities.tridents.iter().any(|t| t.id == id)
+                    && self
+                        .common
+                        .entities
+                        .tridents
+                        .iter()
+                        .any(|t| t.core.id == id)
                 {
                     crate::game::state_transcript::record_departure(
                         self.common.dim,
@@ -1621,7 +1626,7 @@ impl crate::game::ServerGame<'_> {
                         Some("killed"),
                     );
                 }
-                self.common.entities.tridents.retain(|t| t.id != id);
+                self.common.entities.tridents.retain(|t| t.core.id != id);
             }
             Target::Spawner(id) => self.remove_ominous_spawner(id),
             Target::Cloud(id) => self.remove_breath_cloud(id),

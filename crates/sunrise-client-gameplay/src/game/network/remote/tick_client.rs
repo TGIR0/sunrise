@@ -41,7 +41,7 @@ impl crate::game::ClientGame<'_> {
             .projectiles
             .iter()
             .map(|p| p.id)
-            .chain(self.common.entities.tridents.iter().map(|t| t.id))
+            .chain(self.common.entities.tridents.iter().map(|t| t.core.id))
             .collect();
         let told = |id: i32| {
             let id = id as u32;

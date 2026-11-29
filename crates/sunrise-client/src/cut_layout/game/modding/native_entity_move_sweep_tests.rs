@@ -237,7 +237,7 @@ fn every_walk_family_of_the_entity_lists_fires_its_case() {
                 10.0,
                 0.0,
             );
-            trident.velocity = sunrise_core::geometry::Vec3::new(1.0, 0.0, 0.0);
+            trident.core.velocity = sunrise_core::geometry::Vec3::new(1.0, 0.0, 0.0);
             game.entities.tridents.push(trident);
             // The general row: the declared type's own record, loaded as the
             // game loads one from a save.

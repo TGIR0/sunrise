@@ -243,7 +243,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter()
-                    .find(|shot| shot.id == id)
+                    .find(|shot| shot.core.id == id)
                 {
                     attack.projectile = Some(id as i32);
                     attack.projectile_kind = DirectEntity::Arrow;

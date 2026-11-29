@@ -749,9 +749,9 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter_mut()
-                    .find(|t| t.id == id)
+                    .find(|t| t.core.id == id)
                 {
-                    t.position = v;
+                    t.core.position = v;
                     t.previous = v;
                     if let Some(r) = rotation {
                         Entity::set_rotation(t, r);

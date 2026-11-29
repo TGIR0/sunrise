@@ -92,7 +92,11 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
         summon!("tnt", Tnt, entities.tnts);
         summon!("falling_block", Falling, entities.falling);
         summon!("firework_rocket", Rocket, entities.rockets);
-        summon!("trident", Trident, entities.tridents);
+        game.summon_with_nbt("minecraft:trident", [0.5, 70.0, 0.5], "{}")
+            .unwrap();
+        game.lan_assign_ids();
+        let id = game.entities.tridents[0].core.id;
+        bind(game, id, Kind::Trident);
         game.add_ominous_item_spawner(ItemStack::new("minecraft:stone", 1), [0.5, 70.0, 0.5], 60);
         let id = game.entities.ominous_spawners[0].id;
         bind(game, id, Kind::Spawner);

@@ -388,7 +388,7 @@ fn trident(
     ));
     let mut t =
         sunrise_gameplay::trident::ThrownTrident::remote(71, Vec3::new(0.5, 64.5, 0.5), 0.0, 0.0);
-    t.velocity = Vec3::new(4.0, 0.0, 0.0);
+    t.core.velocity = Vec3::new(4.0, 0.0, 0.0);
     t.owner = 7;
     t.owner_uuid = Some(sunrise_sim::lan::playerdata::uuid_ints(7));
     t.left_owner = true;

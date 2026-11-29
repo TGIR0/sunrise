@@ -3,9 +3,13 @@
 //! other living entities' effects for it (`ClientPacketListener.handleUpdateMobEffect`).
 #![cfg(feature = "client")]
 use crate::game::server_side::native_entity_refs::tests::with_client_game;
+#[cfg(test)]
 use std::sync::Arc;
-use sunrise_client::{gfx::pack_uniforms::ViewEntity, level_loading::Reason, options_file::V};
+#[cfg(test)]
+use sunrise_client::gfx::pack_uniforms::ViewEntity;
+use sunrise_client::{level_loading::Reason, options_file::V};
 use sunrise_core::geometry::Vec3;
+#[cfg(test)]
 use sunrise_level::chunk::Chunk;
 use sunrise_protocol::{
     connection::Pipe,
@@ -89,6 +93,7 @@ pub(crate) fn registry_id(
     remote.builtin.get(registry).unwrap().id(name).unwrap()
 }
 
+#[cfg(test)]
 pub(crate) fn update(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
     id: i32,
@@ -123,6 +128,7 @@ pub(crate) fn set_camera(game: &mut sunrise_client_gameplay::game::ClientGame<'_
 }
 
 /// The view's values but its light, read at the partial tick 0.25.
+#[cfg(test)]
 pub(crate) fn view(game: &sunrise_client_gameplay::game::ClientGame<'_>) -> ViewEntity {
     ViewEntity {
         eye_light: [0; 2],
@@ -132,6 +138,7 @@ pub(crate) fn view(game: &sunrise_client_gameplay::game::ClientGame<'_>) -> View
 
 /// The effects the client keeps for the entity `id` (a mob, another player or an armor stand),
 /// `None` when the level holds no such entity or it has none.
+#[cfg(test)]
 pub(crate) fn kept(
     game: &sunrise_client_gameplay::game::ClientGame<'_>,
     id: i32,
@@ -152,6 +159,7 @@ pub(crate) fn kept(
     (!list.is_empty()).then(|| list.iter().map(|e| (e.id, e.duration)).collect())
 }
 
+#[cfg(test)]
 pub(crate) const PLAYER_VIEW: ViewEntity = ViewEntity {
     living: true,
     blindness: 1.0,
@@ -239,6 +247,7 @@ fn other_entities_effects_go_with_the_entity() {
 }
 
 /// Puts `light` (`sky << 4 | block`) at one block, every other block of its section dark.
+#[cfg(test)]
 pub(crate) fn set_light(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
     at: glam::IVec3,
@@ -567,10 +576,13 @@ fn a_canceled_tick_counts_no_effect_down() {
     });
 }
 
+#[cfg(test)]
 pub(crate) const FRAME_NAME: &str = "cut_layout::game::client_side::remote_client::camera_view_tests::the_frame_reads_the_eye_light_in_first_and_third_person";
+#[cfg(test)]
 pub(crate) const FRAME_CASE: &str = "SUNRISE_CAMERA_VIEW_FRAME_CASE";
 
 /// What a game's frame gives the pack: its camera, its `eyePosition` and the view's light.
+#[cfg(test)]
 pub(crate) fn framed(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
 ) -> (glam::DVec3, glam::DVec3, [i32; 2]) {

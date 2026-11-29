@@ -197,13 +197,13 @@ fn a_mod_sends_a_trident_to_another_level_with_its_stack_and_motion() {
             game,
             "minecraft:trident",
             r#"{Motion:[0.1d,0.2d,-0.3d],item:{id:"minecraft:trident",count:1}}"#,
-            |g| g.entities.tridents.first().map(|t| t.id),
+            |g| g.entities.tridents.first().map(|t| t.core.id),
         );
         assert_eq!(game.entities.tridents.len(), 1);
         let trident = &game.entities.tridents[0];
         assert_eq!(&*trident.stack.item, "minecraft:trident");
-        assert_eq!(trident.position, Vec3::new(3.5, 70.0, -2.5));
-        assert_eq!(trident.velocity, Vec3::new(0.1, 0.2, -0.3));
+        assert_eq!(trident.core.position, Vec3::new(3.5, 70.0, -2.5));
+        assert_eq!(trident.core.velocity, Vec3::new(0.1, 0.2, -0.3));
     });
 }
 

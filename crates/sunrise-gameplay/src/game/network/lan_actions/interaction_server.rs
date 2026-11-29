@@ -564,7 +564,13 @@ impl crate::game::ServerGame<'_> {
         }
         // Tridents and firework rockets live in their own lists, not the projectile list.
         let id = u32::try_from(id).ok().filter(|&id| id != 0)?;
-        if let Some(t) = self.common.entities.tridents.iter().find(|t| t.id == id) {
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == id)
+        {
             return Some(sunrise_gameplay_common::game::entity::Entity::bounds(t));
         }
         self.common

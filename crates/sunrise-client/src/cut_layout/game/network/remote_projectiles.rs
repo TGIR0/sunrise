@@ -302,7 +302,7 @@ pub(crate) mod entity_tick_tests {
                     handbacks =
                         sunrise_client_gameplay::game::ClientGame::remote_projectile_handbacks();
                     arrow_x = game.entities.projectiles[0].position.x;
-                    trident_x = game.entities.tridents[0].position.x;
+                    trident_x = game.entities.tridents[0].core.position.x;
                 });
             });
             assert_eq!(

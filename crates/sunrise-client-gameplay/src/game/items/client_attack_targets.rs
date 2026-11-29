@@ -52,7 +52,7 @@ impl ClientGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .any(|t| t.id == id && self.trident_is_pickable(t)),
+                .any(|t| t.core.id == id && self.trident_is_pickable(t)),
             _ => false,
         };
         if !attackable {

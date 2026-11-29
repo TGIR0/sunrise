@@ -219,7 +219,7 @@ pub(crate) fn summon_projectile(
     assert!(game.run_command(&cmd), "{cmd}");
     if base == "trident" {
         let idx = game.entities.tridents.len() - 1;
-        let id = game.entities.tridents[idx].id;
+        let id = game.entities.tridents[idx].core.id;
         let owner_uuid = game.level.player_uuid;
         game.entities.tridents.update(idx, |t| {
             t.random = LegacyRandom::new(proj_seed);
@@ -347,7 +347,7 @@ pub(crate) fn check_case(
                 }
             }
             TrackedProj::Trident(id) => {
-                let live = game.entities.tridents.iter().find(|t| t.id == id);
+                let live = game.entities.tridents.iter().find(|t| t.core.id == id);
                 let alive = live.is_some();
                 if alive != expected.projectile.alive {
                     errors.push(format!(
@@ -356,18 +356,18 @@ pub(crate) fn check_case(
                     ));
                 }
                 if let Some(t) = live {
-                    let pos_b = vec_bits(t.position);
-                    let vel_b = vec_bits(t.velocity);
+                    let pos_b = vec_bits(t.core.position);
+                    let vel_b = vec_bits(t.core.velocity);
                     if pos_b != expected.projectile.pos_bits {
                         errors.push(format!(
                             "{label} t={}: trident pos expected {:?} got {:?} ({:?})",
-                            expected.tick, expected.projectile.pos_bits, pos_b, t.position
+                            expected.tick, expected.projectile.pos_bits, pos_b, t.core.position
                         ));
                     }
                     if vel_b != expected.projectile.vel_bits {
                         errors.push(format!(
                             "{label} t={}: trident vel expected {:?} got {:?} ({:?})",
-                            expected.tick, expected.projectile.vel_bits, vel_b, t.velocity
+                            expected.tick, expected.projectile.vel_bits, vel_b, t.core.velocity
                         ));
                     }
                     if let Some(exp_ig) = expected.projectile.in_ground

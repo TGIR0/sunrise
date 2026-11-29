@@ -11,6 +11,16 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "client")]
+    macro_rules! pending_core {
+        ($list:expr) => {{
+            let list = &mut $list;
+            let mut owner = list.remove(list.len() - 1);
+            owner.core.id = 0;
+            list.push(owner);
+        }};
+    }
+
+    #[cfg(feature = "client")]
     #[test]
     #[ignore = "daily"]
     fn tracking_ids_preserve_all_family_interleaving() {
@@ -36,7 +46,7 @@ pub(crate) mod tests {
             pending!(game.entities.tnts);
             pending!(game.entities.falling);
             pending!(game.entities.projectiles);
-            pending!(game.entities.tridents);
+            pending_core!(game.entities.tridents);
             pending!(game.entities.rockets);
             pending!(game.entities.crystals);
             pending!(game.entities.ominous_spawners);
@@ -67,7 +77,7 @@ pub(crate) mod tests {
                     game.entities.tnts[0].id,
                     game.entities.falling[0].id,
                     game.entities.projectiles[0].id,
-                    game.entities.tridents[0].id,
+                    game.entities.tridents[0].core.id,
                     game.entities.rockets[0].id,
                     game.entities.crystals[0].id,
                     game.entities.bolts[0].id,

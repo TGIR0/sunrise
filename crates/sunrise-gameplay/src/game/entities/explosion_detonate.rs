@@ -148,7 +148,7 @@ impl ServerGame<'_> {
             .entities
             .tridents
             .iter()
-            .position(|m| m.id == id)
+            .position(|m| m.core.id == id)
         {
             return Some(EntityHandle::Trident(i));
         }

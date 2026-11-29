@@ -84,7 +84,8 @@ impl crate::game::ServerGame<'_> {
             scratch
                 .inside
                 .extend(sunrise_sim::entities::arrows::blocks_inside(
-                    t.position, t.position,
+                    t.core.position,
+                    t.core.position,
                 ));
         }
         // BigDripleafBlock.entityInside also asks whether the player stands on

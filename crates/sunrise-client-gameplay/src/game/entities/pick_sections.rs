@@ -1238,12 +1238,12 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .filter(|t| self.trident_is_pickable(t))
                 .map(|t| {
                     (
-                        t.id,
-                        self.client_copy_box(t.id, t.position, t.bounds()),
+                        t.core.id,
+                        self.client_copy_box(t.core.id, t.core.position, t.bounds()),
                         1.0,
                     )
                 }),
@@ -1376,7 +1376,13 @@ impl crate::game::ClientGame<'_> {
         if let Some(p) = self.common.entities.projectiles.iter().find(|e| e.id == id) {
             return Some(p.bounds());
         }
-        if let Some(t) = self.common.entities.tridents.iter().find(|e| e.id == id) {
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|e| e.core.id == id)
+        {
             return Some(t.bounds());
         }
         if let Some(r) = self.common.entities.rockets.iter().find(|e| e.id == id) {

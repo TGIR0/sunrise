@@ -86,6 +86,64 @@ enum Pending {
     Other,
 }
 
+struct OrderedCut {
+    pending: Vec<(JoinSeq, Pending)>,
+    told: super::native_ticks::Told,
+}
+
+impl OrderedCut {
+    #[inline(always)]
+    fn open_legacy_pass(game: &mut crate::game::ServerGame<'_>, cut: JoinSeq, late: bool) -> Self {
+        let (done, born, announced) = (
+            game.server.ordered.done,
+            game.server.ordered.born,
+            game.server.ordered.announced,
+        );
+        // An earlier orb turn can advance `done` past TNT or falling blocks awaiting spawn packets.
+        let wanted = |j: JoinSeq| (late || done.is_none_or(|d| j > d)) && j < cut && j < born;
+        let mut pending = std::mem::take(&mut game.server.ordered.pending_buf);
+        pending.clear();
+        let mut offer = |j: JoinSeq, kind: Pending| {
+            let right_pass = match kind {
+                Pending::Orb | Pending::Dragon | Pending::Other => !late,
+                Pending::Tnt | Pending::Falling => late == (j >= announced),
+            };
+            if right_pass && wanted(j) {
+                pending.push((j, kind));
+            }
+        };
+        game.common
+            .entities
+            .orbs
+            .iter()
+            .for_each(|e| offer(e.join, Pending::Orb));
+        game.common
+            .entities
+            .tnts
+            .iter()
+            .for_each(|e| offer(e.join, Pending::Tnt));
+        game.common
+            .entities
+            .falling
+            .iter()
+            .for_each(|e| offer(e.join, Pending::Falling));
+        if let Some(dragon) = game.common.entities.dragon.as_ref() {
+            offer(dragon.join, Pending::Dragon);
+        }
+        let told = game.server.ordered.told;
+        if told.listening() {
+            game.server
+                .others
+                .0
+                .iter()
+                .filter(|o| super::native_ticks_server::other_ticks(&o.kind))
+                .for_each(|o| offer(o.join, Pending::Other));
+        }
+        pending.sort_unstable_by_key(|&(j, _)| j);
+        Self { pending, told }
+    }
+}
+
 /// The lowest join number in a batch, or none when it is empty.
 pub(in crate::game::server_side) fn first_join<T: Joined>(list: &[T]) -> Option<JoinSeq> {
     list.iter().map(Joined::join_seq).min()
@@ -145,67 +203,14 @@ impl crate::game::ServerGame<'_> {
         let mut followed = None;
         let mut events = false;
         let entity_ticking = self.entity_ticking_area();
-        // Who ticks in this run, sorted once: entities that join meanwhile are
-        // at or above `born`, so the set cannot grow, only lose the removed.
-        let (done, born, announced) = (
-            self.server.ordered.done,
-            self.server.ordered.born,
-            self.server.ordered.announced,
-        );
-        // The earlier passes never tick a TNT or falling block that joined since
-        // the spawn packets (`right_pass`), so the late pass offers none that
-        // ticked this tick: an orb that joined after one and ticked in an
-        // earlier pass must not move `done` past it.
-        let wanted = |j: JoinSeq| (late || done.is_none_or(|d| j > d)) && j < cut && j < born;
-        let mut pending = std::mem::take(&mut self.server.ordered.pending_buf);
-        pending.clear();
-        let mut offer = |j: JoinSeq, kind: Pending| {
-            // Orbs are announced after their tick, always; TNT and falling
-            // blocks that joined since the last packets wait for them.
-            let right_pass = match kind {
-                Pending::Orb | Pending::Dragon | Pending::Other => !late,
-                Pending::Tnt | Pending::Falling => late == (j >= announced),
-            };
-            if right_pass && wanted(j) {
-                pending.push((j, kind));
-            }
-        };
-        self.common
-            .entities
-            .orbs
-            .iter()
-            .for_each(|e| offer(e.join, Pending::Orb));
-        self.common
-            .entities
-            .tnts
-            .iter()
-            .for_each(|e| offer(e.join, Pending::Tnt));
-        self.common
-            .entities
-            .falling
-            .iter()
-            .for_each(|e| offer(e.join, Pending::Falling));
-        if let Some(dragon) = self.common.entities.dragon.as_ref() {
-            offer(dragon.join, Pending::Dragon);
-        }
-        // Only while a mod hears entity ticks: otherwise none is offered.
-        let told = self.server.ordered.told;
-        if told.listening() {
-            self.server
-                .others
-                .0
-                .iter()
-                .filter(|o| super::native_ticks_server::other_ticks(&o.kind))
-                .for_each(|o| offer(o.join, Pending::Other));
-        }
-        pending.sort_unstable_by_key(|&(j, _)| j);
+        let mut ordered_cut = OrderedCut::open_legacy_pass(self, cut, late);
         // EntityGetter.getEntityCollisions: the boxes that stop these moves (a
         // boat, a shulker, a happy ghast held still), gathered once for the
         // run and again after an explosion, which can move or remove them.
         let mut obstacles: Option<sunrise_sim::entities::ObstacleGrid> = None;
         let mut nearby = Vec::new();
         self.server.ordered.defer_landings = mod_api::__private::mods().is_empty();
-        'entity: for (join, kind) in pending.drain(..) {
+        'entity: for (join, kind) in ordered_cut.pending.drain(..) {
             // TNT, orbs and mod tick callbacks may observe the falling list.
             if !matches!(kind, Pending::Falling) {
                 self.remove_landed_falling();
@@ -312,7 +317,7 @@ impl crate::game::ServerGame<'_> {
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         && self.entity_position_accessible([at.x, at.y, at.z])
                     {
-                        self.native_other_tick_alone(told, i);
+                        self.native_other_tick_alone(ordered_cut.told, i);
                     }
                 }
                 Pending::Orb => {
@@ -558,7 +563,7 @@ impl crate::game::ServerGame<'_> {
         self.server.ordered.defer_landings = false;
         self.remove_landed_falling();
         std::mem::take(&mut self.server.ordered.landing_time).record("fall_finish");
-        self.server.ordered.pending_buf = pending;
+        self.server.ordered.pending_buf = ordered_cut.pending;
         self.deliver_falling_ticks();
         if events && let Err(e) = self.server_process_level_events() {
             first_error.get_or_insert(e);

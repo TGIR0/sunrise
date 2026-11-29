@@ -513,7 +513,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter_mut()
-                    .find(|trident| trident.id == id)
+                    .find(|trident| trident.core.id == id)
                     .ok_or_else(stale)?
                     .load_nbt(loaded, &tag, self.common.pack.assets.registry);
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
@@ -1135,7 +1135,12 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Trident(id) => {
                 let uuid = self.uuid_for(id);
-                let t = self.common.entities.tridents.iter().find(|t| t.id == id)?;
+                let t = self
+                    .common
+                    .entities
+                    .tridents
+                    .iter()
+                    .find(|t| t.core.id == id)?;
                 t.to_nbt(
                     uuid,
                     self.common.pack.assets.registry,
@@ -1442,7 +1447,13 @@ impl crate::game::ServerGame<'_> {
             Some(Target::Falling(id))
         } else if self.common.entities.rockets.iter().any(|r| r.id == id) {
             Some(Target::Rocket(id))
-        } else if self.common.entities.tridents.iter().any(|t| t.id == id) {
+        } else if self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .any(|t| t.core.id == id)
+        {
             Some(Target::Trident(id))
         } else if self
             .common

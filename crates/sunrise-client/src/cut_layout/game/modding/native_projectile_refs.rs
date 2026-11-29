@@ -314,7 +314,7 @@ mod tests {
             let player = player(game);
             let id = game.take_entity_id();
             let mut trident = ThrownTrident::remote(id, Vec3::new(0.0, 64.0, 0.0), 10.0, 0.0);
-            trident.velocity = Vec3::new(1.0, 2.0, 3.0);
+            trident.core.velocity = Vec3::new(1.0, 2.0, 3.0);
             let mut expect = trident.random.clone();
             game.entities.tridents.push(trident);
             let id = game.take_entity_id();
@@ -325,7 +325,7 @@ mod tests {
             game.entities.rockets.push(rocket);
 
             let trident = game
-                .projectile(game.entity(game.entities.tridents[0].id).unwrap())
+                .projectile(game.entity(game.entities.tridents[0].core.id).unwrap())
                 .unwrap();
             let rocket = game
                 .projectile(game.entity(game.entities.rockets[0].id).unwrap())
@@ -363,7 +363,7 @@ mod tests {
                 [0.02, 0.2, 0.02]
             ));
             assert_eq!(
-                game.entities.tridents[0].velocity,
+                game.entities.tridents[0].core.velocity,
                 Vec3::new(1.0 * (-0.02 * 0.5), 2.0 * (-0.2 * 0.5), 3.0 * (-0.02 * 0.5))
             );
             assert_eq!(game.entities.tridents[0].yaw, 10.0 + (170.0 + draw * 20.0));
@@ -373,9 +373,9 @@ mod tests {
             );
             assert_eq!(game.world.random.clone().next_float(), level);
             // No owner for a trident a player threw: refused, nothing changed.
-            let velocity = game.entities.tridents[0].velocity;
+            let velocity = game.entities.tridents[0].core.velocity;
             assert!(!trident.deflect(game, Deflection::Reverse, None, None, false, [1.0; 3]));
-            assert_eq!(game.entities.tridents[0].velocity, velocity);
+            assert_eq!(game.entities.tridents[0].core.velocity, velocity);
 
             // A rocket: owner, then REVERSE, then an owner of none.
             assert_eq!(rocket.owner(game), None);

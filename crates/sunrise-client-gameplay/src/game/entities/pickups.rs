@@ -25,7 +25,7 @@ impl Taken {
             Taken::Item(i) => i.position,
             Taken::Orb(o) => o.position,
             Taken::Arrow(a) => a.position,
-            Taken::Trident(t) => t.position,
+            Taken::Trident(t) => t.core.position,
         };
         [p.x, p.y, p.z]
     }

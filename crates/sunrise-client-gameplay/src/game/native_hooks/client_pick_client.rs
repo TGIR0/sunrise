@@ -457,8 +457,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
-                .map(|t| [t.position.x, t.position.y, t.position.z]),
+                .find(|t| t.core.id == id)
+                .map(|t| [t.core.position.x, t.core.position.y, t.core.position.z]),
             Target::Fangs(id) => self
                 .common
                 .entities
@@ -638,7 +638,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.pitch]),
             Target::Spawner(id) => self
                 .common

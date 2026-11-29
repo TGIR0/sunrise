@@ -10,13 +10,23 @@ use sunrise_core::{
     position::BlockPos,
     random::{LegacyRandom, LevelRandom, RandomSource, WorldgenRandom, XoroshiroRandom},
 };
-use sunrise_gameplay_common::game::{GameGameExt1 as _, commands_common::Target};
+use sunrise_gameplay_common::game::{
+    GameGameExt1 as _,
+    commands_common::Target,
+    entity_memory::{ExceptionalMembership, exceptional_location, mob_membership_subtype},
+};
 use sunrise_items::blocks::BlockFacts;
 use sunrise_level::{
     biome::{BiomeInfo, SpawnEntry},
     collisions::{SceneCollisions, no_collision_empty},
 };
-use sunrise_sim::join_seq::JoinSeq;
+use sunrise_sim::join_seq::{
+    JoinSeq,
+    residency::{
+        IdentityDetails, Journal, Kind,
+        table::{MembershipRecord, RetainedReason},
+    },
+};
 use sunrise_sim::mobs::{
     Mob, MobType, MobWorld, Species,
     data::{self, MobData},
@@ -36,7 +46,48 @@ use sunrise_world::registry::BlockStateId;
 /// restored with a new ID in another level) or as a detached body after a veto or transfer.
 pub(in crate::game) enum NaturalAdmission {
     Placed { level: Dim, id: u32, join: JoinSeq },
-    Detached(Box<Mob>),
+    Detached(DetachedNaturalCandidate),
+}
+
+pub(in crate::game) struct DetachedNaturalCandidate {
+    mob: Box<Mob>,
+    pub(in crate::game) membership: ExceptionalMembership,
+}
+
+impl DetachedNaturalCandidate {
+    #[inline(always)]
+    fn new(
+        mob: Mob,
+        journal: Option<&Journal>,
+        level: Dim,
+        join: JoinSeq,
+        known_uuid: Option<[i32; 4]>,
+    ) -> Self {
+        let record = std::num::NonZeroU32::new(mob.id).map(|id| {
+            MembershipRecord::retained(
+                exceptional_location(level.key(), Kind::Mob, join),
+                id,
+                IdentityDetails {
+                    known_uuid,
+                    subtype: mob_membership_subtype(&mob),
+                },
+                RetainedReason::DetachedNaturalCandidate,
+            )
+        });
+        Self {
+            mob: Box::new(mob),
+            membership: ExceptionalMembership::publish(journal, record),
+        }
+    }
+}
+
+impl std::ops::Deref for DetachedNaturalCandidate {
+    type Target = Mob;
+
+    #[inline(always)]
+    fn deref(&self) -> &Mob {
+        &self.mob
+    }
 }
 
 /// A level's natural spawning policy, as mods set it through its `LevelRef`
@@ -1852,8 +1903,16 @@ impl<'a> crate::game::ServerGame<'a> {
         }
         let mut mob = self.common.entities.mobs.remove(index);
         mob.extra.spawn_tags = self.tags_of(Target::Mob(id));
+        let join = mob.join;
         mob.join = JoinSeq::UNJOINED;
-        self.server.natural_admission = Some(NaturalAdmission::Detached(Box::new(mob)));
+        self.server.natural_admission =
+            Some(NaturalAdmission::Detached(DetachedNaturalCandidate::new(
+                mob,
+                self.common.persist.membership_journal(),
+                self.common.dim,
+                join,
+                self.common.persist.uuids.get(&id).copied(),
+            )));
         true
     }
 
@@ -1901,8 +1960,15 @@ impl<'a> crate::game::ServerGame<'a> {
             for (body, uuid) in std::iter::once((mob, uuid)).chain(passengers) {
                 let body_id = body.id;
                 if body_id == id && veto_admission {
+                    let join = body.join;
                     self.server.natural_admission =
-                        Some(NaturalAdmission::Detached(Box::new(body)));
+                        Some(NaturalAdmission::Detached(DetachedNaturalCandidate::new(
+                            body,
+                            self.common.persist.membership_journal(),
+                            self.common.dim,
+                            join,
+                            Some(uuid),
+                        )));
                     continue;
                 }
                 let index = self.common.entities.mobs.len();
@@ -1965,7 +2031,9 @@ impl<'a> crate::game::ServerGame<'a> {
                     .get(level)
                     .and_then(|owner| owner.natural_spawn_mob(*id, *join))
                     .map(|(mob, _)| (mob, Some(*id))),
-                NaturalAdmission::Detached(mob) => Some((mob.as_ref(), Some(mob.id))),
+                NaturalAdmission::Detached(candidate) => {
+                    Some((candidate.mob.as_ref(), Some(candidate.id)))
+                }
             };
             if let Some((mob, mob_id)) = view {
                 let at = [mob.position.x, mob.position.y, mob.position.z];

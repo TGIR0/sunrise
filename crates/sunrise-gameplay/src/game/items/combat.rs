@@ -305,6 +305,7 @@ impl crate::game::ServerGame<'_> {
     /// `getLastHurtByMob`: the last mob to hurt the player, for 100 ticks. The id is a
     /// player's too when a player dealt the hit (`Who::Mob` names any entity id), which
     /// `OwnerHurtByTargetGoal` resolves through the tick's player selection.
+    #[inline(always)]
     pub(in crate::game::server_side) fn player_hurt_by(
         &self,
     ) -> Option<(sunrise_sim::mobs::Who, i64)> {

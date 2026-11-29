@@ -1422,6 +1422,7 @@ impl crate::game::ServerGame<'_> {
             let capturing = state.perf.capturing();
             let mut tick_detail = None;
             let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guest_views = capturing.then(crate::tick_profile::capture_guest_views);
                 let mut detail = |timing: super::levels::TickTiming| {
                     if capturing || timing.wall_ms > slow_ms {
                         tick_detail = Some(sunrise_sim::server_perf::TickDetail {

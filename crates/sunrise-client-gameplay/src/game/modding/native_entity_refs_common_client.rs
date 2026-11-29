@@ -156,7 +156,13 @@ impl crate::game::ClientGame<'_> {
         if self.common.entities.rockets.iter().any(|e| e.id == uid) {
             return Some(Target::Rocket(uid));
         }
-        if self.common.entities.tridents.iter().any(|e| e.id == uid) {
+        if self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .any(|e| e.core.id == uid)
+        {
             return Some(Target::Trident(uid));
         }
         if self.common.entities.crystals.iter().any(|e| e.id == uid) {

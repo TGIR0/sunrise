@@ -433,7 +433,7 @@ pub(crate) fn run_witness_spectator_player_120() {
         let is_trident = case.projectile == "trident";
         let id = if is_trident {
             let idx = game.entities.tridents.len() - 1;
-            let id = game.entities.tridents[idx].id;
+            let id = game.entities.tridents[idx].core.id;
             game.entities.tridents.update(idx, |t| {
                 t.random = LegacyRandom::new(witness.proj_seed);
             });
@@ -458,8 +458,13 @@ pub(crate) fn run_witness_spectator_player_120() {
                 break;
             }
             let (alive, pos, vel, ig) = if is_trident {
-                match game.entities.tridents.iter().find(|t| t.id == id) {
-                    Some(t) => (true, Some(t.position), Some(t.velocity), t.in_ground),
+                match game.entities.tridents.iter().find(|t| t.core.id == id) {
+                    Some(t) => (
+                        true,
+                        Some(t.core.position),
+                        Some(t.core.velocity),
+                        t.in_ground,
+                    ),
                     None => (false, None, None, false),
                 }
             } else {
@@ -685,14 +690,14 @@ pub(crate) fn run_witness_trident_enderman_dodge_122() {
         };
         assert!(game.run_command(&cmd), "{cmd}");
         let idx = game.entities.tridents.len() - 1;
-        let tr_id = game.entities.tridents[idx].id;
+        let tr_id = game.entities.tridents[idx].core.id;
         game.entities.tridents.update(idx, |t| {
             t.random = LegacyRandom::new(witness.proj_seed);
         });
 
         for exp in &case.ticks {
             let (events, sounds) = step_recording(game);
-            let t = game.entities.tridents.iter().find(|t| t.id == tr_id);
+            let t = game.entities.tridents.iter().find(|t| t.core.id == tr_id);
             if t.is_some() != exp.proj_alive {
                 failures.push(format!(
                     "{label} t={}: alive expected {} got {}",
@@ -703,23 +708,23 @@ pub(crate) fn run_witness_trident_enderman_dodge_122() {
                 break;
             }
             if let Some(t) = t {
-                if vec_bits(t.position) != exp.proj_pos_bits {
+                if vec_bits(t.core.position) != exp.proj_pos_bits {
                     failures.push(format!(
                         "{label} t={}: pos expected {:?} got {:?} ({:?})",
                         exp.tick,
                         exp.proj_pos_bits,
-                        vec_bits(t.position),
-                        t.position
+                        vec_bits(t.core.position),
+                        t.core.position
                     ));
                     break;
                 }
-                if vec_bits(t.velocity) != exp.proj_vel_bits {
+                if vec_bits(t.core.velocity) != exp.proj_vel_bits {
                     failures.push(format!(
                         "{label} t={}: vel expected {:?} got {:?} ({:?})",
                         exp.tick,
                         exp.proj_vel_bits,
-                        vec_bits(t.velocity),
-                        t.velocity
+                        vec_bits(t.core.velocity),
+                        t.core.velocity
                     ));
                     break;
                 }
@@ -1228,7 +1233,7 @@ pub(crate) fn summon_trident_seeded(
 ) -> u32 {
     assert!(game.run_command(cmd), "{cmd}");
     let idx = game.entities.tridents.len() - 1;
-    let id = game.entities.tridents[idx].id;
+    let id = game.entities.tridents[idx].core.id;
     game.entities.tridents.update(idx, |t| {
         t.random = LegacyRandom::new(seed);
     });
@@ -1487,7 +1492,7 @@ pub(crate) fn check_review_entity(
             }
         }
         ReviewTracked::Trident(id) => {
-            let live = game.entities.tridents.iter().find(|t| t.id == id);
+            let live = game.entities.tridents.iter().find(|t| t.core.id == id);
             if live.is_some() != exp.present {
                 failures.push(format!(
                     "{label} t={tick} {key}: trident present expected {} got {}",
@@ -1497,7 +1502,7 @@ pub(crate) fn check_review_entity(
                 return false;
             }
             if let Some(t) = live
-                && !check_kinematics(t.position, t.velocity, Some(t.yaw), failures)
+                && !check_kinematics(t.core.position, t.core.velocity, Some(t.yaw), failures)
             {
                 return false;
             }

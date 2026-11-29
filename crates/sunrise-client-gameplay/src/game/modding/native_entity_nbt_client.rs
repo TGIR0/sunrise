@@ -184,7 +184,7 @@ impl ClientGame<'_> {
                     .or_else(|| entity_nbt::spit_or_bullet_to_nbt(p, uuid, owner, None, None))?
             }
             Some(Target::Trident(_)) => {
-                let t = c.entities.tridents.iter().find(|t| t.id == id)?;
+                let t = c.entities.tridents.iter().find(|t| t.core.id == id)?;
                 let mut tag = t.to_nbt(uuid, registry, None, items);
                 if let Some(owner) = stored_uuid(t.owner).or_else(|| {
                     (t.owner as i32 == remote.entity_id).then(|| uuid_ints(remote.profile))

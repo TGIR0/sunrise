@@ -256,15 +256,9 @@ impl ServerGame<'_> {
     /// `#minecraft:piglin_safe_armor`, once the parts of its item answered
     /// (`ItemPart::makes_piglins_neutral`). An item with no part for it costs one
     /// table lookup.
+    #[inline(always)]
     pub(in crate::game::server_side) fn wearing_gold(&self) -> bool {
-        let tag = self
-            .common
-            .res
-            .items()
-            .item_tags
-            .get("minecraft:piglin_safe_armor");
-        self.common.armor.iter().rev().flatten().any(|s| {
-            let mut neutral = tag.is_some_and(|t| t.contains(&*s.item));
+        self.piglin_safe_armor(&self.common.armor, |s, mut neutral| {
             if mod_api::__private::item_listens(mod_api::HookId::MakesPiglinsNeutral, &s.item)
                 && let Some(epoch) = self.common.native_lifecycle.epoch()
                 && let Some(p) = self.common.player.as_ref()
@@ -275,6 +269,24 @@ impl ServerGame<'_> {
             }
             neutral
         })
+    }
+
+    pub(in crate::game::server_side) fn piglin_safe_armor(
+        &self,
+        armor: &[Option<ItemStack>; 4],
+        mut answer: impl FnMut(&ItemStack, bool) -> bool,
+    ) -> bool {
+        let tag = self
+            .common
+            .res
+            .items()
+            .item_tags
+            .get("minecraft:piglin_safe_armor");
+        armor
+            .iter()
+            .rev()
+            .flatten()
+            .any(|stack| answer(stack, tag.is_some_and(|t| t.contains(&*stack.item))))
     }
     /// Piglins notice wanted items on the ground within 9 blocks (`PiglinAi.wantsToPickup`:
     /// gold and other loved items, nuggets, food, gear), walk to them and

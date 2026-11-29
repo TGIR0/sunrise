@@ -1016,15 +1016,15 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
     }
 
     for e in game.common.entities.tridents.iter() {
-        if removals.contains(&Target::Trident(e.id)) || !in_ticking(e.position) {
+        if removals.contains(&Target::Trident(e.core.id)) || !in_ticking(e.core.position) {
             continue;
         }
         members.push(Member {
-            order: joined_order(e.join_seq(), e.id),
-            id: e.id,
+            order: joined_order(e.join_seq(), e.core.id),
+            id: e.core.id,
             ty: "minecraft:trident".to_owned(),
-            pos: e.position,
-            motion: Some(e.velocity),
+            pos: e.core.position,
+            motion: Some(e.core.velocity),
             rot: Some([e.yaw, e.pitch]),
             ground: Some(e.ground.on_ground),
             tick_count: Some(e.age as i32),
@@ -1034,10 +1034,10 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
             invulnerable_time: None,
             no_gravity: Some(e.no_gravity),
             vehicle: None,
-            passengers: passive_passengers(game, e.id),
+            passengers: passive_passengers(game, e.core.id),
             random: Some(random_pair(&e.random)),
             health: Health::NotLiving,
-            uuid: passive_uuid(game, e.id, None),
+            uuid: passive_uuid(game, e.core.id, None),
         });
     }
 

@@ -88,11 +88,11 @@ pub fn knot_bounds(fence: [i32; 3]) -> Aabb {
 }
 
 macro_rules! impl_vanilla_typed_projection {
-    ($($ty:ty),+ $(,)?) => {$(
+    ($($ty:ty $(=> $core:ident)?),+ $(,)?) => {$(
         impl EntityProjection for $ty {
             #[inline(always)]
             fn projected_position(&self) -> Vec3 {
-                self.position
+                self.$($core .)?position
             }
             #[inline(always)]
             fn projected_rotation(&self) -> Option<[f32; 2]> {
@@ -117,7 +117,7 @@ impl_vanilla_typed_projection!(
     FallingBlock,
     Projectile,
     Rocket,
-    ThrownTrident,
+    ThrownTrident => core,
 );
 
 impl EntityProjection for GeneralRow {
@@ -498,7 +498,7 @@ pub fn with_common_entity_projection<R>(
             .entities
             .tridents
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
             .map(|e| visit(e)),
         Target::Fangs(id) => common
             .entities
@@ -717,7 +717,7 @@ mod tests {
     #[test]
     fn thrown_trident_projection_matches_body() {
         let trident = ThrownTrident::remote(110, Vec3::new(9.0, 68.0, -1.0), 42.0, -18.0);
-        assert_eq!(trident.projected_position(), trident.position);
+        assert_eq!(trident.projected_position(), trident.core.position);
         assert_eq!(
             trident.projected_rotation(),
             Some([trident.yaw, trident.pitch])

@@ -100,6 +100,8 @@ pub struct NativeLifecycle {
     pub held_joins: Vec<u32>,
     /// Fresh joins awaiting listener decisions, excluded from nested admission scans.
     pub admitting_joins: Vec<u32>,
+    /// Subjects being admitted while their construction and join callbacks can inspect membership.
+    pub membership_admissions: Vec<u32>,
     /// Item notices waiting for their join decision.
     pub pending_item_spawns: Vec<(u32, String, i32, [f64; 3])>,
     /// The log has named the entity id exhaustion (`entity_ids_exhausted`).

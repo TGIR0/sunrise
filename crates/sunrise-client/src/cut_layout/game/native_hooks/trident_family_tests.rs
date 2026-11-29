@@ -110,10 +110,10 @@ pub(crate) fn throw_player(game: &mut sunrise_gameplay::game::ServerGame<'_>) ->
         "TridentItem.releaseUsing spawned the projectile"
     );
     let shot = &mut game.entities.tridents[0];
-    shot.position = Vec3::new(4.5, 80.5, 4.5);
-    shot.previous = shot.position;
-    shot.velocity = Vec3::new(4.0, 0.0, 0.0);
-    (shot.id, shot.stack.clone())
+    shot.core.position = Vec3::new(4.5, 80.5, 4.5);
+    shot.previous = shot.core.position;
+    shot.core.velocity = Vec3::new(4.0, 0.0, 0.0);
+    (shot.core.id, shot.stack.clone())
 }
 pub(crate) fn throw_mob(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> (u32, ItemStack) {
     // A non-undead owner ensures WitherBoss's separate WITHER_FRIENDS filter
@@ -166,7 +166,7 @@ fn player_thrown_trident_is_refused_by_powered_wither_and_closed_shulker() {
                         "{kind}"
                     );
                     assert!(
-                        game.entities.tridents[0].velocity.x < 0.0,
+                        game.entities.tridents[0].core.velocity.x < 0.0,
                         "a real collision bounced the trident"
                     );
                     let seen = seen.lock().unwrap();

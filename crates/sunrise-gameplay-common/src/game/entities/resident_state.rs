@@ -82,6 +82,11 @@ macro_rules! bind_resident_list {
             },
         )
     };
+    (Trident, $list:expr, $journal:expr, $owner:expr) => {
+        $list.bind_residency($journal, $owner, |entity| {
+            (entity.core.id, entity.join_seq())
+        })
+    };
     ($kind:ident, $list:expr, $journal:expr, $owner:expr) => {
         $list.bind_residency($journal, $owner, |entity| (entity.id, entity.join_seq()))
     };

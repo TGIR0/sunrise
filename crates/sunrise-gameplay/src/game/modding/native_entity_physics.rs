@@ -58,7 +58,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter()
-                    .find(|t| t.id == id)?
+                    .find(|t| t.core.id == id)?
                     .no_physics,
             ),
             Target::Stand(id) => {
@@ -158,7 +158,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tridents
                 .iter_mut()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .is_some_and(|t| {
                     t.set_no_physics(no_physics);
                     true
@@ -538,7 +538,7 @@ mod tests {
             game.entities
                 .tridents
                 .push(ThrownTrident::remote(trident_id, Vec3::ZERO, 0.0, 0.0));
-            let trident_id = game.entities.tridents[0].id;
+            let trident_id = game.entities.tridents[0].core.id;
             let trident = game.entity(trident_id).unwrap();
             assert!(trident.set_no_physics(game, true));
             assert_eq!(trident.no_physics(game), Some(true));

@@ -31,7 +31,12 @@ impl Vec3 {
 struct ArrowState { in_ground: bool, life: i32 }
 #[derive(Default)]
 struct Entity {
-    id: u32, velocity: Vec3, arrow: Option<ArrowState>, stuck: bool, in_ground: bool, in_ground_time: u32,
+    id: u32, velocity: Vec3, arrow: Option<ArrowState>, stuck: bool,
+}
+#[derive(Default)]
+struct Core { id: u32, velocity: Vec3 }
+struct Trident {
+    core: Core, in_ground: bool, in_ground_time: u32,
 }
 // Scoped entity edits used by remote motion.
 trait EditEntity { fn update<R>(&mut self, i: usize, edit: impl FnOnce(&mut Entity) -> R) -> R; }
@@ -63,7 +68,7 @@ impl MobIndex {
 #[derive(Default)]
 struct EntityStore {
     mobs: Vec<Entity>, dropped: Vec<Entity>, falling: Vec<Entity>, tnts: Vec<Entity>, orbs: Vec<Entity>,
-    projectiles: Vec<Entity>, tridents: Vec<Entity>, rockets: Vec<Entity>, carts: Vec<Entity>, boats: Vec<Entity>,
+    projectiles: Vec<Entity>, tridents: Vec<Trident>, rockets: Vec<Entity>, carts: Vec<Entity>, boats: Vec<Entity>,
 }
 #[derive(Default)]
 struct CommonGame {
@@ -123,7 +128,9 @@ fn main() {
     let a = &game.common.entities.projectiles[0];
     assert!(!a.stuck && !a.arrow.as_ref().unwrap().in_ground);
     assert_eq!(a.arrow.as_ref().unwrap().life, 0);
-    game.common.entities.tridents.push(Entity { id: 45, in_ground: true, in_ground_time: 30, ..Entity::default() });
+    game.common.entities.tridents.push(Trident {
+        core: Core { id: 45, ..Core::default() }, in_ground: true, in_ground_time: 30,
+    });
     game.remote_motion(45, [0.0; 3]);
     assert!(game.common.entities.tridents[0].in_ground);
     assert_eq!(game.common.entities.tridents[0].in_ground_time, 0);

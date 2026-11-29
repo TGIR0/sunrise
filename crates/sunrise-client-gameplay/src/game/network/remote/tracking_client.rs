@@ -197,8 +197,14 @@ impl crate::game::ClientGame<'_> {
         {
             return Some([p.position.x, p.position.y, p.position.z]);
         }
-        if let Some(t) = self.common.entities.tridents.iter().find(|t| t.id == eid) {
-            return Some([t.position.x, t.position.y, t.position.z]);
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == eid)
+        {
+            return Some([t.core.position.x, t.core.position.y, t.core.position.z]);
         }
         if let Some(r) = self.common.entities.rockets.iter().find(|r| r.id == eid) {
             return Some([r.position.x, r.position.y, r.position.z]);

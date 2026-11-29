@@ -14,6 +14,14 @@ pub(crate) mod tests {
         }};
     }
 
+    macro_rules! pending_core {
+        ($list:expr) => {{
+            let mut owner = $list.pop().unwrap();
+            owner.core.id = 0;
+            $list.push(owner);
+        }};
+    }
+
     use crate::game::native_entity_refs::tests::collect_entities_in;
 
     use mod_api::ServerHost;
@@ -171,7 +179,7 @@ pub(crate) mod tests {
             pending!(game.entities.tnts);
             pending!(game.entities.falling);
             pending!(game.entities.projectiles);
-            pending!(game.entities.tridents);
+            pending_core!(game.entities.tridents);
             pending!(game.entities.rockets);
             let base = game.server.next_entity;
             let joined = game.persist.joined_seq;
@@ -181,7 +189,7 @@ pub(crate) mod tests {
                 game.entities.tnts[0].id,
                 game.entities.falling[0].id,
                 game.entities.projectiles[0].id,
-                game.entities.tridents[0].id,
+                game.entities.tridents[0].core.id,
                 game.entities.rockets[0].id,
             ];
             assert_eq!(ids, [base + 1, base + 2, base + 3, base + 4, base + 5]);
@@ -207,7 +215,7 @@ pub(crate) mod tests {
                     game.entities.tnts[0].id,
                     game.entities.falling[0].id,
                     game.entities.projectiles[0].id,
-                    game.entities.tridents[0].id,
+                    game.entities.tridents[0].core.id,
                     game.entities.rockets[0].id
                 ],
                 ids
@@ -301,9 +309,9 @@ pub(crate) mod tests {
                 .unwrap();
             }
             for t in &mut game.entities.tridents {
-                t.id = 0;
+                t.core.id = 0;
                 t.in_ground = true;
-                t.previous = t.position;
+                t.previous = t.core.position;
             }
             game.entities.tridents[0].in_ground = false;
             game.entities.tridents[2].previous.x -= 1.0;
@@ -322,7 +330,7 @@ pub(crate) mod tests {
                 game.entities
                     .tridents
                     .iter()
-                    .map(|t| t.id)
+                    .map(|t| t.core.id)
                     .collect::<Vec<_>>(),
                 [base + 1, 0, base + 2]
             );

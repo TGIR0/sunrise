@@ -217,7 +217,7 @@ impl crate::game::CommonGame<'_> {
             out.push(json!({"id": c.id, "kind": "minecraft:end_crystal", "position": at(c.position), "show_bottom": c.show_bottom}));
         }
         for t in &self.entities.tridents {
-            out.push(json!({"id": t.id, "kind": "minecraft:trident", "position": at(t.position), "velocity": at(t.velocity), "on_fire": t.fire_ticks > 0}));
+            out.push(json!({"id": t.core.id, "kind": "minecraft:trident", "position": at(t.core.position), "velocity": at(t.core.velocity), "on_fire": t.fire_ticks > 0}));
         }
         for r in &self.entities.rockets {
             out.push(json!({"id": r.id, "kind": "minecraft:firework_rocket", "position": at(r.position), "velocity": at(r.velocity)}));

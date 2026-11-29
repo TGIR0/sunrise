@@ -1779,7 +1779,7 @@ impl ServerGame<'_> {
             .entities
             .tridents
             .iter_mut()
-            .find(|t| t.id == actor)
+            .find(|t| t.core.id == actor)
         {
             (
                 Some(Target::Trident(actor)),

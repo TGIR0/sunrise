@@ -1552,8 +1552,7 @@ impl crate::game::ServerGame<'_> {
         self.common.entities.mobs.retain(|m| !gone.contains(&m.id));
         self.common
             .persist
-            .off_level
-            .retain(|id, _| !gone.contains(id));
+            .retain_off_level_payloads(|id, _| !gone.contains(id));
         for &id in gone {
             self.common.release_vehicle_container(id);
         }
@@ -2807,8 +2806,8 @@ impl crate::game::ServerGame<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (
-            self.common.entities.tridents[i].id,
-            self.common.entities.tridents[i].position,
+            self.common.entities.tridents[i].core.id,
+            self.common.entities.tridents[i].core.position,
         );
         keys.contains(&chunk_of(at)).then(|| {
             let (uuid, reg) = (self.uuid_for(id), self.common.pack.assets.registry);

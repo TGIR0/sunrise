@@ -266,7 +266,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter_mut()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
             {
                 // AbstractArrow.ID_FLAGS (no physics) and IN_GROUND, and
                 // ThrownTrident.ID_LOYALTY.
@@ -365,7 +365,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .tridents
             .iter_mut()
-            .find(|t| t.id == id)
+            .find(|t| t.core.id == id)
         {
             t.yaw = yaw;
             t.pitch = pitch;
@@ -535,13 +535,13 @@ impl crate::game::ClientGame<'_> {
                             game.pick_section_move(p.id, p.position.components());
                         });
                         for t in &mut tridents {
-                            visited.push(t.id);
+                            visited.push(t.core.id);
                             crate::game::client_side::trident_client::remote_tick(
                                 t,
                                 &world,
                                 game.remote_eye(t.owner),
                             );
-                            game.pick_section_move(t.id, t.position.components());
+                            game.pick_section_move(t.core.id, t.core.position.components());
                         }
                     }
                     for id in visited {
@@ -621,7 +621,7 @@ impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn remove_remote_small_projectiles(&mut self, id: u32) {
         self.common.entities.fangs.list.retain(|f| f.id != id);
         self.common.entities.projectiles.retain(|p| p.id != id);
-        self.common.entities.tridents.retain(|t| t.id != id);
+        self.common.entities.tridents.retain(|t| t.core.id != id);
         self.common.entities.rockets.retain(|r| r.id != id);
         crate::game::client_side::potions::remove_remote_thrown(&mut self.common.potions, id);
         self.client.remote_clouds.retain(|c| c.id != id);
@@ -720,7 +720,7 @@ impl crate::game::ClientGame<'_> {
                 }
             }
         }
-        let slots: Vec<u32> = tridents.iter().map(|t| t.id).collect();
+        let slots: Vec<u32> = tridents.iter().map(|t| t.core.id).collect();
         let mut places = None;
         for slot in 0..slots.len() {
             let id = slots[slot];
@@ -738,7 +738,7 @@ impl crate::game::ClientGame<'_> {
                         });
                     });
                 if changed.1 {
-                    places = Some(places_of(tridents.iter().map(|t| t.id)));
+                    places = Some(places_of(tridents.iter().map(|t| t.core.id)));
                 }
                 let Some(at) = slot_place(&places, &slots, slot).filter(|_| ticks) else {
                     continue;
@@ -759,7 +759,7 @@ impl crate::game::ClientGame<'_> {
                 let eye = self.remote_eye(tridents[i].owner);
                 let t = &mut tridents[i];
                 crate::game::client_side::trident_client::remote_tick(t, &world, eye);
-                self.pick_section_move(t.id, t.position.components());
+                self.pick_section_move(t.core.id, t.core.position.components());
             }
             if round.post() {
                 let changed;
@@ -768,7 +768,7 @@ impl crate::game::ClientGame<'_> {
                         game.native_tick_post_one(round, id, TRIDENT);
                     });
                 if changed.1 {
-                    places = Some(places_of(tridents.iter().map(|t| t.id)));
+                    places = Some(places_of(tridents.iter().map(|t| t.core.id)));
                 }
             }
         }
@@ -1057,7 +1057,7 @@ impl crate::game::ClientGame<'_> {
             }),
             "minecraft:trident" => {
                 let mut t = sunrise_sim::thrown_trident::ThrownTrident::remote(id, at, yaw, pitch);
-                t.velocity = velocity;
+                t.core.velocity = velocity;
                 // Projectile.getAddEntityPacket: the owner's id is the data.
                 t.owner = data as u32;
                 self.common.entities.tridents.push(t);
@@ -1517,17 +1517,17 @@ pub(in crate::game) mod nested_spawn_tests {
         remove: bool,
     ) -> Vec<(u32, sunrise_sim::join_seq::JoinSeq)> {
         macro_rules! rows {
-            ($list:expr) => {{
+            ($list:expr $(, $core:ident)?) => {{
                 if remove {
                     let _ = $list.remove(1);
                 }
-                $list.iter().map(|e| (e.id, e.join)).collect()
+                $list.iter().map(|e| (e.$($core .)?id, e.$($core .)?join)).collect()
             }};
         }
         match point {
             Point::Falling => rows!(game.entities.falling),
             Point::Projectile => rows!(game.entities.projectiles),
-            Point::Trident => rows!(game.entities.tridents),
+            Point::Trident => rows!(game.entities.tridents, core),
             Point::RemoteRocket | Point::OwnRocket => rows!(game.entities.rockets),
         }
     }
@@ -1579,8 +1579,9 @@ pub(in crate::game) mod nested_spawn_tests {
                         g.entities
                             .tridents
                             .iter()
-                            .find(|e| e.id == ID)
+                            .find(|e| e.core.id == ID)
                             .unwrap()
+                            .core
                             .position
                     },
                 },

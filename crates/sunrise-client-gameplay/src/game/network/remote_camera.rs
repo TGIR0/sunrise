@@ -478,7 +478,12 @@ impl ClientGame<'_> {
             || self.common.entities.tnts.iter().any(|t| t.id == id)
             || self.common.entities.orbs.iter().any(|o| o.id == id)
             || self.common.entities.projectiles.iter().any(|p| p.id == id)
-            || self.common.entities.tridents.iter().any(|t| t.id == id)
+            || self
+                .common
+                .entities
+                .tridents
+                .iter()
+                .any(|t| t.core.id == id)
             || self.common.entities.rockets.iter().any(|r| r.id == id)
             || self.common.entities.dropped.iter().any(|d| d.id == id)
             || self.common.entities.falling.iter().any(|f| f.id == id)
@@ -1361,9 +1366,15 @@ impl ClientGame<'_> {
             };
             return Some(non_living_subject(camera, EntityContextKind::Other, kind));
         }
-        if let Some(t) = self.common.entities.tridents.iter().find(|t| t.id == uid) {
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == uid)
+        {
             let camera = CameraEntity {
-                position: [t.position.x, t.position.y, t.position.z],
+                position: [t.core.position.x, t.core.position.y, t.core.position.z],
                 previous: [t.previous.x, t.previous.y, t.previous.z],
                 x_rot: t.pitch,
                 y_rot: t.yaw,

@@ -295,7 +295,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .and_then(|t| {
                     let in_place = self.common.player.as_ref().map(|p| p.entity_id as u32);
                     (t.guest.is_some() || in_place == Some(t.owner))

@@ -2402,7 +2402,13 @@ impl crate::game::ServerGame<'_> {
                 .iter()
                 .filter(|p| p.arrow.is_some())
                 .map(|p| p.position)
-                .chain(self.common.entities.tridents.iter().map(|t| t.position))
+                .chain(
+                    self.common
+                        .entities
+                        .tridents
+                        .iter()
+                        .map(|t| t.core.position),
+                )
                 .map(|at| {
                     let b = sunrise_sim::entities::arrows::arrow_bounds(at);
                     (b.min_position().components(), b.max_position().components())
