@@ -1005,6 +1005,9 @@ impl crate::game::ServerGame<'_> {
         let idle_at = |p: sunrise_core::geometry::Vec3| {
             !levels.in_entity_ticking_range((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4)
         };
+        // Tick-time effect: when both sets are empty, the `any_sync` guard below
+        // skips the two `HashSet` lookups of each idle mob and dropped item that
+        // reaches them; the guard costs one pair of `is_empty` checks per tick.
         let any_sync = !self.common.persist.needs_sync_entities.is_empty()
             || !self.common.persist.sync_velocity_entities.is_empty();
         for m in self
