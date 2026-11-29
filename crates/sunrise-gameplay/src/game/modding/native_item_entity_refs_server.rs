@@ -1929,7 +1929,7 @@ mod tests {
     impl mod_api::Hooks for TakesAtLeave {
         fn entity_leave_level(
             &self,
-            _: &mut dyn mod_api::ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
             let rx = self.rx.lock().unwrap();
@@ -2021,7 +2021,7 @@ mod tests {
         }
         fn entity_leave_level(
             &self,
-            _: &mut dyn mod_api::ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
             self.left.lock().unwrap().push(event.entity);
