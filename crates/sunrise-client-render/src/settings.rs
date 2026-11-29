@@ -1009,7 +1009,7 @@ mod tests {
     fn an_option_set_keeps_sunrise_files() {
         let mut s = Settings::parse("fov:70\n");
         s.mods.enabled.insert("zoom".into());
-        s.extras.sort = true;
+        s.extras.own_name_tag = true;
         s.sunrise.fog = !s.sunrise.fog;
         let set = s.with_option("fov", "90").unwrap();
         assert_eq!(set.fov, 90.0);

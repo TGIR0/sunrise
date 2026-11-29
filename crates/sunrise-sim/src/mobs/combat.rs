@@ -263,6 +263,7 @@ mod tests {
                 attacker,
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             },
             damage: 2.0,

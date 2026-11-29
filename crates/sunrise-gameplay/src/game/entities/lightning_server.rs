@@ -689,6 +689,7 @@ impl crate::game::ServerGame<'_> {
             attacker: None,
             from: Some(at),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         let mut struck = Vec::new();

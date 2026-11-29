@@ -60,6 +60,27 @@ impl DrawContext for Recorder {
     }
 }
 
+/// #7385: `TextField::formatter` reaches the engine with the mounted field and maps each visible
+/// run and its offset; the value it carries is untouched.
+#[test]
+fn a_text_field_carries_its_formatter_to_the_engine() {
+    let field = TextField::new([0.0, 0.0, 100.0, 20.0], 32)
+        .value("hunter2")
+        .formatter(|run, at| Text::literal(format!("{at}:{}", "*".repeat(run.chars().count()))));
+    assert!(format!("{field:?}").contains("has_formatter: true"));
+    let parts = field.into_parts();
+    assert_eq!(parts.value, "hunter2");
+    let format = parts.formatter.expect("the formatter");
+    assert_eq!(format("hunt", 0), Text::literal("0:****"));
+    assert_eq!(format("er2", 4), Text::literal("4:***"));
+    assert!(
+        TextField::new([0.0, 0.0, 100.0, 20.0], 32)
+            .into_parts()
+            .formatter
+            .is_none()
+    );
+}
+
 #[test]
 fn a_slider_snaps_clicks_and_arrow_keys_to_its_step() {
     let mut host = Fake::default();

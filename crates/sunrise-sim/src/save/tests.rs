@@ -1179,6 +1179,34 @@ fn records_compressed_on_helpers_match_one_thread_in_order() {
 }
 
 #[test]
+fn a_dat_nested_past_the_read_limit_is_written_and_read_refuses_it() {
+    let dir = std::env::temp_dir().join(format!("sunrise-deep-dat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("players/data/0000.dat");
+    let shallow = Tag::compound([("v", Tag::Int(1))]);
+    super::write_dat(&file, shallow.clone()).unwrap();
+    let deep = (0..600).fold(Tag::Int(0), |n, _| Tag::List(vec![n]));
+    let result = super::write_dat(&file, Tag::compound([("deep", deep)]));
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(super::read_dat(&file), None);
+    assert_eq!(
+        super::read_dat(&file.with_extension("dat_old")),
+        Some(shallow)
+    );
+    super::back_up_unreadable_player(&file);
+    let backups = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("0000_corrupted_") && name.ends_with(".dat")
+        })
+        .count();
+    assert_eq!(backups, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn older_worlds_are_upgraded_on_opening() {
     let dir = std::env::temp_dir().join(format!("sunrise-dv-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

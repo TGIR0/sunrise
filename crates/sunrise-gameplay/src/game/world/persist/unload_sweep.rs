@@ -395,7 +395,7 @@ impl crate::game::ServerGame<'_> {
         ridden_roots: &HashSet<u32>,
         removed: &mut Vec<u32>,
     ) {
-        self.common.persist.off_level.retain(|id, _| {
+        self.common.persist.retain_off_level_payloads(|id, _| {
             let keep = !leaving.contains(id);
             if !keep {
                 removed.push(*id);
@@ -418,7 +418,7 @@ impl crate::game::ServerGame<'_> {
                 )
                 .chain(ridden_roots.iter().copied())
                 .collect();
-            self.common.persist.off_level.retain(|id, object| {
+            self.common.persist.retain_off_level_payloads(|id, object| {
                 let keep = object.as_mob().is_some() || ridden.contains(id);
                 if !keep {
                     removed.push(*id);

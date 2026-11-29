@@ -37,7 +37,29 @@ impl ServerGame<'_> {
             || self.common.general_passengers(id).next().is_some()
         {
             vehicle.retire_attachment_registration();
-            self.common.persist.removed_vehicles.insert(id, vehicle);
+            use sunrise_gameplay_common::game::entity_memory::{OffLevel, RemovedVehicle};
+            let mob = if matches!(vehicle, RemovedVehicle::Mob { .. }) {
+                self.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|mob| mob.id == id)
+                    .or_else(|| {
+                        let OffLevel::Mob(mob) = self.common.persist.off_level.get(&id)? else {
+                            return None;
+                        };
+                        Some(mob)
+                    })
+            } else {
+                None
+            };
+            let identity = vehicle.membership_identity(mob);
+            self.common.persist.insert_removed_vehicle(
+                self.common.dim.key(),
+                id,
+                vehicle,
+                identity,
+            );
             self.score_destroyed_entities();
         }
     }

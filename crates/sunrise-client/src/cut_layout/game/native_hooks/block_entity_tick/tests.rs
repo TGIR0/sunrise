@@ -1128,14 +1128,25 @@ pub(crate) fn with_ticker_mods(
     let effects = Effects::default();
     let mut entries = vec![ModEntry::new("view_tick", Box::new(effects.clone()))];
     entries.extend(observer);
+    with_mods_game(entries, || {}, |game| test(game, &effects));
+}
+
+/// `entries` installed and a game on the fixture's content root. `before_content` runs once the
+/// parts are installed, before the content root is made.
+pub(crate) fn with_mods_game(
+    entries: Vec<ModEntry>,
+    before_content: impl FnOnce(),
+    test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>),
+) {
     let mods: mod_api::Mods = entries.into();
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         mod_api::__private::mark_game_thread();
+        before_content();
         let base = sunrise_gameplay::game::native_entity_refs::tests::fixture_root();
         let root =
             sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
-        with_game_at(root.prepared().to_owned(), |game| test(game, &effects));
+        with_game_at(root.prepared().to_owned(), test);
     });
 }
 

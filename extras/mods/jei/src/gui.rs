@@ -1285,9 +1285,11 @@ enum SlotBg {
 
 /// Draw a single ingredient slot.
 ///
-/// Mirrors Java JEI's `IngredientListRenderer` / `IngredientGrid`: the ingredient list and
-/// bookmark list draw only the ingredient and hover highlight (`SlotBg::None`), while recipe
-/// slots and catalysts draw a slot background (`SlotBg::Normal` / `SlotBg::Output`).
+/// Mirrors Java JEI's `IngredientGrid`: under its default `IngredientGridBackgroundStyle.NONE`
+/// (only `GRID` draws a background per slot) the ingredient list and bookmark list draw only the
+/// ingredient and hover highlight (`SlotBg::None`), while recipe slots and catalysts draw a slot
+/// background (`SlotBg::Normal` / `SlotBg::Output`). A stack with no damage and no components
+/// takes the plain item path, which draws what `item_stack` draws for it.
 fn draw_ingredient_slot(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,

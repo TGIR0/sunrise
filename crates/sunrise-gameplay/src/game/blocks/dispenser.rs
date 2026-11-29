@@ -1955,9 +1955,12 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             let at = self.common.entities.mobs[i].position;
-            let drops = self.sequence_loot(
+            let mob_id = self.common.entities.mobs[i].id;
+            let target = self.target_loot_entity(crate::game::commands::Target::Mob(mob_id));
+            let drops = self.entity_interact_loot_at(
                 "minecraft:brush/armadillo",
-                "minecraft:brush/armadillo",
+                target,
+                None,
                 Some(&stack),
             );
             for d in drops {

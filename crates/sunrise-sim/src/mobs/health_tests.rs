@@ -186,6 +186,7 @@ fn the_native_damage_hook_changes_or_cancels_a_mobs_hit() {
         kind: DamageKind::PlayerAttack,
         attacker: None,
         from: Some([3.0, 0.0, 0.0]),
+        direct_on_fire: false,
         attacker_species: None,
     };
     // Canceled: no damage, cooldown, sound or knockback.

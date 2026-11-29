@@ -253,8 +253,19 @@ fn a_scene_block_at_the_i32_edge_draws_without_overflow() {
         ] {
             let scene = Scene::new(vec![mod_api::SceneBlock::new(pos, stone, None)]);
             let centre = pos.map(|v| v as f32 + 0.5);
-            let (result, _) = draw(game, &scene, SceneView::new(centre, yaw, pitch, 20.0));
+            let (result, drawn) = draw(game, &scene, SceneView::new(centre, yaw, pitch, 20.0));
             assert_eq!(result, Ok(()), "{pos:?}");
+            // The same block at the origin, seen from the same relative view, emits every face
+            // of a lone block; the edge block must emit as many, the face past the edge included.
+            let (_, at_origin_drawn) = draw(
+                game,
+                &at_origin,
+                SceneView::new([0.5, 0.5, 0.5], yaw, pitch, 20.0),
+            );
+            assert_eq!(
+                drawn, at_origin_drawn,
+                "{pos:?} keeps the face past the edge"
+            );
         }
     });
 }

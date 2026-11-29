@@ -80,7 +80,9 @@ for the default store, `--jars <dir>` and the development home requirements.
 
 ## `release`
 
-Run from a mod's package folder in a registered repository with a clean Git working tree and `origin` pointing at GitHub.
+Run from a mod's package folder in a [registered repository](../../how-to/publish.md#registering-your-repository)
+with a clean Git working tree and `origin` pointing at GitHub. One registration covers the whole repository.
+Each package gets a registry project when its first release is reviewed and merged.
 The default version bump is `patch`. The version must increase and its tag must not already exist, either
 locally or on `origin`. A root package gets `v<version>` and `.github/workflows/sunrise-release.yml`; a
 subfolder package gets `<id>/v<version>` and `.github/workflows/sunrise-release-<id>.yml`. A native release

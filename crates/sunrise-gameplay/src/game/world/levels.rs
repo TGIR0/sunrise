@@ -10,10 +10,14 @@
 //! Every level shares the Overworld's clocks, weather parameters, rules, scoreboard, maps and portal arrivals.
 
 use super::entity_residency::{define_resident_access, resident_owners};
+#[cfg(any(test, feature = "state-digest"))]
+use super::resident_walk::MembershipSources;
 use super::{
     Dim, Mob,
     creaking::CreakingLevelState,
-    entity_memory::{EntityMemory, OffLevel},
+    entity_memory::{
+        EntityMemory, ExceptionalMembership, OffLevel, exceptional_location, mob_membership_subtype,
+    },
     minecarts,
     nether_portal::PortalLevelState,
     raids::RaidLevelState,
@@ -227,12 +231,44 @@ impl Parked {
     }
 
     #[inline(always)]
+    pub(in crate::game) fn transfer_root_membership(
+        &self,
+        source: Dim,
+        destination: Dim,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+        root: &OffLevel,
+    ) -> ExceptionalMembership {
+        use sunrise_sim::join_seq::{
+            JoinSeq,
+            residency::{IdentityDetails, table::MembershipRecord},
+        };
+        let (kind, _, subtype) = root.membership_identity();
+        let record = std::num::NonZeroU32::new(id).map(|id| {
+            MembershipRecord::transferred(
+                exceptional_location(source.key(), kind, join),
+                id,
+                IdentityDetails {
+                    known_uuid: self.persist.uuids.get(&id.get()).copied(),
+                    subtype,
+                },
+                Some(exceptional_location(
+                    destination.key(),
+                    kind,
+                    JoinSeq::UNJOINED,
+                )),
+            )
+        });
+        ExceptionalMembership::publish(self.persist.membership_journal(), record)
+    }
+
+    #[inline(always)]
     fn extract_mob_passenger_for_transfer(&mut self, id: u32) -> Option<Mob> {
         if let Some(index) = self.entities.mobs.iter().position(|m| m.id == id) {
             Some(self.entities.mobs.remove_for_transfer(index))
         } else {
             // Boats and carts are only roots, which the caller takes.
-            match self.persist.off_level.remove(&id) {
+            match self.persist.take_refused_object(id) {
                 Some(OffLevel::Mob(mob)) => Some(mob),
                 _ => None,
             }
@@ -475,7 +511,7 @@ impl crate::game::ServerGame<'_> {
     /// A new epoch invalidates every old producer before rebinding retained levels.
     pub fn reset_entity_residency(&mut self) {
         let table = self.common.resident_entities.table.get_mut();
-        table.reset();
+        table.reset_with_membership(cfg!(any(test, feature = "state-digest")));
         let journal = table.producer();
         self.bind_resident_owners(
             &journal,
@@ -483,13 +519,45 @@ impl crate::game::ServerGame<'_> {
             self.common.is_logical_server(),
         );
         self.bind_specialized_resident_owners(&journal);
+        if self.common.is_logical_server() {
+            self.common
+                .persist
+                .bind_exceptional_membership(&journal, self.common.dim.key());
+            for arrival in &mut self.common.end.arrivals {
+                arrival.bind_membership(&journal);
+            }
+            if let Some(super::natural_spawning::NaturalAdmission::Detached(candidate)) =
+                &mut self.server.natural_admission
+            {
+                candidate.membership.rebind(&journal);
+            }
+        }
         for (dim, parked) in &mut self.server.levels.0.parked {
             parked.bind_resident_owners(&journal, dim.key(), true);
+            parked
+                .persist
+                .bind_exceptional_membership(&journal, dim.key());
         }
     }
 }
 
 impl crate::game::ServerGame<'_> {
+    /// Share the parked stores, world and tickets and the game's transaction/admission records for the lifetime of the result; other shared game borrows remain available.
+    #[cfg(any(test, feature = "state-digest"))]
+    #[inline(always)]
+    pub fn parked_membership_sources(&self, dim: Dim) -> Option<MembershipSources<'_>> {
+        let parked = self.server.levels.0.parked.get(&dim)?;
+        Some(MembershipSources {
+            entities: &parked.entities,
+            others: &parked.others,
+            persist: &parked.persist,
+            world: &parked.world,
+            tickets: &parked.chunk_ticking.tickets,
+            transactions: &self.common.transactions,
+            native_lifecycle: &self.common.native_lifecycle,
+        })
+    }
+
     /// Resolve through the exact owner, never by trying dimension swaps.
     pub(in crate::game) fn locate_server_resident_owner(
         &self,
@@ -1477,7 +1545,12 @@ impl crate::game::ServerGame<'_> {
                 }
             }
         }
+        use sunrise_sim::join_seq::{
+            JoinSeq,
+            residency::{IdentityDetails, Kind, table::MembershipRecord},
+        };
         let mut moved = Vec::new();
+        let mut transfers = Vec::new();
         for id in ordered {
             p.persist.move_object_to(id, &mut self.common.persist);
             if id == root {
@@ -1487,10 +1560,30 @@ impl crate::game::ServerGame<'_> {
                 self.server.portals.level.entities.insert(id, state);
             }
             if let Some(mut mob) = p.extract_mob_passenger_for_transfer(id) {
-                mob.join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
+                let record = std::num::NonZeroU32::new(id).map(|id| {
+                    MembershipRecord::transferred(
+                        exceptional_location(from.key(), Kind::Mob, mob.join),
+                        id,
+                        IdentityDetails {
+                            known_uuid: self.common.persist.uuids.get(&id.get()).copied(),
+                            subtype: mob_membership_subtype(&mob),
+                        },
+                        Some(exceptional_location(
+                            self.common.dim.key(),
+                            Kind::Mob,
+                            JoinSeq::UNJOINED,
+                        )),
+                    )
+                });
+                transfers.push((
+                    id,
+                    ExceptionalMembership::publish(p.persist.membership_journal(), record),
+                ));
+                mob.join = JoinSeq::UNJOINED;
                 moved.push(mob);
             }
         }
+        self.common.persist.passenger_transfers.extend(transfers);
         moved
     }
 
@@ -2209,8 +2302,14 @@ impl crate::game::ServerGame<'_> {
         let journal = self.common.resident_entities.table.borrow().producer();
         if dim == self.common.dim {
             self.bind_resident_owners(&journal, dim.key(), true);
+            self.common
+                .persist
+                .bind_exceptional_membership(&journal, dim.key());
         } else if let Some(parked) = self.server.levels.0.parked.get_mut(&dim) {
             parked.bind_resident_owners(&journal, dim.key(), true);
+            parked
+                .persist
+                .bind_exceptional_membership(&journal, dim.key());
         }
         self.bind_dimension_attachments(dim);
         let levels = &mut self.server.levels.0;
@@ -2906,6 +3005,7 @@ mod tests {
                 gateways: [(9, traveller)].into_iter().collect(),
                 arrivals: vec![GatewayArrival {
                     traveller: Arriving::Live(77),
+                    membership: Default::default(),
                     job: GatewayJob::Known {
                         exit: [1, 2, 3],
                         exact: true,
@@ -3014,6 +3114,30 @@ mod tests {
         };
         use sunrise_world::registry::BlockStateId;
 
+        /// The mask of `chunk`'s one randomly ticking section as the random tick loop leaves
+        /// it: `tick_chunk_view` builds it when it finds the section unchanged a second time.
+        fn built_mask(
+            sections: &mut sunrise_sim::random_tick_sections::RandomTickSections,
+            key: (i32, i32),
+            chunk: &Arc<Chunk>,
+            facts: &sunrise_sim::blocks::BlockFacts,
+            behaviours: &sunrise_world::level::Behaviours,
+        ) -> Rc<sunrise_world::level::RandomTickMask> {
+            let mut mask = None;
+            for _ in 0..2 {
+                let (_, masks) = sections.tick_chunk_view(
+                    key,
+                    chunk,
+                    facts,
+                    |id| behaviours.random_tick_candidate(BlockStateId(id)),
+                    0,
+                    i32::MAX,
+                );
+                mask = masks.iter().flatten().next().cloned();
+            }
+            mask.expect("the second unchanged tick builds the mask")
+        }
+
         if run_fresh_cases(
             "game::server_side::levels::tests::production_level_swap_exchanges_all_six_subsystems_and_keeps_siblings",
             "SUNRISE_LEVEL_SWAP_CHILD",
@@ -3044,25 +3168,18 @@ mod tests {
                 let mut chunk_ow = Chunk::with_layout(-7, -8, game.common.world.layout());
                 chunk_ow.set(0, 64, 0, grass);
                 let chunk_ow = Arc::new(chunk_ow);
-                let facts = game.common.res.facts();
-                let behaviours = game.common.res.behaviours();
                 game.server.chunk_ticking.tickets.add_portal((-2, -3));
                 game.server
                     .chunk_ticking
                     .tickets
                     .add_spawn((-4, -5), SpawnTicketKind::Player);
-                let (_, mask_ow) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (-7, -8),
-                        &chunk_ow,
-                        facts,
-                        |id| behaviours.random_tick_candidate(BlockStateId(id)),
-                        0,
-                    )
-                    .unwrap();
+                let mask_ow = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (-7, -8),
+                    &chunk_ow,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 game.server.knot_state.knot_ids = [([-1, 70, -2], 402)].into_iter().collect();
                 game.server.knot_state.broken_knots = vec![[-3, 71, -4]];
                 let ow_broken_ptr = game.server.knot_state.broken_knots.as_ptr();
@@ -3105,23 +3222,13 @@ mod tests {
                         .random_tick_bounds()
                         .is_none()
                 );
-                let (_, fresh_nether_mask) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (-7, -8),
-                        &chunk_ow,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let fresh_nether_mask = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (-7, -8),
+                    &chunk_ow,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 assert!(!Rc::ptr_eq(&fresh_nether_mask, &mask_ow));
                 game.server
                     .chunk_ticking
@@ -3151,23 +3258,13 @@ mod tests {
                     .chunk_ticking
                     .tickets
                     .add_spawn((8, 9), SpawnTicketKind::Search);
-                let (_, mask_n) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (3, 4),
-                        &chunk_n,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let mask_n = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (3, 4),
+                    &chunk_n,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 game.server.knot_state.knot_ids = [([1, 64, 2], 301)].into_iter().collect();
                 game.server.knot_state.broken_knots = vec![[3, 65, 4]];
                 let n_broken_ptr = game.server.knot_state.broken_knots.as_ptr();
@@ -3193,6 +3290,7 @@ mod tests {
                 game.common.end.tickets = vec![((9, 10), 40)];
                 game.common.end.arrivals = vec![GatewayArrival {
                     traveller: Arriving::Live(77),
+                    membership: Default::default(),
                     job: GatewayJob::Known {
                         exit: [1, 2, 3],
                         exact: true,
@@ -3490,23 +3588,13 @@ mod tests {
                         .collect::<Vec<_>>(),
                     vec![(-4, -5)]
                 );
-                let (_, ow_after_first) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (-7, -8),
-                        &chunk_ow,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let ow_after_first = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (-7, -8),
+                    &chunk_ow,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 assert!(Rc::ptr_eq(&ow_after_first, &mask_ow));
                 assert_eq!(
                     game.server.knot_state.knot_ids.get(&[-1, 70, -2]),
@@ -3695,23 +3783,13 @@ mod tests {
                         .collect::<Vec<_>>(),
                     vec![(8, 9)]
                 );
-                let (_, n_after_return) = game
-                    .server
-                    .chunk_ticking
-                    .random_tick_sections
-                    .next_masked(
-                        (3, 4),
-                        &chunk_n,
-                        game.common.res.facts(),
-                        |id| {
-                            game.common
-                                .res
-                                .behaviours()
-                                .random_tick_candidate(BlockStateId(id))
-                        },
-                        0,
-                    )
-                    .unwrap();
+                let n_after_return = built_mask(
+                    &mut game.server.chunk_ticking.random_tick_sections,
+                    (3, 4),
+                    &chunk_n,
+                    game.common.res.facts(),
+                    game.common.res.behaviours(),
+                );
                 assert!(Rc::ptr_eq(&n_after_return, &mask_n));
                 assert_eq!(game.server.knot_state.knot_ids.get(&[1, 64, 2]), Some(&301));
                 assert_eq!(game.server.knot_state.knot_ids.len(), 1);

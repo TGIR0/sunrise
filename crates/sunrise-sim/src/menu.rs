@@ -1828,7 +1828,8 @@ impl Menu {
     pub fn may_pickup(&self, env: &Env, s: usize) -> bool {
         self.vanilla_may_pickup(env, s)
             && match self.slot(s) {
-                Some(held) if self.asks_pickup(s) => self.slot_rules(env, s, held).1,
+                // Picking a slot up never places `held`: do not ask item parts' can_equip (#6764, as #6790).
+                Some(held) if self.asks_pickup(s) => self.slot_rules_with(env, None, s, held).1,
                 _ => true,
             }
     }

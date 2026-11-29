@@ -44,6 +44,27 @@ pub trait EntityMovementWorld {
     ) -> Result<(), Self::Error> {
         Ok(())
     }
+    /// Allocation-free check matching `!self.entity_collisions(entity, bounds)?.is_empty()`.
+    fn has_entity_collision(
+        &mut self,
+        entity: EntityIdentity,
+        bounds: Aabb,
+    ) -> Result<bool, Self::Error> {
+        Ok(!self.entity_collisions(entity, bounds)?.is_empty())
+    }
+    /// Allocation-free check matching whether any `moving_colliders` entry intersects `bounds`.
+    fn has_moving_collider(
+        &mut self,
+        entity: EntityIdentity,
+        bounds: Aabb,
+    ) -> Result<bool, Self::Error> {
+        let mut colliders = Colliders::take();
+        self.moving_colliders(entity, bounds, &mut colliders.0)?;
+        Ok(colliders
+            .0
+            .iter()
+            .any(|collider| collider.intersects(bounds)))
+    }
 }
 
 thread_local! {
@@ -213,21 +234,15 @@ where
     )? {
         return Ok(false);
     }
-    if !world
-        .entity_collisions(request.entity, request.bounds)
+    if world
+        .has_entity_collision(request.entity, request.bounds)
         .map_err(CollisionScanError::World)?
-        .is_empty()
     {
         return Ok(false);
     }
-    let mut colliders = Colliders::take();
-    world
-        .moving_colliders(request.entity, request.bounds, &mut colliders.0)
-        .map_err(CollisionScanError::World)?;
-    if colliders
-        .0
-        .iter()
-        .any(|collider| collider.intersects(request.bounds))
+    if world
+        .has_moving_collider(request.entity, request.bounds)
+        .map_err(CollisionScanError::World)?
     {
         return Ok(false);
     }
@@ -456,5 +471,130 @@ mod ground_range_tests {
             body(0.5),
             &[block(0.0, 0.0, 0.0)]
         ));
+    }
+
+    #[test]
+    fn no_world_collision_honours_active_shove_exemption() {
+        use crate::{
+            block_collision_scan::CollisionBlock,
+            moving_colliders::{Placed, Prepared, Shove, any_near_intersecting, in_level, near},
+            registry::BlockStateId,
+        };
+        use sunrise_core::{
+            geometry::oriented::{ColliderBoxes, OrientedCollider},
+            position::{BlockPos, ChunkPos},
+        };
+
+        struct EmptyBlocks;
+        impl BlockCollisionWorld for EmptyBlocks {
+            type Error = std::convert::Infallible;
+            type Chunk = ();
+            fn collision_chunk(&mut self, _: ChunkPos) -> Result<Option<()>, Self::Error> {
+                Ok(None)
+            }
+            fn collision_block(
+                &mut self,
+                _: (),
+                _: BlockPos,
+            ) -> Result<CollisionBlock, Self::Error> {
+                Ok(CollisionBlock {
+                    state: BlockStateId(0),
+                    large_collision_shape: false,
+                    moving_piston: false,
+                    empty_shape: true,
+                })
+            }
+            fn is_suffocating(
+                &mut self,
+                _: (),
+                _: CollisionBlock,
+                _: BlockPos,
+            ) -> Result<bool, Self::Error> {
+                Ok(false)
+            }
+            fn context_shape(
+                &mut self,
+                _: CollisionBlock,
+                _: BlockPos,
+                _: &CollisionContext<'_>,
+            ) -> Result<VoxelShape, Self::Error> {
+                Ok(VoxelShape::empty())
+            }
+        }
+        impl EntityMovementWorld for EmptyBlocks {
+            type Error = std::convert::Infallible;
+            fn entity_collisions(
+                &mut self,
+                _: EntityIdentity,
+                _: Aabb,
+            ) -> Result<Vec<VoxelShape>, Self::Error> {
+                Ok(Vec::new())
+            }
+            fn movement_border(
+                &mut self,
+                _: EntityIdentity,
+                _: Aabb,
+            ) -> Result<Option<VoxelShape>, Self::Error> {
+                Ok(None)
+            }
+            fn moving_colliders(
+                &mut self,
+                entity: EntityIdentity,
+                bounds: Aabb,
+                out: &mut Vec<OrientedCollider>,
+            ) -> Result<(), Self::Error> {
+                near(entity, bounds, out);
+                Ok(())
+            }
+            fn has_entity_collision(
+                &mut self,
+                _: EntityIdentity,
+                _: Aabb,
+            ) -> Result<bool, Self::Error> {
+                Ok(false)
+            }
+            fn has_moving_collider(
+                &mut self,
+                entity: EntityIdentity,
+                bounds: Aabb,
+            ) -> Result<bool, Self::Error> {
+                Ok(any_near_intersecting(entity, bounds))
+            }
+        }
+
+        let unit = |id: u32| Placed {
+            id,
+            collider: OrientedCollider::new(
+                sunrise_core::geometry::oriented::Frame::translation(Vec3::ZERO),
+                std::sync::Arc::new(ColliderBoxes::new(vec![Aabb::new(
+                    Vec3::ZERO,
+                    Vec3::new(1.0, 1.0, 1.0),
+                )])),
+            ),
+            exempt: Vec::new(),
+        };
+        let probe = Aabb::new(Vec3::new(0.2, 0.2, 0.2), Vec3::new(0.8, 0.8, 0.8));
+        let req = || CollisionCheckRequest {
+            entity: EntityIdentity(5),
+            context: CollisionContext::empty(false),
+            bounds: probe,
+            candidate_budget: 1000,
+        };
+
+        in_level(Prepared::new(vec![unit(41)]), || {
+            assert!(!no_world_collision(&mut EmptyBlocks, req()).unwrap());
+            let _shove = Shove::enter(5, 41);
+            assert!(
+                no_world_collision(&mut EmptyBlocks, req()).unwrap(),
+                "box must be free while only the shoving collider overlaps it"
+            );
+        });
+        in_level(Prepared::new(vec![unit(41), unit(42)]), || {
+            let _shove = Shove::enter(5, 41);
+            assert!(
+                !no_world_collision(&mut EmptyBlocks, req()).unwrap(),
+                "unrelated collider at the same spot must still block"
+            );
+        });
     }
 }

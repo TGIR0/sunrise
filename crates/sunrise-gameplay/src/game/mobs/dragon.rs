@@ -443,6 +443,7 @@ pub(in crate::game::server_side) fn is_fire(kind: DamageKind) -> bool {
         attacker: None,
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     source.is_fire()
@@ -2307,6 +2308,7 @@ impl crate::game::ServerGame<'_> {
                 attacker: by_player.then_some(Who::Player),
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             });
             // `damageSources().explosion(crystal, player)`: the crystal is the direct entity.

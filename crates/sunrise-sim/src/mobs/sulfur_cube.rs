@@ -834,12 +834,6 @@ pub fn removes_before_portal_tick(m: &Mob) -> bool {
     let next_fuse = if fuse > 0 { fuse - 1 } else { fuse };
     next_fuse == 0 && archetype(m).is_some_and(|a| a.explosion.is_some())
 }
-/// `hurtServer`'s priming by a hit whose direct entity is a burning
-/// `AbstractArrow` (an arrow or a trident): a cube with a block that can
-/// explode lights its fuse, the long one.
-pub fn burning_arrow_hit(m: &mut Mob) -> bool {
-    has_body(m) && can_explode(m) && prime(m, false)
-}
 
 #[cfg(test)]
 mod burning_arrow_tests {
@@ -854,6 +848,28 @@ mod burning_arrow_tests {
         let mut m = Mob::new(1, Arc::new(kind), Vec3::ZERO, 0.0);
         m.extra.set_body(head.map(Into::into));
         m
+    }
+
+    /// The damage of an arrow on fire, shot by a player, that hit the cube
+    /// (`SulfurCube.hurtServer` reads its direct entity).
+    fn burning_arrow_damage() -> Damage {
+        Damage {
+            kind: DamageKind::Arrow,
+            attacker: Some(crate::mobs::Who::Player),
+            from: Some([2.0, 0.0, 0.0]),
+            direct: Some("minecraft:arrow"),
+            direct_on_fire: true,
+            attacker_species: None,
+        }
+    }
+
+    /// A burning arrow's hit through the cube's damage path (`accepts_damage`, where
+    /// `hurtServer` primes): whether it lit the fuse.
+    fn burning_arrow_hit(m: &mut Mob) -> bool {
+        let was = primed(m);
+        let mut test_level = crate::health::TestLevel::new(0);
+        let _ = accepts_damage(m, &mut test_level.level(), &burning_arrow_damage(), 2.0);
+        !was && primed(m)
     }
 
     #[test]
@@ -876,16 +892,18 @@ mod burning_arrow_tests {
         let mut m = cube(Some("minecraft:tnt"));
         m.position = Vec3::new(1.0, 2.0, 3.0);
         assert!(burning_arrow_hit(&mut m));
-        let queued: Vec<_> = std::mem::take(&mut m.outbox)
-            .into_iter()
-            .map(|e| match e {
-                MobEvent::Sound(id, at, ..) => (id, at),
-                MobEvent::GameEvent { event, at, .. } => (event, at),
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect();
+        let priming = |m: &mut Mob| -> Vec<_> {
+            std::mem::take(&mut m.outbox)
+                .into_iter()
+                .filter_map(|e| match e {
+                    MobEvent::Sound("entity.tnt.primed", at, ..) => Some(("entity.tnt.primed", at)),
+                    MobEvent::GameEvent { event, at, .. } => Some((event, at)),
+                    _ => None,
+                })
+                .collect()
+        };
         assert_eq!(
-            queued,
+            priming(&mut m),
             [
                 ("entity.tnt.primed", [1.0, 2.0, 3.0]),
                 ("minecraft:prime_fuse", [1.0, 2.0, 3.0]),
@@ -893,7 +911,7 @@ mod burning_arrow_tests {
         );
         // Already lit: nothing again.
         assert!(!burning_arrow_hit(&mut m));
-        assert!(m.outbox.is_empty());
+        assert!(priming(&mut m).is_empty());
     }
 
     #[test]
@@ -905,9 +923,9 @@ mod burning_arrow_tests {
         }
     }
 
-    /// the arrow's knock and the fuse it lights: `entity.tnt.primed`, then the archetype's hit
-    /// sound, as `SulfurCube.hurtServer` primes before it knocks (#6475). Both are queued where
-    /// they happen (#6471).
+    /// One burning arrow's hit: `entity.tnt.primed`, then the archetype's hit sound, as
+    /// `SulfurCube.hurtServer` primes inside the hurt, before it knocks (#6475). Both are queued
+    /// where they happen (#6471).
     #[test]
     #[ignore = "daily"]
     fn a_knock_and_a_lit_fuse_both_sound() {
@@ -916,8 +934,8 @@ mod burning_arrow_tests {
         let mut events = Vec::new();
         let ran = crate::mobs::world::with_test_world(&[], |w, _| {
             let mut m = cube(Some("minecraft:tnt"));
-            m.damage(level, 5.0, Damage::player([2.0, 0.0, 0.0]));
-            assert!(burning_arrow_hit(&mut m));
+            m.damage(level, 5.0, burning_arrow_damage());
+            assert!(primed(&m), "the hurt lit the fuse");
             ai_step(&mut m, w, &mut events);
             events.splice(0..0, std::mem::take(&mut m.outbox));
         });
@@ -1234,8 +1252,11 @@ pub fn accepts_damage(
     if !has_body(m) {
         return true;
     }
+    // `SulfurCube.hurtServer` primes here, before any knockback: a fire source, or a direct
+    // entity that is a burning arrow-type projectile (an arrow or a trident), lights the long
+    // fuse; an explosion lights the short one (#6475).
     if can_explode(m) && !primed(m) {
-        if source.is_fire() {
+        if source.is_fire() || source.direct_on_fire {
             prime(m, false);
         } else if source.kind.is_explosion() {
             prime(m, true);

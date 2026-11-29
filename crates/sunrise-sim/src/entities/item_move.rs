@@ -283,13 +283,7 @@ impl ItemEntity {
     /// The item-specific inside effects of a move, after the grounded step.
     pub fn finish_move_block_effects(&mut self, world: &World, facts: &BlockFacts, step: ItemStep) {
         if step.movement.is_some() {
-            self.apply_honey_slide(world, facts);
-            if let Some(stuck) = self.stuck_multiplier(world, facts) {
-                // Entity.makeStuckInBlock resets the fall. No contact leaves
-                // a multiplier already set by step-on or an inside Part alone.
-                self.fall_distance = 0.0;
-                self.stuck = stuck;
-            }
+            self.apply_move_block_effects(world, facts);
         }
     }
 }

@@ -248,7 +248,6 @@ impl crate::game::ClientGame<'_> {
         self.draw_hovered_slot_highlight(batch, false, ox, oy);
         self.draw_inventory_slots(batch, ox, oy);
         self.draw_hovered_slot_highlight(batch, true, ox, oy);
-        self.draw_sort_buttons(batch, ox, oy);
         let book_tip = self.draw_recipe_book(batch);
         let effect_tip = if self.common.container.is_none()
             && self.common.craft_size == 2
@@ -924,7 +923,7 @@ mod plain_stack_decorations_tests {
     }
 
     #[test]
-    fn size_16_scale_skip_preserves_exact_vertices_and_scissors() {
+    fn scale_since_at_one_is_not_a_bitwise_identity() {
         let mut exact = HudBatch::scratch([320, 240]);
         let mut scaled_by_one = HudBatch::scratch([320, 240]);
         let mut scaled_by_two = HudBatch::scratch([320, 240]);

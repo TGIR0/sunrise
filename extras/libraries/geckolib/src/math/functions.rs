@@ -218,18 +218,19 @@ impl BuiltinFunction {
             // ClampFunction: Mth.clamp(v, min, max) -> v < min ? min : Math.min(v, max); never panics
             Self::Clamp => {
                 let val = a(0);
-                let min = a(1);
                 let max = a(2);
-                if val < min {
-                    min
-                } else if val > max {
-                    max
+                if val < a(1) {
+                    a(1)
+                } else if val.is_nan() || max.is_nan() {
+                    f64::NAN
                 } else {
-                    val
+                    val.min(max)
                 }
             }
             // CosFunction: Mth.cos((float)v * Mth.DEG_TO_RAD) (vanilla 65536-entry sine table)
-            Self::Cos => f64::from(mth_cos(f64::from((a(0) as f32) * DEG_TO_RAD_F32))),
+            Self::Cos => f64::from(java_math::mth_cos(f64::from(
+                (a(0) as f32) * DEG_TO_RAD_F32,
+            ))),
             // DieRollFunction: rolls = (int)Math.floor(a0), optional 4th arg seed
             Self::DieRoll => {
                 let rolls = java_to_int(a(0).floor());
@@ -251,7 +252,9 @@ impl BuiltinFunction {
                 }
                 sum
             }
-            // DieRollIntegerFunction: rolls = (int)Math.floor(a0), Mth.floor(min), Mth.ceil(max)
+            // DieRollIntegerFunction: rolls = (int)Math.floor(a0), Mth.floor(min), Mth.ceil(max);
+            // each roll is min + Random.nextInt(max + 1 - min) in int arithmetic. Java throws on
+            // a bound that overflows to zero or below; Molang has no exception to give, so 0.
             Self::DieRollInteger => {
                 let rolls = java_to_int(a(0).floor());
                 if rolls <= 0 {
@@ -261,19 +264,18 @@ impl BuiltinFunction {
                 let max_v = mth_ceil(a(2));
                 let lo = min_v.min(max_v);
                 let hi = min_v.max(max_v);
-                let span = (i64::from(hi) - i64::from(lo) + 1) as u64;
+                let bound = hi.wrapping_add(1).wrapping_sub(lo);
+                if bound <= 0 {
+                    return 0.0;
+                }
+                let mut rng = args.get(3).map(|&seed| JavaRandom::new(java_to_long(seed)));
                 let mut sum: i32 = 0;
-                if let Some(&seed) = args.get(3) {
-                    let mut rng = JavaRandom::new(java_to_long(seed));
-                    for _ in 0..rolls {
-                        let pick = (i64::from(lo) + (rng.next_u64() % span) as i64) as i32;
-                        sum = sum.wrapping_add(pick);
-                    }
-                } else {
-                    for _ in 0..rolls {
-                        let pick = (i64::from(lo) + (next_u64() % span) as i64) as i32;
-                        sum = sum.wrapping_add(pick);
-                    }
+                for _ in 0..rolls {
+                    let draw = match rng.as_mut() {
+                        Some(rng) => rng.next_int_bound(bound),
+                        None => (next_u64() % bound as u64) as i32,
+                    };
+                    sum = sum.wrapping_add(lo.wrapping_add(draw));
                 }
                 f64::from(sum)
             }
@@ -346,34 +348,34 @@ impl BuiltinFunction {
                     r * value_a
                 }
             }
-            // RandomIntegerFunction: 1 arg -> [min(a+1,0), max(a+1,0)); 2/3 args -> [min, max] inclusive
+            // RandomIntegerFunction: 1 arg -> ThreadLocalRandom.nextInt(min(a+1,0), max(a+1,0));
+            // 2/3 args -> min + Random.nextInt(max + 1 - min), seeded by the third. Java throws on
+            // an empty range or a bound that overflows to zero or below; Molang has no exception
+            // to give, so 0.
             Self::RandomInteger => {
                 let value_a = java_to_int(java_math::round(a(0)) as f64);
-                let mut seeded = args.get(2).map(|&s| JavaRandom::new(java_to_long(s)));
-                let mut draw_span = |span: u64| -> u64 {
-                    if let Some(rng) = seeded.as_mut() {
-                        rng.next_u64() % span
-                    } else {
-                        next_u64() % span
-                    }
-                };
                 if let Some(&raw_b) = args.get(1) {
                     let value_b = java_to_int(java_math::round(raw_b) as f64);
                     let lo = value_a.min(value_b);
                     let hi = value_a.max(value_b);
-                    let span = (i64::from(hi) - i64::from(lo) + 1) as u64;
-                    let pick = i64::from(lo) + draw_span(span) as i64;
-                    pick as f64
+                    let bound = hi.wrapping_add(1).wrapping_sub(lo);
+                    if bound <= 0 {
+                        return 0.0;
+                    }
+                    let draw = match args.get(2) {
+                        Some(&seed) => JavaRandom::new(java_to_long(seed)).next_int_bound(bound),
+                        None => (next_u64() % bound as u64) as i32,
+                    };
+                    f64::from(lo.wrapping_add(draw))
                 } else {
-                    let end = i64::from(value_a) + 1;
+                    let end = value_a.wrapping_add(1);
                     let lo = end.min(0);
                     let hi = end.max(0);
-                    let span = (hi - lo) as u64;
-                    if span == 0 {
-                        0.0
-                    } else {
-                        (lo + draw_span(span) as i64) as f64
+                    if lo == hi {
+                        return 0.0;
                     }
+                    let span = (i64::from(hi) - i64::from(lo)) as u64;
+                    (i64::from(lo) + (next_u64() % span) as i64) as f64
                 }
             }
             // RoundFunction: (double)Math.round(v)
@@ -452,10 +454,21 @@ impl JavaRandom {
         ((hi + lo) as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 
-    fn next_u64(&mut self) -> u64 {
-        let hi = u64::from(self.next(32)) << 32;
-        let lo = u64::from(self.next(32));
-        hi | lo
+    /// `Random.nextInt(bound)` for `bound > 0`.
+    fn next_int_bound(&mut self, bound: i32) -> i32 {
+        let mut r = self.next(31) as i32;
+        let m = bound - 1;
+        if bound & m == 0 {
+            return ((i64::from(bound) * i64::from(r)) >> 31) as i32;
+        }
+        let mut u = r;
+        loop {
+            r = u % bound;
+            if u.wrapping_sub(r).wrapping_add(m) >= 0 {
+                return r;
+            }
+            u = self.next(31) as i32;
+        }
     }
 }
 
@@ -477,17 +490,4 @@ fn next_u64() -> u64 {
 
 fn next_unit_f64() -> f64 {
     ((next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
-}
-
-/// Vanilla `Mth.cos` (65,536-entry float sine table built with `java_math::sin`).
-fn mth_cos(angle: f64) -> f32 {
-    const SCALE: f64 = 10430.378350470453;
-    static SINE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
-    let table = SINE.get_or_init(|| {
-        (0..65536)
-            .map(|i| java_math::sin(f64::from(i) / SCALE) as f32)
-            .collect::<Vec<_>>()
-            .into_boxed_slice()
-    });
-    table[((angle * SCALE + 16384.0) as i64 & 65535) as usize]
 }

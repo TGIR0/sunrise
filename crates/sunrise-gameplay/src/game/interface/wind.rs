@@ -464,6 +464,7 @@ impl ServerGame<'_> {
                     attacker: p.owner,
                     from: Some([p.previous.x, p.previous.y, p.previous.z]),
                     direct: Some(p.entity_type()),
+                    direct_on_fire: false,
                     attacker_species: owner_breeze
                         .then_some(sunrise_sim::mobs::species::vanilla_id(Species::Breeze)),
                 };

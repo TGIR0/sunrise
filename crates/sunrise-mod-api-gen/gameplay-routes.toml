@@ -2934,7 +2934,17 @@ borrow = "shared"
 kind = "local"
 owner = "crate::game::ClientGame"
 
+[host.client."MenusClientBackend::menu_quick_craft_slot_count"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
 [host.client."MenusClientBackendMut::menu_destroy_carried"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."MenusClientBackendMut::menu_cancel_quick_craft"]
 borrow = "mutable"
 kind = "local"
 owner = "crate::game::ClientGame"

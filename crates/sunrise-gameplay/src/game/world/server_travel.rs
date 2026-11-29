@@ -17,6 +17,7 @@ use sunrise_core::{geometry::Vec3, position::BlockPos};
 use sunrise_gameplay_common::game::end_state::GatewayJob;
 use sunrise_gameplay_common::game::entity_memory::OffLevel;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
+use sunrise_sim::join_seq::JoinSeq;
 use sunrise_sim::nether_portal::PLAYER_DELAY;
 use sunrise_sim::{lan::hub::TickCtx, world_spawn::PlayerSpawnFinder};
 
@@ -225,12 +226,13 @@ fn extract_vehicle_root_for_transfer<
     at: Vec3,
     yaw: f32,
     motion: Vec3,
-) -> Option<T> {
+) -> Option<(T, JoinSeq)> {
     let i = list.iter().position(|v| v.id() == id)?;
     let mut v = list.remove_for_transfer(i);
     v.arrive(at, yaw, motion);
+    let source_join = v.join_seq();
     v.set_join_seq(sunrise_sim::join_seq::JoinSeq::UNJOINED);
-    Some(v)
+    Some((v, source_join))
 }
 
 /// `TeleportCommand` into another level for a server's player: where, and
@@ -1576,7 +1578,7 @@ impl crate::game::ServerGame<'_> {
         };
         // Keep the root out of both levels until its passengers have been
         // admitted: teleportCrossDimension copies passengers before the root.
-        let vehicle = if let Some(body) =
+        let (vehicle, source_join) = if let Some((body, join)) =
             extract_vehicle_root_for_transfer(&mut parked.entities.boats, id, at, yaw, motion)
         {
             crate::game::record_departure!(
@@ -1585,13 +1587,13 @@ impl crate::game::ServerGame<'_> {
                 sunrise_gameplay_common::game::entity::Entity::native_type(&body).as_ref(),
                 Some("changed_dimension")
             );
-            OffLevel::Boat(body)
-        } else if let Some(body) =
+            (OffLevel::Boat(body), join)
+        } else if let Some((body, join)) =
             extract_vehicle_root_for_transfer(&mut parked.entities.carts, id, at, yaw, motion)
         {
             crate::game::record_departure!(source, id, body.kind.id(), Some("changed_dimension"));
-            OffLevel::Cart(body)
-        } else if let Some(body) =
+            (OffLevel::Cart(body), join)
+        } else if let Some((body, join)) =
             extract_vehicle_root_for_transfer(&mut parked.entities.mobs, id, at, yaw, motion)
         {
             crate::game::record_departure!(
@@ -1600,10 +1602,12 @@ impl crate::game::ServerGame<'_> {
                 crate::game::native_hooks::mob_kind(&body),
                 Some("changed_dimension")
             );
-            OffLevel::Mob(body)
+            (OffLevel::Mob(body), join)
         } else {
             return;
         };
+        let root_membership =
+            parked.transfer_root_membership(source, self.common.dim, id, source_join, &vehicle);
         let left = parked
             .portal_states
             .entities
@@ -1611,7 +1615,9 @@ impl crate::game::ServerGame<'_> {
             .map_or(0, |state| state.cooldown);
         // All object-owned metadata moves, including rejected intermediate bodies;
         // ordinary destination queries still expose only admitted objects.
-        for mut mob in self.move_entity_memory(source, id) {
+        let passengers = self.move_entity_memory(source, id);
+        let mut transfers = std::mem::take(&mut self.common.persist.passenger_transfers);
+        for mut mob in passengers {
             let destination =
                 super::vehicle_teleport::passenger_destination(from, at, mob.position);
             sunrise_sim::mobs::living::teleports::snap_to(&mut mob, destination);
@@ -1626,8 +1632,10 @@ impl crate::game::ServerGame<'_> {
             mob.head_yaw = turned_yaw;
             mob.head_pitch = pitch;
             mob.previous_head_pitch = pitch;
+            transfers.remove(&mob.id);
             self.admit_transferred_object(OffLevel::Mob(mob));
         }
+        drop(root_membership);
         self.admit_transferred_object(vehicle);
         // The source may have ticked while the player's destination was loading.
         self.server
@@ -1894,7 +1902,7 @@ mod tests {
         .into_iter()
         .collect();
         let at = Vec3::new(1.5, 100.0, 0.5);
-        let cart =
+        let (cart, _) =
             extract_vehicle_root_for_transfer(&mut carts, 3, at, 0.0, Vec3::new(1.6, -0.1, -0.7))
                 .expect("the cart travels");
         assert_eq!(cart.position, at);
@@ -1920,7 +1928,7 @@ mod tests {
         let mut carts = sunrise_sim::join_seq::JoinList::<minecarts::Minecart>::default();
         let mut mobs = sunrise_sim::join_seq::JoinList::<Mob>::default();
         let at = Vec3::new(1.5, 65.0, -2.5);
-        let boat = extract_vehicle_root_for_transfer(&mut boats, 7, at, 90.0, Vec3::ZERO)
+        let (boat, _) = extract_vehicle_root_for_transfer(&mut boats, 7, at, 90.0, Vec3::ZERO)
             .expect("the vehicle the player rides travels with it");
         assert!(
             boats.is_empty(),

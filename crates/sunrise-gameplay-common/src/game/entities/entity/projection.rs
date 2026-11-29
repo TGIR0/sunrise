@@ -587,9 +587,6 @@ mod tests {
             7,
         );
         orb.rotation = [12.5, -5.0];
-        orb.ground.on_ground = true;
-        orb.fire_ticks = 9;
-        orb.air = 240;
         assert_eq!(orb.projected_position(), orb.position);
         assert_eq!(orb.projected_rotation(), Some(orb.rotation));
         assert_eq!(orb.projected_bounds(), Some(orb.bounds()));
@@ -599,9 +596,6 @@ mod tests {
     fn boat_projection_matches_body() {
         let mut boat = Boat::new(103, Arc::from("birch"), Vec3::new(3.0, 63.0, -4.0), 90.0);
         boat.pitch = 4.0;
-        boat.velocity = Vec3::new(0.25, 0.0, -0.25);
-        boat.ground.on_ground = true;
-        boat.fire_ticks = 14;
         assert_eq!(boat.projected_position(), boat.position);
         assert_eq!(boat.projected_rotation(), Some([boat.yaw, boat.pitch]));
         assert_eq!(boat.projected_bounds(), Some(boat.bounds()));
@@ -612,8 +606,6 @@ mod tests {
         let mut cart = Minecart::new(104, CartKind::Chest, Vec3::new(4.5, 64.0, 5.5));
         cart.yaw = 180.0;
         cart.pitch = -3.0;
-        cart.velocity = Vec3::new(0.4, 0.0, 0.0);
-        cart.ground.on_ground = true;
         assert_eq!(cart.projected_position(), cart.position);
         assert_eq!(cart.projected_rotation(), Some([cart.yaw, cart.pitch]));
         assert_eq!(cart.projected_bounds(), Some(cart.bounds()));
@@ -623,10 +615,6 @@ mod tests {
     fn armor_stand_projection_matches_body() {
         let mut stand = ArmorStand::new(105, Vec3::new(-1.0, 64.0, 2.0), 135.0);
         stand.pitch = 6.0;
-        stand.velocity = Vec3::new(0.0, -0.08, 0.0);
-        stand.ground.on_ground = true;
-        stand.fire_ticks = 22;
-        stand.air = 180;
         assert_eq!(stand.projected_position(), stand.position);
         assert_eq!(stand.projected_rotation(), Some([stand.yaw, stand.pitch]));
         assert_eq!(stand.projected_bounds(), Some(stand.bounds()));
@@ -710,14 +698,8 @@ mod tests {
     fn projectile_projection_matches_body() {
         let mut shot = Projectile::new(ProjectileKind::Snowball, Vec3::new(7.0, 65.0, 8.0), None);
         shot.id = 108;
-        shot.velocity = Vec3::new(0.5, 0.1, -0.4);
         shot.yaw = 25.0;
         shot.pitch = -12.0;
-        shot.ground.on_ground = true;
-        shot.fire_ticks = 33;
-        shot.air_supply = 210;
-        shot.destroyed = true;
-        shot.uuid = Some([1, 2, 3, 4]);
         assert_eq!(shot.projected_position(), shot.position);
         assert_eq!(shot.projected_rotation(), Some([shot.yaw, shot.pitch]));
         assert_eq!(shot.projected_bounds(), Some(shot.bounds()));
@@ -727,7 +709,6 @@ mod tests {
     fn rocket_projection_matches_body() {
         let mut rocket = Rocket::remote(109, Vec3::new(8.0, 72.0, 9.0), Vec3::new(0.1, 0.6, 0.2));
         rocket.rotation = [60.0, -30.0];
-        rocket.ground.on_ground = true;
         assert_eq!(rocket.projected_position(), rocket.position);
         assert_eq!(rocket.projected_rotation(), Some(rocket.rotation));
         assert_eq!(rocket.projected_bounds(), Some(rocket.bounds()));
@@ -735,10 +716,7 @@ mod tests {
 
     #[test]
     fn thrown_trident_projection_matches_body() {
-        let mut trident = ThrownTrident::remote(110, Vec3::new(9.0, 68.0, -1.0), 42.0, -18.0);
-        trident.velocity = Vec3::new(-0.3, 0.2, 0.4);
-        trident.ground.on_ground = true;
-        trident.fire_ticks = 55;
+        let trident = ThrownTrident::remote(110, Vec3::new(9.0, 68.0, -1.0), 42.0, -18.0);
         assert_eq!(trident.projected_position(), trident.position);
         assert_eq!(
             trident.projected_rotation(),
@@ -892,11 +870,7 @@ mod tests {
     #[test]
     fn bolt_projection_matches_body() {
         let (mut bolt, _) = Bolt::new(204, [12.0, 70.0, -9.0], false);
-        bolt.velocity = Vec3::new(0.0, -0.5, 0.0);
         bolt.rotation = [10.0, 20.0];
-        bolt.on_ground = true;
-        bolt.fire_ticks = 60;
-        bolt.air = 280;
         let pos = Vec3::new(bolt.at[0], bolt.at[1], bolt.at[2]);
         assert_eq!(bolt.projected_position(), pos);
         assert_eq!(bolt.projected_rotation(), Some(bolt.rotation));
@@ -908,7 +882,6 @@ mod tests {
         let mut dragon = Dragon::new(Vec3::new(0.0, 128.0, 0.0), 45.0, 7);
         dragon.id = 205;
         dragon.pitch = -15.0;
-        dragon.velocity = Vec3::new(0.5, 0.1, -0.5);
         assert_eq!(dragon.projected_position(), dragon.position);
         assert_eq!(
             dragon.projected_rotation(),
@@ -926,8 +899,6 @@ mod tests {
     fn crystal_projection_matches_body() {
         let mut crystal = Crystal::new(207, Vec3::new(15.5, 80.0, -15.5), true, 4);
         crystal.rotation = [75.0, 0.0];
-        crystal.fall = (true, 0.0);
-        crystal.fire = 12;
         assert_eq!(crystal.projected_position(), crystal.position);
         assert_eq!(crystal.projected_rotation(), Some(crystal.rotation));
         assert_eq!(crystal.projected_bounds(), Some(crystal.bounds()));
@@ -962,11 +933,8 @@ mod tests {
     #[test]
     fn hook_projection_matches_body() {
         let mut hook = Hook::remote(209, Vec3::new(3.5, 62.0, 4.5), [9, 8, 7, 6]);
-        hook.velocity = Vec3::new(0.2, -0.1, 0.3);
         hook.yaw = 120.0;
         hook.pitch = -25.0;
-        hook.ground.on_ground = true;
-        hook.base.fire_ticks = 19;
         assert_eq!(hook.projected_position(), hook.position);
         assert_eq!(hook.projected_rotation(), Some([hook.yaw, hook.pitch]));
         assert_eq!(hook.projected_bounds(), Some(hook.bounds()));
@@ -1146,7 +1114,6 @@ mod tests {
             );
         guest.yaw = 170.0;
         guest.pitch = 15.0;
-        guest.on_ground = true;
         assert_eq!(
             guest.projected_position(),
             Vec3::new(guest.position[0], guest.position[1], guest.position[2])

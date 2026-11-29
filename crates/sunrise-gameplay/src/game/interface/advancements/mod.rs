@@ -1226,6 +1226,30 @@ impl crate::game::ServerGame<'_> {
         }
         self.recipe_unlocked(&rewards);
     }
+    /// `AdvancementRewards.loot` is a `HolderSet<LootTable>`: the tables a grant rolls, in order,
+    /// with a `#tag` entry resolved to its members in their order (a tag that is not bound
+    /// refused the advancement when the tree loaded). The grant and `ServerHost::advancement`
+    /// read the same list.
+    pub(in crate::game::server_side) fn reward_loot_tables(
+        &self,
+        rewards: &adv::Rewards,
+    ) -> Vec<String> {
+        let loot = self.server.server_loot.0.get();
+        rewards
+            .loot
+            .iter()
+            .flat_map(|entry| match entry.strip_prefix('#') {
+                Some(tag) => loot
+                    .as_ref()
+                    .and_then(|loot| loot.registry_tags("loot_table")?.get(&*adv::full(tag)))
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<String>>(),
+                None => vec![entry.clone()],
+            })
+            .collect()
+    }
     /// `AdvancementRewards.grant`: the experience, recipes, loot and function of
     /// a finished advancement, and the recipes it unlocked for the
     /// `recipe_unlocked` trigger, which the caller runs after its toast and
@@ -1249,24 +1273,7 @@ impl crate::game::ServerGame<'_> {
             .level
             .recipe_book
             .add_recipes(&server_world_stations!(self).recipe_index, &rewards);
-        // `AdvancementRewards.loot` is a `HolderSet<LootTable>`: ids, or a tag's members in order
-        // (a tag that is not bound refused the advancement when the tree loaded).
-        let loot = self.server.server_loot.0.get();
-        let tables: Vec<String> = a
-            .rewards
-            .loot
-            .iter()
-            .flat_map(|entry| match entry.strip_prefix('#') {
-                Some(tag) => loot
-                    .as_ref()
-                    .and_then(|loot| loot.registry_tags("loot_table")?.get(&*adv::full(tag)))
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect::<Vec<String>>(),
-                None => vec![entry.clone()],
-            })
-            .collect();
+        let tables = self.reward_loot_tables(&a.rewards);
         for table in &tables {
             // `LootContextParamSets.ADVANCEMENT_REWARD`: the rewarded player is
             // THIS_ENTITY and their position the ORIGIN.

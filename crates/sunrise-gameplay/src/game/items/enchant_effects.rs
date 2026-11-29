@@ -911,6 +911,7 @@ impl ServerGame<'_> {
                             attacker: Some(Who::Player),
                             from,
                             direct: None,
+                            direct_on_fire: false,
                             attacker_species: None,
                         },
                     );

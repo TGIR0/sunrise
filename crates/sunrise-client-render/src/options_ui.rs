@@ -6979,25 +6979,26 @@ mod tests {
             ui.click(s, &atlas, at.0, at.1, size, [960, 960], false, false)
         };
         assert_eq!(
-            press(&mut ui, &mut s, crate::extras::Item::Sort),
+            press(&mut ui, &mut s, crate::extras::Item::OwnNameTag),
             vec![Event::ButtonClick, Event::Changed]
         );
-        assert!(s.extras.sort);
+        assert!(s.extras.own_name_tag);
         assert_eq!(
             press(&mut ui, &mut s, crate::extras::Item::Pregen),
             vec![Event::ButtonClick, Event::Changed]
         );
         assert!(s.extras.pregen);
+        ui.sunrise.show(Tab::Shaders);
         assert_eq!(
-            press(&mut ui, &mut s, crate::extras::Item::SortKey),
+            press(&mut ui, &mut s, crate::extras::Item::ShaderPackKey),
             vec![Event::ButtonClick]
         );
-        assert_eq!(ui.selected_key, Some(crate::extras::SORT_KEY));
+        assert_eq!(ui.selected_key, Some(crate::extras::SHADER_PACK_KEY));
         assert_eq!(
             ui.key(&mut s, &atlas, winit::keyboard::KeyCode::KeyC, None),
             vec![Event::Changed]
         );
-        assert_eq!(s.extras.sort_key, "key.keyboard.c");
+        assert_eq!(s.extras.shader_pack_key, "key.keyboard.c");
         assert_eq!(
             crate::extras::Extras::parse(&s.extras.serialize()),
             s.extras
@@ -7552,11 +7553,11 @@ mod tests {
         );
         assert_eq!(s.extras.shader_pack_key, "key.keyboard.k");
         // Reset All puts every Sunrise key back too.
-        s.extras.sort_key = "key.keyboard.y".into();
+        s.extras.shader_pack_key = "key.keyboard.y".into();
         for (name, _) in crate::extras::KEYS {
             assert!(s.extras.reset_key(name));
         }
-        assert_eq!(s.extras.sort_key, "key.keyboard.unknown");
+        assert_eq!(s.extras.shader_pack_key, "key.keyboard.k");
         assert!(!s.extras.reset_key("key.attack"));
     }
 
@@ -7737,7 +7738,7 @@ mod tests {
 
     #[test]
     fn extras_and_vanilla_bindings_accept_mouse_buttons() {
-        use crate::extras::{Extras, SORT_KEY};
+        use crate::extras::{Extras, SHADER_PACK_KEY};
         use winit::event::MouseButton;
         for button in [
             MouseButton::Left,
@@ -7746,7 +7747,7 @@ mod tests {
             MouseButton::Back,
             MouseButton::Forward,
         ] {
-            for name in [SORT_KEY, "key.jump"] {
+            for name in [SHADER_PACK_KEY, "key.jump"] {
                 let mut ui = OptionsUi::default();
                 let mut s = Settings::default();
                 ui.selected_key = Some(name);
@@ -7754,7 +7755,7 @@ mod tests {
                 assert_eq!(ui.selected_key, None);
                 let value = keybinds::mouse_name(button);
                 match name {
-                    SORT_KEY => assert_eq!(s.extras.sort_key, value),
+                    SHADER_PACK_KEY => assert_eq!(s.extras.shader_pack_key, value),
                     _ => assert_eq!(s.keys.get(name), value),
                 }
                 assert_eq!(Extras::parse(&s.extras.serialize()), s.extras);
@@ -7773,7 +7774,7 @@ mod tests {
         let mut ui = OptionsUi::default();
         ui.show(Page::Extras);
         for (right, expected) in [(false, "key.mouse.left"), (true, "key.mouse.right")] {
-            ui.selected_key = Some(crate::extras::SORT_KEY);
+            ui.selected_key = Some(crate::extras::SHADER_PACK_KEY);
             assert_eq!(
                 ui.click(
                     &mut s,
@@ -7787,7 +7788,7 @@ mod tests {
                 ),
                 vec![Event::Changed]
             );
-            assert_eq!(s.extras.sort_key, expected);
+            assert_eq!(s.extras.shader_pack_key, expected);
             assert_eq!(ui.selected_key, None);
             assert_eq!(ui.page(), Page::Extras);
         }
@@ -8254,14 +8255,14 @@ mod tests {
         );
         ui.show(Page::Extras);
         settings.extras.wheel_cycles_settings = true;
-        let sort = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::Sort));
-        let cursor = ui.sunrise.point_at(&settings, gui, sort);
-        assert!(!settings.extras.sort);
+        let tag = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::OwnNameTag));
+        let cursor = ui.sunrise.point_at(&settings, gui, tag);
+        assert!(!settings.extras.own_name_tag);
         assert!(
             ui.wheel_input(&mut settings, gui, cursor, [480, 600], 1.0)
                 .0
         );
-        assert!(settings.extras.sort);
+        assert!(settings.extras.own_name_tag);
     }
 
     #[test]
@@ -8306,17 +8307,17 @@ mod tests {
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
 
-        // 1. Gameplay page: with the wheel extra on, the wheel on the Sort switch cycles it
+        // 1. Gameplay page: with the wheel extra on, the wheel on the OwnNameTag switch cycles it
         s.extras.wheel_cycles_settings = true;
         ui.show(Page::Extras);
         let size = (480.0, 600.0);
-        let sort = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::Sort));
-        let cursor = ui.sunrise.point_at(&s, size, sort);
-        assert!(!s.extras.sort);
+        let tag = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::OwnNameTag));
+        let cursor = ui.sunrise.point_at(&s, size, tag);
+        assert!(!s.extras.own_name_tag);
         ui.wheel(&mut s, size, cursor, [854, 480], 1.0);
-        assert!(s.extras.sort);
+        assert!(s.extras.own_name_tag);
         ui.wheel(&mut s, size, cursor, [854, 480], 1.0);
-        assert!(!s.extras.sort);
+        assert!(!s.extras.own_name_tag);
     }
 
     /// Vanilla's wheel scrolls the list (`AbstractScrollArea.mouseScrolled`); with the

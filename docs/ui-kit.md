@@ -453,8 +453,8 @@ A press gives `Output::Bind(capture)`; the host's `shell_events` starts the wait
 on back to `Hosted::draw`.
 
 ```rust
-// A key, as Extras' sort key has it:
-Row::new(row, name, Value::Binding(Binding::key(extras::SORT_KEY, key_name)))
+// A key, as Extras' shader-pack key has it:
+Row::new(row, name, Value::Binding(Binding::key(extras::SHADER_PACK_KEY, key_name)))
 
 // A controller button, as Controller Settings > Bindings has each action, in the player's
 // `Glyphs` the game hands the screen (`ui.options.pad_glyphs`):

@@ -369,6 +369,11 @@ impl fmt::Debug for Button {
 // no wire: in-process callback invoked by the client when a mounted text field changes or submits.
 pub type TextFieldCallback = dyn FnMut(&str, &mut dyn ClientHost) + Send + 'static;
 
+/// Display formatter for a mounted [`TextField`] (`EditBox.TextFormatter`): given a visible run
+/// of the value and the character offset where it starts, the text drawn in its place.
+// no wire: in-process callback the client calls while drawing a mounted text field.
+pub type TextFieldFormatter = dyn Fn(&str, usize) -> Text + Send + 'static;
+
 /// Extracted fields of a [`TextField`] for the engine's screen widget store.
 // no wire: engine-only handoff record carrying in-process callbacks.
 // hidden: only the engine's screen widget store unpacks a `TextField` when mounted.
@@ -403,6 +408,9 @@ pub struct TextFieldParts {
     pub on_change: Option<Box<TextFieldCallback>>,
     /// Called when Enter is pressed while the field is focused.
     pub on_submit: Option<Box<TextFieldCallback>>,
+    /// How the visible text is drawn and narrated (`EditBox.addFormatter`); the stored value is
+    /// untouched.
+    pub formatter: Option<Box<TextFieldFormatter>>,
 }
 
 /// A single-line text field (`EditBox`) mounted on a screen through [`ScreenWidgets::add_text_field`].
@@ -423,6 +431,7 @@ pub struct TextField {
     tab_order_group: i32,
     on_change: Option<Box<TextFieldCallback>>,
     on_submit: Option<Box<TextFieldCallback>>,
+    formatter: Option<Box<TextFieldFormatter>>,
 }
 
 impl TextField {
@@ -444,6 +453,7 @@ impl TextField {
             tab_order_group: 0,
             on_change: None,
             on_submit: None,
+            formatter: None,
         }
     }
 
@@ -527,6 +537,18 @@ impl TextField {
         self
     }
 
+    /// Draw the value through `formatter` (`EditBox.addFormatter`): it gets each visible run of
+    /// the value and the character offset where the run starts, and returns the text drawn in
+    /// its place, for example one `*` per character for a secret, or colours. Only drawing goes
+    /// through the formatter: narration reads the raw value, as vanilla's
+    /// `EditBox.updateWidgetNarration` does. The stored value, `on_change`, `on_submit` and
+    /// copying the selection are untouched. One formatter per field; a mod that needs several
+    /// composes them.
+    pub fn formatter(mut self, formatter: impl Fn(&str, usize) -> Text + Send + 'static) -> Self {
+        self.formatter = Some(Box::new(formatter));
+        self
+    }
+
     /// Unpack the text field into its fields and callbacks for the engine's widget store.
     // hidden: only the engine's screen widget store unpacks a `TextField` when mounted.
     #[doc(hidden)]
@@ -546,6 +568,7 @@ impl TextField {
             tab_order_group: self.tab_order_group,
             on_change: self.on_change,
             on_submit: self.on_submit,
+            formatter: self.formatter,
         }
     }
 }
@@ -567,6 +590,7 @@ impl fmt::Debug for TextField {
             .field("tab_order_group", &self.tab_order_group)
             .field("has_on_change", &self.on_change.is_some())
             .field("has_on_submit", &self.on_submit.is_some())
+            .field("has_formatter", &self.formatter.is_some())
             .finish()
     }
 }

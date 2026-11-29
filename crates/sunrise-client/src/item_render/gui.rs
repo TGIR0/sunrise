@@ -12,6 +12,7 @@ use crate::hud::cit_glint::{GlintTextures, layer_uv, vertex_color};
 use crate::hud::{HudBatch, Rect};
 use glam::{EulerRot, Mat4, Vec2, Vec3};
 use std::{collections::HashMap, f32::consts::PI, sync::Arc};
+use sunrise_core::fast_hash::FxHashMap;
 
 mod depth;
 
@@ -362,69 +363,6 @@ pub fn draw_scissored(
 
 /// Entries of `ItemRenderer::gui_drawn` before it starts over.
 const DRAWN_LIMIT: usize = 8192;
-
-/// Lightweight FxHash-style 64-bit hasher for internal GUI item caches (not exposed to
-/// untrusted network keys; word-at-a-time hashing replaces SipHash on per-icon hot paths).
-#[derive(Default)]
-pub(crate) struct FnvHasher(u64);
-
-impl FnvHasher {
-    #[inline]
-    fn add_word(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-impl std::hash::Hasher for FnvHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        while bytes.len() >= 8 {
-            self.add_word(u64::from_ne_bytes(bytes[..8].try_into().unwrap()));
-            bytes = &bytes[8..];
-        }
-        if bytes.len() >= 4 {
-            self.add_word(u64::from(u32::from_ne_bytes(
-                bytes[..4].try_into().unwrap(),
-            )));
-            bytes = &bytes[4..];
-        }
-        for &b in bytes {
-            self.add_word(u64::from(b));
-        }
-    }
-
-    #[inline]
-    fn write_u8(&mut self, i: u8) {
-        self.add_word(u64::from(i));
-    }
-
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.add_word(u64::from(i));
-    }
-
-    #[inline]
-    fn write_i32(&mut self, i: i32) {
-        self.add_word(i as u64);
-    }
-
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.add_word(i);
-    }
-
-    #[inline]
-    fn write_usize(&mut self, i: usize) {
-        self.add_word(i as u64);
-    }
-}
-
-pub(crate) type FastHashMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FnvHasher>>;
 
 /// Small inline list avoiding heap allocations for the common 0- and 1-element
 /// cases (single-layer items and 0/1-tint layers).
@@ -810,18 +748,18 @@ pub(crate) struct GuiItemAtlasSlots {
     storage_size: u32,
     free: Vec<bool>,
     used_this_frame: Vec<bool>,
-    used: FastHashMap<SlotKey, SlotEntry>,
+    used: FxHashMap<SlotKey, SlotEntry>,
     resolved_hdr_on: bool,
     frame_seq: u64,
     /// Fast-path memo for plain unit-count GUI stacks (`damage == 0, extra == None, count == 1,
     /// Gui, seed == 0`), avoiding `ResolvedKey` hashing while sharing the same atlas-capacity
     /// bound and invalidation lifecycle as `resolved`.
-    plain_resolved: FastHashMap<Arc<str>, ResolvedEntry>,
-    resolved: FastHashMap<ResolvedKey, ResolvedEntry>,
+    plain_resolved: FxHashMap<Arc<str>, ResolvedEntry>,
+    resolved: FxHashMap<ResolvedKey, ResolvedEntry>,
     /// Crossing-boundary memo of decoded & validated `StackData` keyed by
     /// `(Arc::as_ptr(&components) as usize, explicit_zero_damage)`, bounded by the same
     /// `GuiItemAtlas` slot capacity and cleared on reset, HDR flip, and resource reload.
-    decoded_patches: FastHashMap<(usize, bool), DecodedPatchEntry>,
+    decoded_patches: FxHashMap<(usize, bool), DecodedPatchEntry>,
     #[cfg(any(test, feature = "test-support"))]
     resolved_hits: u64,
     #[cfg(any(test, feature = "test-support"))]

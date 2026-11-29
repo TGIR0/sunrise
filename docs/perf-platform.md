@@ -558,6 +558,8 @@ sunrise-ctl profile mark NAME
 
 On Linux, if either `RLIMIT_RTTIME` limit is zero, a capture that samples stacks uses only the wall clock and records `WARNING_CODE_RTTIME_WALL_ONLY`. Select wall samples rather than the default CPU samples when querying stacks from these captures: a capture can have samples yet return no CPU stacks by design.
 
+A capture that asks for stack samples where no sampler can start (a platform without a sampler backend, or a thread the sampler cannot take) records `WARNING_CODE_SAMPLER_UNAVAILABLE` for that side, which has no samples.
+
 - **No side given:** both sides, as separate sections (`side`) of one capture. In single player the server thread is
   the window's own `serving` Game, so it needs no permission (`game/integrated.rs`). On a remote server, §4.2 applies;
   if that is refused, the capture holds the client side and a warning says why.

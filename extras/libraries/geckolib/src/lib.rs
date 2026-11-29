@@ -70,7 +70,7 @@ pub struct GeckoLibRuntime {
 }
 
 impl GeckoLibRuntime {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self {
             cache: GeckoLibCache::new(),
             triggers: network::TriggerQueue::new(),
@@ -194,12 +194,6 @@ impl GeckoLibRuntime {
     }
 }
 
-impl Default for GeckoLibRuntime {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 static RUNTIME: OnceLock<GeckoLibRuntime> = OnceLock::new();
 
 /// Access the process-wide [`GeckoLibRuntime`] singleton.
@@ -254,6 +248,8 @@ pub(crate) fn prepare_animations<'a>(
 
 #[derive(Default)]
 struct ModelsReloadListener {
+    /// The runtime a test applies into instead of the process-wide one.
+    #[cfg(test)]
     target: Option<Arc<GeckoLibRuntime>>,
 }
 
@@ -267,12 +263,16 @@ impl mod_api::ClientReloadListener for ModelsReloadListener {
                 .list()
                 .filter_map(|id| context.read(id).map(|bytes| (id.as_str(), bytes))),
         );
+        #[cfg(test)]
         let target = self.target.clone();
         Ok(Box::new(move || {
+            #[cfg(test)]
             let rt: &GeckoLibRuntime = match &target {
                 Some(t) => t,
                 None => runtime(),
             };
+            #[cfg(not(test))]
+            let rt = runtime();
             rt.cache().replace_models(loaded);
             rt.triggers().clear();
         }))
@@ -281,6 +281,8 @@ impl mod_api::ClientReloadListener for ModelsReloadListener {
 
 #[derive(Default)]
 struct AnimationsReloadListener {
+    /// The runtime a test applies into instead of the process-wide one.
+    #[cfg(test)]
     target: Option<Arc<GeckoLibRuntime>>,
 }
 
@@ -294,12 +296,16 @@ impl mod_api::ClientReloadListener for AnimationsReloadListener {
                 .list()
                 .filter_map(|id| context.read(id).map(|bytes| (id.as_str(), bytes))),
         );
+        #[cfg(test)]
         let target = self.target.clone();
         Ok(Box::new(move || {
+            #[cfg(test)]
             let rt: &GeckoLibRuntime = match &target {
                 Some(t) => t,
                 None => runtime(),
             };
+            #[cfg(not(test))]
+            let rt = runtime();
             rt.cache().replace_animations(loaded);
         }))
     }

@@ -11,6 +11,7 @@ use mod_api::{
     SpecialModelCollector, SpecialModelGeometry, SpecialModelQuad, SpecialModelSubmitOptions,
     SpecialModelTints,
 };
+use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -424,6 +425,7 @@ pub struct GeoEntityRenderer {
     animation_set_id: Option<String>,
     default_animation: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
     tint_rgb: u32,
 }
@@ -439,6 +441,7 @@ impl GeoEntityRenderer {
             animation_set_id: None,
             default_animation: None,
             controller_factory: None,
+            animatable: None,
             instances,
             tint_rgb: 0x00FF_FFFF,
         }
@@ -466,6 +469,14 @@ impl GeoEntityRenderer {
         self
     }
 
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
+        self
+    }
+
     /// Set the RGB tint multiplier (default white `0xFFFFFF`).
     pub fn with_tint(mut self, tint_rgb: u32) -> Self {
         self.tint_rgb = tint_rgb;
@@ -483,7 +494,7 @@ impl GeoEntityRenderer {
             let geo_state = if let Some(existing) = entity.render_data(&geo_render_state_key()) {
                 existing
             } else {
-                owned_state = build_entity_geo_render_state(entity);
+                owned_state = build_entity_geo_render_state(entity, self.animatable.as_ref());
                 &owned_state
             };
             let is_moving = entity
@@ -517,9 +528,15 @@ impl GeoEntityRenderer {
     }
 }
 
-fn build_entity_geo_render_state(entity: &mod_api::EntityRenderState) -> GeoRenderState {
+fn build_entity_geo_render_state(
+    entity: &mod_api::EntityRenderState,
+    animatable: Option<&Arc<dyn Any + Send + Sync>>,
+) -> GeoRenderState {
     let age = f64::from(entity.age);
     let mut state = GeoRenderState::new(age, entity.partial, 0);
+    if let Some(animatable) = animatable {
+        state.set_animatable(Arc::clone(animatable));
+    }
     state.add_data(DataTickets::TICK, age);
     state.add_data(DataTickets::ENTITY_YAW, entity.yaw);
     state.add_data(DataTickets::ENTITY_PITCH, entity.pitch);
@@ -658,6 +675,7 @@ pub struct GeoBlockRenderer {
     animation_set_id: Option<String>,
     default_animation: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
     tint_rgb: u32,
 }
@@ -672,6 +690,7 @@ impl GeoBlockRenderer {
             animation_set_id: None,
             default_animation: None,
             controller_factory: None,
+            animatable: None,
             instances,
             tint_rgb: 0x00FF_FFFF,
         }
@@ -698,6 +717,14 @@ impl GeoBlockRenderer {
         self
     }
 
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
+        self
+    }
+
     /// Pose and submit the animated block entity model into `draw`.
     pub fn submit(&self, age_ticks: f64, partial_tick: f32, draw: &mut dyn BlockEntityDrawContext) {
         self.submit_at([0, 0, 0], age_ticks, partial_tick, draw);
@@ -717,6 +744,9 @@ impl GeoBlockRenderer {
         };
         let snapshots = if let Some(factory) = &self.controller_factory {
             let mut geo_state = GeoRenderState::new(age_ticks, partial_tick, 0);
+            if let Some(animatable) = &self.animatable {
+                geo_state.set_animatable(Arc::clone(animatable));
+            }
             geo_state.add_data(DataTickets::TICK, age_ticks);
             geo_state.add_data(
                 DataTickets::POSITION,
@@ -777,6 +807,7 @@ pub struct GeoItemRenderer {
     default_animation: Option<String>,
     syncable_id: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
 }
 
@@ -799,6 +830,7 @@ impl GeoItemRenderer {
             default_animation,
             syncable_id: None,
             controller_factory: None,
+            animatable: None,
             instances,
         })
     }
@@ -819,6 +851,14 @@ impl GeoItemRenderer {
         self
     }
 
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
+        self
+    }
+
     fn pose_for_stack(
         &self,
         argument: &(Option<i64>, Option<mod_api::EntityRef>),
@@ -831,6 +871,9 @@ impl GeoItemRenderer {
             .unwrap_or(0);
         if let Some(factory) = &self.controller_factory {
             let mut geo_state = GeoRenderState::new(age, partial_tick, 0);
+            if let Some(animatable) = &self.animatable {
+                geo_state.set_animatable(Arc::clone(animatable));
+            }
             geo_state.add_data(DataTickets::TICK, age);
             return drive_instance_controllers(
                 DriveControllersArgs {
@@ -1005,11 +1048,16 @@ pub struct GeoArmorLayer {
     animation_set_id: Option<String>,
     default_animation: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
     tint_rgb: u32,
 }
 
 impl GeoArmorLayer {
+    /// The layer's item default `minecraft:equippable` is read when item defaults are bound
+    /// (`default_components_bound`), so build the layer in a setup hook such as
+    /// `register_entity_layers`; one built after the last bind draws the stock armour until the
+    /// next bind (a resource reload).
     pub fn new(
         slot: ArmorLayerSlot,
         item: mod_api::ItemKey,
@@ -1027,6 +1075,7 @@ impl GeoArmorLayer {
             animation_set_id: None,
             default_animation: None,
             controller_factory: None,
+            animatable: None,
             instances,
             tint_rgb: 0x00FF_FFFF,
         }
@@ -1051,6 +1100,14 @@ impl GeoArmorLayer {
     {
         self.animation_set_id = Some(animation_set_id.into());
         self.controller_factory = Some(Arc::new(factory));
+        self
+    }
+
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
         self
     }
 
@@ -1084,7 +1141,7 @@ impl mod_api::EntityRenderLayer for GeoArmorLayer {
             let instance_id = worn
                 .get(&crate::StackAnimatableIdComponent)
                 .unwrap_or_else(|| i64::from(entity.id));
-            let geo_state = build_entity_geo_render_state(entity);
+            let geo_state = build_entity_geo_render_state(entity, self.animatable.as_ref());
             let is_moving = entity
                 .living
                 .is_some_and(|l| l.walk_animation_speed > 0.015);
@@ -1396,6 +1453,7 @@ mod tests {
                         .triggerable_anim("cast", RawAnimation::begin().then_play("cast")),
                 ]
             })),
+            animatable: None,
             instances: Arc::new(AnimatableInstanceCache::new()),
         };
 
@@ -1412,6 +1470,71 @@ mod tests {
         let s202 = renderer.pose_for_stack(&(Some(202), None), 10.0, 0.0);
         assert!((s101.get("tip").unwrap().translation.y - 12.0).abs() < 1e-3);
         assert!(s202.get("tip").unwrap().translation.y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn renderers_hand_their_animatable_to_controller_state_handlers() {
+        use crate::{PlayState, RawAnimation};
+        struct Wand {
+            cast: &'static str,
+        }
+        let model = Arc::new(
+            parse_geometry_json(
+                r#"{
+                  "format_version": "1.12.0",
+                  "minecraft:geometry": [{
+                    "description": { "identifier": "geometry.staff" },
+                    "bones": [{ "name": "tip", "pivot": [0, 0, 0], "cubes": [] }]
+                  }]
+                }"#,
+            )
+            .unwrap(),
+        );
+        let anims = parse_animations_json(
+            r#"{
+              "format_version": "1.8.0",
+              "animations": {
+                "raise": {
+                  "loop": true,
+                  "animation_length": 1.0,
+                  "bones": { "tip": { "position": [0, 5, 0] } }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        crate::runtime()
+            .cache()
+            .insert_animations("test:staff_anims", Arc::new(anims));
+
+        let renderer = |animatable: Option<Arc<Wand>>| GeoItemRenderer {
+            model: Arc::clone(&model),
+            baked: BakedSpecialGeoModel {
+                bone_geometries: HashMap::new(),
+            },
+            animation_set_id: Some("test:staff_anims".into()),
+            default_animation: None,
+            syncable_id: None,
+            controller_factory: Some(Arc::new(|| {
+                vec![AnimationController::new("use", 0, |test| {
+                    match test.animatable::<Wand>() {
+                        Some(wand) => {
+                            test.set_and_continue(RawAnimation::begin().then_loop(wand.cast))
+                        }
+                        None => PlayState::Stop,
+                    }
+                })]
+            })),
+            animatable: animatable.map(|wand| wand as Arc<dyn Any + Send + Sync>),
+            instances: Arc::new(AnimatableInstanceCache::new()),
+        };
+
+        let with = renderer(Some(Arc::new(Wand { cast: "raise" })));
+        let without = renderer(None);
+        let raised = with.pose_for_stack(&(Some(1), None), 10.0, 0.0);
+        let idle = without.pose_for_stack(&(Some(1), None), 10.0, 0.0);
+        assert_eq!(raised.get("tip").unwrap().translation.y, 5.0);
+        assert_eq!(idle.get("tip").unwrap().translation.y, 0.0);
     }
 
     #[test]

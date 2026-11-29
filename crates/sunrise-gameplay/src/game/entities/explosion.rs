@@ -1366,6 +1366,7 @@ impl crate::game::ServerGame<'_> {
                                 }),
                             from: Some(center),
                             direct: None,
+                            direct_on_fire: false,
                             attacker_species: cause.map(sunrise_sim::mobs::species::vanilla_id),
                         };
                         // The blast damage source's direct entity (`getDirectEntity`): the primed

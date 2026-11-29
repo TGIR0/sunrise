@@ -10,8 +10,10 @@ use sunrise_core::{
 };
 use sunrise_game_data::Result;
 use sunrise_gameplay_common::game::end_state::{Arriving, END_SPAWN, GatewayArrival, GatewayJob};
+use sunrise_gameplay_common::game::entity_memory::{ExceptionalMembership, exceptional_location};
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
+use sunrise_sim::join_seq::residency::{IdentityDetails, Kind, table::MembershipRecord};
 #[cfg(test)]
 use sunrise_sim::projectiles::Projectile;
 use sunrise_sim::{mobs::Who, projectiles::ProjectileKind, world_spawn::PlayerSpawnFinder};
@@ -1107,6 +1109,7 @@ impl crate::game::ServerGame<'_> {
             let (job, target) = self.gateway_job([gateway.x, gateway.y, gateway.z]);
             let arrival = GatewayArrival {
                 traveller: Arriving::Live(id),
+                membership: Default::default(),
                 job,
                 target,
             };
@@ -1123,10 +1126,29 @@ impl crate::game::ServerGame<'_> {
             .position(|p| p.id == id)
         {
             let pearl = Box::new(self.common.entities.projectiles.remove(i));
+            let location =
+                exceptional_location(self.common.dim.key(), Kind::Projectile, pearl.join);
+            let membership = ExceptionalMembership::publish(
+                self.common.persist.membership_journal(),
+                std::num::NonZeroU32::new(id).map(|id| {
+                    MembershipRecord::transferred(
+                        location,
+                        id,
+                        IdentityDetails {
+                            known_uuid: pearl
+                                .uuid
+                                .or_else(|| self.common.persist.uuids.get(&id.get()).copied()),
+                            ..IdentityDetails::default()
+                        },
+                        Some(location),
+                    )
+                }),
+            );
             self.native_leave_skip(id);
             let (job, target) = self.gateway_job([gateway.x, gateway.y, gateway.z]);
             let arrival = GatewayArrival {
                 traveller: Arriving::Pearl(pearl),
+                membership,
                 job,
                 target,
             };
@@ -1195,6 +1217,7 @@ impl crate::game::ServerGame<'_> {
                 // ThrownEnderpearl.teleport: placePortalTicket where it came out.
                 self.common.end.tickets.retain(|(c, _)| *c != key);
                 self.common.end.tickets.push((key, PORTAL_TICKET));
+                drop(arrival.membership);
                 self.add_projectile(*pearl);
             }
         }

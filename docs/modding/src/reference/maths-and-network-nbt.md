@@ -16,7 +16,8 @@ The committed literal reference table and deterministic seeded generator
 calls, not engine outputs. Tests compare exact bits, except that NaNs are compared by classification. Cross-platform claims require running these vectors on each platform, not just compiling.
 
 `mod_api::java_math` exposes the engine’s vanilla maths functions for native mods,
-including `round` and `round_f32`. These are the paths used for vanilla `Math`
+including `round` and `round_f32`, and `mth_sin` and `mth_cos`, vanilla's
+`Mth.sin` and `Mth.cos` (its 65,536-entry float sine table). These are the paths used for vanilla `Math`
 call sites; rounding can differ by machine, and universal HotSpot bit equality
 is not promised.
 

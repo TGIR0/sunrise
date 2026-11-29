@@ -3,7 +3,10 @@
 use super::guest::{Guest, SavedBody};
 use crate::{
     items::ItemStack,
-    save::{Level, put, read_dat, read_doubles, uuid_from_tag, uuid_tag, write_dat},
+    save::{
+        Level, back_up_unreadable_player, put, read_dat, read_doubles, uuid_from_tag, uuid_tag,
+        write_dat,
+    },
 };
 use std::{
     path::{Path, PathBuf},
@@ -245,6 +248,7 @@ pub fn migrate_owner(
         crate::save::adopt_horizon_player(&mut tag);
         // The player file is named after its `UUID` (`PlayerDataStorage.save`).
         put(&mut tag, "UUID", uuid_tag(new_ints));
+        back_up_unreadable_player(&new_file);
         if let Err(e) = write_dat(&new_file, tag.clone()) {
             log::warn!(
                 "Sunrise: cannot move the owner's playerdata to {}: {e}",
@@ -476,6 +480,7 @@ pub fn save_with_context(
 ) -> bool {
     let file = path(world, guest.uuid);
     let tag = player_tag_with_context(guest, items, encode_context);
+    back_up_unreadable_player(&file);
     match write_dat(&file, tag) {
         Ok(()) => true,
         Err(e) => {
@@ -500,6 +505,7 @@ pub fn save_now_with_context(
 ) -> Result<(), String> {
     let file = path(world, guest.uuid);
     let tag = player_tag_with_context(guest, items, encode_context);
+    back_up_unreadable_player(&file);
     crate::save::write_dat_durable(&file, tag)
         .map_err(|e| format!("{} is not saved: {e}", file.display()))
 }
@@ -519,6 +525,7 @@ pub struct SavedPlayer {
 }
 
 fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
+    back_up_unreadable_player(&snapshot.file);
     write_dat(&snapshot.file, snapshot.tag)
         .map(|()| SavedPlayer {
             uuid: snapshot.uuid,
@@ -1404,6 +1411,36 @@ mod tests {
         assert_eq!(rows[0].entry.read(&keep), Ok(&31));
         assert!(binding.unregister(), "load and respawn preserve authority");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unreadable_deep_guest_save_falls_back_and_is_backed_up() {
+        let dir = world("deep-guest");
+        let uuid = sunrise_protocol::crypto::offline_uuid("DeepGuest");
+        let good = holding(uuid, "minecraft:diamond", 5);
+        assert!(save(&good, &dir, &Default::default()));
+        let mut deep = holding(uuid, "minecraft:gold_ingot", 7);
+        deep.saved = Some(Tag::compound([(
+            "deep",
+            (0..600).fold(Tag::Int(0), |n, _| Tag::List(vec![n])),
+        )]));
+        assert!(save(&deep, &dir, &Default::default()));
+        let mut loaded = guest();
+        loaded.uuid = uuid;
+        assert!(load(&mut loaded, &dir));
+        assert_eq!(first_item(&loaded), Some(("minecraft:diamond", 5)));
+        assert!(save(&loaded, &dir, &Default::default()));
+        let prefix = format!("{}_corrupted_", uuid_string(uuid));
+        let backups = std::fs::read_dir(directory_path(&dir))
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(&prefix) && name.ends_with(".dat")
+            })
+            .count();
+        assert_eq!(backups, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

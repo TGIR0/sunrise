@@ -727,8 +727,7 @@ pub use {
         fluid::FluidState,
         level::{
             Behaviours, BucketContent, EntityQuery, Landing, LevelAccess, LevelEvent, PlaceContext,
-            PlacementContext, PlayerContext, PlayerEffect, RandomTickMaskUpdate, Ticks,
-            flags as level_flags,
+            PlacementContext, PlayerContext, PlayerEffect, Ticks, flags as level_flags,
         },
         registry::BlockStateId,
     },

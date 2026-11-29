@@ -2548,6 +2548,11 @@ impl<S: Screen> Shell<S> {
         row.binding()
             .is_some_and(|b| self.waiting == Some(b.capture))
     }
+    /// Returns the slider's mouse-held and keyboard-editing sprite marks, in that order.
+    fn slider_marks(&self, row: S::Row) -> (bool, bool) {
+        let focused = self.shows_focus(Target::Row(row));
+        (self.dragging == Some(row), focused && self.can_change_value)
+    }
     /// A row of the list at `y`; `pointer`: the cursor, while it is over the list.
     fn draw_row(
         &self,
@@ -2589,6 +2594,7 @@ impl<S: Screen> Shell<S> {
             crate::widgets::last_narratable(|n| n.hint = Some(hint.clone()));
             return;
         }
+        let (held, editing) = self.slider_marks(row.id);
         let view = RowView {
             label: &label,
             name: &row.name,
@@ -2604,8 +2610,8 @@ impl<S: Screen> Shell<S> {
             live: row.live,
             hover,
             focused,
-            held: self.dragging == Some(row.id),
-            editing: focused && self.can_change_value,
+            held,
+            editing,
             key: row.binding().map(|_| waits),
         };
         self::row(batch, atlas, cols, y, &view);

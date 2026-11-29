@@ -9114,7 +9114,6 @@ sunrise_client::game::server_side::structure_blocks::Game::template_from_world	s
 sunrise_client::game::server_side::structure_blocks::Game::trigger_structure_block	sunrise_gameplay::game::server_side::structure_blocks::ServerGame::trigger_structure_block	moved	body changed
 sunrise_client::game::server_side::structure_blocks::Game::write_template	sunrise_gameplay::game::server_side::structure_blocks::ServerGame::write_template	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::bucket_sulfur_cube	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::bucket_sulfur_cube	moved	body changed
-sunrise_client::game::server_side::sulfur_cubes::Game::burning_arrow_primes	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::burning_arrow_primes	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::eject_sulfur_block	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::eject_sulfur_block	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::interact_sulfur_cube	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::interact_sulfur_cube	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::sulfur_cube_pickups	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::sulfur_cube_pickups	moved	body changed

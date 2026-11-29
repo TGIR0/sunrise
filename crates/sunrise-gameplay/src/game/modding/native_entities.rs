@@ -291,8 +291,12 @@ impl crate::game::ServerGame<'_> {
         let kind = kind.into_owned();
         let mut canceled = false;
         let dimension = self.common.dim.id();
+        #[cfg(any(test, feature = "state-digest"))]
+        self.common.native_lifecycle.membership_admissions.push(id);
         let admission = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.construct_joining(id, &kind);
+            #[cfg(test)]
+            super::resident_walk_tests::probe_batch_admission(self, id);
             // No lifecycle epoch means no mod is loaded to hear it.
             if let Some(epoch) = self.common.native_lifecycle.epoch() {
                 self.native_entity_join_level(
@@ -310,6 +314,8 @@ impl crate::game::ServerGame<'_> {
                 escaping_fault::reach(At::Admission, id);
             }
         }));
+        #[cfg(any(test, feature = "state-digest"))]
+        self.common.native_lifecycle.membership_admissions.pop();
         let spawn = self
             .common
             .native_lifecycle

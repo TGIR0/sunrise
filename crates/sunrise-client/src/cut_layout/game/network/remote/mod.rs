@@ -12,7 +12,8 @@ pub(crate) mod native_entity_tests;
 #[cfg(test)]
 pub(crate) mod no_gravity_data_tests;
 
-#[cfg(test)]
+// It holds the camera effects' parity fixture (tools/test_camera_effects_parity.py).
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod camera_view_tests;
 #[cfg(test)]
 pub(crate) mod effect_blend_tests;

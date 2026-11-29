@@ -1,11 +1,24 @@
 //! One storage-family dispatch for the server's residency journal.
 use super::commands::Target;
+#[cfg(any(test, feature = "state-digest"))]
+use super::resident_walk::{MembershipBody, MembershipSources, WalkError};
 use mod_api::DimensionKey;
+#[cfg(any(test, feature = "state-digest"))]
+use std::num::NonZeroU32;
 use sunrise_sim::join_seq::{
     Joined,
     residency::{
         Journal, Kind, Owner,
         table::{Location, SourceEntity},
+    },
+};
+
+#[cfg(any(test, feature = "state-digest"))]
+use sunrise_sim::join_seq::{
+    JoinSeq,
+    residency::{
+        Source,
+        table::{MembershipAddress, MembershipStorage},
     },
 };
 
@@ -192,4 +205,101 @@ pub(crate) use define_resident_access;
 
 impl crate::game::ServerGame<'_> {
     resident_owners!(define_resident_access, self, server.others.0);
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+pub(in crate::game) struct LevelBody<'a> {
+    pub(in crate::game) address: MembershipAddress,
+    pub(in crate::game) body: MembershipBody<'a>,
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+impl<'a> LevelBody<'a> {
+    #[inline(always)]
+    fn new(owner: Owner, join: JoinSeq, id: u32, body: MembershipBody<'a>) -> Self {
+        Self {
+            address: MembershipAddress {
+                location: Location {
+                    owner,
+                    join,
+                    source: Source::Ordinary,
+                },
+                id: NonZeroU32::new(id),
+                storage: MembershipStorage::Bound,
+            },
+            body,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+macro_rules! define_level_sources {
+    (($sources:ident) $($kind:ident => $target:ident: $($field:tt).+,)*) => {
+        #[inline(always)]
+        pub(in crate::game) fn visit_level_bodies<'a>(
+            $sources: &MembershipSources<'a>,
+            dimension: DimensionKey,
+            mut visit: impl FnMut(LevelBody<'a>) -> Result<(), WalkError>,
+        ) -> Result<(), WalkError> {
+            $(for row in $sources$(.$field)+.iter() {
+                let owner = Owner { dimension, kind: Kind::$kind };
+                visit(LevelBody::new(owner, row.join_seq(), row.id, MembershipBody::$kind(row)))?;
+            })*
+            if let Some(row) = $sources.entities.dragon.as_ref() {
+                let owner = Owner { dimension, kind: Kind::Dragon };
+                visit(LevelBody::new(owner, row.join_seq(), row.id, MembershipBody::Dragon(row)))?;
+            }
+            Ok(())
+        }
+
+        #[inline(always)]
+        pub(in crate::game) fn level_target(kind: Kind, id: u32) -> Target {
+            match kind {
+                $(Kind::$kind => Target::$target(id),)*
+                Kind::Dragon => Target::Dragon(id),
+                Kind::DragonPart => Target::DragonPart(id),
+                Kind::Player | Kind::Hook => unreachable!(),
+            }
+        }
+    };
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+macro_rules! with_projectile_source {
+    (($sources:ident) $($owners:tt)*) => {
+        define_level_sources! {
+            ($sources)
+            $($owners)*
+            Projectile => Projectile: entities.projectiles,
+        }
+    };
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+resident_owners!(with_projectile_source, sources, others);
+
+#[cfg(any(test, feature = "state-digest"))]
+#[inline(always)]
+pub(in crate::game) fn locate_dragon_part(
+    sources: &MembershipSources<'_>,
+    at: Location,
+) -> Option<MembershipAddress> {
+    let Source::DragonPart(offset) = at.source else {
+        return None;
+    };
+    let dragon = &sources.entities.dragon;
+    dragon.locate(at.join)?;
+    let root = dragon.as_ref()?;
+    root.parts.get(usize::from(offset))?;
+    Some(MembershipAddress {
+        location: Location {
+            owner: at.owner,
+            join: root.join_seq(),
+            source: Source::DragonPart(offset),
+        },
+        id: NonZeroU32::new(root.id).and_then(|id| {
+            NonZeroU32::new(id.get().wrapping_add(1).wrapping_add(u32::from(offset)))
+        }),
+        storage: MembershipStorage::Bound,
+    })
 }

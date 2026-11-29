@@ -116,6 +116,13 @@ fn check_limits(device: &wgpu::Device, built: &BuiltCompute) -> Result<(), (Refu
             "it uses subgroup operations the adapter lacks".to_owned(),
         ));
     }
+    if shader.uses_subgroup_barrier && !device.features().contains(wgpu::Features::SUBGROUP_BARRIER)
+    {
+        return Err((
+            Refusal::UnsupportedFeature,
+            "it uses subgroup barriers the adapter lacks".to_owned(),
+        ));
+    }
     let invalid = |reason: String| Err((Refusal::Invalid, reason));
     let [x, y, z] = shader.workgroup_size;
     for (axis, size, max) in [

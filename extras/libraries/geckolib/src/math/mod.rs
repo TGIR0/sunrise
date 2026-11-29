@@ -870,10 +870,22 @@ mod tests {
 
     #[test]
     fn clamp_with_nan_bounds_never_panics() {
-        let v = eval("math.clamp(1, q.nan, q.nan)", &[("query.nan", f64::NAN)]);
-        assert_eq!(v, 1.0);
-        let v2 = eval("math.clamp(q.nan, 0, 10)", &[("query.nan", f64::NAN)]);
-        assert!(v2.is_nan());
+        // Mth.clamp: `v < min ? min : Math.min(v, max)`, and Math.min with a NaN is NaN.
+        let nan = [("query.nan", f64::NAN)];
+        assert!(eval("math.clamp(1, q.nan, q.nan)", &nan).is_nan());
+        assert!(eval("math.clamp(q.nan, 0, 10)", &nan).is_nan());
+        assert_eq!(eval("math.clamp(1, q.nan, 3)", &nan), 1.0);
+        assert_eq!(eval("math.clamp(-1, 0, q.nan)", &nan), 0.0);
+    }
+
+    #[test]
+    fn seeded_integer_draws_match_java_random_next_int() {
+        // Expected values from OpenJDK `new Random(seed).nextInt(bound)`.
+        assert_eq!(eval("math.random_integer(2, 7, 42)", &[]), 4.0);
+        assert_eq!(eval("math.die_roll_integer(3, 1, 6, 42)", &[]), 8.0);
+        // A power-of-two bound takes the high bits: `new Random(42).nextInt(8)` is 5, then 0.
+        assert_eq!(eval("math.random_integer(0, 7, 42)", &[]), 5.0);
+        assert_eq!(eval("math.die_roll_integer(2, 0, 7, 42)", &[]), 5.0);
     }
 
     #[test]

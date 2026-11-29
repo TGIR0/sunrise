@@ -291,6 +291,19 @@ pub(in crate::game) enum AttackAim {
     /// that is the ID).
     Taken(Option<u32>),
 }
+impl AttackAim {
+    /// KeyMapping.consumeClick took the oldest queued attack click: true when it was the command's.
+    pub(in crate::game) fn click_consumed(&mut self) -> bool {
+        match self {
+            Self::Clicked { ahead } if *ahead > 0 => {
+                *ahead -= 1;
+                false
+            }
+            Self::Clicked { .. } => true,
+            _ => false,
+        }
+    }
+}
 impl TaskKind {
     /// Whether the keys and buttons are released when the task ends. A wait
     /// holds nothing, so what `key w down` pressed stays down through it.
@@ -2051,18 +2064,15 @@ impl crate::game::ClientGame<'_> {
     /// clicks queued before the command's, and any with no `attack ID` waiting, go on.
     pub(in crate::game) fn agent_attack_click_refused(&mut self) -> bool {
         let Some(Task {
-            kind:
-                TaskKind::Attack {
-                    aimed: Some(AttackAim::Clicked { ahead }),
-                    ..
-                },
+            kind: TaskKind::Attack {
+                aimed: Some(aim), ..
+            },
             ..
         }) = self.client.agent.task.as_mut()
         else {
             return false;
         };
-        if *ahead > 0 {
-            *ahead -= 1;
+        if !aim.click_consumed() {
             return false;
         }
         let picked = self
@@ -2079,8 +2089,23 @@ impl crate::game::ClientGame<'_> {
         picked != *id
     }
 
+    /// An item in use drained an attack click (`handleKeybinds`): the command's click, once its turn comes, is dropped.
+    pub(in crate::game) fn agent_attack_click_drained(&mut self) {
+        if let Some(Task {
+            kind: TaskKind::Attack {
+                aimed: Some(aim), ..
+            },
+            ..
+        }) = self.client.agent.task.as_mut()
+            && aim.click_consumed()
+        {
+            *aim = AttackAim::Dropped;
+        }
+    }
+
     /// Resolve a queued `attack ID` click that keybinds didn't take or whose task is ending.
-    /// If keybinds ran, an empty mapping means the click was drained (while using an item).
+    /// The drain hook records a drained click; if keybinds ran and the command still waits
+    /// with no click queued, the click vanished without being consumed.
     pub(in crate::game) fn finish_agent_attack_input(&mut self, keybinds_ran: bool) {
         if keybinds_ran && self.remote_attack_clicks_queued() != 0 {
             return;
@@ -2677,5 +2702,30 @@ pub(in crate::game) mod tests {
                 ("c".to_owned(), 1)
             ])
         );
+    }
+}
+
+#[cfg(test)]
+mod attack_aim_tests {
+    use super::AttackAim;
+
+    #[test]
+    fn click_consumed_counts_down_the_clicks_ahead_then_claims_its_own() {
+        let mut a = AttackAim::Clicked { ahead: 2 };
+        assert!(!a.click_consumed());
+        assert_eq!(a, AttackAim::Clicked { ahead: 1 });
+        assert!(!a.click_consumed());
+        assert_eq!(a, AttackAim::Clicked { ahead: 0 });
+        assert!(a.click_consumed());
+
+        for mut aim in [
+            AttackAim::Dropped,
+            AttackAim::Taken(Some(5)),
+            AttackAim::Turned(3),
+        ] {
+            let before = aim;
+            assert!(!aim.click_consumed());
+            assert_eq!(aim, before);
+        }
     }
 }

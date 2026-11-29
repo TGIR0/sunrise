@@ -6,15 +6,19 @@ use std::collections::HashSet;
 use sunrise_core::{geometry::Vec3, nbt::Tag};
 use sunrise_gameplay_common::game::{
     commands_common::Target,
+    entity_memory::{ExceptionalMembership, exceptional_location},
     general::{
         GeneralEntityRecord, GeneralRecordCheck, GeneralRow, GeneralTypeCatalog,
         GeneralTypeEnvelope, check_general_record, check_record_fields, format,
         general_type_catalog, limits, nbt_size, quarantined_kind, read_general_record,
     },
 };
-use sunrise_sim::join_seq::JoinSeq;
+use sunrise_sim::join_seq::{
+    JoinSeq,
+    residency::{IdentityDetails, Kind, table::MembershipRecord},
+};
 
-type ExtractedGeneralTree = Vec<(usize, GeneralRow, bool)>;
+type ExtractedGeneralTree = Vec<(usize, GeneralRow, bool, ExceptionalMembership)>;
 
 impl crate::game::ServerGame<'_> {
     /// Change a general row's seat. The caller owns mount notifications.
@@ -237,7 +241,7 @@ impl crate::game::ServerGame<'_> {
                 destination.id()
             ));
         }
-        let extracted = self.extract_general_tree_for_transfer(&mut tree);
+        let extracted = self.extract_general_tree_for_transfer(&mut tree, destination);
         // The removals are leaves of the source level
         // (`PersistentEntitySectionManager.stopTracking`): flush them there.
         self.native_leaves_flush();
@@ -251,7 +255,7 @@ impl crate::game::ServerGame<'_> {
         }
         #[cfg(feature = "state-digest")]
         if crate::game::state_transcript::is_recording() {
-            for (_, row, _) in &extracted {
+            for (_, row, _, _) in &extracted {
                 crate::game::state_transcript::record_departure(
                     source_dim,
                     row.id,
@@ -264,7 +268,7 @@ impl crate::game::ServerGame<'_> {
         // identity new (a fresh admission — no source handle reaches it).
         let (mut arrivals, transients): (Vec<_>, Vec<_>) = extracted
             .into_iter()
-            .map(|(_, row, transient)| (row, transient))
+            .map(|(_, row, transient, membership)| (row, (transient, membership)))
             .unzip();
         super::vehicle_teleport::transfer_general_tree(
             &mut arrivals,
@@ -276,10 +280,11 @@ impl crate::game::ServerGame<'_> {
             ),
             turn_riders,
         );
-        for (row, transient) in arrivals.into_iter().zip(transients) {
+        for (row, (transient, membership)) in arrivals.into_iter().zip(transients) {
             if transient {
                 self.common.persist.transient.insert(row.id);
             }
+            drop(membership);
             self.join_general_row_in_destination(row);
         }
         if let Err(error) = self.enter_level(source) {
@@ -289,13 +294,34 @@ impl crate::game::ServerGame<'_> {
     }
 
     #[inline(always)]
-    fn extract_general_tree_for_transfer(&mut self, tree: &mut [usize]) -> ExtractedGeneralTree {
+    fn extract_general_tree_for_transfer(
+        &mut self,
+        tree: &mut [usize],
+        destination: sunrise_gameplay_common::game::Dim,
+    ) -> ExtractedGeneralTree {
         tree.sort_unstable();
         let mut extracted = Vec::new();
         for &index in tree.iter().rev() {
             let row = self.common.entities.general.rows.remove(index);
             let transient = self.common.persist.transient.remove(&row.id);
-            extracted.push((index, row, transient));
+            let record = std::num::NonZeroU32::new(row.id).map(|id| {
+                MembershipRecord::transferred(
+                    exceptional_location(self.common.dim.key(), Kind::General, row.join),
+                    id,
+                    IdentityDetails {
+                        known_uuid: Some(row.uuid),
+                        ..IdentityDetails::default()
+                    },
+                    Some(exceptional_location(
+                        destination.key(),
+                        Kind::General,
+                        JoinSeq::UNJOINED,
+                    )),
+                )
+            });
+            let membership =
+                ExceptionalMembership::publish(self.common.persist.membership_journal(), record);
+            extracted.push((index, row, transient, membership));
         }
         extracted.reverse();
         extracted
@@ -303,10 +329,11 @@ impl crate::game::ServerGame<'_> {
 
     #[inline(always)]
     fn restore_general_tree_after_failed_transfer(&mut self, extracted: ExtractedGeneralTree) {
-        for (index, row, transient) in extracted {
+        for (index, row, transient, membership) in extracted {
             if transient {
                 self.common.persist.transient.insert(row.id);
             }
+            drop(membership);
             self.common.entities.general.rows.insert(index, row);
         }
     }

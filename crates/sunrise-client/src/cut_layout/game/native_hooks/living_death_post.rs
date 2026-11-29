@@ -111,6 +111,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                     attacker: Some(Who::Player),
                     from: Some([0.0; 3]),
                     direct: None,
+                    direct_on_fire: false,
                     attacker_species: None,
                 };
                 let mut mob = sheep(game, player_blow);
@@ -153,6 +154,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                     attacker: None,
                     from: None,
                     direct: None,
+                    direct_on_fire: false,
                     attacker_species: None,
                 };
                 let mob = sheep(game, fall);
@@ -172,6 +174,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                         attacker: None,
                         from: None,
                         direct: None,
+                        direct_on_fire: false,
                         attacker_species: None,
                     },
                 );
@@ -197,6 +200,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                         attacker: Some(Who::Player),
                         from: Some([0.0; 3]),
                         direct: None,
+                        direct_on_fire: false,
                         attacker_species: None,
                     },
                 );

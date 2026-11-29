@@ -1487,6 +1487,7 @@ mod tests {
                 attacker: Some(Who::Mob(5)),
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(m.damage(&mut test_level.level().attacked_by(&same_mob), 1.0, source));
@@ -1525,6 +1526,7 @@ mod tests {
                 attacker: Some(target.who),
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(m.damage(&mut test_level.level().attacked_by(attack), 1.0, source));
@@ -1545,6 +1547,7 @@ mod tests {
             attacker: Some(Who::Mob(5)),
             from: None,
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(

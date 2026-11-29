@@ -1078,6 +1078,17 @@ impl crate::game::ClientGame<'_> {
         }
         Some((mark, skin.bounds))
     }
+    /// Number of vertices `state` would emit on the GPU skinning path, or `None` when it must
+    /// stay on the CPU path. Registers eligible item models in `skin_models` once.
+    pub(in crate::game::client_side) fn skinned_item_vertex_count(
+        &self,
+        state: &ItemRenderState,
+    ) -> Option<u32> {
+        let mut models = self.client.skin_models.0.borrow_mut();
+        let mut frame = self.client.skin_frame.borrow_mut();
+        let mut skin = sunrise_client::mobs::skin::Skin::new(&mut models, &mut frame);
+        state.skinned_vertex_count(&self.client.client_pack.item_renderer, &mut skin)
+    }
     /// One pose of [`Self::submit_item_skinned`] into an entity's open
     /// `skin` (its bounds grow by the item's): false, with nothing drawn,
     /// when the item cannot take the GPU path.
@@ -1089,9 +1100,20 @@ impl crate::game::ClientGame<'_> {
         lights: (glam::Vec3, glam::Vec3),
         skin: &mut sunrise_client::mobs::skin::Skin,
     ) -> bool {
+        self.skin_item_lit(state, pose, light, Some(lights), skin)
+    }
+    /// [`Self::skin_item`] with optional diffuse shading (`None` for unlit draws).
+    pub(in crate::game::client_side) fn skin_item_lit(
+        &self,
+        state: &ItemRenderState,
+        pose: glam::Mat4,
+        light: u32,
+        lights: Option<(glam::Vec3, glam::Vec3)>,
+        skin: &mut sunrise_client::mobs::skin::Skin,
+    ) -> bool {
         let sink = (
             item_hdr_light(state, light),
-            (state.hdr_light == 0).then_some(lights),
+            lights.filter(|_| state.hdr_light == 0),
             state.hdr_tier,
         );
         let renderer = &self.client.client_pack.item_renderer;

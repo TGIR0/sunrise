@@ -1117,6 +1117,31 @@ mod tests {
         assert_eq!(entries(), 2);
     }
 
+    /// A fluid tag in another namespace, or in a nested folder, is a source of the
+    /// snapshot: adding it or changing it changes the digest.
+    #[test]
+    fn fluid_tags_in_other_namespaces_and_nested_folders_change_the_digest() {
+        let root = FixtureDir::new("fluid-tag-sources");
+        let cache = Cache::new(root.0.clone());
+        for file in RESOLVED_INPUT_FILES {
+            fs::write(root.0.join(file), b"[]").unwrap();
+        }
+        let mut previous = cache.sources_digest(&root.0).unwrap();
+        for relative in [
+            "data/testmod/tags/fluid/wet.json",
+            "data/minecraft/tags/fluid/nested/extra.json",
+        ] {
+            let path = root.0.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for contents in [&b"{}"[..], b"{\"values\":[]}"] {
+                fs::write(&path, contents).unwrap();
+                let digest = cache.sources_digest(&root.0).unwrap();
+                assert_ne!(digest, previous, "{relative}: {} bytes", contents.len());
+                previous = digest;
+            }
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn cache_invalidates_sources_and_recovers_from_corruption() {

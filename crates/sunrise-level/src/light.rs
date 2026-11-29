@@ -1707,7 +1707,7 @@ impl LightChanges {
         }
     }
     fn class(x: i32, y: i32, z: i32) -> u32 {
-        Self::axis(x) + 3 * Self::axis(y) + 9 * Self::axis(z)
+        Self::class_index(index(x, y, z))
     }
     #[inline(always)]
     fn class_index(i: usize) -> u32 {
@@ -3798,6 +3798,23 @@ pub mod tests {
                     assert_eq!(light_differs_in_bits(a, b, bits), expected_bits);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn class_index_matches_independent_coordinates_for_all_section_cells() {
+        let axis_class = |v: i32| match v & 15 {
+            0 => 0u32,
+            15 => 2,
+            _ => 1,
+        };
+        for i in 0..4096usize {
+            let x = (i & 15) as i32;
+            let z = ((i >> 4) & 15) as i32;
+            let y = (i >> 8) as i32;
+            let expected = axis_class(x) + 3 * axis_class(y) + 9 * axis_class(z);
+            assert_eq!(LightChanges::class_index(i), expected, "index {i}");
+            assert_eq!(LightChanges::class(x, y, z), expected, "({x},{y},{z})");
         }
     }
 }

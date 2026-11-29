@@ -314,26 +314,14 @@ impl crate::game::ClientGame<'_> {
                     .map(|pack| pack.id.as_str()),
             )
     }
-    /// The leaf mode that is safe for the current local and server packs.
+    /// The leaf mode that is safe for the packs in the current resources.
     pub(in crate::game::client_side) fn effective_leaf_culling(
         &self,
     ) -> sunrise_client::graphics::LeafCullingMode {
         self.client
             .settings
             .sunrise
-            .leaf_culling_effective_with_server_packs(
-                self.client
-                    .settings
-                    .resource_packs
-                    .iter()
-                    .map(String::as_str),
-                self.client
-                    .server_packs
-                    .0
-                    .active
-                    .iter()
-                    .map(|pack| pack.id.as_str()),
-            )
+            .leaf_culling_for(packs::replaces_leaves(&self.pack.source))
     }
     /// The packs the pack screen offers and the current selection
     /// (`PackSelectionScreen` makes its `PackSelectionModel` from them).
@@ -785,7 +773,7 @@ impl crate::game::ClientGame<'_> {
                 .audio
                 .0
                 .reload_with(&game.common.pack.source, sounds);
-            // A pack that may replace leaf models falls back to `Off` before the
+            // Packs that replace a leaf resource fall back to `Off` before the
             // reload marks every section dirty.
             game.client.streaming.leaf_culling = game.effective_leaf_culling();
             let context = game.worker_context();

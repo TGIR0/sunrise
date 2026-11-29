@@ -2559,13 +2559,14 @@ mod vehicle_meta_tests {
 
     #[test]
     fn a_paintings_first_variant_is_its_reset_default_and_others_are_set() {
+        let key = "minecraft:kebab";
         let p = sunrise_sim::entities::Painting {
             attachment_lifetime: Default::default(),
             join: Default::default(),
             id: 14,
             pos: [0, 64, 0],
             facing: 0,
-            variant: Some("minecraft:kebab".into()),
+            variant: Some(key.into()),
             asset: None,
             width: 1,
             height: 1,
@@ -2590,11 +2591,11 @@ mod vehicle_meta_tests {
             )
         };
         let mut first = EntityState::default();
-        painting_variant_meta(&mut first, &p, "minecraft:kebab", 0);
+        painting_variant_meta(&mut first, &p, key, 0);
         assert!(first.meta.is_empty());
         assert_eq!(first.defaults, vec![kebab(0)]);
         let mut other = EntityState::default();
-        painting_variant_meta(&mut other, &p, "minecraft:kebab", 7);
+        painting_variant_meta(&mut other, &p, key, 7);
         assert_eq!(other.meta, vec![kebab(7)]);
         assert!(other.defaults.is_empty());
     }
