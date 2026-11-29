@@ -1086,9 +1086,10 @@ pub struct Screen {
     players_list: PlayersList,
     /// The configuration screen preserved while an invite screen is open.
     players_parent: Option<Box<SubScreen>>,
-    /// An invite left with its request in flight (`RealmsInviteScreen.onClose`): the Realm
-    /// it was for and the worker, whose answer still updates the players tab (`poll`).
-    dismissed_invite: Option<(i64, Job<Result<Vec<PlayerInfo>, RealmsError>>)>,
+    /// Invites left with their request in flight (`RealmsInviteScreen.onClose`), oldest
+    /// first: the Realm each was for and its worker, whose answer still updates the players
+    /// tab (`poll`).
+    dismissed_invites: Vec<(i64, Job<Result<Vec<PlayerInfo>, RealmsError>>)>,
     /// `RealmsBackupScreen.Entry`'s Changes/Restore buttons as last drawn.
     backup_row_buttons: std::cell::RefCell<Vec<([f32; 4], BackupRowAction)>>,
     /// The settings tab's `ScrollableLayout`: the column is taller than the tab area on

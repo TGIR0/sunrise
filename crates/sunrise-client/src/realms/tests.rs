@@ -49,7 +49,7 @@ pub(super) fn listed(servers: Vec<RealmServer>) -> Screen {
         subscription_buttons: std::cell::Cell::new((0.0, 0.0)),
         players_list: super::PlayersList::default(),
         players_parent: None,
-        dismissed_invite: None,
+        dismissed_invites: Vec::new(),
         backup_row_buttons: std::cell::RefCell::new(Vec::new()),
         settings_scroll: crate::ui::Scroll::default(),
         settings_slider: None,
@@ -950,7 +950,7 @@ fn inviting_an_empty_or_duplicate_name_asks_nothing() {
         subscription_buttons: std::cell::Cell::new((0.0, 0.0)),
         players_list: super::PlayersList::default(),
         players_parent: None,
-        dismissed_invite: None,
+        dismissed_invites: Vec::new(),
         backup_row_buttons: std::cell::RefCell::new(Vec::new()),
         settings_scroll: crate::ui::Scroll::default(),
         settings_slider: None,
@@ -1778,7 +1778,7 @@ fn a_dismissed_invite_still_updates_the_players_tab() {
     *slot = Some(Arc::clone(&job));
     assert!(!screen.escape());
     assert_restored_players(&screen, 8);
-    assert!(screen.dismissed_invite.is_some());
+    assert_eq!(screen.dismissed_invites.len(), 1);
 
     let players = vec![
         PlayerInfo {
@@ -1795,7 +1795,7 @@ fn a_dismissed_invite_still_updates_the_players_tab() {
     ];
     *job.lock().unwrap() = Some(Ok(players.clone()));
     screen.poll();
-    assert!(screen.dismissed_invite.is_none());
+    assert!(screen.dismissed_invites.is_empty());
     let SubScreen::Configure {
         server,
         tab,
@@ -1808,4 +1808,56 @@ fn a_dismissed_invite_still_updates_the_players_tab() {
     assert_eq!(*tab, ConfigureTab::Players);
     assert_eq!(server.players, players);
     assert_eq!(detail.players, players);
+}
+
+/// Two invites dismissed before either answers: each answer still reaches the players tab.
+#[test]
+fn two_dismissed_invites_each_apply_their_answer() {
+    let mut screen = loaded_players(8);
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        screen.click(Some(67), 0.0, 0.0, (800.0, 240.0));
+        let job = Arc::new(Mutex::new(None));
+        let SubScreen::Invite { job: slot, .. } = &mut screen.subscreen else {
+            panic!("invite");
+        };
+        *slot = Some(Arc::clone(&job));
+        assert!(!screen.escape());
+        jobs.push(job);
+    }
+    assert_eq!(screen.dismissed_invites.len(), 2);
+
+    let named = |names: &[&str]| -> Vec<PlayerInfo> {
+        names
+            .iter()
+            .map(|name| PlayerInfo {
+                name: (*name).into(),
+                ..Default::default()
+            })
+            .collect()
+    };
+    let first = named(&["Player001", "Player002", "Alpha"]);
+    let second = named(&["Player001", "Player002", "Alpha", "Beta"]);
+
+    *jobs[0].lock().unwrap() = Some(Ok(first.clone()));
+    screen.poll();
+    assert_eq!(screen.dismissed_invites.len(), 1);
+    let SubScreen::Configure { server, .. } = &screen.subscreen else {
+        panic!("still the players tab");
+    };
+    assert_eq!(server.players, first);
+
+    *jobs[1].lock().unwrap() = Some(Ok(second.clone()));
+    screen.poll();
+    assert!(screen.dismissed_invites.is_empty());
+    let SubScreen::Configure {
+        server,
+        detail: Some(Ok(detail)),
+        ..
+    } = &screen.subscreen
+    else {
+        panic!("still the players tab");
+    };
+    assert_eq!(server.players, second);
+    assert_eq!(detail.players, second);
 }

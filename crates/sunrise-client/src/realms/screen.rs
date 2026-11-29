@@ -46,7 +46,7 @@ impl Screen {
             subscription_buttons: std::cell::Cell::new((0.0, 0.0)),
             players_list: PlayersList::default(),
             players_parent: None,
-            dismissed_invite: None,
+            dismissed_invites: Vec::new(),
             backup_row_buttons: std::cell::RefCell::new(Vec::new()),
             settings_scroll: crate::ui::Scroll::default(),
             settings_slider: None,
@@ -559,12 +559,16 @@ impl Screen {
         // `RealmsInviteScreen.onClose` with the invite still in flight: the closed screen
         // can't take the answer, so it lands in the players tab by itself — the screen
         // stays where the player left it.
-        let dismissed = self
-            .dismissed_invite
-            .as_ref()
-            .and_then(|(realm, job)| take(job).map(|result| (*realm, result)));
-        if let Some((realm, result)) = dismissed {
-            self.dismissed_invite = None;
+        let mut answered = Vec::new();
+        self.dismissed_invites
+            .retain(|(realm, job)| match take(job) {
+                Some(result) => {
+                    answered.push((*realm, result));
+                    false
+                }
+                None => true,
+            });
+        for (realm, result) in answered {
             match result {
                 Ok(players) => self.apply_dismissed_invite(realm, &players),
                 Err(e) => log::warn!("Couldn't invite to the Realm: {}", e.text()),
@@ -2914,7 +2918,7 @@ impl Screen {
             // updates the players tab, so the job outlives the screen.
             SubScreen::Invite { server, job, .. } => {
                 if let Some(job) = job.take() {
-                    self.dismissed_invite = Some((server.id, job));
+                    self.dismissed_invites.push((server.id, job));
                 }
                 server.clone()
             }
