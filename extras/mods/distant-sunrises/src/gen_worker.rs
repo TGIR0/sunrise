@@ -115,6 +115,13 @@ fn logical_cpus() -> usize {
         .max(1)
 }
 
+/// Small-machine threshold matching the old engine LOD (`lod.rs:1286`, `cores <= 4`): only small
+/// machines hold back distant generation dispatch (`HELD_SAMPLE_STEP`) and throttle worker run
+/// time while near vanilla chunks are loading. Larger machines keep generating and yield nicely.
+pub fn is_small_machine() -> bool {
+    logical_cpus() <= 4
+}
+
 impl GenWorkerPool {
     pub fn new() -> Self {
         let shared = Arc::new(Shared {
@@ -673,12 +680,13 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         };
 
         // DH `threadRunTimeRatio`: idle for `busy * (1/ratio - 1)` so the thread runs `ratio` of
-        // the time (`MinimalImpact` = 0.5, every other preset 1.0). While vanilla near terrain is
-        // actively loading, step back to DH's `MinimalImpact` ratio (0.5) so near terrain finishes
-        // first.
+        // the time (`MinimalImpact` = 0.5, every other preset 1.0). On small machines (`cores <= 4`,
+        // matching the old engine LOD's `small` flag), also step back to `MinimalImpact` while
+        // vanilla near terrain is actively loading; larger machines only `yield_now()` between
+        // chunks so flying never stalls far-terrain fill.
         let mut ratio =
             ThreadPreset::from_u8(shared.preset.load(Ordering::Acquire)).run_time_ratio();
-        if shared.near_loading.load(Ordering::Relaxed) {
+        if shared.near_loading.load(Ordering::Relaxed) && is_small_machine() {
             ratio = ratio.min(ThreadPreset::MinimalImpact.run_time_ratio());
         }
         if ratio < 1.0 {

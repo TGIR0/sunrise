@@ -1623,6 +1623,22 @@ impl LodIoWorker {
         self.shared.state.lock().unwrap().pending_octree_loads.len()
     }
 
+    /// Scheduler leaves (`SectionPos`) that currently have at least one `.dhoct` disk load
+    /// queued for `dimension`, so generation skips only those leaves instead of stalling globally.
+    pub(crate) fn pending_octree_leaf_set(
+        &self,
+        dimension: &str,
+    ) -> std::collections::HashSet<SectionPos> {
+        let st = self.shared.state.lock().unwrap();
+        st.pending_octree_loads
+            .iter()
+            .filter_map(|(_, (_, dim, pos))| {
+                (dim == dimension)
+                    .then(|| SectionPos::new(pos.detail, pos.x.div_euclid(2), pos.z.div_euclid(2)))
+            })
+            .collect()
+    }
+
     /// Discard queued loads and buffered load replies without interrupting saves.
     /// An in-flight load may still finish, but its reply is skipped at drain.
     pub fn cancel_loads_and_advance_session(&self) {

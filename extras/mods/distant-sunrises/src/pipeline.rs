@@ -386,6 +386,17 @@ impl Pipeline {
         cursor: &mut usize,
         budget: usize,
     ) -> Vec<OctreeSectionPos> {
+        self.collect_stored_requests_for_leaves_filtered(dim, leaves, cursor, budget, |_| true)
+    }
+
+    fn collect_stored_requests_for_leaves_filtered(
+        &mut self,
+        dim: &str,
+        leaves: &[SectionPos],
+        cursor: &mut usize,
+        budget: usize,
+        mut region_exists: impl FnMut(OctreeSectionPos) -> bool,
+    ) -> Vec<OctreeSectionPos> {
         if budget == 0 || *cursor >= leaves.len() {
             return Vec::new();
         }
@@ -408,6 +419,11 @@ impl Pipeline {
                                 break;
                             }
                             if !requested.contains(&candidate) {
+                                if !region_exists(candidate) {
+                                    requested.insert(candidate);
+                                    cur = candidate.parent();
+                                    continue;
+                                }
                                 if out.len() >= budget {
                                     return out;
                                 }
@@ -1268,10 +1284,16 @@ pub fn request_stored_sections_for_leaves(
     if budget == 0 {
         return 0;
     }
+    let mut region_exists_cache: HashMap<std::path::PathBuf, bool> = HashMap::new();
     let positions = PIPELINE
         .lock()
         .unwrap()
-        .collect_stored_requests_for_leaves(dim, leaves, cursor, budget);
+        .collect_stored_requests_for_leaves_filtered(dim, leaves, cursor, budget, |pos| {
+            let path = crate::storage::octree_region_path(world_dir, dim, pos);
+            *region_exists_cache
+                .entry(path)
+                .or_insert_with_key(|p| p.exists())
+        });
     let count = positions.len();
     for pos in positions {
         io.load_octree_section(world_dir.to_owned(), dim.to_owned(), pos);
@@ -2758,5 +2780,28 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_dhoct_region_skips_io_queue_and_advances_cursor_immediately() {
+        let dim = "minecraft:overworld";
+        let mut p = Pipeline::default();
+        let leaves = [
+            SectionPos::new(0, 10, 10),
+            SectionPos::new(0, 11, 10),
+            SectionPos::new(1, 6, 6),
+        ];
+        let mut cursor = 0;
+        let queued =
+            p.collect_stored_requests_for_leaves_filtered(dim, &leaves, &mut cursor, 16, |_| false);
+        assert!(
+            queued.is_empty(),
+            "missing .dhoct regions must not enqueue disk loads"
+        );
+        assert_eq!(
+            cursor,
+            leaves.len(),
+            "missing .dhoct regions must advance cursor immediately so generation starts at once"
+        );
     }
 }

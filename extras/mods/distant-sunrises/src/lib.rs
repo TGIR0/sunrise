@@ -1232,14 +1232,13 @@ fn sample_distant_sections(
             .next_distant_sample
             .get(dim)
             .is_none_or(|&next| now >= next);
+        let small_machine = gen_worker::is_small_machine();
         let held_by_near = near_loading
+            && small_machine
             && st
                 .last_held_sample_at
                 .get(dim)
                 .is_some_and(|t| t.elapsed() < HELD_SAMPLE_STEP);
-        // Wait while `.dhoct` disk loads are in flight so a reopened world adopts saved sections
-        // before generating new ones.
-        let waiting_for_disk = save_root.is_some() && rt.io.pending_octree_loads_len() > 0;
 
         let st_ref = &mut *st;
         let cache = st_ref.desired_cache.get_mut(&cache_key).unwrap();
@@ -1255,25 +1254,38 @@ fn sample_distant_sections(
             }
         }
 
-        if !sample_due || held_by_near || waiting_for_disk {
+        if !sample_due || held_by_near {
             return SampleOutcome::Cooldown;
         }
-        if near_loading {
+        if near_loading && small_machine {
             st_ref.last_held_sample_at.insert(dim.to_owned(), now);
         }
         save_root.is_some()
     };
 
+    let small_machine = gen_worker::is_small_machine();
+    let max_enqueues_this_tick = if near_loading {
+        if small_machine { 1 } else { 4 }
+    } else {
+        usize::MAX
+    };
+    let mut enqueued_this_tick = 0usize;
     let budget_start = std::time::Instant::now();
     let mut ran_any = false;
     let mut detached_gen: Option<Option<mod_api::DetachedChunkGenerator>> = None;
+    let pending_disk_leaves = if has_save_root {
+        rt.io.pending_octree_leaf_set(dim)
+    } else {
+        HashSet::new()
+    };
 
     loop {
-        if !rt.gen_pool.has_capacity() {
+        if enqueued_this_tick >= max_enqueues_this_tick || !rt.gen_pool.has_capacity() {
             break;
         }
 
-        let in_flight = rt.gen_pool.in_flight_sections(dim);
+        let mut in_flight = rt.gen_pool.in_flight_sections(dim);
+        in_flight.extend(pending_disk_leaves.iter().copied());
         let (target_section, builtin_disabled) = {
             let Some(mut st) = lock_current_world_generator(&rt.inner, epoch) else {
                 break;
@@ -1373,9 +1385,7 @@ fn sample_distant_sections(
             cells,
         ) {
             ran_any = true;
-            if near_loading {
-                break;
-            }
+            enqueued_this_tick += 1;
         } else {
             break;
         }
