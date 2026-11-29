@@ -199,11 +199,12 @@ impl crate::bakery::ModelLookup for MetaTable {
 }
 
 /// Meshing pool size matching the old engine LOD (`lod.rs:70`, `meshing_threads(cores)`): half
-/// the cores minus the sampling share `(cores / 4).clamp(1, 8)`, clamped to `1..=16` (1 thread on
-/// ≤ 4 cores, 2 on 8 cores, 4 on 16 cores; Distant Sunrises has no separate coordinator thread).
+/// the cores minus the sampling share `(cores / 4).clamp(1, 8)` and one coordinator slot, clamped
+/// to `1..=16` (1 thread on ≤ 8 cores, 3 on 16 cores). Accounted for inside `gen_worker`'s preset
+/// budget so total far-terrain threads stay within half the cores at `Balanced`.
 pub fn meshing_threads(cores: usize) -> usize {
     let sampling = (cores / 4).clamp(1, 8);
-    (cores / 2).saturating_sub(sampling).clamp(1, 16)
+    (cores / 2).saturating_sub(sampling + 1).clamp(1, 16)
 }
 
 /// Priority for mesh dispatch and worker pop: nearest 64-block horizontal band first, then
@@ -246,6 +247,7 @@ impl PartialOrd for MeshPriority {
 }
 
 struct MeshJob {
+    dim_id: u32,
     dim: String,
     pos: OctreeSectionPos,
     epoch: u64,
@@ -301,10 +303,12 @@ struct MeshWorker {
         Mutex<std::collections::BinaryHeap<MeshJob>>,
         std::sync::Condvar,
     )>,
-    /// Latest queued epoch per `(dim, pos)` so workers skip cancelled/superseded jobs before
-    /// spending CPU meshing them.
-    latest_epoch: Arc<Mutex<HashMap<(String, OctreeSectionPos), u64>>>,
+    dim_ids: Mutex<HashMap<String, u32>>,
+    /// Latest queued epoch per `(dim_id, pos)` so workers skip cancelled/superseded jobs before
+    /// spending CPU meshing them, pruned on completion to keep memory bounded.
+    latest_epoch: Arc<Mutex<HashMap<(u32, OctreeSectionPos), u64>>>,
     done: Arc<Mutex<Vec<MeshDone>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MeshWorker {
@@ -313,13 +317,15 @@ impl MeshWorker {
             Mutex::new(std::collections::BinaryHeap::<MeshJob>::new()),
             std::sync::Condvar::new(),
         ));
-        let latest_epoch = Arc::new(Mutex::new(HashMap::<(String, OctreeSectionPos), u64>::new()));
+        let latest_epoch = Arc::new(Mutex::new(HashMap::<(u32, OctreeSectionPos), u64>::new()));
         let done = Arc::new(Mutex::new(Vec::<MeshDone>::new()));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let threads = meshing_threads(crate::gen_worker::logical_cpus());
         for idx in 0..threads {
             let q_bg = Arc::clone(&queue);
             let e_bg = Arc::clone(&latest_epoch);
             let d_bg = Arc::clone(&done);
+            let s_bg = Arc::clone(&stop);
             let _ = std::thread::Builder::new()
                 .name(format!("ds-mesher-{idx}"))
                 .spawn(move || {
@@ -327,50 +333,73 @@ impl MeshWorker {
                         let job = {
                             let (lock, cv) = &*q_bg;
                             let mut q = lock.lock().unwrap();
-                            while q.is_empty() {
+                            while q.is_empty() && !s_bg.load(std::sync::atomic::Ordering::Acquire) {
                                 q = cv.wait(q).unwrap();
+                            }
+                            if s_bg.load(std::sync::atomic::Ordering::Acquire) {
+                                return;
                             }
                             q.pop().unwrap()
                         };
-                        let current = e_bg
-                            .lock()
-                            .unwrap()
-                            .get(&(job.dim.clone(), job.pos))
-                            .copied();
+                        let key = (job.dim_id, job.pos);
+                        let current = e_bg.lock().unwrap().get(&key).copied();
                         if current != Some(job.epoch) {
                             continue;
                         }
+                        let epoch = job.epoch;
                         let done = job.build();
+                        {
+                            let mut map = e_bg.lock().unwrap();
+                            if map.get(&key) == Some(&epoch) {
+                                map.remove(&key);
+                            }
+                        }
                         d_bg.lock().unwrap().push(done);
                     }
                 });
         }
         Self {
             queue,
+            dim_ids: Mutex::new(HashMap::new()),
             latest_epoch,
             done,
+            stop,
         }
+    }
+
+    fn dim_id(&self, dim: &str) -> u32 {
+        let mut ids = self.dim_ids.lock().unwrap();
+        if let Some(&id) = ids.get(dim) {
+            return id;
+        }
+        let next = ids.len() as u32;
+        ids.insert(dim.to_owned(), next);
+        next
     }
 
     fn pending_len(&self) -> usize {
         self.queue.0.lock().unwrap().len()
     }
 
-    fn push(&self, job: MeshJob) {
+    fn push(&self, mut job: MeshJob) {
+        let dim_id = self.dim_id(&job.dim);
+        job.dim_id = dim_id;
         self.latest_epoch
             .lock()
             .unwrap()
-            .insert((job.dim.clone(), job.pos), job.epoch);
+            .insert((dim_id, job.pos), job.epoch);
         let (lock, cv) = &*self.queue;
         lock.lock().unwrap().push(job);
         cv.notify_one();
     }
 
     fn clear_dim(&self, dim: &str) {
-        self.latest_epoch
-            .lock()
-            .unwrap()
-            .retain(|(d, _), _| d != dim);
+        if let Some(&dim_id) = self.dim_ids.lock().unwrap().get(dim) {
+            self.latest_epoch
+                .lock()
+                .unwrap()
+                .retain(|&(d, _), _| d != dim_id);
+        }
         self.queue.0.lock().unwrap().retain(|j| j.dim != dim);
         self.done.lock().unwrap().retain(|(d, _, _, _)| d != dim);
     }
@@ -383,6 +412,13 @@ impl MeshWorker {
 
     fn drain_done(&self) -> Vec<MeshDone> {
         std::mem::take(&mut *self.done.lock().unwrap())
+    }
+}
+
+impl Drop for MeshWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        self.queue.1.notify_all();
     }
 }
 
@@ -632,12 +668,20 @@ impl Pipeline {
         if let Some(dirty) = self.dirty.get_mut(dim)
             && dirty.len() > 1
         {
-            // Order dirty queue nearest 64-block band first, coarsest detail first within a band.
+            // Partially select only the top `MESHES_PER_TICK` items in O(N) instead of sorting the
+            // whole dirty queue every tick (nearest 64-block band first, coarsest first in band).
             let slice = dirty.make_contiguous();
-            slice.sort_by(|a, b| {
+            let cmp = |a: &OctreeSectionPos, b: &OctreeSectionPos| {
                 MeshPriority::for_section(*b, camera, 0)
                     .cmp(&MeshPriority::for_section(*a, camera, 0))
-            });
+            };
+            let k = MESHES_PER_TICK.min(slice.len());
+            if k < slice.len() {
+                slice.select_nth_unstable_by(k - 1, cmp);
+                slice[..k].sort_unstable_by(cmp);
+            } else {
+                slice.sort_unstable_by(cmp);
+            }
         }
         for _ in 0..MESHES_PER_TICK {
             if pending + dispatched.jobs.len() >= MAX_PENDING_MESH_JOBS {
@@ -674,6 +718,7 @@ impl Pipeline {
             self.section_epoch.insert((dim.to_owned(), pos), epoch);
             let priority = MeshPriority::for_section(pos, camera, epoch);
             dispatched.jobs.push(MeshJob {
+                dim_id: 0,
                 dim: dim.to_owned(),
                 pos,
                 epoch,
@@ -1131,11 +1176,10 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
 }
 
 /// Per-detail live section counts (`[d0, d1, d2, d3, d4]`) and kept-cache section count for `dim`,
-/// reported in `/ds status` for fill-time and kept-cache telemetry.
-pub fn detail_section_counts(dim: &str) -> ([usize; 5], usize) {
-    let Ok(guard) = PIPELINE.try_lock() else {
-        return ([0; 5], 0);
-    };
+/// reported in `/ds status` for fill-time and kept-cache telemetry. Returns `None` when the
+/// pipeline lock is busy so callers report unknown instead of misleading zeros.
+pub fn detail_section_counts(dim: &str) -> Option<([usize; 5], usize)> {
+    let guard = PIPELINE.try_lock().ok()?;
     let mut by_detail = [0usize; 5];
     if let Some(store) = guard.stores.get(dim) {
         for pos in store.section_positions() {
@@ -1147,7 +1191,7 @@ pub fn detail_section_counts(dim: &str) -> ([usize; 5], usize) {
         .kept
         .get(dim)
         .map_or(0, crate::kept::KeptSections::len);
-    (by_detail, kept)
+    Some((by_detail, kept))
 }
 
 /// Evict clean out-of-range sections beyond `max_dist_blocks * 20/19 + 128` into the bounded
@@ -2952,8 +2996,8 @@ mod tests {
     #[test]
     fn mesh_priority_orders_nearest_band_then_coarsest_and_sizes_pool() {
         assert_eq!(meshing_threads(4), 1);
-        assert_eq!(meshing_threads(8), 2);
-        assert_eq!(meshing_threads(16), 4);
+        assert_eq!(meshing_threads(8), 1);
+        assert_eq!(meshing_threads(16), 3);
 
         let cam = [0.0, 64.0, 0.0];
         let near_d0 = MeshPriority::for_section(OctreeSectionPos::new(0, 0, 2, 0), cam, 1);

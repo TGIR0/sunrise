@@ -108,17 +108,31 @@ pub struct GenWorkerPool {
 }
 
 /// Effective worker core count: respects `SUNRISE_WORKER_THREADS` (matching
-/// `sunrise_threads::worker_count()`), falling back to `available_parallelism()`.
+/// `sunrise_threads::worker_count()`), falling back to `available_parallelism()`, cached once.
 pub fn logical_cpus() -> usize {
-    if let Ok(raw) = std::env::var("SUNRISE_WORKER_THREADS")
-        && let Ok(n) = raw.trim().parse::<usize>()
-        && n >= 1
-    {
-        return n;
-    }
-    thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
+    static CPUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CPUS.get_or_init(|| {
+        if let Ok(raw) = std::env::var("SUNRISE_WORKER_THREADS")
+            && let Ok(n) = raw.trim().parse::<usize>()
+            && n >= 1
+        {
+            return n;
+        }
+        thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .max(1)
+    })
+}
+
+/// Generation worker share of `preset`'s budget after reserving `pipeline::meshing_threads`,
+/// keeping total far-terrain pools (`gen + mesh`) within `preset.thread_count(cores)` (at most
+/// half the cores at `Balanced`, matching old engine LOD `lod.rs:48-64`).
+fn gen_thread_budget(preset: ThreadPreset) -> usize {
+    let cores = logical_cpus();
+    preset
+        .thread_count(cores)
+        .saturating_sub(crate::pipeline::meshing_threads(cores))
         .max(1)
 }
 
@@ -140,7 +154,7 @@ impl GenWorkerPool {
             global_epoch: AtomicU64::new(1),
             next_job_id: AtomicU64::new(1),
             stop: AtomicBool::new(false),
-            target_threads: AtomicUsize::new(ThreadPreset::default().thread_count(logical_cpus())),
+            target_threads: AtomicUsize::new(gen_thread_budget(ThreadPreset::default())),
             preset: AtomicU8::new(ThreadPreset::default() as u8),
             near_loading: AtomicBool::new(false),
         });
@@ -172,7 +186,7 @@ impl GenWorkerPool {
     /// (they finish their current batch, then exit) and rescales the retrieval cap
     /// (`GeneratedFullDataSourceProvider.getMaxRetrievalQueueCount()` = 20 * threads).
     pub fn reconfigure(&self, preset: ThreadPreset) {
-        let target = preset.thread_count(logical_cpus());
+        let target = gen_thread_budget(preset);
         if self.shared.preset.load(Ordering::Acquire) == preset as u8
             && self.worker_count() == target
         {
