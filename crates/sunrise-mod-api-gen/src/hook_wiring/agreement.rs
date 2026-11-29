@@ -364,8 +364,10 @@ fn collect_calls(stmts: &[syn::Stmt]) -> BTreeSet<String> {
     struct CallCollector(BTreeSet<String>);
     impl<'ast> syn::visit::Visit<'ast> for CallCollector {
         fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
-            self.0
-                .insert(normalize_tokens(&node.func.to_token_stream().to_string()));
+            let call = normalize_tokens(&node.func.to_token_stream().to_string());
+            if !is_wrapper_helper(&call) {
+                self.0.insert(call);
+            }
             syn::visit::visit_expr_call(self, node);
         }
     }
@@ -376,8 +378,24 @@ fn collect_calls(stmts: &[syn::Stmt]) -> BTreeSet<String> {
     collector.0
 }
 
+fn is_wrapper_helper(call: &str) -> bool {
+    matches!(
+        call,
+        "mod_api::__private::game::CallbackOwner::call_host"
+            | "call_write"
+            | "call_stack_write"
+            | "call_state_write"
+            | "Ok"
+            | "Err"
+            | "Some"
+            | "sunrise_sim::api_text::to_serialized_engine"
+            | "sunrise_client_lib::api_text::to_serialized_engine"
+    )
+}
+
 fn normalize_tokens(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.replace(",>", ">").replace(",)", ")")
 }
 
 #[cfg(test)]
@@ -442,8 +460,68 @@ mod generated {
         )
         .unwrap_err();
         assert!(
-            err.contains("AlphaHost::alpha") && err.contains("misrouted"),
-            "expected misrouted AlphaHost::alpha, got: {err}"
+            err.contains("AlphaHost::alpha")
+                && err.contains("misrouted")
+                && !err.contains("CallbackOwner::call_host"),
+            "expected misrouted AlphaHost::alpha without wrapper helper, got: {err}"
+        );
+    }
+
+    #[test]
+    fn agreement_check_accepts_wrapped_and_prettyprinted_forwarders_and_refuses_swapped() {
+        let (labels, expected) = sample_callees();
+        // Mirrors prettyplease::unparse output: CallbackOwner::call_host + call_write wrappers
+        // and trailing commas inside line-wrapped angle-bracketed lifetimes (<'_,>).
+        let wrapped_pretty = r#"
+mod generated {
+    impl mod_api::AlphaHost for crate::game::ServerGame<'_> {
+        fn alpha(&self, x: i32) {
+            mod_api::__private::game::CallbackOwner::call_host(move || {
+                call_write(|| {
+                    <crate::game::ServerGame<
+                        '_,
+                    > as ::sunrise_gameplay_common::game::alpha::AlphaExt<
+                        '_,
+                    >>::alpha(self, x)
+                })
+            })
+        }
+    }
+    impl mod_api::BetaHost for crate::game::ServerGame<'_> {
+        fn beta(&self, x: i32) {
+            mod_api::__private::game::CallbackOwner::call_host(move || {
+                <crate::game::ServerGame<
+                    '_,
+                > as ::sunrise_gameplay_common::game::beta::BetaExt<
+                    '_,
+                >>::beta(self, x)
+            })
+        }
+    }
+}
+"#;
+        verify_host_forwarders_agreement(
+            GameplayPackage::Server,
+            &labels,
+            &expected,
+            wrapped_pretty,
+        )
+        .unwrap();
+
+        let wrapped_swapped = wrapped_pretty.replace("alpha::AlphaExt", "beta::BetaExt");
+        let err = verify_host_forwarders_agreement(
+            GameplayPackage::Server,
+            &labels,
+            &expected,
+            &wrapped_swapped,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("AlphaHost::alpha")
+                && err.contains("misrouted")
+                && !err.contains("CallbackOwner::call_host")
+                && !err.contains("call_write"),
+            "expected misrouted AlphaHost::alpha without wrapper helpers, got: {err}"
         );
     }
 
