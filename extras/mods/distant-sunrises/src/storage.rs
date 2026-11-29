@@ -1725,15 +1725,31 @@ fn run_io_worker(shared: Arc<IoShared>) {
         let task = {
             let mut st = shared.state.lock().unwrap();
             loop {
+                // Prioritize disk reads ahead of unrelated writes so `.dhoct` reloads drain and
+                // advance `octree_disk_cursor` without starving behind continuous background saves,
+                // while preserving read-after-write ordering when a save for the same key is queued.
+                if st
+                    .pending_octree_loads
+                    .front()
+                    .is_some_and(|(_, key)| !st.pending_octree_saves.contains_key(key))
+                    && let Some((session, key)) = st.pending_octree_loads.pop_front()
+                {
+                    st.in_flight += 1;
+                    break Task::OctreeLoad(session, key);
+                }
+                if st.pending_loads.front().is_some_and(|(_, wd, dim, pos)| {
+                    !st.pending_saves
+                        .contains_key(&(wd.clone(), dim.clone(), *pos))
+                }) && let Some((session, world_dir, dim, pos)) = st.pending_loads.pop_front()
+                {
+                    st.in_flight += 1;
+                    break Task::Load(session, world_dir, dim, pos);
+                }
                 if let Some(key) = st.save_order.pop_front()
                     && let Some(section) = st.pending_saves.remove(&key)
                 {
                     st.in_flight += 1;
                     break Task::Save(key.0, key.1, section);
-                }
-                if let Some((session, world_dir, dim, pos)) = st.pending_loads.pop_front() {
-                    st.in_flight += 1;
-                    break Task::Load(session, world_dir, dim, pos);
                 }
                 if let Some(key) = st.octree_save_order.pop_front()
                     && let Some(job) = st.pending_octree_saves.remove(&key)
@@ -1744,6 +1760,10 @@ fn run_io_worker(shared: Arc<IoShared>) {
                 if let Some((session, key)) = st.pending_octree_loads.pop_front() {
                     st.in_flight += 1;
                     break Task::OctreeLoad(session, key);
+                }
+                if let Some((session, world_dir, dim, pos)) = st.pending_loads.pop_front() {
+                    st.in_flight += 1;
+                    break Task::Load(session, world_dir, dim, pos);
                 }
                 if st.shutdown {
                     break Task::Exit;

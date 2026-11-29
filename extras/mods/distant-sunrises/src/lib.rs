@@ -1154,12 +1154,19 @@ fn pick_distant_target_within(
             .filter(|(_, range)| range.contains(&pos.detail));
         let cells = (0..SECTION_SIZE).flat_map(|z| (0..SECTION_SIZE).map(move |x| (x, z)));
         if custom.is_none() && (0..=MAX_OCTREE_DETAIL).contains(&pos.detail) {
-            let missing = match octree {
-                Some(store) => store.coarse_cells_needed(pos),
-                None => cells.collect(),
-            };
-            if !missing.is_empty() {
-                return Some((pos, DistantTarget::Builtin(missing)));
+            let already_legacy_complete = pos.detail == 0
+                && legacy
+                    .sections
+                    .get(&pos)
+                    .is_some_and(|s| s.populated as usize == SECTION_CELLS);
+            if !already_legacy_complete {
+                let missing = match octree {
+                    Some(store) => store.coarse_cells_needed(pos),
+                    None => cells.collect(),
+                };
+                if !missing.is_empty() {
+                    return Some((pos, DistantTarget::Builtin(missing)));
+                }
             }
         } else if !legacy.legacy_terminal_targets.contains(&pos) {
             let section = legacy.sections.get(&pos);
@@ -1707,5 +1714,150 @@ mod tests {
             err_col.is_empty(),
             "failed saved-chunk read must leave column empty"
         );
+    }
+
+    #[test]
+    fn partial_dhoct_coverage_continues_distant_detail0_fill_without_stalling() {
+        use crate::octree::{OctreeSection, OctreeSectionPos, Voxel};
+        use crate::octree_ingest::{IngestSource, OctreeIngestStore, ingest_chunk_culled};
+        use crate::storage::{
+            DEFAULT_OCTREE_COMPRESSION, LodIoWorker, OctreeMapping, RegionCache, fresh_tmp_dir,
+        };
+        use mod_api::BiomeKey;
+        use mod_api::testing::{FakeChunkSnapshot, FakeHost};
+
+        let dim = "minecraft:overworld";
+        let dir = fresh_tmp_dir("partial-dhoct-fill");
+
+        // Leaf 0 is covered on disk (only y = 0..=9 surface sections saved, no underground y < 0),
+        // while leaves 1 and 2 have no `.dhoct` region on disk.
+        let leaf0 = SectionPos::new(0, 0, 0);
+        let leaf1 = SectionPos::new(0, 20, 0);
+        let leaf2 = SectionPos::new(0, 21, 0);
+        {
+            let mut region = RegionCache::default();
+            for dx in 0..2 {
+                for dz in 0..2 {
+                    for sy in 0..=9 {
+                        let pos = OctreeSectionPos::new(0, dx, sy, dz);
+                        let mut sec = OctreeSection::new(pos);
+                        if sy == 2 {
+                            sec.set(0, 0, 0, Voxel::new(1, 0, 15, 0));
+                        }
+                        region
+                            .save_octree_section(
+                                &dir,
+                                dim,
+                                &sec,
+                                &OctreeMapping::default(),
+                                true,
+                                DEFAULT_OCTREE_COMPRESSION,
+                            )
+                            .unwrap();
+                    }
+                }
+            }
+        }
+
+        // Probe disk across all three leaves (simulating partial `.dhoct` coverage) and verify
+        // `octree_disk_cursor` reaches the end of the desired list with 0 pending loads left.
+        let io = LodIoWorker::spawn();
+        let leaves = vec![leaf0, leaf1, leaf2];
+        let mut disk_cursor = 0usize;
+        let _ = pipeline::request_stored_sections_for_leaves(
+            &io,
+            &dir,
+            dim,
+            &leaves,
+            &mut disk_cursor,
+            STORED_REQUESTS_PER_TICK,
+        );
+        io.flush();
+        assert_eq!(disk_cursor, leaves.len());
+        assert_eq!(io.pending_octree_loads_len(), 0);
+
+        let mut store = OctreeIngestStore::default();
+        store.set_y_bounds((-64, 320));
+        for loaded in io.drain_octree_responses() {
+            if loaded.dimension == dim {
+                store.adopt_section(loaded.section, loaded.complete);
+            }
+        }
+        drop(io);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut cache = DesiredCache {
+            center: [0, 0],
+            config: DhConfig::default(),
+            vanilla_rd_chunks: 8,
+            zoom: None,
+            split: HashSet::new(),
+            list: leaves.into(),
+            disk_cursor: 0,
+            octree_disk_cursor: disk_cursor,
+            sample_cursor: 0,
+        };
+        let legacy = DimensionLodStore::default();
+        let empty = HashSet::new();
+
+        // Leaf 0 is already covered by `.dhoct` (even without y < 0 underground sections), so
+        // generation must skip leaf 0 and pick leaf 1.
+        let (picked1, _) = pick_distant_target_within(
+            &mut cache,
+            &legacy,
+            None,
+            &empty,
+            Some(&store),
+            disk_cursor,
+        )
+        .expect("uncovered leaf 1 must be picked");
+        assert_eq!(picked1, leaf1);
+
+        // Simulate distant detail-0 generation of leaf 1 with `cull_distant_underground = true`
+        // across Overworld y = -64..320 (24 vanilla sections).
+        let mut host = FakeHost::new();
+        let air = host.registries.block_state("minecraft:air");
+        let stone = host.registries.block_state("minecraft:stone");
+        let plains = BiomeKey::parse("minecraft:plains").expect("plains biome key");
+        let base_cx = leaf1.x * 4;
+        let base_cz = leaf1.z * 4;
+        for cz in 0..4 {
+            for cx in 0..4 {
+                let cpos = [base_cx + cx, base_cz + cz];
+                let snap = FakeChunkSnapshot::new(cpos, -64, 24, air)
+                    .fill_y_range(-64, 63, stone)
+                    .with_biome(plains.clone())
+                    .build();
+                let mut block_id = |b| if b == air { 0 } else { 1 };
+                let mut biome_id = |_: &str| 0u16;
+                assert!(ingest_chunk_culled(
+                    &mut store,
+                    cpos,
+                    &snap,
+                    IngestSource::Distant,
+                    true,
+                    &mut block_id,
+                    &mut biome_id,
+                ));
+            }
+        }
+
+        // Leaf 1 must now be recognized as covered so `sample_cursor` advances to leaf 2 instead
+        // of regenerating leaf 1 in an infinite loop.
+        assert!(
+            store.coarse_cells_needed(leaf1).is_empty(),
+            "distant detail-0 leaf must have no remaining cells after culled underground ingest"
+        );
+        let (picked2, _) = pick_distant_target_within(
+            &mut cache,
+            &legacy,
+            None,
+            &empty,
+            Some(&store),
+            disk_cursor,
+        )
+        .expect("fill must continue past leaf 1 to leaf 2");
+        assert_eq!(picked2, leaf2);
+        assert_eq!(cache.sample_cursor, 2);
     }
 }

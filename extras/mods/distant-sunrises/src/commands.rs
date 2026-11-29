@@ -433,13 +433,20 @@ fn apply_preset(host: &mut dyn ClientHost, p: QualityPreset) {
 
 fn send_status(host: &mut dyn ClientHost) {
     let s = stats();
-    let (dim, cfg, rain, thunder) = {
+    let (dim, cfg, rain, thunder, disk_cursor) = {
         let st = runtime().inner.lock().unwrap();
+        let active_dim = st.active_dimension.clone();
+        let disk_cursor = st
+            .desired_cache
+            .iter()
+            .find(|((d, _), _)| d == &active_dim)
+            .map(|(_, c)| (c.octree_disk_cursor, c.list.len()));
         (
-            st.active_dimension.clone(),
+            active_dim,
             st.config,
             st.rain_level,
             st.thunder_level,
+            disk_cursor,
         )
     };
     let state_key = if cfg.enabled {
@@ -468,6 +475,13 @@ fn send_status(host: &mut dyn ClientHost) {
         u32::from(is_bound(PIPELINE_TRANSLUCENT)),
         u32::from(is_bound(PIPELINE_PACK_SHADOW)),
     );
+    let rt = runtime();
+    let pending_disk = rt.io.pending_octree_loads_len();
+    let (gen_in_flight, gen_cap) = rt.gen_pool.pool_status();
+    let disk_cursor_str = match disk_cursor {
+        Some((cur, total)) => format!("{cur}/{total}"),
+        None => "0/0".to_owned(),
+    };
     let status = Text::translate(
         "distantsunrises.command.status_line",
         vec![
@@ -481,7 +495,7 @@ fn send_status(host: &mut dyn ClientHost) {
         ],
     )
     .append(Text::literal(format!(
-        " {detail_stats} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
+        " {detail_stats} disk_cursor={disk_cursor_str} pending_disk={pending_disk} gen_pool={gen_in_flight}/{gen_cap} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
         s.compute_dispatches
     )));
     let _ = host.chat_line(status);

@@ -235,6 +235,18 @@ impl GenWorkerPool {
         set.len() < cap
     }
 
+    /// Current `(in_flight, capacity)` of the generation pool for `/ds status`.
+    pub fn pool_status(&self) -> (usize, usize) {
+        let cap = self.max_in_flight.load(Ordering::Acquire);
+        let in_flight = self
+            .shared
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        (in_flight, cap)
+    }
+
     /// Backpressure for detail-0 jobs, the only ones that carry `ChunkSnapshot`s.
     fn detail0_paused(&self) -> bool {
         let (done_chunks, done_jobs) = {

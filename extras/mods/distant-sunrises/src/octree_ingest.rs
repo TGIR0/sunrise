@@ -381,6 +381,9 @@ impl OctreeIngestStore {
 
     /// Column coverage of the four horizontal octree stacks under one scheduler leaf,
     /// in x-fastest order. A full-height set of proven rows also covers the stack.
+    /// For detail 0, distant generation culls underground subchunks below `DISTANT_SOLID_FLOOR`
+    /// (and `.dhoct` never saves empty culled underground sections), so checking from
+    /// `lo.max(DISTANT_SOLID_FLOOR)` covers both freshly generated and reopened detail-0 stacks.
     pub(crate) fn coarse_coverage(&self, pos: SectionPos) -> [[u64; 16]; 4] {
         let detail = pos.detail;
         let span = (SECTION_EDGE as i32) << detail;
@@ -388,7 +391,12 @@ impl OctreeIngestStore {
             let x = pos.x * 2 + (i % 2) as i32;
             let z = pos.z * 2 + (i / 2) as i32;
             if self.y_bounds.is_some_and(|(lo, hi)| {
-                (lo.div_euclid(span)..=(hi - 1).div_euclid(span))
+                let eff_lo = if detail == 0 {
+                    lo.max(DISTANT_SOLID_FLOOR)
+                } else {
+                    lo
+                };
+                (eff_lo.div_euclid(span)..=(hi - 1).div_euclid(span))
                     .all(|y| self.is_section_complete(OctreeSectionPos::new(detail, x, y, z)))
             }) {
                 [u64::MAX; 16]
