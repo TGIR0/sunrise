@@ -147,13 +147,19 @@ impl ViewedTicket {
     }
 }
 
+static NEXT_LEVELS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_levels_revision() -> u64 {
+    NEXT_LEVELS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Each chunk's (loading, simulation) level, for the chunks where either is
 /// block ticking or lower; `None` ticks everywhere (a game with no server and
 /// no player: the headless fixtures). With them sits the box
 /// `(min_x, min_z, max_x, max_z)` that holds every chunk that can random tick,
 /// so a scan of the residents need not ask each one of them.
 #[derive(Clone, Default)]
-pub struct Levels(Option<Arc<Map>>, Option<(i32, i32, i32, i32)>);
+pub struct Levels(Option<Arc<Map>>, Option<(i32, i32, i32, i32)>, u64);
 
 /// The levels by chunk: a grid over the tickets' bounding box while it is
 /// small (players near each other, the usual case), sparse 16×16 tiles otherwise.
@@ -371,6 +377,12 @@ impl Tiled {
 }
 
 impl Levels {
+    /// Monotonic revision that changes whenever `ChunkTickets::update` builds
+    /// a new levels map.
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.2
+    }
     /// Chunk coordinates.
     fn get(&self, x: i32, z: i32) -> Option<(u8, u8)> {
         Some(self.0.as_ref()?.get(x, z))
@@ -495,9 +507,13 @@ impl ChunkTickets {
                 let map = Some(Arc::new(compute(s, self.recording)));
                 // Tickets with no random tick of their own still get a box, an
                 // empty one: `None` is for a game with no tickets at all.
-                Levels(map, Some(random_bounds(s).unwrap_or((1, 1, 0, 0))))
+                Levels(
+                    map,
+                    Some(random_bounds(s).unwrap_or((1, 1, 0, 0))),
+                    next_levels_revision(),
+                )
             }
-            None => Levels(None, None),
+            None => Levels(None, None, next_levels_revision()),
         };
         if self.recording {
             self.changes
@@ -970,8 +986,8 @@ mod tests {
                         view_distance: view,
                         simulation_distance: sim,
                     };
-                    let a = Levels(Some(Arc::new(compute(&s, false))), random_bounds(&s));
-                    let b = Levels(Some(Arc::new(compute(&s, true))), random_bounds(&s));
+                    let a = Levels(Some(Arc::new(compute(&s, false))), random_bounds(&s), 1);
+                    let b = Levels(Some(Arc::new(compute(&s, true))), random_bounds(&s), 2);
                     assert_eq!(a.random_tick_bounds(), b.random_tick_bounds());
                     for z in -36..=60 {
                         for x in -36..=60 {
