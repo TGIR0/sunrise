@@ -807,12 +807,43 @@ impl DimensionLodStore {
             }
         }
         plan.leaves.sort_by(|a, b| {
-            generation_priority_score(*a, cam_x, cam_z)
-                .total_cmp(&generation_priority_score(*b, cam_x, cam_z))
+            let band_a = fill_priority_band(*a, cam_x, cam_z, vanilla_rd_chunks);
+            let band_b = fill_priority_band(*b, cam_x, cam_z, vanilla_rd_chunks);
+            band_a
+                .cmp(&band_b)
+                .then_with(|| {
+                    if band_a == 1 {
+                        // Backdrop band: coarsest first so the full horizon fills immediately.
+                        b.detail.cmp(&a.detail)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| {
+                    generation_priority_score(*a, cam_x, cam_z)
+                        .total_cmp(&generation_priority_score(*b, cam_x, cam_z))
+                })
                 .then_with(|| b.detail.cmp(&a.detail))
                 .then_with(|| (a.x, a.z).cmp(&(b.x, b.z)))
         });
         plan
+    }
+}
+
+/// Three-band fill queue order (matching old engine LOD's `SEAM -> BACKDROP -> REST`):
+/// - `0` (`SEAM`): `detail == 0` touching the vanilla render-distance edge (closes the chunk seam
+///   immediately).
+/// - `1` (`BACKDROP`): `detail >= 2` coarse horizon leaves, coarsest-first, so the full far
+///   horizon paints in the first seconds instead of waiting for all `d0`/`d1` rings.
+/// - `2` (`REST`): remaining `d0` (outside the seam) and `d1` leaves, nearest-first.
+fn fill_priority_band(p: SectionPos, cam_x: f64, cam_z: f64, vanilla_rd_chunks: u32) -> u8 {
+    let seam_limit = (vanilla_rd_chunks as f64) * 16.0 + 128.0;
+    if p.detail == 0 && p.min_horizontal_distance(cam_x, cam_z) <= seam_limit {
+        0
+    } else if p.detail >= 2 {
+        1
+    } else {
+        2
     }
 }
 
@@ -997,37 +1028,34 @@ mod tests {
     }
 
     #[test]
-    fn desired_sections_orders_near_detail0_before_far_detail4() {
-        // Direct pair from DH `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-303):
-        // detail 0 at ~700 blocks (center 736 -> 736 / 6 = 122.7) must beat detail 4 at ~3,000
-        // blocks (center 3584 -> 3584 / 10 = 358.4, or center 2560 -> 2560 / 10 = 256.0).
-        // Under the old `detail + 1` divisor, 736 / 1 = 736 > 2560 / 5 = 512 inverted them.
-        let near_d0 = SectionPos::new(0, 11, 0); // center x = 11*64 + 32 = 736
-        let far_d4 = SectionPos::new(4, 2, 0); // center x = 2*1024 + 512 = 2560
-        let s_near = generation_priority_score(near_d0, 0.0, 0.0);
-        let s_far = generation_priority_score(far_d4, 0.0, 0.0);
-        assert!((s_near - 736.0 / 6.0).abs() < 1e-6);
-        assert!((s_far - 2560.0 / 10.0).abs() < 1e-6);
-        assert!(s_near < s_far);
-
-        // End-to-end ordering check on `desired_sections_coarse_to_fine` at 512-chunk radius:
-        // every detail-0 leaf sorts ahead of every detail-4 leaf.
+    fn desired_sections_orders_seam_then_backdrop_then_rest() {
         let cfg = DhConfig {
             render_distance_chunks: 512,
             ..DhConfig::default()
         };
-        let desired = DimensionLodStore::desired_sections_coarse_to_fine(0.0, 0.0, cfg);
-        let last_d0 = desired
+        let desired =
+            DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(0.0, 0.0, cfg, 12);
+        let bands: Vec<u8> = desired
             .iter()
-            .rposition(|p| p.detail == 0)
-            .expect("expected detail-0 leaves");
-        let first_d4 = desired
-            .iter()
-            .position(|p| p.detail == 4)
-            .expect("expected detail-4 leaves");
+            .map(|p| fill_priority_band(*p, 0.0, 0.0, 12))
+            .collect();
+        // Bands are monotonically non-decreasing: SEAM (0) -> BACKDROP (1) -> REST (2).
         assert!(
-            last_d0 < first_d4,
-            "all detail-0 leaves (last idx {last_d0}) must sort before detail-4 (first idx {first_d4})"
+            bands.windows(2).all(|w| w[0] <= w[1]),
+            "leaves must stay ordered SEAM -> BACKDROP -> REST"
+        );
+        assert!(bands.contains(&0), "expected SEAM leaves");
+        assert!(bands.contains(&1), "expected BACKDROP leaves");
+        assert!(bands.contains(&2), "expected REST leaves");
+        // Within BACKDROP (band 1), coarser detail (d4) sorts before finer detail (d2).
+        let backdrop: Vec<u8> = desired
+            .iter()
+            .filter(|p| fill_priority_band(**p, 0.0, 0.0, 12) == 1)
+            .map(|p| p.detail)
+            .collect();
+        assert!(
+            backdrop.windows(2).all(|w| w[0] >= w[1]),
+            "BACKDROP band must sort coarsest-first"
         );
     }
 
