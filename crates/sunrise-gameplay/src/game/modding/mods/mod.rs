@@ -457,13 +457,11 @@ pub mod tests {
             id: "horizon_java",
             version: "1.0.0",
             side: mod_api::Side::Both,
-            builtin: false,
         }];
         const SERVER_HOST_BUILT: &[BuiltMod] = &[BuiltMod {
             id: "horizon_srv",
             version: "1.0.0",
             side: mod_api::Side::Server,
-            builtin: false,
         }];
 
         let f = Fixture::new("served-by");
@@ -909,7 +907,6 @@ pub mod tests {
             id: "horizon_java",
             version: "1.0.0",
             side: mod_api::Side::Both,
-            builtin: false,
         }];
         let f = Fixture::new("served-by-entity-type-side");
         let compiled = f.0.join("host");
@@ -1097,7 +1094,6 @@ pub mod tests {
             id: "horizon_java",
             version: "1.0.0",
             side: mod_api::Side::Both,
-            builtin: false,
         }];
         let f = Fixture::new("served-by-attribute-side");
         let compiled = f.0.join("host");
@@ -1369,19 +1365,16 @@ pub mod tests {
             id: "horizon_java",
             version: "1.0.0",
             side: mod_api::Side::Both,
-            builtin: false,
         }];
         const HOST_CLIENT: &[BuiltMod] = &[BuiltMod {
             id: "horizon_java",
             version: "1.0.0",
             side: mod_api::Side::Client,
-            builtin: false,
         }];
         const HOST_SERVER: &[BuiltMod] = &[BuiltMod {
             id: "horizon_java",
             version: "1.0.0",
             side: mod_api::Side::Server,
-            builtin: false,
         }];
         let f = Fixture::new("served-by-mod-list");
         let make_native = |dir_name: &str, side: &str, built: &'static [BuiltMod]| {
@@ -1520,13 +1513,11 @@ pub mod tests {
                 id: "horizon_java",
                 version: "1.0.0",
                 side: mod_api::Side::Both,
-                builtin: false,
             },
             BuiltMod {
                 id: "plain_native",
                 version: "1.0.0",
                 side: mod_api::Side::Both,
-                builtin: false,
             },
         ];
         let f = Fixture::new("served-by-host-switch");
@@ -1920,7 +1911,6 @@ pub mod tests {
         id: "machine_sample",
         version: "0.3.0",
         side: mod_api::Side::Both,
-        builtin: false,
     }];
 
     pub struct Fixture(pub PathBuf);
@@ -3010,7 +3000,6 @@ pub mod tests {
                 id: "pipes",
                 version: "2.0",
                 side: mod_api::Side::Client,
-                builtin: false,
             },
         ];
         assert_eq!(

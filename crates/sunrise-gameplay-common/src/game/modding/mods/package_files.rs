@@ -219,7 +219,6 @@ pub(in crate::game) mod tests {
         id: "native_demo",
         version: "1.0.0",
         side: mod_api::Side::Both,
-        builtin: false,
     }];
 
     fn folder(root: &Path, id: &str, extra: &str) -> PathBuf {
@@ -411,10 +410,11 @@ pub(in crate::game) mod tests {
             id: "sunrise_assets_demo",
             version: "0.1.0",
             side: mod_api::Side::Client,
-            builtin: true,
         }];
         let mut mods = ModsState {
-            native: Arc::new(Runtime::load(&root.join("sunrise-client"), BUILTIN).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&root.join("sunrise-client"), &[], BUILTIN).unwrap(),
+            ),
             ..Default::default()
         };
         mods.select(root, &["sunrise_assets_demo".to_owned()].into());

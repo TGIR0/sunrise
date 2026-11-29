@@ -205,15 +205,13 @@ pub fn main_with(
             std::process::exit(1);
         }
     };
-    let mut all_built = Vec::with_capacity(built.len() + builtin_built.len());
-    all_built.extend_from_slice(built);
-    all_built.extend(builtin_built);
     mods.extend(builtin_entries);
     let native: Result<_, Box<dyn std::error::Error + Send + Sync>> = exe
         .as_ref()
         .map_err(|e| e.to_string().into())
         .and_then(|exe| {
-            sunrise_mod_package::runtime::Runtime::load(exe, &all_built).map_err(Into::into)
+            sunrise_mod_package::runtime::Runtime::load_with_builtins(exe, built, &builtin_built)
+                .map_err(Into::into)
         });
     let native = match native {
         Ok(native) => native,
@@ -313,13 +311,11 @@ mod tests {
                 id: "addon",
                 version: "1.0.0",
                 side: Side::Both,
-                builtin: false,
             },
             BuiltMod {
                 id: "data",
                 version: "1.0.0",
                 side: Side::Both,
-                builtin: false,
             },
         ];
         struct Scratch(PathBuf);
@@ -406,8 +402,8 @@ mod tests {
             select_active_builtins(&builtins, &empty, &disabled, &empty, Side::Client).unwrap();
         let ids: Vec<_> = entries.iter().map(|e| e.fields().id).collect();
         assert_eq!(ids, ["sunrise_on", "sunrise_server_only"]);
-        assert_eq!(metas.len(), 2);
-        assert!(metas.iter().all(|m| m.builtin));
+        let meta_ids: Vec<_> = metas.iter().map(|m| m.id).collect();
+        assert_eq!(meta_ids, ["sunrise_on", "sunrise_server_only"]);
 
         // On a dedicated server build, `side = "server"` built-ins load and `side = "client"`
         // built-ins are omitted without calling their hooks factory.

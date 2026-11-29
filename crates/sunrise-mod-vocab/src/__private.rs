@@ -32,7 +32,6 @@ pub mod native {
         pub id: &'static str,
         pub version: &'static str,
         pub side: crate::Side,
-        pub builtin: bool,
     }
 }
 

@@ -41,7 +41,6 @@ impl BuiltInMod {
             id,
             version,
             side: manifest.side,
-            builtin: true,
         }
     }
 }
