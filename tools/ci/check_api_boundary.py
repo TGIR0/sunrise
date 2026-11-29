@@ -11,6 +11,7 @@ below. Additions require a reason, not a wildcard or a whole-file exemption.
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,11 +41,17 @@ SEAM_CRATES = {
 }
 
 
-def _workspace_engine_crates() -> set[str]:
-    workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
+def _workspace_engine_crates(root: Path = ROOT) -> set[str]:
+    workspace = tomllib.loads((root / "Cargo.toml").read_text())
     crates: set[str] = {"sunrise_core", "sunrise_mods"}
-    for member in workspace.get("workspace", {}).get("members", []):
-        manifest = ROOT / member / "Cargo.toml"
+    folders = [
+        folder
+        for member in workspace.get("workspace", {}).get("members", [])
+        # Workspace members may be globs (`extras/mods/*`), as Cargo reads them.
+        for folder in sorted(glob.glob(member, root_dir=root))
+    ]
+    for folder in folders:
+        manifest = root / folder / "Cargo.toml"
         if not manifest.is_file():
             continue
         pkg = tomllib.loads(manifest.read_text()).get("package", {}).get("name")
