@@ -173,6 +173,51 @@ fn client_menu_close_follows_payload_on_commit_and_keeps_menu_on_abort() {
             .set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
         assert!(reader.recv().unwrap_err().is_timed_out());
+
+        // Saturate writer send credit with held packets so transactional `menu.close`
+        // hits Backpressure, returns false, and leaves the screen open with no packet sent.
+        let (_, generation) = game
+            .client
+            .remote
+            .as_ref()
+            .unwrap()
+            .session
+            .hold_incarnation()
+            .unwrap();
+        let filler = S::CustomPayload(sunrise_protocol::packets::custom_payload::CustomPayload {
+            channel: "example:backpressure".into(),
+            data: vec![0x59; sunrise_protocol::packets::custom_payload::SERVERBOUND_LIMIT],
+        });
+        let mut held = Vec::new();
+        for _ in 0..600 {
+            match game
+                .client
+                .remote
+                .as_ref()
+                .unwrap()
+                .session
+                .prepare_held_play(filler.clone(), generation)
+            {
+                Ok(prepared) => held.push(prepared),
+                Err(mod_api::SendPacketError::Backpressure) => break,
+                Err(error) => panic!("unexpected prepare_held_play error: {error:?}"),
+            }
+        }
+        assert!(
+            !held.is_empty() && held.len() < 600,
+            "writer send credit must be saturated before testing menu.close backpressure"
+        );
+        game.storage_scope(|game, _| {
+            assert!(!replacement.close(game));
+            ((), true)
+        });
+        drop(held);
+        assert_eq!(game.client.screen, Screen::Inventory);
+        assert_eq!(
+            game.player_container_menu(game.local_player().unwrap()),
+            Some(replacement)
+        );
+        assert!(reader.recv().unwrap_err().is_timed_out());
     });
 }
 

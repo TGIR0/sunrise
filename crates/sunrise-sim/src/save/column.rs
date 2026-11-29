@@ -509,20 +509,8 @@ pub(super) fn encode_full(
                     .map(|(_, data)| data.clone())
             });
             if let Some(data) = preencoded.or_else(|| {
-                let (_, attachments) =
-                    extras.and_then(|e| e.block_entity_attachments.iter().find(|(pos, _)| pos == p))?;
-                if attachments.has_live_persistence()
-                    && std::thread::current().name() == Some("sunrise-region-writer")
-                {
-                    debug_assert!(
-                        false,
-                        "block-entity persistence codecs must run on the server thread before region writer handoff"
-                    );
-                    log::error!(
-                        "Sunrise: skipping empty-context block-entity attachment encode at {p:?} on region writer to preserve saved data"
-                    );
-                    return None;
-                }
+                let (_, attachments) = extras
+                    .and_then(|e| e.block_entity_attachments.iter().find(|(pos, _)| pos == p))?;
                 Some(attachments.to_nbt_for_save(
                     sunrise_mod_runtime::attachments::CodecContext::empty(),
                     |owner, namespace, name, error| {
@@ -585,33 +573,18 @@ pub(super) fn encode_full(
         } else if let Some(extras) = extras
             && attachment_compound(map.get(&ATTACHMENTS_KEY.into())).is_ok()
         {
-            if extras.attachments.has_live_persistence()
-                && std::thread::current().name() == Some("sunrise-region-writer")
-            {
-                debug_assert!(
-                    false,
-                    "chunk persistence codecs must run on the server thread before region writer handoff"
-                );
-                log::error!(
-                    "Sunrise: skipping empty-context chunk attachment encode at ({}, {}) on region writer to preserve saved data",
-                    chunk.x,
-                    chunk.z
-                );
-                None
-            } else {
-                Some(extras.attachments.to_nbt_for_save(
-                    sunrise_mod_runtime::attachments::CodecContext::empty(),
-                    |owner, namespace, name, error| {
-                        mod_api::__private::report_attachment_save_error(
-                            sunrise_mod_runtime::attachments::Holder::Chunk([chunk.x, chunk.z]),
-                            owner,
-                            namespace,
-                            name,
-                            error,
-                        );
-                    },
-                ))
-            }
+            Some(extras.attachments.to_nbt_for_save(
+                sunrise_mod_runtime::attachments::CodecContext::empty(),
+                |owner, namespace, name, error| {
+                    mod_api::__private::report_attachment_save_error(
+                        sunrise_mod_runtime::attachments::Holder::Chunk([chunk.x, chunk.z]),
+                        owner,
+                        namespace,
+                        name,
+                        error,
+                    );
+                },
+            ))
         } else {
             None
         };
