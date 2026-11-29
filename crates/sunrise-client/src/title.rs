@@ -2977,6 +2977,25 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         self.focused_button.is_none()
             && matches!(&self.mode, Mode::Realms(screen) if screen.player_action_focused())
     }
+    /// The Players tab's controls are off while a request runs
+    /// (`InvitedObjectSelectionList` disables its buttons): its op/deop job, a roster
+    /// reload or a slot switch. The focus stays on the row control it was on meanwhile.
+    pub fn player_actions_busy(&self) -> bool {
+        matches!(
+            &self.mode,
+            Mode::Realms(screen)
+                if screen.players_tab_ready()
+                    && !matches!(
+                        &screen.subscreen,
+                        crate::realms::SubScreen::Configure {
+                            detail_job: None,
+                            member_job: None,
+                            switching_slot: None,
+                            ..
+                        }
+                    )
+        )
+    }
     pub fn activate_player_focus(&mut self) -> Option<crate::realms::Outcome> {
         let Mode::Realms(screen) = &mut self.mode else {
             return None;
@@ -3147,12 +3166,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
     /// Tab navigation through widgets and fields in either forward or reverse order.
     pub fn tab_dir(&mut self, reverse: bool, size: (f32, f32)) -> bool {
         if self.players_owns_keyboard() {
-            let key = if reverse {
-                winit::keyboard::KeyCode::ArrowLeft
-            } else {
-                winit::keyboard::KeyCode::ArrowRight
-            };
-            return self.step_player_target(key, size).is_some();
+            return self.players_tab_dir(reverse, size);
         }
         if let Mode::Realms(screen) = &mut self.mode {
             // `RealmsScreen`'s buttons take the keyboard like every other screen's: Tab
@@ -3333,6 +3347,63 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 self.focused_button = next;
             }
         }
+        false
+    }
+    /// Tab through the Players tab in the screen's own child order: the buttons it lists
+    /// (the footer's Play and Back, then the tab's Invite Player and Invite Codes), then
+    /// the list's stops — the heading, then each row's operator and remove controls — and
+    /// round to the first button. The tab strip keeps its own Ctrl+Tab shortcuts
+    /// (`tab_key`), and the left and right arrows keep switching a row's column
+    /// (`move_player_focus`).
+    fn players_tab_dir(&mut self, reverse: bool, size: (f32, f32)) -> bool {
+        use crate::realms::PlayerColumn;
+        let (w, h) = size;
+        let Mode::Realms(screen) = &mut self.mode else {
+            return false;
+        };
+        let enabled: Vec<u8> = screen
+            .buttons(w, h)
+            .iter()
+            .filter(|b| b.4)
+            .map(|b| b.5)
+            .collect();
+        if let Some(cur) = self.focused_button {
+            let pos = enabled.iter().position(|&id| id == cur);
+            let next = match (pos, reverse) {
+                (Some(pos), false) if pos + 1 < enabled.len() => enabled.get(pos + 1).copied(),
+                (Some(pos), true) if pos > 0 => enabled.get(pos - 1).copied(),
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.focused_button = Some(next);
+                return false;
+            }
+            // Off the buttons' end: the list is the screen's next child. It takes the
+            // keyboard focus (the buttons let go), starting at its near end.
+            self.focused_button = None;
+            let column = if reverse {
+                PlayerColumn::Remove
+            } else {
+                PlayerColumn::Operator
+            };
+            screen.enter_player_focus(reverse, column, size);
+            return false;
+        }
+        if screen.players_list_focused() {
+            // The list's own stops; from its last one the screen's buttons are next. The
+            // heading and the rows hand back no rectangle only when the list has not been
+            // drawn yet: the next Tab then reads its stops from the frame.
+            if screen.tab_player_focus(reverse, size) {
+                return false;
+            }
+            // Back to the buttons: the list no longer has the keyboard.
+            screen.clear_players_focus();
+        }
+        self.focused_button = if reverse {
+            enabled.last().copied()
+        } else {
+            enabled.first().copied()
+        };
         false
     }
     /// 2D spatial arrow key navigation across enabled buttons.
@@ -4025,6 +4096,152 @@ mod classic_tests {
             title.focused_button.is_some(),
             "and Tab leaves the list for the first button"
         );
+    }
+
+    /// The Players tab ready on a Realm with `players` rows: the detail, subscription,
+    /// tier and regions answered, so the list is drawn and takes the keyboard.
+    fn players_configure(players: u32) -> Mode {
+        let mut server = crate::realms::client::RealmServer {
+            state: "OPEN".into(),
+            compatibility: "COMPATIBLE".into(),
+            ..Default::default()
+        };
+        server.players = (1..=players)
+            .map(|id| crate::realms::client::PlayerInfo {
+                name: format!("Player{id:03}"),
+                uuid: Some(format!("{id:032x}")),
+                accepted: true,
+                ..Default::default()
+            })
+            .collect();
+        let mut screen = crate::realms::Screen::new();
+        screen.subscreen = crate::realms::SubScreen::Configure {
+            server: server.clone(),
+            tab: crate::realms::ConfigureTab::Players,
+            subscription: Some(Ok(Default::default())),
+            subscription_job: None,
+            detail: Some(Ok(server)),
+            detail_job: None,
+            deleting: None,
+            switching_slot: None,
+            member_job: None,
+            settings: None,
+            players_scroll: Default::default(),
+            tier: Some(Ok(Default::default())),
+            tier_job: None,
+            regions: Some(Ok(Vec::new())),
+            regions_job: None,
+            saving: None,
+            error: None,
+            job: None,
+        };
+        Mode::Realms(screen)
+    }
+
+    /// Tab walks the Players tab in the screen's child order: its buttons, then the list's
+    /// heading and each row's operator and remove controls, and round again. Tab is no
+    /// longer the left/right arrow that switched a row's column (which the arrows still
+    /// do): a Tab from a row's remove control goes on to the next row's operator, and a
+    /// Shift+Tab from its operator control leaves for the heading.
+    #[test]
+    fn tab_walks_the_players_heading_rows_and_buttons() {
+        use winit::keyboard::KeyCode;
+        const SIZE: (f32, f32) = (854.0, 480.0);
+        let mut title = Title::new(
+            PathBuf::new(),
+            Path::new("/nonexistent/sunrise-test-resources"),
+            "",
+        );
+        title.mode = players_configure(2);
+        title.focused_button = None;
+        // One frame, as the screen draws before a key reaches it: the list's rectangles
+        // are what Tab walks.
+        let source = sunrise_assets::resource_source::ResourceSource::indexed(Default::default());
+        let atlas = HudAtlas::build(&source).unwrap();
+        let mut batch = HudBatch::scratch([854, 480]);
+        title.draw(&atlas, &mut batch, (0.0, 0.0), false, &mut |_, _| {});
+        assert!(title.players_owns_keyboard());
+
+        // Tab from nothing walks the screen's buttons; the next one hands the keyboard to
+        // the list at its heading.
+        let mut buttons = Vec::new();
+        for _ in 0..8 {
+            title.tab_dir(false, SIZE);
+            let Some(id) = title.focused_button else {
+                break;
+            };
+            buttons.push(id);
+        }
+        assert!(!buttons.is_empty(), "Tab starts on the screen's buttons");
+        assert!(
+            title.focused_button.is_none(),
+            "then the list takes the keyboard"
+        );
+        assert!(!title.player_action_focused(), "at its heading");
+        let heading = title
+            .visible_player_target(SIZE)
+            .expect("the heading is drawn");
+
+        // The heading, then each row's operator and remove controls in turn.
+        let mut row_controls = Vec::new();
+        for _ in 0..4 {
+            title.tab_dir(false, SIZE);
+            assert!(title.player_action_focused(), "a row's control");
+            row_controls.push(title.visible_player_target(SIZE).expect("drawn"));
+        }
+        assert_eq!(row_controls.len(), 4, "two rows, two controls each");
+        let [op0, remove0, op1, remove1] = [
+            row_controls[0],
+            row_controls[1],
+            row_controls[2],
+            row_controls[3],
+        ];
+        assert!(heading[1] <= op0[1], "the heading is above the rows");
+        assert!(
+            remove0[0] > op0[0] && remove0[1] == op0[1],
+            "the same row's two controls"
+        );
+        assert!(
+            op1[1] > op0[1] && remove1[1] == op1[1],
+            "then the next row's"
+        );
+        assert!(remove1[0] > op1[0]);
+
+        // The left and right arrows keep switching a row's column.
+        assert!(title.arrow_key(KeyCode::ArrowLeft, SIZE, false));
+        assert_eq!(title.visible_player_target(SIZE), Some(op1));
+        assert!(title.arrow_key(KeyCode::ArrowRight, SIZE, false));
+        assert_eq!(title.visible_player_target(SIZE), Some(remove1));
+
+        // Off the list's end Tab is the screen's first button again, and Shift+Tab from it
+        // comes back to the list's last stop.
+        title.tab_dir(false, SIZE);
+        assert_eq!(
+            title.focused_button,
+            buttons.first().copied(),
+            "round to the buttons"
+        );
+        assert!(!title.player_action_focused());
+        title.tab_dir(true, SIZE);
+        assert!(title.focused_button.is_none());
+        assert_eq!(
+            title.visible_player_target(SIZE),
+            Some(remove1),
+            "the list's last stop"
+        );
+
+        // Back through the row controls and the heading, in reverse.
+        title.tab_dir(true, SIZE);
+        assert_eq!(title.visible_player_target(SIZE), Some(op1));
+        title.tab_dir(true, SIZE);
+        assert_eq!(title.visible_player_target(SIZE), Some(remove0));
+        title.tab_dir(true, SIZE);
+        assert_eq!(title.visible_player_target(SIZE), Some(op0));
+        title.tab_dir(true, SIZE);
+        assert!(!title.player_action_focused(), "the heading again");
+        assert_eq!(title.visible_player_target(SIZE), Some(heading));
+        title.tab_dir(true, SIZE);
+        assert_eq!(title.focused_button, buttons.last().copied());
     }
 
     /// `AbstractSelectionList.mouseClicked`: a click on a product-page row selects it and

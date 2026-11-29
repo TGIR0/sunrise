@@ -153,7 +153,9 @@ impl View {
     }
 
     fn has_scrollbar_space(self) -> bool {
-        self.bottom - TOP >= 40.0
+        // `AbstractScrollArea`: a bar exists exactly when the list's content is taller than
+        // its view; short lists still scroll, so there is no extra height cutoff.
+        self.content > self.bottom - TOP
     }
 }
 
@@ -265,13 +267,37 @@ impl Screen {
     }
 
     fn displayed_player_action(&self) -> Option<PlayerAction> {
-        let (_, players, _, _) = self.player_rows()?;
+        let (realm, players, scroll, active) = self.player_rows()?;
         let Focus::Player(uuid, column) = self.player_focus()? else {
             return None;
         };
-        let player = players.iter().find(|p| player_uuid(p) == Some(uuid))?;
+        let (row, player) = players
+            .iter()
+            .enumerate()
+            .find(|(_, p)| player_uuid(p) == Some(uuid))?;
         let action = column.action(uuid, player.operator);
-        self.player_action_drawn(action).then_some(action)
+        let frame = self.players_list.frame.borrow();
+        let frame = frame.as_ref().filter(|frame| {
+            active
+                && frame.realm == realm
+                && frame.offset == frame.view.offset(scroll)
+                // A reply or reorder can move the focused row out of the view since the
+                // draw; a control that is no longer on screen is not confirmed.
+                && frame
+                    .view
+                    .clip([
+                        frame.view.left,
+                        frame.view.row_y(row, frame.view.offset(scroll)),
+                        WIDTH,
+                        ROW,
+                    ])
+                    .is_some()
+        })?;
+        frame
+            .controls
+            .iter()
+            .any(|control| control.action == action)
+            .then_some(action)
     }
 
     pub(crate) fn activate_player_focus(&mut self) -> Option<Outcome> {

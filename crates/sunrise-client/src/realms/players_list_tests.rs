@@ -120,6 +120,13 @@ fn focus_reaches_the_53rd_player_and_survives_reordering_by_uuid() {
     };
     detail.players.swap(1, 52);
     assert_eq!(screen.player_control_at(point, SIZE), None);
+    // The focused row moved to the top of the list, outside the scrolled-to-bottom view:
+    // there is no drawn control to confirm, so Enter is refused.
+    assert!(screen.activate_player_focus().is_none());
+    if let SubScreen::Configure { players_scroll, .. } = &mut screen.subscreen {
+        players_scroll.amount = 0.0;
+    }
+    draw(&screen);
     assert!(screen.activate_player_focus().is_some());
     assert!(
         matches!(&screen.subscreen, SubScreen::Popup(super::super::Popup::Uninvite { player, .. }) if player_uuid(player) == Some(53))

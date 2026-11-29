@@ -46,6 +46,7 @@ impl Screen {
             subscription_buttons: std::cell::Cell::new((0.0, 0.0)),
             players_list: PlayersList::default(),
             players_parent: None,
+            dismissed_invite: None,
             backup_row_buttons: std::cell::RefCell::new(Vec::new()),
             settings_scroll: crate::ui::Scroll::default(),
             settings_slider: None,
@@ -425,6 +426,20 @@ impl Screen {
 
     /// Picks up what the workers finished; called once a frame.
     pub fn poll(&mut self) -> Outcome {
+        // `RealmsInviteScreen.onClose` with the invite still in flight: the closed screen
+        // can't take the answer, so it lands in the players tab by itself — the screen
+        // stays where the player left it.
+        let dismissed = self
+            .dismissed_invite
+            .as_ref()
+            .and_then(|(realm, job)| take(job).map(|result| (*realm, result)));
+        if let Some((realm, result)) = dismissed {
+            self.dismissed_invite = None;
+            match result {
+                Ok(players) => self.apply_dismissed_invite(realm, &players),
+                Err(e) => log::warn!("Couldn't invite to the Realm: {}", e.text()),
+            }
+        }
         if let SubScreen::DownloadingPack { job, parent } = &self.subscreen {
             let Some(result) = take(job) else {
                 return Outcome::None;
@@ -2717,10 +2732,18 @@ impl Screen {
 
     /// Back to the players tab from the codes screens.
     fn back_to_players_tab(&mut self) {
-        let server = match &self.subscreen {
-            SubScreen::Invite { server, .. }
-            | SubScreen::InviteCodes { server, .. }
-            | SubScreen::EditCode { server, .. } => server.clone(),
+        let server = match &mut self.subscreen {
+            // `RealmsInviteScreen.onClose` doesn't cancel the invite: the answer still
+            // updates the players tab, so the job outlives the screen.
+            SubScreen::Invite { server, job, .. } => {
+                if let Some(job) = job.take() {
+                    self.dismissed_invite = Some((server.id, job));
+                }
+                server.clone()
+            }
+            SubScreen::InviteCodes { server, .. } | SubScreen::EditCode { server, .. } => {
+                server.clone()
+            }
             _ => return,
         };
         if let Some(parent) = self.players_parent.take() {
@@ -2728,6 +2751,34 @@ impl Screen {
         } else {
             self.restore_after_error(configure_screen(server, ConfigureTab::Players));
         }
+    }
+
+    /// A dismissed invite's players: the same Realm's configuration screen takes them if it
+    /// is showing (whatever its tab), the one held as a child screen's parent otherwise;
+    /// any other screen drops them.
+    fn apply_dismissed_invite(&mut self, realm: i64, players: &[PlayerInfo]) {
+        if Self::write_realm_players(&mut self.subscreen, realm, players) {
+            return;
+        }
+        if let Some(parent) = self.players_parent.as_mut() {
+            Self::write_realm_players(parent, realm, players);
+        }
+    }
+
+    /// Writes an invite's answer into the given screen when it is the Realm's
+    /// configuration screen; returns whether it did.
+    fn write_realm_players(subscreen: &mut SubScreen, realm: i64, players: &[PlayerInfo]) -> bool {
+        let SubScreen::Configure { server, detail, .. } = subscreen else {
+            return false;
+        };
+        if server.id != realm {
+            return false;
+        }
+        server.players = players.to_vec();
+        if let Some(Ok(detail)) = detail {
+            detail.players = players.to_vec();
+        }
+        true
     }
 
     /// `RealmsInviteScreen.onClose`: back to the players tab.

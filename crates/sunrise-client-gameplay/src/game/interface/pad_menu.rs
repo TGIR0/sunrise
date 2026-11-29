@@ -108,6 +108,15 @@ struct StickScrolled {
     amount: Option<f32>,
 }
 
+/// Where a frame leaves the pad's focus (`refocus`): landed on a target, kept where it
+/// was, or given to the frame's own restoration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Refocus {
+    Land(Target),
+    Keep,
+    Restore(Option<Target>),
+}
+
 #[derive(Default)]
 pub struct MenuCursor {
     /// Where the pad put the pointer (GUI pixels); `None` while the mouse
@@ -260,6 +269,31 @@ fn named_target(name: &str, labelled: &[widgets::Widget], rects: &[Rect]) -> Opt
 /// How far the list holding `rect` is scrolled.
 fn list_amount(areas: &[gamepad::ScrollArea], rect: &Rect) -> Option<f32> {
     areas.iter().find(|a| a.holds(rect)).map(|a| a.amount)
+}
+
+/// Whether the last frame drew a widget at `rect` with the focus mark off: `active` false.
+/// A Players row control whose op/deop request runs is drawn there, only off
+/// (`InvitedObjectSelectionList` disables its buttons), and vanilla keeps the focus on an
+/// inactive widget.
+fn drawn_off(labelled: &[widgets::Widget], rect: Rect) -> bool {
+    labelled.iter().any(|w| {
+        !w.enabled
+            && (w.x - rect[0]).abs() < 0.5
+            && (w.y - rect[1]).abs() < 0.5
+            && (w.w - rect[2]).abs() < 0.5
+            && (w.h - rect[3]).abs() < 0.5
+    })
+}
+
+/// The focus a frame leaves the pad on: the Players tab's landing once its reply is in
+/// (the toggled control: op leaves remove-op, deop make-op), the control the request keeps
+/// off, else where the frame or its neighbours put it.
+fn refocus(player_target: Option<Target>, held: bool, restored: Option<Target>) -> Refocus {
+    match player_target {
+        Some(target) => Refocus::Land(target),
+        None if held => Refocus::Keep,
+        None => Refocus::Restore(restored),
+    }
 }
 
 /// How far the rows of a list moved, by what its scrollbar says: `None` when it
@@ -1350,10 +1384,15 @@ impl crate::game::ClientGame<'_> {
             _ => None,
         };
         let size = self.gui_size();
-        if self.players_title_active()
-            && reveal_pending(self.client.pad.0.menu.revealed, widgets::generation())
-        {
-            return;
+        if self.players_title_active() {
+            if reveal_pending(self.client.pad.0.menu.revealed, widgets::generation()) {
+                return;
+            }
+            if self.players_focus_held(Some(focus)) {
+                // The row's control is off while its request runs: the step must not
+                // wander to a neighbour that is still on.
+                return;
+            }
         }
         if self.players_title_active()
             && let Some(rect) = key.and_then(|key| {
@@ -1571,6 +1610,20 @@ impl crate::game::ClientGame<'_> {
                 .as_ref()
                 .is_some_and(|title| title.players_owns_keyboard())
             && self.observed_overlay_now().is_none()
+    }
+
+    /// The pad's focus is on a Players row control that is off: its request is out
+    /// (`InvitedObjectSelectionList` disables every row's buttons), or the frame with the
+    /// reply has not been drawn yet. Vanilla keeps the focus on an inactive widget — on
+    /// that player and column, so the reply lands it on the toggled control.
+    fn players_focus_held(&self, focus: Option<Target>) -> bool {
+        if !self.players_title_active() {
+            return false;
+        }
+        let title = self.client.title.0.as_ref().expect("Players title");
+        title.player_action_focused()
+            && (title.player_actions_busy()
+                || focus.is_some_and(|focus| drawn_off(&widgets::last_labelled(), focus.rect)))
     }
 
     fn pad_focus_on(&mut self, event_loop: &dyn EventLoopCtl, mut target: Target) {
@@ -2492,10 +2545,16 @@ impl crate::game::ClientGame<'_> {
                     .and_then(|title| title.visible_player_target(self.gui_size()))
                     .and_then(|rect| gamepad::refind(rect, &rects, 0.5))
                     .map(|i| targets[i]);
-                if let Some(target) = player_target {
-                    self.client.pad.0.menu.focus = Some(target);
-                } else {
-                    self.pad_restore_focus(event_loop, restored);
+                // A row control drawn off is one whose op/deop request is out (or whose
+                // reply is not drawn yet): its player and column keep the focus, so the
+                // reply lands it on the toggled control.
+                let held = self.players_focus_held(Some(focus));
+                match refocus(player_target, held, restored) {
+                    Refocus::Land(target) => self.client.pad.0.menu.focus = Some(target),
+                    Refocus::Keep => {}
+                    Refocus::Restore(restored) => {
+                        self.pad_restore_focus(event_loop, restored);
+                    }
                 }
                 if self.client.pad.0.menu.focus.is_none() && self.client.pad.0.menu.pos.is_some() {
                     // The widget went away on this screen (a Reset or an Undo took itself away
@@ -3523,6 +3582,50 @@ mod tests {
         let (first, second) = ([10.0, 40.0, 40.0, 20.0], [10.0, 64.0, 40.0, 20.0]);
         let labels = [labelled("Reset", first), labelled("Reset", second)];
         assert_eq!(named_target("reset", &labels, &[first, second]), None);
+    }
+
+    /// The Players tab's op/deop request disables the row's controls
+    /// (`InvitedObjectSelectionList` draws its buttons inactive): the frame still draws
+    /// them, only off, so the focus must not fall back to a neighbour. Once the reply
+    /// lands, the toggled control takes the focus (an op leaves remove-op, a deop
+    /// make-op).
+    #[test]
+    fn a_players_control_drawn_off_keeps_the_focus_until_the_reply() {
+        let op = Target {
+            rect: [232.0, 52.0, 46.0, 20.0],
+            kind: Kind::Button,
+        };
+        let remove_op = Target {
+            rect: [222.0, 52.0, 56.0, 20.0],
+            kind: Kind::Button,
+        };
+        let heading = Target {
+            rect: [300.0, 27.0, 80.0, 17.0],
+            kind: Kind::Button,
+        };
+        // The frame while the request runs: the control is there, only off.
+        let mut off = labelled("Make Operator", op.rect);
+        off.enabled = false;
+        let frame = [off, labelled("Players (2)", heading.rect)];
+        assert!(drawn_off(&frame, op.rect));
+        assert!(!drawn_off(&frame, remove_op.rect), "no widget drawn there");
+        // The nearest live target is the heading; the player's column keeps the focus.
+        assert_eq!(
+            refocus(None, drawn_off(&frame, op.rect), Some(heading)),
+            Refocus::Keep
+        );
+        // The reply's frame draws the toggled control on: it takes the focus.
+        let reply = [labelled("Remove Operator", remove_op.rect)];
+        assert!(!drawn_off(&reply, remove_op.rect));
+        assert_eq!(
+            refocus(Some(remove_op), false, Some(heading)),
+            Refocus::Land(remove_op)
+        );
+        // A widget the frame really lost still goes where the neighbours say.
+        assert_eq!(
+            refocus(None, false, Some(heading)),
+            Refocus::Restore(Some(heading))
+        );
     }
 
     #[test]
