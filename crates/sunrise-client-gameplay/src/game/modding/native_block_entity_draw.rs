@@ -46,6 +46,58 @@ pub(in crate::game) struct TextLook {
     pub(in crate::game) background: u32,
 }
 
+/// A line laid out by [`Game::world_text_layout`] and not yet posed: the HUD batch's quads in
+/// font pixels, kept by a text mesh (`ClientTextClientHost::prepare_text`) to be posed again
+/// on each draw.
+pub(in crate::game) struct WorldTextLayout {
+    vertices: Vec<sunrise_client::hud::HudVertex>,
+    /// The first vertex of the text in front of its outline's rings.
+    front: usize,
+    outline: bool,
+    /// `Font.width`, before rounding up.
+    width: f32,
+}
+
+impl WorldTextLayout {
+    /// How many quads [`Self::emit`] poses.
+    pub(in crate::game) fn quads(&self) -> usize {
+        self.vertices.len() / 6
+    }
+
+    /// Each quad's corners through `pose`, in the order the world draws quads, unlit in layer
+    /// 0, to `emit` until it returns false, the text `TEXT_OVER_OUTLINE` in front of its rings.
+    /// Returns the width drawn, in font pixels (`Font.width`, rounded up).
+    pub(in crate::game) fn emit(
+        &self,
+        pose: Mat4,
+        mut emit: impl FnMut([Vertex; 4]) -> bool,
+    ) -> f32 {
+        for (i, quad) in self.vertices.as_chunks::<6>().0.iter().enumerate() {
+            let lift = if self.outline && i * 6 >= self.front {
+                TEXT_OVER_OUTLINE
+            } else {
+                0.0
+            };
+            let corners = sunrise_client::text_display::CORNERS.map(|c| quad[c]);
+            let submitted = corners.map(|v| Vertex {
+                pos: pose
+                    .transform_point3(Vec3::new(v.pos[0], v.pos[1], v.depth + lift))
+                    .to_array(),
+                uv: v.uv,
+                layer: 0,
+                color: v.color,
+                light: 0,
+                normal: [0; 4],
+                glint_uv: [0.0, 0.0],
+            });
+            if !emit(submitted) {
+                break;
+            }
+        }
+        self.width.ceil()
+    }
+}
+
 /// Atlas-resolved standalone geometry, indexed by model slot and resource generation.
 ///
 /// Explicitly registered standalone models keep their prepared GPU/CPU faces in `slots`.
@@ -490,25 +542,43 @@ impl StandaloneGeometry {
 /// `BlockEntityRenderer.getViewDistance`'s default, in blocks.
 const VIEW_DISTANCE: f64 = 64.0;
 
-/// Each mod block entity's view distance (`BlockEntityRenderer.getViewDistance`), by block
-/// state, as the parts answered `native_block_entity_view_distance` once for each mod block;
-/// states with none keep [`VIEW_DISTANCE`]. `furthest` is how far block entities are gathered.
+/// Each mod block entity's view distance (`BlockEntityRenderer.getViewDistance`) and whether
+/// any mod registered a `block_entity_submit` renderer for its block, by block state, resolved
+/// once per load; states with no custom distance keep [`VIEW_DISTANCE`]. `furthest` is how far
+/// block entities are gathered.
 pub(in crate::game) struct ViewDistances {
     by_state: FxHashMap<u32, f64>,
+    rendered: Box<[bool]>,
+    has_renderers: bool,
     furthest: f64,
 }
 
 impl ViewDistances {
-    /// The distances of the block states `states` (id, block): `ask` is asked once for each
-    /// mod block, never for vanilla's, and an answer that isn't finite and above 0 keeps
-    /// [`VIEW_DISTANCE`].
+    /// The distances and renderer presence of the block states `states` (id, block): `ask` is
+    /// asked once for each mod block, never for vanilla's, and an answer that isn't finite and
+    /// above 0 keeps [`VIEW_DISTANCE`]; `has_renderer` is asked once per unique block name.
     fn of_states<'a>(
         states: impl Iterator<Item = (u32, &'a str)>,
+        mut has_renderer: impl FnMut(&str) -> bool,
         mut ask: impl FnMut(&str) -> f64,
     ) -> Self {
         let mut by_block: FxHashMap<&str, f64> = FxHashMap::default();
+        let mut renders_by_block: FxHashMap<&str, bool> = FxHashMap::default();
         let mut by_state = FxHashMap::default();
+        let mut rendered = Vec::new();
+        let mut has_renderers = false;
         for (state, block) in states {
+            let is_rendered = *renders_by_block
+                .entry(block)
+                .or_insert_with(|| has_renderer(block));
+            if is_rendered {
+                let index = state as usize;
+                if rendered.len() <= index {
+                    rendered.resize(index + 1, false);
+                }
+                rendered[index] = true;
+                has_renderers = true;
+            }
             if !mod_api::__private::is_content_block(block) {
                 continue;
             }
@@ -525,11 +595,24 @@ impl ViewDistances {
             }
         }
         let furthest = by_state.values().copied().fold(VIEW_DISTANCE, f64::max);
-        Self { by_state, furthest }
+        Self {
+            by_state,
+            rendered: rendered.into_boxed_slice(),
+            has_renderers,
+            furthest,
+        }
     }
     /// How far the block entity of `state` draws.
     fn of(&self, state: u32) -> f64 {
         self.by_state.get(&state).copied().unwrap_or(VIEW_DISTANCE)
+    }
+    /// Whether any block state in this registry has a registered `block_entity_submit` renderer.
+    pub(in crate::game::client_side) fn has_renderers(&self) -> bool {
+        self.has_renderers
+    }
+    /// Whether `state` has a registered `block_entity_submit` renderer.
+    pub(in crate::game::client_side) fn renders(&self, state: u32) -> bool {
+        self.rendered.get(state as usize).copied().unwrap_or(false)
     }
 }
 /// A mod block entity's bounds until its mod says otherwise: the block with
@@ -1907,24 +1990,34 @@ impl crate::game::ClientGame<'_> {
         &self,
         camera: DVec3,
     ) -> Vec<([i32; 3], u32)> {
+        if !self.has_mod_block_entity_renderers() {
+            return Vec::new();
+        }
+        let distances = self.view_distances();
         self.common
             .world
             .block_entities
-            .mods_near(camera.x, camera.z, self.view_distances().furthest)
+            .mods_near(camera.x, camera.z, distances.furthest)
             .map(|p| ([p.0, p.1, p.2], self.common.world.block(p.0, p.1, p.2).0))
             .filter(|&(_, state)| {
-                !self
-                    .common
-                    .res
-                    .facts()
-                    .get(BlockStateId(state))
-                    .block_entity
+                distances.renders(state)
+                    && !self
+                        .common
+                        .res
+                        .facts()
+                        .get(BlockStateId(state))
+                        .block_entity
             })
             .collect()
     }
-    /// The mod block entities' view distances: the parts are asked once for each mod block
-    /// (`native_block_entity_view_distance`) the first time they're needed, and kept.
-    fn view_distances(&self) -> &ViewDistances {
+    /// Whether any registered block state has a `block_entity_submit` renderer.
+    pub(in crate::game::client_side) fn has_mod_block_entity_renderers(&self) -> bool {
+        mod_api::__private::has_part_hook(mod_api::HookId::BlockEntitySubmit)
+            && self.view_distances().has_renderers()
+    }
+    /// The mod block entities' view distances and renderer presence: the parts are asked once
+    /// per block the first time they're needed, and kept.
+    pub(in crate::game::client_side) fn view_distances(&self) -> &ViewDistances {
         self.client.mod_view_distances.get_or_init(|| {
             let registry = self.common.pack.assets.registry;
             let states = (0..registry.len() as u32).filter_map(|i| {
@@ -1932,11 +2025,20 @@ impl crate::game::ClientGame<'_> {
                     .state(BlockStateId(i))
                     .map(|state| (i, state.name.as_str()))
             });
-            ViewDistances::of_states(states, |block| {
-                let mut distance = VIEW_DISTANCE;
-                self.native_block_entity_view_distance(block, &mut distance);
-                distance
-            })
+            ViewDistances::of_states(
+                states,
+                |block| {
+                    mod_api::__private::block_entity_block_listens(
+                        mod_api::HookId::BlockEntitySubmit,
+                        block,
+                    )
+                },
+                |block| {
+                    let mut distance = VIEW_DISTANCE;
+                    self.native_block_entity_view_distance(block, &mut distance);
+                    distance
+                },
+            )
         })
     }
 
@@ -1997,6 +2099,21 @@ impl crate::game::ClientGame<'_> {
         explicit_view: Option<&mod_api::WorldRenderView<'_>>,
         out: &mut Vec<Vertex>,
     ) -> Vec<Vertex> {
+        if !self.has_mod_block_entity_renderers() {
+            return Vec::new();
+        }
+        let distances = self.view_distances();
+        let mut blocks = blocks
+            .filter(|&(&(_, state), _)| distances.renders(state))
+            .peekable();
+        if blocks.peek().is_none() {
+            let mut kept = self.client.kept_block_entities.borrow_mut();
+            if !kept.entries.is_empty() {
+                let now = explicit_view.map_or(self.common.world.game_time, |view| view.game_time);
+                kept.sweep(now);
+            }
+            return Vec::new();
+        }
         self.with_world_view(camera, partial, explicit_view, |view| {
             let mut draw = BlockEntityDraw {
                 view,
@@ -2392,8 +2509,17 @@ impl crate::game::ClientGame<'_> {
         at: [f32; 2],
         look: TextLook,
         pose: Mat4,
-        mut emit: impl FnMut([Vertex; 4]) -> bool,
+        emit: impl FnMut([Vertex; 4]) -> bool,
     ) -> f32 {
+        self.world_text_layout(text, at, look).emit(pose, emit)
+    }
+    /// The quads [`Self::world_text_quads`] poses, laid out in font pixels.
+    pub(in crate::game) fn world_text_layout(
+        &self,
+        text: &Text,
+        at: [f32; 2],
+        look: TextLook,
+    ) -> WorldTextLayout {
         let atlas = &self.client.gui.atlas;
         let mut batch = sunrise_client::hud::HudBatch::scratch([1, 1]);
         let (width, mut front) = match look.outline {
@@ -2427,29 +2553,12 @@ impl crate::game::ClientGame<'_> {
             .text_patches
             .borrow_mut()
             .append(&mut batch.patches);
-        for (i, quad) in batch.vertices.as_chunks::<6>().0.iter().enumerate() {
-            let lift = if look.outline.is_some() && i * 6 >= front {
-                TEXT_OVER_OUTLINE
-            } else {
-                0.0
-            };
-            let corners = sunrise_client::text_display::CORNERS.map(|c| quad[c]);
-            let submitted = corners.map(|v| Vertex {
-                pos: pose
-                    .transform_point3(Vec3::new(v.pos[0], v.pos[1], v.depth + lift))
-                    .to_array(),
-                uv: v.uv,
-                layer: 0,
-                color: v.color,
-                light: 0,
-                normal: [0; 4],
-                glint_uv: [0.0, 0.0],
-            });
-            if !emit(submitted) {
-                break;
-            }
+        WorldTextLayout {
+            vertices: batch.vertices,
+            front,
+            outline: look.outline.is_some(),
+            width,
         }
-        width.ceil()
     }
     /// The width of `text` in font pixels, as `world_text_quads` draws it, styles
     /// included (`Font.width`), to lay a line out before drawing it.
@@ -4229,14 +4338,18 @@ pub mod tests {
                 (5, "mymod:gear"),
             ];
             let mut asked = Vec::new();
-            let distances = ViewDistances::of_states(states.into_iter(), |block| {
-                asked.push(block.to_owned());
-                match block {
-                    "minecraft:p3_beam" => 256.0,
-                    "mymod:screw" => f64::NAN,
-                    _ => VIEW_DISTANCE,
-                }
-            });
+            let distances = ViewDistances::of_states(
+                states.into_iter(),
+                |block| block == "minecraft:p3_beam",
+                |block| {
+                    asked.push(block.to_owned());
+                    match block {
+                        "minecraft:p3_beam" => 256.0,
+                        "mymod:screw" => f64::NAN,
+                        _ => VIEW_DISTANCE,
+                    }
+                },
+            );
             assert_eq!(asked, ["minecraft:p3_beam", "mymod:screw", "mymod:gear"]);
             assert_eq!(distances.of(2), 256.0);
             assert_eq!(distances.of(3), 256.0);
@@ -4244,9 +4357,18 @@ pub mod tests {
             assert_eq!(distances.of(5), VIEW_DISTANCE);
             assert_eq!(distances.of(1), VIEW_DISTANCE);
             assert_eq!(distances.furthest, 256.0);
+            assert!(distances.has_renderers());
+            assert!(!distances.renders(1));
+            assert!(distances.renders(2));
+            assert!(distances.renders(3));
+            assert!(!distances.renders(4));
+            assert!(!distances.renders(5));
         });
-        let none = ViewDistances::of_states(std::iter::empty(), |_| unreachable!());
+        let none =
+            ViewDistances::of_states(std::iter::empty(), |_| unreachable!(), |_| unreachable!());
         assert_eq!(none.furthest, VIEW_DISTANCE);
+        assert!(!none.has_renderers());
+        assert!(!none.renders(0));
     }
 
     #[cfg(test)]

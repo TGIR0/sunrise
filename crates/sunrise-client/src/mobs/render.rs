@@ -16,7 +16,9 @@ use sunrise_core::geometry::trig::Mth;
 
 mod frame_model;
 use frame_model::FrameBody;
-pub use frame_model::{BakedFrameModel, BakedFrameModels, BakedFrameNode, FrameModelPose};
+pub use frame_model::{
+    BakedFrameModel, BakedFrameModels, BakedFrameNode, BorrowedFrameModel, FrameModelPose,
+};
 
 mod equipment;
 pub use equipment::{ArmorSlot, EquipmentModel, WornLayer, WornModel};

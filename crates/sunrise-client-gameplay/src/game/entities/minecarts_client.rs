@@ -467,6 +467,19 @@ impl ClientGame<'_> {
                 }
             }
             let render_position = Vec3::new(x + offset.x, y + offset.y, z + offset.z);
+            self.run_stock_render_state_modifiers(c.kind.id(), c.id, || {
+                super::native_render_state_modifiers::basic_entity_render_state(
+                    c.id,
+                    a,
+                    a,
+                    yaw,
+                    pitch,
+                    [render_position.x, render_position.y, render_position.z],
+                    [WIDTH as f32, HEIGHT as f32],
+                    (HEIGHT as f32) * 0.85,
+                    camera,
+                )
+            });
             let has_display = shown.as_ref().is_some_and(Option::is_some)
                 || (shown.is_none() && self.display_state(c).is_some());
             let culling = self.entity_cull_decision_in_bounds(

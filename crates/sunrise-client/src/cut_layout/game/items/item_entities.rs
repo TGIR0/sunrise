@@ -215,7 +215,7 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
             if self.record_leave {
@@ -366,9 +366,12 @@ pub(crate) mod expire_tests {
     impl mod_api::Hooks for LeaveObserver {
         fn entity_leave_level(
             &self,
-            host: &mut dyn ServerHost,
+            host: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
+            let mod_api::HostSide::Server(host) = host else {
+                return;
+            };
             let next_age = host
                 .entity(self.0.next_drop.load(Ordering::Relaxed))
                 .and_then(|entity| host.item_entity(entity))
@@ -449,7 +452,7 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
             self.0.lock().unwrap().leaves.push(event.entity);
@@ -567,7 +570,7 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
             self.0.lock().unwrap().events.push(("leave", event.entity));
@@ -684,9 +687,12 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            host: &mut dyn ServerHost,
+            host: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
+            let mod_api::HostSide::Server(host) = host else {
+                return;
+            };
             let still_resident = host.entity(event.entity).is_some();
             self.left
                 .lock()

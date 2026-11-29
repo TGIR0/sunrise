@@ -77,7 +77,10 @@ when they hold, and the condition metadata isn't part of the value. A top-level
 ```
 
 Read an entry with its key's `data` (`item.data(host, &Emc)`, `entity_type.data(host, &map)`).
-A typed read returns an owned decoded value. To read raw NBT by name, use
+A typed read returns an owned decoded value. For the whole map, `Emc.entries(host)?` yields
+`(entry ID, Result<value, DataMapError>)` in entry-ID order (`IRegistryExtension.getDataMap`),
+decoding each value with the map's own `decode` as it goes; a value `decode` refuses is
+`Err(DataMapError::Undecodable)` and the walk goes on. To read raw NBT by name, use
 `data_map_value(host, "minecraft:worldgen/biome", "minecraft:plains", "mymod:heat")?`
 for an `Option<&Tag>`, or `data_map_entries(host, registry, map)?` for a
 `&[(String, Tag)]` with every entry/value pair sorted by entry ID (`IRegistryExtension.getDataMap`).

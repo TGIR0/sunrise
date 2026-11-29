@@ -971,9 +971,24 @@ pub fn translate_compute_expanded(
 }
 
 /// Whether `module` has a subgroup operation (each of the ballot, gather and collective
-/// statements yields a result expression, which is what is looked for, so no statement walk is
-/// needed) or an entry point that reads a subgroup built-in.
+/// statements yields a result expression, which is what is looked for), a subgroup barrier
+/// (`subgroupBarrier`: a barrier statement with no result, found by walking every nested block,
+/// `if`, loop and switch), or an entry point that reads a subgroup built-in.
 fn module_uses_subgroup(module: &naga::Module) -> bool {
+    fn barrier(block: &naga::Block) -> bool {
+        block.iter().any(|statement| match statement {
+            naga::Statement::ControlBarrier(flags) | naga::Statement::MemoryBarrier(flags) => {
+                flags.contains(naga::Barrier::SUB_GROUP)
+            }
+            naga::Statement::Block(block) => barrier(block),
+            naga::Statement::If { accept, reject, .. } => barrier(accept) || barrier(reject),
+            naga::Statement::Loop {
+                body, continuing, ..
+            } => barrier(body) || barrier(continuing),
+            naga::Statement::Switch { cases, .. } => cases.iter().any(|case| barrier(&case.body)),
+            _ => false,
+        })
+    }
     let operation = |expression: &naga::Expression| {
         matches!(
             expression,
@@ -1000,6 +1015,7 @@ fn module_uses_subgroup(module: &naga::Module) -> bool {
         .any(|function| {
             function.expressions.iter().any(|(_, e)| operation(e))
                 || function.arguments.iter().any(built_in)
+                || barrier(&function.body)
         })
 }
 

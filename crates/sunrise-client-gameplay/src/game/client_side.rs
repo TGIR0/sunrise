@@ -553,6 +553,9 @@ pub(in crate::game) mod native_spectator_shader_tests;
 #[path = "modding/native_terrain_model.rs"]
 pub(in crate::game) mod native_terrain_model;
 #[cfg(feature = "client")]
+#[path = "modding/native_text_meshes.rs"]
+pub(in crate::game) mod native_text_meshes;
+#[cfg(feature = "client")]
 #[path = "modding/native_viewed_levels.rs"]
 pub(in crate::game) mod native_viewed_levels;
 #[cfg(feature = "client")]
@@ -794,6 +797,9 @@ pub mod text_displays;
 #[cfg(test)]
 #[path = "interface/text_expression_tests.rs"]
 pub(in crate::game) mod text_expression_tests;
+#[cfg(all(test, feature = "client"))]
+#[path = "modding/text_mesh_tests.rs"]
+mod text_mesh_tests;
 #[cfg(feature = "client")]
 #[path = "mobs/thrown_item_draw.rs"]
 pub(in crate::game) mod thrown_item_draw;
@@ -1262,6 +1268,8 @@ pub struct ClientState {
         std::cell::RefCell<native_instance_groups::InstanceGroupStorage>,
     pub(in crate::game) prepared_items:
         std::cell::RefCell<native_instance_groups::PreparedItemStorage>,
+    /// Mods' retained text (`ClientTextClientHost::prepare_text`).
+    pub(in crate::game) text_meshes: std::cell::RefCell<native_text_meshes::TextMeshStorage>,
     pub(in crate::game::client_side) standalone_geometry:
         native_block_entity_draw::StandaloneGeometry,
     /// `FogRenderer`'s evolving state.
@@ -2040,6 +2048,7 @@ impl ClientState {
             world_renderer_ready: false,
             instance_groups: Default::default(),
             prepared_items: Default::default(),
+            text_meshes: Default::default(),
             standalone_geometry,
             fog: effects.fog,
             screen_fx: Default::default(),

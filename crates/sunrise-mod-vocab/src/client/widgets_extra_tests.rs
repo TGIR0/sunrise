@@ -259,3 +259,42 @@ fn a_scroll_panel_clips_and_offsets_its_content() {
     assert_eq!(record.fills[1], ([10.0, -10.0, 94.0, 500.0], 0xFFFF_FFFF));
     assert_eq!(record.fills[0], ([10.0, 20.0, 100.0, 100.0], 0x8000_0000));
 }
+
+/// #7365: `on_release` runs once, with the final value, when a mouse drag ends
+/// (`AbstractSliderButton.onRelease`); `on_change` keeps running on every step, and a keyboard
+/// edit or a release with no drag never calls `on_release`.
+#[test]
+fn a_slider_reports_the_final_value_once_when_a_drag_ends() {
+    use std::sync::{Arc, Mutex};
+    let mut host = Fake::default();
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let releases = Arc::new(Mutex::new(Vec::new()));
+    let (c, r) = (changes.clone(), releases.clone());
+    let mut slider = Slider::new(
+        [0.0, 0.0, 108.0, 20.0],
+        0.0,
+        10.0,
+        1.0,
+        0.0,
+        Text::literal("Distance"),
+    )
+    .on_change(move |value, _| c.lock().unwrap().push(value))
+    .on_release(move |value, _| r.lock().unwrap().push(value));
+    // The track runs from x 4 to 104: a click at 24 is 2, a drag to 54 is 5, then 84 is 8.
+    assert!(slider.mouse_clicked(&mut host, [24.0, 10.0], 0, 0, false));
+    assert!(slider.mouse_dragged(&mut host, [54.0, 10.0], 0, [30.0, 0.0], 0));
+    assert!(slider.mouse_dragged(&mut host, [84.0, 10.0], 0, [30.0, 0.0], 0));
+    assert!(
+        releases.lock().unwrap().is_empty(),
+        "nothing before the release"
+    );
+    assert!(slider.mouse_released(&mut host, [84.0, 10.0], 0, 0));
+    assert_eq!(*changes.lock().unwrap(), [2.0, 5.0, 8.0]);
+    assert_eq!(*releases.lock().unwrap(), [8.0]);
+    // A second release with no drag, and a keyboard edit, leave it alone.
+    assert!(!slider.mouse_released(&mut host, [84.0, 10.0], 0, 0));
+    slider.set_focused(true);
+    assert!(slider.key_pressed(&mut host, "key.keyboard.right", false, 0));
+    assert_eq!(slider.value(), 9.0);
+    assert_eq!(*releases.lock().unwrap(), [8.0]);
+}

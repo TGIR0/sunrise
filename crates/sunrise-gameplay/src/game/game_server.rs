@@ -1567,13 +1567,10 @@ impl crate::game::ServerGame<'_> {
             self.common.mining = None;
             return Ok(());
         }
-        if self.common.creative {
-            if self.server.destroy_delay == 0 {
-                self.break_block(hit.pos)?;
-                self.server.destroy_delay = 5;
-            }
-            return Ok(());
-        }
+        // A guest's creative destruction is decided at START
+        // (`ServerPlayerGameMode.handleBlockBreakAction`): `ServerPlayerGameMode.tick` only
+        // advances an already-begun dig's feedback, whatever the mode, so a guest who turned
+        // creative mid-dig breaks nothing here (#7119).
         if self.server.destroy_delay > 0 {
             return Ok(());
         }
@@ -1607,20 +1604,12 @@ impl crate::game::ServerGame<'_> {
             let (pos, ticks) = (m.pos, m.ticks);
             self.destroy_progress_event(pos, hit.face, ticks);
         }
-        let m = self.common.mining.as_mut().ok_or("mining")?;
         // ServerPlayerGameMode breaks a player's block at once only when START saw it instant
         // (its insta-mine); otherwise it waits for the client's STOP_DESTROY_BLOCK
-        // (`guest_stop_digging`), never breaking it on its own count. A guest's tick only
-        // advances feedback: a tool or block that becomes instant after START must not break
-        // the block out of reach. Breaking it here would also take the block from under the
-        // player's crack before the player's client predicts the break, so it gets neither
-        // particles nor sound.
-        if m.progress >= 1.0 && self.server.lan_acting.is_none() {
-            let pos = m.pos;
-            self.common.mining = None;
-            self.break_block(pos)?;
-            self.server.destroy_delay = 5;
-        }
+        // (`guest_stop_digging`), never breaking it on its own count. The tick only advances
+        // feedback: a tool or block that becomes instant after START must not break the block
+        // out of reach, nor take it from under the player's crack before the player's client
+        // predicts the break.
         Ok(())
     }
     pub fn tick_sleep(&mut self) {

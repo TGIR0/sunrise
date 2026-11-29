@@ -258,6 +258,11 @@ impl ServerPerf {
         self.slow.records()
     }
 
+    /// The time origin of the active capture, on the caller’s clock.
+    pub fn capture_origin(&self) -> Option<f64> {
+        self.session.as_ref().map(|session| session.origin)
+    }
+
     pub fn capturing(&self) -> bool {
         self.session.is_some()
     }
@@ -773,12 +778,12 @@ impl Session {
         }
         self.send_with_strings(Field::Spans(summary));
         self.send_with_strings(Field::Workers(workers));
-        self.send_with_strings(Field::Net(traffic));
-        self.gpu(rel, end.gpu.as_ref());
+        self.tx.send(Field::Net(traffic));
         self.send_with_strings(Field::World(world));
+        self.gpu(rel, end.gpu.as_ref());
         for mut bench in end.bench {
             bench.side = self.side as i32;
-            self.send_with_strings(Field::Bench(bench));
+            self.tx.send(Field::Bench(bench));
         }
         overhead
     }

@@ -848,41 +848,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
         .map(analyse_shape)
         .collect::<io::Result<Vec<_>>>()?;
 
-    // Fluid tags.
-    let mut fluid_definitions =
-        TagDefinitions::with_conventions("fluid").map_err(|e| invalid(e.to_string()))?;
-    let fluid_dir = root.join("data/minecraft/tags/fluid");
-    for entry in fs::read_dir(&fluid_dir)? {
-        let path = entry?.path();
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        fluid_definitions
-            .apply_json(
-                &format!("minecraft:{stem}"),
-                "vanilla",
-                &fs::read_to_string(&path)?,
-            )
-            .map_err(|e| invalid(e.to_string()))?;
-    }
-    let fluid_built = fluid_definitions
-        .bind(|name, _| FluidKind::from_name(name).and_then(FluidKind::vanilla_index));
-    let fluid_mask = |name: &str| -> u8 {
-        fluid_built
-            .tags
-            .get(name)
-            .into_iter()
-            .flatten()
-            .fold(0, |mask, kind| mask | 1 << kind)
-    };
-    let fluid_tags = FluidTags {
-        water: fluid_mask("minecraft:water"),
-        lava: fluid_mask("minecraft:lava"),
-        supports_frogspawn: fluid_mask("minecraft:supports_frogspawn"),
-        supports_lily_pad: fluid_mask("minecraft:supports_lily_pad"),
-        supports_sugar_cane_adjacently: fluid_mask("minecraft:supports_sugar_cane_adjacently"),
-        bubble_column_can_occupy: fluid_mask("minecraft:bubble_column_can_occupy"),
-    };
+    let fluid_tags = load_fluid_tags(root)?;
 
     // Per-state facts.
     let mut facts = Vec::with_capacity(table.state_count());
@@ -1276,6 +1242,29 @@ fn instrument_index(name: &str) -> u8 {
         .map_or(0, |i| i as u8)
 }
 
+/// Resolve gameplay fluid tags with the shared namespace, path and convention rules.
+fn load_fluid_tags(root: &Path) -> io::Result<FluidTags> {
+    let bound = crate::tag_layers::load(root, "fluid", &crate::loot::PackOverlay::NONE, |name| {
+        FluidKind::from_name(name).is_some()
+    })?;
+    let mask = |name: &str| -> u8 {
+        bound
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| FluidKind::from_name(id).and_then(FluidKind::vanilla_index))
+            .fold(0, |mask, kind| mask | 1 << kind)
+    };
+    Ok(FluidTags {
+        water: mask("minecraft:water"),
+        lava: mask("minecraft:lava"),
+        supports_frogspawn: mask("minecraft:supports_frogspawn"),
+        supports_lily_pad: mask("minecraft:supports_lily_pad"),
+        supports_sugar_cane_adjacently: mask("minecraft:supports_sugar_cane_adjacently"),
+        bubble_column_can_occupy: mask("minecraft:bubble_column_can_occupy"),
+    })
+}
+
 /// Minimal in-memory behaviour tables for an unsupported plant carried by a piston.
 #[cfg(test)]
 pub(super) fn inert_support_fixture() -> Behaviours {
@@ -1421,5 +1410,62 @@ impl GameplayStateSource for Value {
             volume: sound["volume"].as_f64().unwrap_or(1.0) as f32,
             pitch: sound["pitch"].as_f64().unwrap_or(1.0) as f32,
         })
+    }
+}
+
+#[cfg(test)]
+mod fluid_tag_tests {
+    use super::*;
+
+    #[test]
+    fn gameplay_fluid_tags_read_every_namespace_and_nested_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (path, json) in [
+            (
+                "minecraft/tags/fluid/water.json",
+                r#"{"values":["minecraft:water","minecraft:flowing_water"]}"#,
+            ),
+            (
+                "minecraft/tags/fluid/lava.json",
+                r#"{"values":["minecraft:lava","minecraft:flowing_lava"]}"#,
+            ),
+            (
+                "c/tags/fluid/water.json",
+                r#"{"values":["minecraft:lava"]}"#,
+            ),
+            (
+                "minecraft/tags/fluid/supports_frogspawn.json",
+                r##"{"replace":true,"values":["#c:water"]}"##,
+            ),
+            (
+                "testmod/tags/fluid/wet.json",
+                r#"{"values":["minecraft:flowing_lava"]}"#,
+            ),
+            (
+                "minecraft/tags/fluid/supports_lily_pad.json",
+                r##"{"replace":true,"values":["#testmod:wet"]}"##,
+            ),
+            (
+                "minecraft/tags/fluid/nested/extra.json",
+                r#"{"values":["minecraft:water"]}"#,
+            ),
+            (
+                "minecraft/tags/fluid/bubble_column_can_occupy.json",
+                r##"{"replace":true,"values":["#minecraft:nested/extra"]}"##,
+            ),
+        ] {
+            let path = root.join("data").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, json).unwrap();
+        }
+
+        let tags = load_fluid_tags(root).unwrap();
+        assert_eq!(tags.water, 4 | 2);
+        assert_eq!(tags.lava, 16 | 8);
+        assert_eq!(tags.supports_frogspawn, 2 | 4 | 16);
+        assert_eq!(tags.supports_lily_pad, 8);
+        assert_eq!(tags.bubble_column_can_occupy, 4);
+        assert_eq!(tags.supports_sugar_cane_adjacently, 0);
     }
 }

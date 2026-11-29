@@ -1471,7 +1471,7 @@ pub struct ItemRenderer {
     special_generation: Arc<()>,
     /// GUI items already drawn: the HUD vertices of a static item at a GUI position
     /// (`gui::draw`), which are the same every frame it stays there.
-    pub(crate) gui_drawn: Mutex<HashMap<gui::DrawnKey, Arc<[crate::hud::HudVertex]>>>,
+    pub(crate) gui_drawn: Mutex<gui::FastHashMap<gui::DrawnKey, Arc<[crate::hud::HudVertex]>>>,
     /// Vanilla 26.3's `GuiItemAtlas` / `DynamicAtlasAllocator` physical slot assignment.
     pub(crate) gui_item_atlas: Mutex<gui::GuiItemAtlasSlots>,
     max_texture_size: AtomicU32,
@@ -1797,32 +1797,158 @@ impl ItemRenderer {
             .slot_for(state, gui_scale, max_tex)
     }
 
-    /// Look up a cached resolved [`ItemRenderState`] for a plain static GUI item
-    /// (invalidated whenever `GuiItemAtlasSlots` resets or `hdr_on` flips).
-    pub fn cached_gui_plain_state(
-        &self,
-        item: &str,
-        hdr_on: bool,
-    ) -> Option<Option<Arc<ItemRenderState>>> {
-        self.gui_item_atlas
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cached_plain_state(item, hdr_on)
+    /// Whether `stack`'s item model tree (respecting `minecraft:item_model` overrides
+    /// and any selected bundle item) is context-free and eligible for GUI resolved-state memoization.
+    pub fn is_static_stack(&self, stack: &sunrise_items::items::ItemStack) -> bool {
+        let model_override = match stack
+            .extra
+            .as_deref()
+            .and_then(|e| e.other("minecraft:item_model"))
+        {
+            None => None,
+            Some(sunrise_core::nbt::Tag::String(s)) => match s.to_string() {
+                Ok(id) => Some(id),
+                Err(_) => return false,
+            },
+            Some(_) => return false,
+        };
+        if stack
+            .extra
+            .as_deref()
+            .is_some_and(|e| e.other("!minecraft:item_model").is_some())
+        {
+            return false;
+        }
+        if !self
+            .models
+            .is_static_item(&stack.item, model_override.as_deref())
+        {
+            return false;
+        }
+        if let Some(extra) = stack.extra.as_deref()
+            && extra.bundle_selected.0 >= 0
+            && let Some(selected) = extra.bundle_contents.get(extra.bundle_selected.0 as usize)
+        {
+            return self.is_static_stack(selected);
+        }
+        true
     }
 
-    /// Record a freshly resolved plain GUI item state into the atlas's resolved-state
-    /// cache (or mark it dynamic if its model tree or layers are not statically cacheable).
-    pub fn record_gui_plain_state(
+    /// Look up a previously decoded & validated `StackData` for `arc` (copy-on-write
+    /// `Arc<mod_api::Components>`) in the GUI atlas memo.
+    pub fn cached_gui_decoded_patch(
         &self,
-        item: &str,
-        state: ItemRenderState,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
         hdr_on: bool,
-    ) -> Arc<ItemRenderState> {
-        let is_static_model = self.models.is_static_plain_item(item);
+        gui_scale: f32,
+    ) -> Option<Option<Box<sunrise_items::item_data::StackData>>> {
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
         self.gui_item_atlas
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .record_plain_state(item, is_static_model, state, hdr_on)
+            .cached_decoded_patch(arc, explicit_zero_damage, hdr_on, gui_scale, max_tex)
+    }
+
+    /// Record a decoded & validated `StackData` for `arc` into the GUI atlas memo.
+    pub fn record_gui_decoded_patch(
+        &self,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
+        extra: Option<Box<sunrise_items::item_data::StackData>>,
+        hdr_on: bool,
+        gui_scale: f32,
+    ) {
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_decoded_patch(arc, explicit_zero_damage, extra, hdr_on, gui_scale, max_tex);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_decoded_patch_hits(&self) -> u64 {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .decoded_patch_hits()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_decoded_patch_len(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .decoded_patch_len()
+    }
+
+    /// Look up a cached resolved [`ItemRenderState`] and its preallocated `GuiItemAtlas`
+    /// slot (invalidated on scale reset, HDR flip, slot eviction, and resource reload).
+    pub fn cached_gui_resolved_state(
+        &self,
+        key: gui::GuiResolveKey<'_>,
+    ) -> Option<gui::CachedGuiState> {
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached_resolved_state(key, max_tex)
+    }
+
+    /// Record a freshly resolved GUI item state into the atlas's resolved-state memo
+    /// when its model tree and layers are statically cacheable, bounded by vanilla's
+    /// `GuiItemAtlas` slot capacity.
+    pub fn record_gui_resolved_state(
+        &self,
+        key: gui::GuiResolveKey<'_>,
+        state: ItemRenderState,
+    ) -> gui::CachedGuiState {
+        let is_static_model = self.is_static_stack(key.stack);
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_resolved_state(key, is_static_model, state, max_tex)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_hits(&self) -> u64 {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_hits()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_misses(&self) -> u64 {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_misses()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_len(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_capacity(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_capacity()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_atlas_used_len(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .used_len()
     }
 
     /// `ModelBakery` item baking, cached per model.

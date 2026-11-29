@@ -224,6 +224,41 @@ fn run(
     }
 }
 
+/// #6416: a scene block at either end of the `i32` positions, whose faces cull toward the edge,
+/// draws through `draw_scene` without overflowing (the neighbour past the edge is no position,
+/// so the face is kept), viewed from the outward side.
+#[test]
+#[ignore = "daily"]
+fn a_scene_block_at_the_i32_edge_draws_without_overflow() {
+    use sunrise_gameplay_common::game::api_values::TryIntoApi as _;
+    crate::game::server_side::native_entity_refs::tests::with_client_game(|game| {
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap()
+            .try_into_api()
+            .unwrap();
+        let at_origin = Scene::new(vec![mod_api::SceneBlock::new([0, 0, 0], stone, None)]);
+        let (result, drawn) = draw(game, &at_origin, view());
+        assert_eq!(result, Ok(()));
+        assert!(drawn > 0, "a stone block draws");
+        // Each edge, seen from outside it: east of +x, below -y, south of +z, west of -x.
+        for (pos, yaw, pitch) in [
+            ([i32::MAX, 0, 0], 90.0, 0.0),
+            ([0, i32::MIN, 0], 0.0, -89.0),
+            ([0, 0, i32::MAX], 0.0, 0.0),
+            ([i32::MIN, 0, 0], -90.0, 0.0),
+        ] {
+            let scene = Scene::new(vec![mod_api::SceneBlock::new(pos, stone, None)]);
+            let centre = pos.map(|v| v as f32 + 0.5);
+            let (result, _) = draw(game, &scene, SceneView::new(centre, yaw, pitch, 20.0));
+            assert_eq!(result, Ok(()), "{pos:?}");
+        }
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_scene_of_blocks_alone_keeps_no_state_and_reads_no_clock() {

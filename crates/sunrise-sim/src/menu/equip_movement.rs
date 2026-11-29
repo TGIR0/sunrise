@@ -152,7 +152,7 @@ impl Menu {
             can_equip => scan(can_equip),
         }
         if let Some((dest, max)) = chosen {
-            let part = split(stack, stack.count.min(max));
+            let part = stack.split_off(stack.count.min(max));
             self.store_transfer_remainder(origin, stack);
             self.set_by_player(env, dest, Some(part));
             if matches!(self.kind, Kind::Anvil | Kind::Grindstone) {

@@ -168,12 +168,13 @@ const RESOLVED_INPUT_FILES: &[&str] = &[
     "block-tags.json",
     "cached-collision.nbt",
 ];
+#[cfg(test)]
 const FLUID_TAGS_DIR: &str = "data/minecraft/tags/fluid";
 
 impl Cache {
     fn fingerprint(&self, registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
         let mut hasher = Sha256::new();
-        hasher.update(b"sunrise resolved behaviours 2");
+        hasher.update(b"sunrise resolved behaviours 3");
         hasher.update(self.sources_digest(root)?);
         for kind in ["block", "fluid"] {
             let entries = crate::tag_layers::convention::json_entries(kind);
@@ -214,9 +215,15 @@ impl Cache {
             .iter()
             .map(|relative| root.join(relative))
             .collect();
-        let mut fluids: Vec<PathBuf> = fs::read_dir(root.join(FLUID_TAGS_DIR))?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<_>>()?;
+        let data = root.join("data");
+        let mut fluids = Vec::new();
+        for namespace in crate::json_folder::namespaces(&data) {
+            match crate::json_folder::list(&data.join(namespace).join("tags/fluid")) {
+                Ok(files) => fluids.extend(files.into_iter().map(|(_, path)| path)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         fluids.sort();
         paths.extend(fluids);
         self.paths_digest(root, &paths)

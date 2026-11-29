@@ -124,7 +124,53 @@ pub trait DataMap: Send + Sync + 'static {
     fn supports_tags(&self) -> bool {
         true
     }
+    /// Every entry of this map with its value decoded through [`decode`](Self::decode), in
+    /// entry-ID order (`IRegistryExtension.getDataMap`): the typed counterpart of
+    /// [`data_map_entries`]. Each item is the entry's full ID and its value, or
+    /// [`DataMapError::Undecodable`] for an entry whose value `decode` refuses, as the
+    /// per-entry `data` read reports it; the other entries still follow. An unavailable map or
+    /// one this host does not hold is the outer error. Values are decoded as the iterator
+    /// advances, not stored; build the decoded map once in `data_maps_updated` if a mod reads
+    /// it often.
+    fn entries<'host>(
+        &'host self,
+        host: &'host dyn Host,
+    ) -> Result<DataMapEntries<'host, Self>, DataMapError>
+    where
+        Self: Sized,
+    {
+        let rows = data_map_entries(host, <Self::Entry as entry::Entry>::REGISTRY, self.id())?;
+        Ok(DataMapEntries {
+            rows: rows.iter(),
+            map: self,
+        })
+    }
 }
+
+/// The decoded rows of a whole data map, from [`DataMap::entries`]: `(entry ID, value)` in
+/// entry-ID order, a refused decode as [`DataMapError::Undecodable`].
+// no wire: a borrowed iterator over the host's published rows, read in the calling mod.
+// exhaustive: its fields are private; only DataMap::entries builds one.
+pub struct DataMapEntries<'host, M: DataMap> {
+    rows: std::slice::Iter<'host, (String, Tag)>,
+    map: &'host M,
+}
+
+impl<'host, M: DataMap> Iterator for DataMapEntries<'host, M> {
+    type Item = (&'host str, Result<M::Value, DataMapError>);
+    fn next(&mut self) -> Option<Self::Item> {
+        let (id, value) = self.rows.next()?;
+        Some((
+            id.as_str(),
+            self.map.decode(value).ok_or(DataMapError::Undecodable),
+        ))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
+}
+
+impl<M: DataMap> ExactSizeIterator for DataMapEntries<'_, M> {}
 
 type NetworkValueFn = Box<dyn Fn(&Tag) -> Option<Tag> + Send + Sync>;
 type MergeFn = Box<dyn Fn(&Identifier, &Tag, &Tag) -> Result<Tag, String> + Send + Sync>;
@@ -995,6 +1041,30 @@ mod tests {
             number(value)
         }
     }
+    /// #7369: the whole map, decoded with the map's own `decode`, in entry-ID order; the
+    /// stick's string refuses as `Undecodable` and the walk goes on. An unregistered map and a
+    /// host with no game are the outer error.
+    #[test]
+    fn a_whole_map_reads_decoded_in_entry_order() {
+        let maps = Maps::new();
+        let rows: Vec<_> = Emc.entries(&maps).unwrap().collect();
+        assert_eq!(
+            rows,
+            [
+                ("test:coal", Ok(10)),
+                ("test:stick", Err(DataMapError::Undecodable)),
+            ]
+        );
+        assert_eq!(Emc.entries(&maps).unwrap().len(), 2);
+        let stone: Vec<_> = Hardness.entries(&maps).unwrap().collect();
+        assert_eq!(stone, [("test:stone", Ok(3))]);
+        assert!(matches!(
+            Unregistered.entries(&maps),
+            Err(DataMapError::UnknownType)
+        ));
+        assert!(matches!(Emc.entries(&Bare), Err(DataMapError::Unavailable)));
+    }
+
     /// A map no mod registered.
     struct Unregistered;
     impl DataMap for Unregistered {

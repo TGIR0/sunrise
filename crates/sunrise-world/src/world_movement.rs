@@ -8,12 +8,13 @@ use crate::{
     entity_obstruction::EntityIdentity,
 };
 use sunrise_core::geometry::{
-    Aabb, Axis, ShapeOp, Vec3, VoxelShape, entity_collision_bounds, oriented::OrientedCollider,
-    try_resolve_step_movement_oriented_into,
+    Aabb, Axis, MovementCollider, ShapeOp, Vec3, VoxelShape, entity_collision_bounds,
+    oriented::OrientedCollider, try_resolve_step_movement_colliders_into,
 };
 
 /// How far below the feet `Entity.getAvailableSpaceBelow` looks for ground.
 const GROUND_RANGE: f64 = 1.0;
+const MAX_RETAINED_SHAPE_BYTES: usize = 64 * 1024;
 
 pub trait EntityMovementWorld {
     type Error;
@@ -54,6 +55,10 @@ thread_local! {
     /// so repeated entity moves allocate no scratch vector.
     static SHAPES: std::cell::RefCell<Vec<VoxelShape>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The collected movement colliders (unit cubes + voxel shapes) of the move in progress,
+    /// kept between queries so repeated entity moves allocate no scratch vector.
+    static MOVEMENT_COLLIDERS: std::cell::RefCell<Vec<MovementCollider>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A move's list of colliders, borrowed from the thread's reusable one and given back empty.
@@ -72,8 +77,7 @@ impl Drop for Colliders {
     }
 }
 
-/// A collision query's scratch shape list, borrowed from the thread's reusable one and given
-/// back empty.
+/// Reuse ordinary collision scratch without pinning an exceptional sweep to the thread.
 struct Shapes(Vec<VoxelShape>);
 
 impl Shapes {
@@ -84,8 +88,29 @@ impl Shapes {
 
 impl Drop for Shapes {
     fn drop(&mut self) {
-        self.0.clear();
-        SHAPES.with(|list| *list.borrow_mut() = std::mem::take(&mut self.0));
+        if self.0.capacity() <= MAX_RETAINED_SHAPE_BYTES / std::mem::size_of::<VoxelShape>() {
+            self.0.clear();
+            SHAPES.with(|list| *list.borrow_mut() = std::mem::take(&mut self.0));
+        }
+    }
+}
+
+/// A movement query's scratch collider list, borrowed from the thread's reusable one and given
+/// back empty.
+struct MovementColliders(Vec<MovementCollider>);
+
+impl MovementColliders {
+    fn take() -> Self {
+        Self(MOVEMENT_COLLIDERS.with(|list| std::mem::take(&mut *list.borrow_mut())))
+    }
+}
+
+impl Drop for MovementColliders {
+    fn drop(&mut self) {
+        if self.0.capacity() <= MAX_RETAINED_SHAPE_BYTES / std::mem::size_of::<MovementCollider>() {
+            self.0.clear();
+            MOVEMENT_COLLIDERS.with(|list| *list.borrow_mut() = std::mem::take(&mut self.0));
+        }
     }
 }
 
@@ -136,8 +161,8 @@ where
     let candidate_budget = scan_cells(sweep).map_or(request.candidate_budget, |cells| {
         cells.max(request.candidate_budget)
     });
-    let mut shapes = Shapes::take();
-    try_resolve_step_movement_oriented_into(
+    let mut shapes = MovementColliders::take();
+    try_resolve_step_movement_colliders_into(
         request.movement,
         request.bounds,
         request.max_step,
@@ -145,19 +170,20 @@ where
         &colliders.0,
         &mut shapes.0,
         |bounds, shapes| {
-            shapes.extend_from_slice(&entities);
+            shapes.extend(entities.iter().cloned().map(MovementCollider::Voxel));
             if let Some(border) = world
                 .movement_border(request.entity, bounds)
                 .map_err(CollisionScanError::World)?
             {
-                shapes.push(border);
+                shapes.push(MovementCollider::Voxel(border));
             }
-            for hit in
-                BlockCollisionScan::new(world, request.context, bounds, false, candidate_budget)?
-            {
-                shapes.push(hit?.shape);
-            }
-            Ok(())
+            BlockCollisionScan::collect_colliders(
+                world,
+                request.context,
+                bounds,
+                candidate_budget,
+                shapes,
+            )
         },
     )
 }
@@ -270,18 +296,136 @@ fn in_range_of_ground_among(bounds: Aabb, colliders: &[VoxelShape]) -> bool {
 }
 
 #[cfg(test)]
+mod movement_scratch_tests {
+    use super::ground_range_tests::{block, body};
+    use super::*;
+
+    #[test]
+    fn oversized_shape_scan_keeps_its_result_and_releases_scratch() {
+        use crate::{block_collision_scan::CollisionBlock, registry::BlockStateId};
+        use std::convert::Infallible;
+        use sunrise_core::position::{BlockPos, ChunkPos};
+
+        #[derive(Default)]
+        struct Floor {
+            shapes: usize,
+            obstacle_after: Option<usize>,
+        }
+
+        const OBSTACLE: BlockPos = BlockPos::new(80, 1, 80);
+
+        impl BlockCollisionWorld for Floor {
+            type Error = Infallible;
+            type Chunk = ();
+
+            fn collision_chunk(&mut self, _: ChunkPos) -> Result<Option<()>, Infallible> {
+                Ok(Some(()))
+            }
+
+            fn collision_block(
+                &mut self,
+                _: (),
+                pos: BlockPos,
+            ) -> Result<CollisionBlock, Infallible> {
+                Ok(CollisionBlock {
+                    state: BlockStateId(0),
+                    large_collision_shape: false,
+                    moving_piston: false,
+                    empty_shape: pos.y != 0 && pos != OBSTACLE,
+                })
+            }
+
+            fn is_suffocating(
+                &mut self,
+                _: (),
+                _: CollisionBlock,
+                _: BlockPos,
+            ) -> Result<bool, Infallible> {
+                Ok(false)
+            }
+
+            fn context_shape(
+                &mut self,
+                _: CollisionBlock,
+                pos: BlockPos,
+                _: &CollisionContext<'_>,
+            ) -> Result<VoxelShape, Infallible> {
+                if pos == OBSTACLE {
+                    self.obstacle_after = Some(self.shapes);
+                }
+                self.shapes += 1;
+                Ok(block(0.0, 0.0, 0.0))
+            }
+        }
+
+        impl EntityMovementWorld for Floor {
+            type Error = Infallible;
+
+            fn entity_collisions(
+                &mut self,
+                _: EntityIdentity,
+                _: Aabb,
+            ) -> Result<Vec<VoxelShape>, Infallible> {
+                Ok(Vec::new())
+            }
+
+            fn movement_border(
+                &mut self,
+                _: EntityIdentity,
+                _: Aabb,
+            ) -> Result<Option<VoxelShape>, Infallible> {
+                Ok(None)
+            }
+        }
+
+        let mut floor = Floor::default();
+        let resolve = |floor: &mut Floor, stride| {
+            resolve_world_movement(
+                floor,
+                MovementRequest {
+                    entity: EntityIdentity(0),
+                    context: CollisionContext::empty(false),
+                    bounds: body(1.0),
+                    movement: Vec3::new(stride, -0.125, stride),
+                    max_step: 0.0,
+                    on_ground: true,
+                    candidate_budget: 0,
+                },
+            )
+            .unwrap()
+        };
+        let retained = || {
+            MOVEMENT_COLLIDERS.with(|scratch| {
+                scratch.borrow().capacity() * std::mem::size_of::<MovementCollider>()
+            })
+        };
+        assert_eq!(resolve(&mut floor, 0.25), Vec3::new(0.25, 0.0, 0.25));
+        assert!((1..=MAX_RETAINED_SHAPE_BYTES).contains(&retained()));
+        floor.shapes = 0;
+        assert_eq!(resolve(&mut floor, 80.0), Vec3::new(80.0, 0.0, 79.4));
+        assert!(
+            floor.obstacle_after.unwrap() * std::mem::size_of::<MovementCollider>()
+                > MAX_RETAINED_SHAPE_BYTES
+        );
+        assert!(retained() <= MAX_RETAINED_SHAPE_BYTES);
+        assert_eq!(resolve(&mut floor, 0.25), Vec3::new(0.25, 0.0, 0.25));
+        assert!((1..=MAX_RETAINED_SHAPE_BYTES).contains(&retained()));
+    }
+}
+
+#[cfg(test)]
 mod ground_range_tests {
     use super::*;
 
     /// A full block's collision shape, in world coordinates.
-    fn block(x: f64, y: f64, z: f64) -> VoxelShape {
+    pub(super) fn block(x: f64, y: f64, z: f64) -> VoxelShape {
         let corner = |dx, dy, dz| Vec3::new(x + dx, y + dy, z + dz);
         VoxelShape::from_box(Aabb::new(corner(0.0, 0.0, 0.0), corner(1.0, 1.0, 1.0)))
             .expect("a unit cube")
     }
 
     /// A player's box, feet at `y`.
-    fn body(y: f64) -> Aabb {
+    pub(super) fn body(y: f64) -> Aabb {
         Aabb::new(Vec3::new(0.0, y, 0.0), Vec3::new(0.6, y + 1.8, 0.6))
     }
 

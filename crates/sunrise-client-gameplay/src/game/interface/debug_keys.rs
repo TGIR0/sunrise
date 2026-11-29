@@ -504,7 +504,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// `DebugEntryFps`.
     pub(in crate::game::client_side) fn debug_fps_line(&self, d: &mut debug_overlay::Displayer) {
-        let limit = self.framerate_limit();
+        let (limit, cap) = self.framerate_limit_and_cap();
         let present = self
             .client
             .renderer
@@ -536,10 +536,11 @@ impl crate::game::ClientGame<'_> {
         d.priority(format!(
             "{} fps{generated} T: {}{present} @{refresh}Hz{}",
             self.client.fps.round() as i32,
-            if limit == 260 {
-                "inf".into()
-            } else {
-                limit.to_string()
+            match (limit, cap) {
+                (260, _) => "inf".into(),
+                // Sunrise: which of its settings caps it, where one does (#7242).
+                (limit, Some(cap)) => format!("{limit} ({})", cap.label()),
+                (limit, None) => limit.to_string(),
             },
             self.debug_fps_suffix(),
         ));

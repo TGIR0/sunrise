@@ -251,7 +251,7 @@ fn singleton_live_owner_is_not_reported_as_departed() {
     impl mod_api::Hooks for Witness {
         fn entity_leave_level(
             &self,
-            _: &mut dyn mod_api::ServerHost,
+            _: mod_api::HostSide<'_>,
             _: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
             self.0.fetch_add(1, Ordering::Relaxed);

@@ -209,7 +209,21 @@ impl ClientGame<'_> {
         let pos = match world {
             Some(d) if !GUI => {
                 let p = d.previous.lerp(d.position, alpha);
-                glam::DVec3::new(p.x, p.y, p.z)
+                let pos = glam::DVec3::new(p.x, p.y, p.z);
+                self.run_stock_render_state_modifiers("minecraft:ender_dragon", d.id, || {
+                    super::native_render_state_modifiers::basic_entity_render_state(
+                        d.id,
+                        a,
+                        d.ticks as f32 + a,
+                        d.yaw,
+                        0.0,
+                        pos.to_array(),
+                        [16.0, 8.0],
+                        8.0 * 0.85,
+                        camera,
+                    )
+                });
+                pos
             }
             _ => glam::DVec3::ZERO,
         };

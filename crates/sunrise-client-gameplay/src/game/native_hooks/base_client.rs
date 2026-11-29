@@ -485,8 +485,9 @@ impl crate::game::ClientGame<'_> {
     /// The frame rate this window is about to be held to: Max Framerate after the
     /// inactivity throttle and Battery Mode (260 is unlimited). `focused` is whether the
     /// window has focus, `minimized` whether it is minimised and `in_world` whether a world
-    /// is open. A mod may lower `limit`, as Dynamic FPS does for a window in the background:
-    /// Sunrise keeps the lower of its own limit and the mod's, and ignores values below 1.
+    /// is open. A mod's answer takes the game's place (`framerate_limit` version 2): it may
+    /// lower `limit` or raise it up to unlimited (260), `0` skips the frame's render, and
+    /// below 0 keeps the game's limit.
     pub(crate) fn native_framerate_limit(
         &self,
         focused: bool,
@@ -517,18 +518,89 @@ impl crate::game::ClientGame<'_> {
     }
     /// Item `item`'s icon (`mymod:machine`) with its top left at `at`,
     /// `size` GUI pixels square (16 in a slot); false for an unknown item.
-    pub(in crate::game) fn native_item(
+    /// Look up `key`'s canonical item id and whether it exists in `self.common.res.items()`,
+    /// reusing the registry's `Arc<str>` allocation when registered.
+    pub(in crate::game) fn lookup_gui_item_id(
+        &self,
+        key: mod_api::ItemKey,
+    ) -> Option<(Arc<str>, bool)> {
+        let id = mod_api::__private::item_key_id(key)?;
+        if let Some((canonical, _)) = self.common.res.items().items.get_key_value(id) {
+            Some((Arc::clone(canonical), true))
+        } else {
+            Some((Arc::from(id), false))
+        }
+    }
+
+    /// Encode a `mod_api::ItemStack` for GUI drawing, memoizing decoded & validated
+    /// component patches inside `GuiItemAtlasSlots` keyed on the stack's copy-on-write
+    /// `Arc<Components>` pointer (and explicit zero-damage flag).
+    pub(in crate::game) fn gui_encode_stack(
+        &self,
+        value: &mod_api::ItemStack,
+        item: Arc<str>,
+        gui_scale: f32,
+    ) -> Result<ItemStack, mod_api::StackWriteError> {
+        let explicit_zero_damage = value.damage_component() == Some(0);
+        let Some(arc) = mod_api::__private::item_stack_components_arc(value) else {
+            if !explicit_zero_damage {
+                return Ok(ItemStack {
+                    item,
+                    count: value.count(),
+                    damage: value.damage(),
+                    extra: None,
+                });
+            }
+            return sunrise_gameplay_common::game::api_values::encode_stack(value, item);
+        };
+        let hdr_on = self.client.renderer.0.as_ref().is_some_and(|r| r.hdr_on());
+        let renderer = &self.client.client_pack.item_renderer;
+        if let Some(extra) =
+            renderer.cached_gui_decoded_patch(arc, explicit_zero_damage, hdr_on, gui_scale)
+        {
+            return Ok(ItemStack {
+                item,
+                count: value.count(),
+                damage: value.damage(),
+                extra,
+            });
+        }
+        let stack = sunrise_gameplay_common::game::api_values::encode_stack(value, item)?;
+        renderer.record_gui_decoded_patch(
+            arc,
+            explicit_zero_damage,
+            stack.extra.clone(),
+            hdr_on,
+            gui_scale,
+        );
+        Ok(stack)
+    }
+
+    /// Item `item`'s icon drawn at `at`, `size` GUI pixels square, when the caller has
+    /// already verified `item` exists in `self.common.res.items()`.
+    pub(in crate::game) fn native_item_registered(
         &self,
         batch: &mut HudBatch,
-        item: &str,
+        item: Arc<str>,
         at: [f32; 2],
         size: f32,
     ) -> bool {
-        if self.common.res.items().get(item).is_none() {
-            return false;
-        }
         let start = batch.vertices.len();
-        self.draw_item_model(batch, &ItemStack::new(item, 1), at[0], at[1], 0);
+        self.draw_item_model(
+            batch,
+            &ItemStack {
+                item,
+                count: 1,
+                damage: 0,
+                extra: None,
+            },
+            at[0],
+            at[1],
+            0,
+        );
+        // Intentional: skipping `scale_since` at the native 16px size is the exact path;
+        // `scale_since` at factor 1.0 subtracts and re-adds the pivot in `f32` (1-ULP drift)
+        // and splits tail scissor runs.
         if size != 16.0 {
             batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         }
@@ -557,37 +629,40 @@ impl crate::game::ClientGame<'_> {
         self.fire_item_decorations(stack, x, y, draw);
     }
     /// Item `item`'s icon drawn with model `model` (`minecraft:paper` as
-    /// `mymod:wheel_icon`, an `item_model` of a content mod's), as `native_item`
-    /// draws one; false for an unknown item.
+    /// `mymod:wheel_icon`, an `item_model` of a content mod's), as `native_item_registered`
+    /// draws one, when the caller has already verified `item` exists in `self.common.res.items()`.
     pub(in crate::game) fn native_item_model(
         &self,
         batch: &mut HudBatch,
-        item: &str,
+        item: Arc<str>,
         model: &str,
         at: [f32; 2],
         size: f32,
     ) -> bool {
-        if self.common.res.items().get(item).is_none() {
-            return false;
-        }
-        let mut stack = ItemStack::new(item, 1);
         let mut data = sunrise_items::item_data::StackData::default();
         data.set_other(
             "minecraft:item_model",
             Some(sunrise_core::nbt::Tag::String(model.into())),
         );
-        stack.extra = Some(Box::new(data));
+        let stack = ItemStack {
+            item,
+            count: 1,
+            damage: 0,
+            extra: Some(Box::new(data)),
+        };
         let start = batch.vertices.len();
         self.draw_item_model(batch, &stack, at[0], at[1], 0);
+        // Intentional: skipping `scale_since` at 16px is the exact path (avoids 1-ULP pivot
+        // drift and tail-scissor splits from `scale_since` at factor 1.0).
         if size != 16.0 {
             batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         }
         true
     }
     /// Draw a stack and its slot decorations, except the count, at `at`,
-    /// `size` GUI pixels square. False when nothing was drawn: an unknown item
-    /// or an empty stack (air, or a count of 0, as `ItemStack.isEmpty`).
-    pub(in crate::game) fn native_item_stack(
+    /// `size` GUI pixels square, when the caller has already verified `stack.item`
+    /// exists in `self.common.res.items()`. False for an empty stack (air or count 0).
+    pub(in crate::game) fn native_item_stack_registered(
         &self,
         batch: &mut HudBatch,
         stack: &ItemStack,
@@ -599,12 +674,11 @@ impl crate::game::ClientGame<'_> {
         if &*stack.item == "minecraft:air" || stack.count == 0 {
             return false;
         }
-        if self.common.res.items().get(&stack.item).is_none() {
-            return false;
-        }
         let start = batch.vertices.len();
         self.draw_item_model(batch, stack, at[0], at[1], 0);
         self.draw_item_decorations(batch, stack, at[0], at[1], Some(""));
+        // Intentional: skipping `scale_since` at 16px is the exact path (avoids 1-ULP pivot
+        // drift and tail-scissor splits from `scale_since` at factor 1.0).
         if size != 16.0 {
             batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         }

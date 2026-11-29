@@ -306,7 +306,9 @@ pub(in crate::game) mod tests {
         write(&native, NATIVE_MODEL, b"{}");
 
         let mut mods = ModsState {
-            native: Arc::new(Runtime::load(&root.join("sunrise-client"), BUILT).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&root.join("sunrise-client"), BUILT, &[]).unwrap(),
+            ),
             dev: vec![demo, missing],
             ..Default::default()
         };
@@ -346,7 +348,9 @@ pub(in crate::game) mod tests {
         let native = native_folder(root);
         write(&native, foreign, b"return 2");
         let mut mods = ModsState {
-            native: Arc::new(Runtime::load(&root.join("sunrise-client"), BUILT).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&root.join("sunrise-client"), BUILT, &[]).unwrap(),
+            ),
             dev: vec![demo.clone()],
             ..Default::default()
         };

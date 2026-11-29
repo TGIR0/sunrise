@@ -105,6 +105,14 @@ pub fn block_entity_type_listens(hook: HookId, id: &str) -> bool {
             .is_some_and(|table| !table.block_entity_kind(|| Some(id)).is_empty())
 }
 
+/// Whether this block has a block entity Part subscribing to `hook`.
+pub fn block_entity_block_listens(hook: HookId, block: &str) -> bool {
+    has_part_hook(hook)
+        && parts(hook, "block entity routing")
+            .for_hook(hook)
+            .is_some_and(|table| !table.block_entity(|| Some(block)).is_empty())
+}
+
 impl HookParts {
     pub(crate) fn block_entity<'k>(
         &self,
@@ -155,17 +163,25 @@ pub struct BlockProviders<T: ?Sized + 'static> {
 impl<T: ?Sized + 'static> BlockProviders<T> {
     pub(crate) fn at(key: &CapabilityKey<T>, site: BlockCapabilitySite) -> Option<Self> {
         let tables = &installed()?.keys;
-        let entity = providers_at(
-            &tables.capabilities,
-            key.name,
-            site.kind
-                .and_then(crate::content::registry_keys::block_entity_type_name),
-        );
-        let block = providers_at(
-            &tables.block_capabilities,
-            key.name,
-            crate::content::registry_keys::block_id(site.state.block()),
-        );
+        let entity = if tables.capabilities.is_empty() {
+            &[]
+        } else {
+            providers_at(
+                &tables.capabilities,
+                key.name,
+                site.kind
+                    .and_then(crate::content::registry_keys::block_entity_type_name),
+            )
+        };
+        let block = if tables.block_capabilities.is_empty() {
+            &[]
+        } else {
+            providers_at(
+                &tables.block_capabilities,
+                key.name,
+                crate::content::registry_keys::block_id(site.state.block()),
+            )
+        };
         if entity.is_empty() && block.is_empty() {
             return None;
         }

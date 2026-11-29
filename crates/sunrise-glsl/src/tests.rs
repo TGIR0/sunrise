@@ -1569,6 +1569,26 @@ fn only_a_real_subgroup_operation_sets_uses_subgroup() {
     assert!(compute_uses_subgroup(&built_in));
 }
 
+/// A subgroup barrier alone makes a subgroup shader (#7202), wherever it is: at the top of
+/// `main`, or nested in an `if`, a loop or a switch.
+#[test]
+fn a_subgroup_barrier_alone_sets_uses_subgroup() {
+    let head = "#version 450\n#extension GL_KHR_shader_subgroup_basic : enable\n\
+                layout(local_size_x = 8) in;\nlayout(std430) buffer Out { uint values[]; };\n";
+    for body in [
+        "subgroupBarrier(); values[gl_GlobalInvocationID.x] = 1u;",
+        "if (gl_GlobalInvocationID.x > 3u) { subgroupBarrier(); } values[0] = 1u;",
+        "for (uint i = 0u; i < 2u; i++) { { subgroupBarrier(); } } values[0] = 1u;",
+        "switch (gl_GlobalInvocationID.x) { case 1u: subgroupBarrier(); break; default: break; } values[0] = 1u;",
+    ] {
+        let source = format!("{head}void main() {{ {body} }}\n");
+        assert!(compute_uses_subgroup(&source), "{body}");
+    }
+    // A workgroup barrier is not a subgroup one.
+    let plain = format!("{head}void main() {{ barrier(); values[0] = 1u; }}\n");
+    assert!(!compute_uses_subgroup(&plain));
+}
+
 /// [`translate_compute_expanded`] translates an already-expanded compute shader without reading
 /// [`Inputs::includes`] again, expands [`Inputs::defines`] in the shader body, and preserves
 /// authored locations where known (and stage-level `0:0` diagnostics otherwise).

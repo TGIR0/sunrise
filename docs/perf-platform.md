@@ -157,6 +157,8 @@ and the web UI's address.
 
 ## 3. The capture: `.hzperf`
 
+Client frame totals count only redraw intervals that start after capture setup. The opening partial frame is outside the frame count, timing totals, and worst-frame list.
+
 The CPU columns preserve measurement availability. Ignore the paired CPU value when `cpu_unmeasured` is
 true on a `SpanCost`, `SpanTotal`, `SlowEvent` or `WorstUnit`, when `SpanSummary.cpu_total_unmeasured`
 is true for the total, or when a zero-based row index occurs in `SpanBlock.cpu_unmeasured_rows`.
@@ -362,9 +364,11 @@ message Warning { Side side = 1; double t = 2; WarningCode code = 3; repeated do
 
 message SpanSummary {
   Side side = 1; uint32 thread = 2; Unit unit = 3; uint64 count = 4;
-  repeated SpanTotal spans = 5;            // name, parent, depth, wall_ms, cpu_ms, seen
+  repeated SpanTotal spans = 5;            // name, parent, depth, wall_ms, cpu_ms, seen, cpu_unmeasured = 7
   Histogram histogram = 6;                 // edges_ms, counts
-  repeated WorstUnit worst = 7;            // the 16 worst ticks or frames with their full span trees
+  repeated WorstUnit worst = 7;            // the 16 worst units with full span trees and cpu_unmeasured = 6
+  double wall_ms_total = 8; double cpu_ms_total = 9; TimingSummary timing = 10;
+  bool cpu_total_unmeasured = 11;
 }
 
 message Workers { Side side = 1; repeated WorkerKind kinds = 2; }  // kind, jobs, cpu_cores, ms_per_job

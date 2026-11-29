@@ -285,6 +285,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `BlockState.randomTick` followed by the fluid's random tick.
     pub fn random_tick_at(&mut self, pos: BlockPos) {
         let state = self.state(pos);
+        self.random_tick_at_state(pos, state);
+    }
+
+    /// [`Self::random_tick_at`] with the caller's already-read block state at `pos`.
+    pub fn random_tick_at_state(&mut self, pos: BlockPos, state: BlockStateId) {
         sunrise_threads::work::set_block(self.b.block(state).0);
         if self.b.is_randomly_ticking(state) {
             let (mut current, mut handled) = (state, false);
@@ -1984,6 +1989,26 @@ impl Behaviours {
             next_ticking(level, from).map(|min_y| (min_y, RandomTickMaskUpdate::Replace(None)))
         });
     }
+    /// `ServerLevel.tickChunk` precipitation draws (before section random ticks).
+    pub fn tick_chunk_precipitation<L: LevelAccess>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        chunk: ChunkPos,
+    ) {
+        let speed = level.game_rules().random_tick_speed;
+        if speed <= 0 {
+            return;
+        }
+        let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
+        sunrise_threads::work::set_chunk(chunk.x, chunk.z);
+        for _ in 0..speed {
+            if level.random().next_int_bound(48).unwrap_or(1) == 0 {
+                let pos = ticks.block_random_pos(min_x, 0, min_z, 15);
+                self.tick_precipitation(level, ticks, pos);
+            }
+        }
+    }
     /// [`Self::tick_chunk_random`], where `next_ticking` may also give the
     /// section's [`RandomTickMask`]: a drawn position outside it is not read,
     /// as its random tick would do nothing. The draws are the same. After a
@@ -2001,13 +2026,7 @@ impl Behaviours {
             return;
         }
         let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
-        sunrise_threads::work::set_chunk(chunk.x, chunk.z);
-        for _ in 0..speed {
-            if level.random().next_int_bound(48).unwrap_or(1) == 0 {
-                let pos = ticks.block_random_pos(min_x, 0, min_z, 15);
-                self.tick_precipitation(level, ticks, pos);
-            }
-        }
+        self.tick_chunk_precipitation(level, ticks, chunk);
         let mut from = level.min_y();
         let mut mask = None;
         while let Some((min_y, update)) = next_ticking(level, from) {
@@ -2058,6 +2077,16 @@ impl Behaviours {
         pos: BlockPos,
     ) {
         self.sim(level, ticks).random_tick_at(pos);
+    }
+    /// [`Self::random_tick`] with the caller's already-read block state at `pos`.
+    pub fn random_tick_state<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) {
+        self.sim(level, ticks).random_tick_at_state(pos, state);
     }
     /// `LightningBolt.clearCopperOnLightningStrike` for the block at `struck`.
     pub fn lightning_clear_copper<L: LevelAccess + ?Sized>(

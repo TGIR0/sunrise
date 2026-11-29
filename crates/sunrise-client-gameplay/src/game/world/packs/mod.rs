@@ -700,6 +700,7 @@ impl crate::game::ClientGame<'_> {
             game.client.standalone_geometry = standalone_geometry;
             game.client.instance_groups.borrow_mut().clear();
             game.client.prepared_items.borrow_mut().clear();
+            game.client.text_meshes.borrow_mut().clear();
             if let Some(renderer) = &game.client.renderer.0 {
                 renderer.clear_mod_meshes();
                 renderer.clear_mod_uniforms();

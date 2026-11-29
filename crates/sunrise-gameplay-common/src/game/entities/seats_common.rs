@@ -42,11 +42,15 @@ impl Seat {
     }
 
     pub fn place_mob(mob: &mut sunrise_sim::mobs::Mob, at: Vec3) {
+        // A seated mob is a passenger before its position is written, so Shulker.setPos keeps it exact;
+        // the rider-position override path reaches here without `position_mob`.
+        mob.extra.passenger = true;
+        // A seated mob is a passenger before its position is written, so Shulker.setPos keeps it exact.
+        mob.extra.passenger = true;
         sunrise_sim::mobs::living::teleports::snap_to(mob, at);
         mob.velocity = Vec3::ZERO;
         mob.fall_distance = 0.0;
         mob.ground.on_ground = false;
-        mob.extra.passenger = true;
         mob.ai.nav.stop();
     }
     /// `Entity.getDismountLocationForPassenger`: `(getX(), getBoundingBox().maxY, getZ())`.

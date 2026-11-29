@@ -7,7 +7,9 @@
 //! list (`gbuffers_water`), a block `block.properties` does not list, and a block past every
 //! listed state; and its `shadow` program writes them into `shadowcolor0`, which its `final`
 //! shows, for a solid, a cutout and a water quad. And a build the game no longer wants (its Iris
-//! compatibility changed while it built, #6054) is dropped by the poll, never installed. Asset-free; run with throwaway SUNRISE_HOME, SUNRISE_LAUNCHER_HOME,
+//! compatibility changed while it built, #6054) is dropped by the poll, never installed. And
+//! sections uploaded before the game keeps the quads' sources (a renderer made on a resource
+//! reload, #7257) are meshed again once it does. Asset-free; run with throwaway SUNRISE_HOME, SUNRISE_LAUNCHER_HOME,
 //! XDG_DATA_HOME and XDG_CONFIG_HOME (AGENTS.md):
 //! `cargo test -p sunrise-client-render --test pack_terrain_ids -- --ignored`
 //! (under `python3 tools/ci/with_xvfb.py` without a display) gives each its own. On a Wayland
@@ -51,6 +53,19 @@ fn a_stale_pack_build_is_never_installed() {
     );
 }
 
+/// A renderer made without the meshes' sources kept, as the game makes one on a resource reload
+/// (F3+T, #7257), with sections uploaded meanwhile: once the game keeps them, the sections are
+/// meshed again and show the pack's ids; keeping them on, and then off, drops nothing.
+#[test]
+#[ignore = "daily"]
+fn pack_terrain_ids_once_sources_turn_on() {
+    run_daily(
+        "pack_terrain_ids_once_sources_turn_on",
+        &[],
+        fixture_sources_turn_on,
+    );
+}
+
 /// Per-section draws that read the pages on a device taken to have no flat draws
 /// (`SUNRISE_FLAT_DRAWS=0`): the section arena keeps no sources for flat draws there.
 #[test]
@@ -81,6 +96,9 @@ fn pack_terrain_ids_from_the_stream() {
 /// The section the quads are in: keys count sections from the bottom of the world, y -64, so
 /// 10 is y 96 to 112.
 const SECTION: (i32, i32, i32) = (0, 10, 0);
+/// A section beside it, meshed empty in `pack_terrain_ids_once_sources_turn_on`, and a block in it.
+const EMPTY_SECTION: (i32, i32, i32) = (1, 10, 0);
+const IN_EMPTY_SECTION: [i32; 3] = [20, 100, 4];
 /// The camera, at the middle of the section (section block 8, 8, 8).
 const EYE: [f64; 3] = [8.0, 104.0, 8.0];
 
@@ -485,6 +503,16 @@ fn renderer(
     Ok(renderer)
 }
 
+/// `renderer` without the sources kept, as `Renderer::new` makes it.
+fn renderer_without_sources(
+    window: Arc<Window>,
+    pack: (bool, bool),
+) -> Result<Renderer, Box<dyn std::error::Error>> {
+    let mut renderer = renderer(window, pack)?;
+    renderer.keep_pack_sources(false);
+    Ok(renderer)
+}
+
 type Results = serde_json::Map<String, serde_json::Value>;
 
 /// Each quad's pixel against `probe` under `ids`, the sections as they are.
@@ -603,6 +631,84 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
             "{draws}: no normal stream"
         );
     }
+    finish(out, result)
+}
+
+/// `pack_terrain_ids_once_sources_turn_on`: flat draws, the pack run and the section uploaded
+/// before the game keeps the sources, then frames as the game draws them, each keeping the sources
+/// (`keep_pack_sources`) and meshing again what the renderer dropped (`take_dropped_sections`).
+fn fixture_sources_turn_on(
+    window: Arc<Window>,
+    out: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out)?;
+    let mut renderer = renderer_without_sources(window, (true, true))?;
+    renderer.set_flat_draws(true)?;
+    assert!(!renderer.keeps_pack_sources(), "a new renderer keeps none");
+    // A section meshed empty (air) is compiled, with no quads to lose: the sources turning on
+    // keep it compiled, and drop nothing that no re-mesh would bring back.
+    renderer.upload(EMPTY_SECTION, &SectionMesh::default());
+    assert!(
+        renderer.section_compiled_and_visible(IN_EMPTY_SECTION, 0),
+        "compiled empty"
+    );
+    renderer.keep_pack_sources(true);
+    assert!(renderer.keeps_pack_sources());
+    assert!(
+        renderer.section_compiled_and_visible(IN_EMPTY_SECTION, 0),
+        "an empty section stays compiled as the sources turn on"
+    );
+    assert!(
+        !renderer.take_dropped_sections(),
+        "only an empty section: none dropped"
+    );
+    renderer.keep_pack_sources(false);
+    let hud = HudBatch::scratch([320, 180]);
+    let mut result = Results::new();
+    let ids = block_ids(0);
+    pack(&mut renderer, &out.join("pack"), Probe::Entity, &ids);
+    // Uploaded while no sources are kept: the arena keeps none of the mesh's.
+    assert_eq!(
+        settle(&mut renderer, &hud, &out.join("settle.png"), &mesh()),
+        20 * 24,
+        "no sources copied"
+    );
+    // The game's next frame keeps them, and meshes again what was dropped.
+    renderer.keep_pack_sources(true);
+    assert!(renderer.keeps_pack_sources(), "kept from now on");
+    let dropped = renderer.take_dropped_sections();
+    if dropped {
+        renderer.upload(SECTION, &mesh());
+    }
+    views(
+        &mut renderer,
+        &hud,
+        out,
+        "turned-on",
+        Probe::Entity,
+        &ids,
+        &mut result,
+    );
+    assert!(dropped, "the section is meshed again for its sources");
+    // Kept on, frame after frame: nothing more is dropped.
+    for frame in 0..2 {
+        renderer.keep_pack_sources(true);
+        shoot(
+            &mut renderer,
+            &hud,
+            0.0,
+            0.0,
+            &out.join(format!("kept-{frame}.png")),
+        );
+        assert!(
+            !renderer.take_dropped_sections(),
+            "frame {frame}: none dropped"
+        );
+    }
+    // Off again: the sidecars go, the sections stay.
+    renderer.keep_pack_sources(false);
+    assert!(!renderer.keeps_pack_sources());
+    assert!(!renderer.take_dropped_sections(), "off: none dropped");
     finish(out, result)
 }
 

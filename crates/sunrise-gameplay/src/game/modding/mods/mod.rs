@@ -487,7 +487,7 @@ pub mod tests {
                 ),
             )
             .unwrap();
-            Runtime::load(&compiled.join("sunrise-engine"), built).unwrap()
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), built, &[]).unwrap()
         };
         let make_content = |file_name: &str, manifest: &str, files: &[(&str, &[u8])]| {
             let path = f.0.join(file_name);
@@ -926,8 +926,9 @@ pub mod tests {
             ),
         )
         .unwrap();
-        let host_runtime =
-            Arc::new(Runtime::load(&compiled.join("sunrise-engine"), HOST_BUILT).unwrap());
+        let host_runtime = Arc::new(
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), HOST_BUILT, &[]).unwrap(),
+        );
         let make_content = |file_name: &str, id: &str, side: &str| {
             let path = f.0.join(file_name);
             let manifest = format!(
@@ -1113,8 +1114,9 @@ pub mod tests {
             ),
         )
         .unwrap();
-        let host_runtime =
-            Arc::new(Runtime::load(&compiled.join("sunrise-engine"), HOST_BUILT).unwrap());
+        let host_runtime = Arc::new(
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), HOST_BUILT, &[]).unwrap(),
+        );
         let make_content = |file_name: &str, id: &str, side: &str| {
             let path = f.0.join(file_name);
             let manifest = format!(
@@ -1395,7 +1397,7 @@ pub mod tests {
                 ),
             )
             .unwrap();
-            Runtime::load(&compiled.join("sunrise-engine"), built).unwrap()
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), built, &[]).unwrap()
         };
         let path = f.0.join("runes.smod");
         std::fs::write(
@@ -1542,8 +1544,10 @@ pub mod tests {
             )
             .unwrap();
         }
-        let native =
-            Arc::new(Runtime::load(&compiled.join("sunrise-engine"), BUILT_HOSTS).unwrap());
+        let native = Arc::new(
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), BUILT_HOSTS, &[])
+                .unwrap(),
+        );
 
         let mods_dir = f.0.join(mod_list::DIR);
         std::fs::create_dir_all(&mods_dir).unwrap();
@@ -1929,7 +1933,7 @@ pub mod tests {
                 .unwrap()
                 .extract(&package)
                 .unwrap();
-            Runtime::load(&dir.join("sunrise-engine"), BUILT).unwrap()
+            Runtime::load_with_builtins(&dir.join("sunrise-engine"), BUILT, &[]).unwrap()
         }
     }
     impl Drop for Fixture {

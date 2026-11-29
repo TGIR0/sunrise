@@ -6892,6 +6892,7 @@ fn structure_modifiers_bundle_spawns_without_modifier_preserve_individual_files(
 fn declared_solid_reaches_the_behaviour_table() {
     // Templates, one state each but `axis` (two): `plain` is not solid, `keeps` is, and the two
     // forcing ones carry the opposite bit to what they force. Every row has the marker bit 64.
+    // `plain` and `axis` x conduct (bit 4), as stone does, so a thin declared shape must clear it.
     let facts = r#"{"states":[
       ["minecraft:plain",false,false,"",{"id":"minecraft:plain"}],
       ["minecraft:forced_on",false,false,"",{"id":"minecraft:forced_on"}],
@@ -6902,7 +6903,7 @@ fn declared_solid_reaches_the_behaviour_table() {
       "defaults":{"minecraft:plain":0,"minecraft:forced_on":1,"minecraft:forced_off":2,
         "minecraft:keeps":3,"minecraft:axis":4}}"#;
     let (base, _) = block_base_of("declared-solid", &[], facts);
-    let template_flags = [64, 64, 64 | 1, 64 | 1, 64, 64 | 1];
+    let template_flags = [64 | 4, 64, 64 | 1, 64 | 1, 64 | 4, 64 | 1];
     let row = |name: &str, flags: i32| format!(r#"["{name}",{flags},0,0,false,{{"id":"{name}"}}]"#);
     let rows: Vec<String> = ["plain", "forced_on", "forced_off", "keeps", "axis", "axis"]
         .iter()
@@ -7020,21 +7021,57 @@ fn declared_solid_reaches_the_behaviour_table() {
             .rename
             .first as usize
     };
-    // The marker bit stays in every declared row; only bit 0 is recomputed.
-    for (id, solid) in [
-        ("testmod:collision_wins", 0),
-        ("testmod:outline_only", 1),
-        ("testmod:no_shape", 1),
-        ("testmod:force_on", 1),
-        ("testmod:force_off", 0),
-        ("testmod:cleared", 0),
+    // The marker bit stays in every declared row; only bit 0 (solid) and bit 2 (conductor, the
+    // declared collision shape is the full cube, #7154) are recomputed. A forced solid bit does
+    // not force the conductor one, and a block that declares no shape keeps its template's bits.
+    for (id, solid, conductor) in [
+        ("testmod:collision_wins", 0, 0),
+        ("testmod:outline_only", 1, 4),
+        ("testmod:no_shape", 1, 0),
+        ("testmod:force_on", 1, 0),
+        ("testmod:force_off", 0, 4),
+        ("testmod:cleared", 0, 0),
     ] {
-        assert_eq!(flags(first(id)), 64 | solid, "{id}");
+        assert_eq!(flags(first(id)), 64 | solid | conductor, "{id}");
     }
     // One row per state, in state order: x is the full shape, y the thin one.
     let axis = first("testmod:per_state");
-    assert_eq!((flags(axis), flags(axis + 1)), (64 | 1, 64));
+    assert_eq!((flags(axis), flags(axis + 1)), (64 | 1 | 4, 64));
     fs::remove_dir_all(base.parent().unwrap()).unwrap();
+}
+
+/// The conductor bit follows the declared collision shape alone (#7154): set for the full cube,
+/// however it is built, and cleared for anything less or more; the other bits stay.
+#[test]
+fn a_declared_shape_decides_the_conductor_bit() {
+    let boxed = |min: Vec3, max: Vec3| VoxelShape::from_box(Aabb::new(min, max)).unwrap();
+    let flags = 64 | 1;
+    assert_eq!(
+        with_conductor_bit(flags, &VoxelShape::block()).unwrap(),
+        flags | 4
+    );
+    assert_eq!(
+        with_conductor_bit(flags, &boxed(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0))).unwrap(),
+        flags | 4
+    );
+    // Two slabs that make up a cube conduct.
+    let halves = boxed(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0))
+        .join_unoptimized(
+            &boxed(Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 1.0, 1.0)),
+            ShapeOp::OR,
+        )
+        .unwrap();
+    assert_eq!(with_conductor_bit(flags, &halves).unwrap(), flags | 4);
+    // A pipe, a slab, an empty shape and a box a block and a half tall do not.
+    let pipe = boxed(Vec3::new(0.25, 0.0, 0.25), Vec3::new(0.75, 1.0, 0.75));
+    for shape in [
+        pipe,
+        boxed(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0)),
+        VoxelShape::empty(),
+        boxed(Vec3::ZERO, Vec3::new(1.0, 1.5, 1.0)),
+    ] {
+        assert_eq!(with_conductor_bit(flags | 4, &shape).unwrap(), flags);
+    }
 }
 
 #[test]

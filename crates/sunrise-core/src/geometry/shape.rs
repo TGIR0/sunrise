@@ -516,6 +516,47 @@ impl VoxelShape {
         }
         amount
     }
+    /// Bit-exact equivalent of
+    /// `VoxelShape::block().moved(Vec3::from_block(block)).collide(axis, aabb, amount)`
+    /// without allocating or cloning a translated [`VoxelShape`].
+    #[inline]
+    // Negated `<` matches `find_index`'s `value < coords[middle]` ordering on NaN.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub fn collide_unit_cube(axis: Axis, aabb: Aabb, block: BlockPos, amount: f64) -> f64 {
+        if amount.abs() < COLLISION_EPSILON {
+            return 0.0;
+        }
+        let i = axis as usize;
+        let coords = [f64::from(block.x), f64::from(block.y), f64::from(block.z)];
+        let p = Axis::ALL[(i + 1) % 3];
+        let q = Axis::ALL[(i + 2) % 3];
+        let p0 = coords[p as usize];
+        let p1 = p0 + 1.0;
+        if !(aabb.min(p) + COLLISION_EPSILON < p1) || aabb.max(p) - COLLISION_EPSILON < p0 {
+            return amount;
+        }
+        let q0 = coords[q as usize];
+        let q1 = q0 + 1.0;
+        if !(aabb.min(q) + COLLISION_EPSILON < q1) || aabb.max(q) - COLLISION_EPSILON < q0 {
+            return amount;
+        }
+        let c0 = coords[i];
+        let c1 = c0 + 1.0;
+        if amount > 0.0 {
+            if aabb.max(axis) - COLLISION_EPSILON < c0 {
+                let distance = c0 - aabb.max(axis);
+                if distance >= -COLLISION_EPSILON {
+                    return java_min(amount, distance);
+                }
+            }
+        } else if amount < 0.0 && !(aabb.min(axis) + COLLISION_EPSILON < c1) {
+            let distance = c1 - aabb.min(axis);
+            if distance <= COLLISION_EPSILON {
+                return java_max(amount, distance);
+            }
+        }
+        amount
+    }
     pub fn clip(&self, start: Vec3, end: Vec3, block: BlockPos) -> Option<BlockHit> {
         if self.is_empty() {
             return None;
@@ -763,6 +804,65 @@ mod tests {
                 &values[..],
                 "{axis:?} of the original"
             );
+        }
+    }
+    #[test]
+    fn collide_unit_cube_matches_moved_block_bit_for_bit() {
+        let blocks = [
+            BlockPos::new(0, 0, 0),
+            BlockPos::new(-17, 63, 42),
+            BlockPos::new(i32::MAX, i32::MIN, 0),
+        ];
+        let amounts = [
+            -2.0,
+            -0.5,
+            -COLLISION_EPSILON,
+            -COLLISION_EPSILON * 0.5,
+            -0.0,
+            0.0,
+            COLLISION_EPSILON * 0.5,
+            COLLISION_EPSILON,
+            0.5,
+            2.0,
+            f64::NAN,
+        ];
+        for block in blocks {
+            let moved = VoxelShape::block().moved(Vec3::from_block(block));
+            let base = Vec3::from_block(block);
+            let offsets = [
+                (-1.0, -0.2),
+                (-0.5, 0.0),
+                (-0.5, COLLISION_EPSILON * 0.5),
+                (-0.5, COLLISION_EPSILON * 2.0),
+                (0.2, 0.8),
+                (1.0 - COLLISION_EPSILON * 2.0, 1.5),
+                (1.0 - COLLISION_EPSILON * 0.5, 1.5),
+                (1.0, 1.5),
+                (1.2, 2.0),
+            ];
+            for &(ox0, ox1) in &offsets {
+                for &(oy0, oy1) in &offsets[..5] {
+                    let aabb = Aabb::new(
+                        Vec3::new(base.x + ox0, base.y + oy0, base.z + 0.1),
+                        Vec3::new(base.x + ox1, base.y + oy1, base.z + 0.9),
+                    );
+                    for axis in Axis::ALL {
+                        for &amount in &amounts {
+                            let expected = moved.collide(axis, aabb, amount);
+                            let got = VoxelShape::collide_unit_cube(axis, aabb, block, amount);
+                            if expected.is_nan() {
+                                assert!(got.is_nan());
+                            } else {
+                                assert_eq!(
+                                    got.to_bits(),
+                                    expected.to_bits(),
+                                    "block={block:?} axis={axis:?} aabb={aabb:?} amount={amount}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

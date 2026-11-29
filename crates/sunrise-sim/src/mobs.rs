@@ -468,7 +468,7 @@ impl MobTypes {
                 MobType {
                     species: def.species,
                     item_stack_limits: item_stack_limits.clone(),
-                    attribute_bounds: attribute_bounds.clone(),
+                    attribute_bounds: attribute_bounds.with_defaults(&defaults),
                     width: t["width"].as_f64().unwrap_or(0.6),
                     height: t["height"].as_f64().unwrap_or(1.8),
                     eye_height: t["eye_height"].as_f64().unwrap_or(1.6),
@@ -7524,7 +7524,9 @@ mod silent_voice_tests {
         let ran = with_test_world(&[], |w, types| {
             let mut m = Mob::new(
                 1,
-                Arc::new(types.types["minecraft:cow"].clone()),
+                // A mooshroom: a cow's sounds now come from its sound variant, which this test
+                // world doesn't load, while a mooshroom keeps the plain cow ambient (#7035).
+                Arc::new(types.types["minecraft:mooshroom"].clone()),
                 Vec3::new(0.5, 64.0, 0.5),
                 0.0,
             );
@@ -7548,7 +7550,7 @@ mod silent_voice_tests {
     /// ambient sound. The pitch is still drawn first, as Java evaluates the
     /// arguments of `playSound(event, getSoundVolume(), getVoicePitch())`
     /// before the call, so the random state is the same either way. Without
-    /// the check the silent cow plays `entity.cow.ambient` like the loud one,
+    /// the check the silent mooshroom plays `entity.cow.ambient` like the loud one,
     /// and without drawing first its random state falls two draws behind.
     #[test]
     #[ignore = "daily"]
@@ -7557,7 +7559,8 @@ mod silent_voice_tests {
             return;
         };
         let (quiet, quiet_next) = ambient(true).expect("same data");
-        // Cow.getSoundVolume is 0.4 and the pitch is the voice pitch.
+        // MushroomCow.getAmbientSound is the cow ambient, its volume (AbstractCow.getSoundVolume)
+        // 0.4, and the pitch is the voice pitch.
         assert_eq!(loud.len(), 1);
         assert_eq!(loud[0].0, "entity.cow.ambient");
         assert_eq!(loud[0].1, 0.4);

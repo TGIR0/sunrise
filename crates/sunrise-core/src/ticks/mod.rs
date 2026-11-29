@@ -126,7 +126,7 @@ impl ChunkTicks {
         }
         let len = self.queue.values.len();
         if len == 0 {
-            if self.queue.values.capacity() > 0 {
+            if self.queue.values.capacity() >= 32 {
                 self.queue.values = Vec::new();
                 self.positions = FxHashSet::default();
             }

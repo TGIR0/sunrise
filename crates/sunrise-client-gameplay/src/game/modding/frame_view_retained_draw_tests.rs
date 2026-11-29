@@ -431,15 +431,18 @@ fn entity_layer_and_scene_entity_receive_their_view_and_placement() {
                     0xF0F0,
                 );
                 game.registered_layer_geometry_with_view(
-                    &mob,
-                    mob.id,
-                    &layers,
-                    None,
-                    &stock_ctx,
-                    0.5,
-                    DVec3::from(cam_1.position),
-                    Some(&view_1),
-                    0xF0F0,
+                    super::native_entity_layers::RegisteredLayerDraw {
+                        mob: &mob,
+                        id: mob.id,
+                        layers: &layers,
+                        model: None,
+                        stock_ctx: &stock_ctx,
+                        partial: 0.5,
+                        render_origin: DVec3::from(cam_1.position),
+                        explicit_view: Some(&view_1),
+                        light: 0xF0F0,
+                        extracted: None,
+                    },
                     &mut out,
                 );
 

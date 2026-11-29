@@ -39,9 +39,20 @@ pub fn problem(file: &str, stage: Option<ShaderStage>, message: impl Into<String
     }
 }
 
-/// Validates `module` and translates every entry point for Vulkan (SPIR-V), Metal (MSL) and
-/// DirectX 12 (HLSL), catching backend panics so a mod shader never takes down the game or
-/// `cargo sunrise-mod check`. Returns each refusal as `<backend> refuses it: <reason>`.
+/// The SPIR-V version the engine's Vulkan backend writes: 1.3, the first with subgroup operations
+/// in its core. The check translates for exactly the targets the engine ships (#7202), so it
+/// neither accepts a shader they would refuse nor refuses one they take.
+pub const SPIRV_VERSION: (u8, u8) = (1, 3);
+/// The Metal Shading Language version the engine's Metal backend writes: 2.4.
+pub const MSL_VERSION: (u8, u8) = (2, 4);
+/// The HLSL shader model the engine's DirectX 12 backend writes: 6.0, the first with wave
+/// (subgroup) operations.
+pub const HLSL_SHADER_MODEL: naga::back::hlsl::ShaderModel = naga::back::hlsl::ShaderModel::V6_0;
+
+/// Validates `module` and translates every entry point for Vulkan (SPIR-V [`SPIRV_VERSION`]),
+/// Metal (MSL [`MSL_VERSION`]) and DirectX 12 (HLSL [`HLSL_SHADER_MODEL`]), catching backend
+/// panics so a mod shader never takes down the game or `cargo sunrise-mod check`. Returns each
+/// refusal as `<backend> refuses it: <reason>`.
 pub fn translate_backends(module: &naga::Module) -> Vec<String> {
     let info = match Validator::new(ValidationFlags::all(), Capabilities::all()).validate(module) {
         Ok(info) => info,
@@ -58,7 +69,10 @@ fn translate_validated(module: &naga::Module, info: &ModuleInfo) -> Vec<String> 
             naga::back::spv::write_vec(
                 module,
                 info,
-                &naga::back::spv::Options::default(),
+                &naga::back::spv::Options {
+                    lang_version: SPIRV_VERSION,
+                    ..Default::default()
+                },
                 Some(&naga::back::spv::PipelineOptions {
                     shader_stage: e.stage,
                     entry_point: e.name.clone(),
@@ -70,7 +84,7 @@ fn translate_validated(module: &naga::Module, info: &ModuleInfo) -> Vec<String> 
                 module,
                 info,
                 &naga::back::msl::Options {
-                    lang_version: (2, 2),
+                    lang_version: MSL_VERSION,
                     ..Default::default()
                 },
                 &naga::back::msl::PipelineOptions {
@@ -82,7 +96,10 @@ fn translate_validated(module: &naga::Module, info: &ModuleInfo) -> Vec<String> 
         let hlsl = refusal(|| {
             naga::back::hlsl::Writer::new(
                 &mut String::new(),
-                &naga::back::hlsl::Options::default(),
+                &naga::back::hlsl::Options {
+                    shader_model: HLSL_SHADER_MODEL,
+                    ..Default::default()
+                },
                 &naga::back::hlsl::PipelineOptions {
                     entry_point: Some((e.stage, e.name.clone())),
                 },

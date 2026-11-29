@@ -479,7 +479,9 @@ multiple of the step (its magnitude; zero means no snapping); while focused and 
 keys move by one step, Home and End jump to the bounds, and Enter or Space toggles keyboard editing.
 The label draws as `options.generic_value` of the label and value, sliding when too wide;
 `.label_format(|value| ...)` replaces it, and `.glyph_scale(scale)` on a `Button` scales its glyph
-label. Read `value()` or install `.on_change(|value, host| ...)`.
+label. Read `value()` or install `.on_change(|value, host| ...)`, which runs on every value step;
+`.on_release(|value, host| ...)` runs once with the final value when a mouse drag ends
+(at the moment vanilla's `AbstractSliderButton.onRelease` runs), the moment to commit a setting that is costly to apply.
 
 Mount [`ScrollPanel`] with `event.widgets.add_widget(Box::new(ScrollPanel::new(rect,
 content_height).content(|draw, viewport| { /* draw the content in viewport */ })))`. The panel owns

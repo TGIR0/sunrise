@@ -170,6 +170,23 @@ jobs:
             *"commit $COMMIT "*) ;;
             *) echo "::error::the tool does not say it is built from $COMMIT"; exit 1 ;;
           esac
+      - name: Sample native mod builds against the newest published Dev SDK
+        if: matrix.name == 'linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          dev_tag=$(python3 tools/ci/mod_tool.py latest-dev-sdk)
+          echo "Checking cargo-sunrise-mod against published Dev SDK: $dev_tag"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          tool="$PWD/unpacked/cargo-sunrise-mod"
+          export XDG_CACHE_HOME="$scratch/cache"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export XDG_DATA_HOME="$scratch/data"
+          "$tool" new "$scratch/smoke_mod" --template native --sunrise "$dev_tag"
+          (cd "$scratch/smoke_mod" && "$tool" build)
       - uses: actions/upload-artifact@v4
         with:
           name: mod-tool-leg-${{ matrix.name }}

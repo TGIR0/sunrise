@@ -177,12 +177,14 @@ pub struct Manifest {
     /// Statically linked built-in mod shipped with the game binary; carries no `[native]` source.
     #[serde(default)]
     pub builtin: bool,
+    /// Whether a built-in mod exports its Rust crate as a linkable library in the SDK.
+    /// Only valid when `builtin = true`; feature built-ins leave this `false` and never enter
+    /// the SDK.
+    #[serde(default)]
+    pub library: bool,
     /// Whether this mod starts enabled when `sunrise-mods.txt` has no `mod.<id>` line (default `true`).
     #[serde(default = "default_enabled_true")]
     pub default_enabled: bool,
-    /// Whether this built-in exports a Rust API to other mods (required for crates in `extras/libraries/`).
-    #[serde(default)]
-    pub library: bool,
     /// The data files of the package's `runtime/` folder, each with its SHA-512. Not pack data.
     #[serde(default)]
     pub runtime: Option<RuntimeTable>,
@@ -845,6 +847,11 @@ impl Manifest {
             return Err(format!(
                 "{MANIFEST}: id {:?} is not [a-z0-9_]{{1,64}}",
                 m.id
+            ));
+        }
+        if m.library && !m.builtin {
+            return Err(format!(
+                "{MANIFEST}: library = true is only allowed on built-in mods (builtin = true)"
             ));
         }
         if m.builtin {
@@ -3117,6 +3124,20 @@ issues = \"http://example.org/issues\"
                 .err()
                 .unwrap()
                 .contains(".smod")
+        );
+    }
+
+    #[test]
+    fn library_flag_requires_builtin() {
+        let ok = "id = 'demo_lib'\nname = 'Demo Lib'\nversion = '1.0.0'\nside = 'both'\nbuiltin = true\nlibrary = true\n";
+        let m = Manifest::parse(ok).unwrap();
+        assert!(m.builtin && m.library);
+
+        let bad = "id = 'demo_lib'\nname = 'Demo Lib'\nversion = '1.0.0'\nside = 'both'\nlibrary = true\n";
+        let err = Manifest::parse(bad).unwrap_err();
+        assert!(
+            err.contains("library = true is only allowed on built-in mods"),
+            "{err}"
         );
     }
 }

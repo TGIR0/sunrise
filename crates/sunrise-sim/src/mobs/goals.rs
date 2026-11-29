@@ -1807,6 +1807,11 @@ mod breeding_variant_tests {
     #[test]
     #[ignore = "daily"]
     fn variant_and_experience_are_drawn_in_order_before_later_goal_work() {
+        // A wolf's voice is drawn from the world's sound-variant table, so its case lends the
+        // prepared tables; with none, no voice is drawn and XP would come one draw early (#7034).
+        let tables = crate::mobs::variants::VariantTables::load_prepared(
+            &crate::prepared_test_root::prepared_root(&[&["data/minecraft/wolf_sound_variant"]]),
+        );
         assert!(with_test_world(&[], |world, types| {
             for id in [
                 "minecraft:pig",
@@ -1824,7 +1829,7 @@ mod breeding_variant_tests {
                 {
                     let world = MobWorld {
                         side: crate::motion::dry_side(),
-                        variant_tables: None,
+                        variant_tables: (id == "minecraft:wolf").then_some(&tables),
                         goal_host: None,
                         asks_baby_spawn: ask_mods,
                         mob_drops,

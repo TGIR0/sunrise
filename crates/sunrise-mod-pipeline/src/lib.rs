@@ -1453,6 +1453,51 @@ void main() { fragColor = texture(Sampler0, texCoord0); }
         assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
+    /// A compute shader that uses subgroups, through an operation or a barrier alone, passes every
+    /// backend check at the targets the engine ships (#7202), and is read as a subgroup shader.
+    #[test]
+    fn subgroup_compute_shader_passes_all_backend_checks() {
+        let options = ComputeOptions {
+            defines: &[],
+            mod_bindings: &[],
+            check_backends: true,
+            interface: DEVICELESS_INTERFACE_LIMITS,
+        };
+        for body in [
+            "subgroupBarrier();",
+            "uint total = subgroupAdd(gl_SubgroupInvocationID); if (total == 0u) { subgroupBarrier(); }",
+        ] {
+            let csh = format!(
+                "#version 450
+#extension GL_KHR_shader_subgroup_basic : enable
+                 #extension GL_KHR_shader_subgroup_arithmetic : enable
+                 layout(local_size_x = 32) in;
+void main() {{ {body} }}
+"
+            );
+            let sources = ComputeSources {
+                file: "assets/example/shaders/compute/cull.csh",
+                dir: "example:shaders/compute/",
+                source: &csh,
+            };
+            let translated = translate_compute(&sources, &options, &stub_include)
+                .unwrap_or_else(|problems| panic!("{body}: {problems:?}"));
+            assert!(translated.uses_subgroup, "{body}");
+        }
+    }
+
+    /// The check translates for exactly the engine's backend targets; a downgrade of any of them
+    /// is a change to what mods are checked against (#7202).
+    #[test]
+    fn the_check_pins_the_engines_backend_targets() {
+        assert_eq!(check::SPIRV_VERSION, (1, 3));
+        assert_eq!(check::MSL_VERSION, (2, 4));
+        assert_eq!(
+            check::HLSL_SHADER_MODEL,
+            naga::back::hlsl::ShaderModel::V6_0
+        );
+    }
+
     /// `sampleSprite`'s texel arithmetic: `uv` 0 to 1 spans the sprite's rect once, the far edge
     /// and every repeat (negative too) land back inside it, never on a neighbour's texel.
     #[test]

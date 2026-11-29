@@ -64,11 +64,20 @@ struct Cached {
     /// The section each bit of `sections` was read from.
     read: Vec<Weak<Section>>,
     sections: Sections,
-    /// Each ticking section's [`RandomTickMask`], built at its first draw
-    /// and dropped when the section is read again. `Rc`, not `Arc`: the
-    /// tick thread hands one out per ticking section per tick, and an atomic
-    /// count on a mask out of cache stalled the whole random tick loop.
+    /// Each ticking section's [`RandomTickMask`], built after the section stays
+    /// unchanged past its first tick and dropped when the section is read again.
+    /// `Rc`, not `Arc`: the tick thread hands one out per ticking section per
+    /// tick, and an atomic count on a mask out of cache stalled the whole
+    /// random tick loop.
     masks: Vec<Option<Rc<RandomTickMask>>>,
+    /// Ticking sections that have already survived one unchanged tick since
+    /// load or edit; deferring mask construction until the second unchanged
+    /// tick avoids scanning all 4,096 blocks on actively mutating sections.
+    warm: SectionMask,
+    /// Ticking sections whose [`RandomTickMask`] is already populated in
+    /// `masks`, allowing `tick_chunk_view` to skip the section loop when all
+    /// ticking sections are ready.
+    built: SectionMask,
 }
 /// Vanilla keeps a count of randomly ticking blocks and fluids per section,
 /// updated by every `setBlockState`, and ticks the sections where it is above
@@ -140,9 +149,55 @@ impl RandomTickSections {
         let y = cached.sections.from(from_y)?;
         let index = ((y - cached.sections.base) >> 4) as usize;
         let mask = cached.masks[index].get_or_insert_with(|| {
+            cached.built.insert(index);
             Rc::new(Self::candidate_mask(&chunk.sections[index], &mut candidate))
         });
         Some((y, mask.clone()))
+    }
+    /// Refreshes `chunk` once and borrows its ticking-section bitmask and
+    /// per-section [`RandomTickMask`] slice directly (avoiding per-section
+    /// refreshes and `Rc` refcount traffic).
+    ///
+    /// For a ticking section in `from_y..max_y` whose mask is absent: on the
+    /// first tick after load or edit, leaves the slot `None` so the caller
+    /// checks the drawn blocks directly instead of scanning all 4,096 blocks;
+    /// on the next unchanged tick, builds and caches the mask.
+    pub fn tick_chunk_view(
+        &mut self,
+        key: (i32, i32),
+        chunk: &Arc<Chunk>,
+        facts: &BlockFacts,
+        mut candidate: impl FnMut(u32) -> bool,
+        from_y: i32,
+        max_y: i32,
+    ) -> (Sections, &[Option<Rc<RandomTickMask>>]) {
+        let cached = self.refresh(key, chunk, &mut |id| {
+            facts.get(BlockStateId(id)).random_ticks
+        });
+        if cached.built != cached.sections.mask {
+            let base = cached.sections.base;
+            let first = ((from_y - base) >> 4).max(0) as usize;
+            let mut mask = cached.sections.mask;
+            while let Some(i) = mask.first_from(first) {
+                mask.remove(i);
+                let min_y = base + i as i32 * 16;
+                if min_y >= max_y {
+                    break;
+                }
+                if cached.masks[i].is_none() {
+                    if cached.warm.contains(i) {
+                        cached.masks[i] = Some(Rc::new(Self::candidate_mask(
+                            &chunk.sections[i],
+                            &mut candidate,
+                        )));
+                        cached.built.insert(i);
+                    } else {
+                        cached.warm.insert(i);
+                    }
+                }
+            }
+        }
+        (cached.sections, &cached.masks)
     }
     /// Builds, on the tick's helper threads (`crate::parallel`), the masks [`Self::next_masked`]
     /// will build at the first draw in each ticking section of the chunks `keys` names, from their
@@ -185,6 +240,7 @@ impl RandomTickSections {
         for ((key, i, _), mask) in todo.into_iter().zip(masks) {
             if let Some(cached) = self.existing(&key) {
                 cached.masks[i] = Some(Rc::new(mask));
+                cached.built.insert(i);
             }
         }
     }
@@ -239,6 +295,8 @@ impl RandomTickSections {
             if cached.read.len() != chunk.sections.len() || cached.sections.base != chunk.min_y() {
                 cached.read = chunk.sections.iter().map(|_| Weak::new()).collect();
                 cached.masks = vec![None; chunk.sections.len()];
+                cached.warm = SectionMask::EMPTY;
+                cached.built = SectionMask::EMPTY;
                 cached.sections = Sections {
                     mask: SectionMask::EMPTY,
                     base: chunk.min_y(),
@@ -251,6 +309,8 @@ impl RandomTickSections {
                 // `isRandomlyTicking`: the blocks themselves, not the palette,
                 // which keeps the states no block uses any more.
                 cached.masks[i] = None;
+                cached.warm.remove(i);
+                cached.built.remove(i);
                 if section.blocks.has(&mut *random) {
                     cached.sections.mask.insert(i);
                 } else {

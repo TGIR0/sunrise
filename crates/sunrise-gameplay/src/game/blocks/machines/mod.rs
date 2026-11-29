@@ -525,11 +525,7 @@ impl ServerGame<'_> {
         self.containers().get(view, slot)?;
         let target = self.slot_mut_at(view, slot)?;
         let current = target.as_mut()?;
-        let one = ItemStack {
-            count: 1,
-            ..current.clone()
-        };
-        current.count -= 1;
+        let one = current.split_off(1);
         if current.count == 0 {
             *target = None;
         }
@@ -542,11 +538,7 @@ impl ServerGame<'_> {
         if item.count == 0 {
             return None;
         }
-        let one = ItemStack {
-            count: 1,
-            ..item.clone()
-        };
-        item.count -= 1;
+        let one = item.split_off(1);
         self.pot_store(pos, &mut tag, (item.count > 0).then_some(item));
         Some(one)
     }

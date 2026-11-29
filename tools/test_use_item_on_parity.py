@@ -19,6 +19,12 @@ click that uses one is.
 Dragon eggs, which a click moves somewhere else nearby
 (`DragonEggBlock.useWithoutItem`).
 
+Command blocks placed from an item with or without block entity data (Ctrl +
+Pick Block, /give) by a game master in Creative (`GameMasterBlockItem`), or by a
+player who may not place them: the block's loaded and placed flags and the
+block ticks left pending (an automatic block's first tick,
+`CommandBlockEntity.setAutomatic`).
+
 Every case has a block at the origin, something above it, and a player three
 blocks south, survival or creative, hungry or full, sneaking or not, who
 right-clicks the top face of the origin (for pumpkins, any face, turned any
@@ -48,7 +54,8 @@ or fall apart (`AbstractBedBlock.useWithoutItem` under the dimension's
 `use_item_as_player` on that hit in a headless game
 (`SUNRISE_DISPENSE_FIXTURE`). Both print block changes, dropped items, level
 events, sounds, game events, the used statistic, the held stack, the item the
-player started using, spawners' next spawn data, potentials and delay, the
+player started using, spawners' next spawn data, potentials and delay, command
+blocks' flags, the block ticks pending for the cases that ask, the
 off hand's stack,
 player's respawn point, system messages and the level random afterwards.
 """
@@ -989,6 +996,49 @@ def forced_respawn_cases(facts):
                    'respawn_at': {'forced': True, 'consume': False, 'yaw': 37.0}}
 
 
+COMMAND_BLOCKS = ['command_block', 'repeating_command_block', 'chain_command_block']
+# The block entity data an item carries (Ctrl + Pick Block, /give), or none.
+COMMAND_DATA = [None, 'auto:1b', 'auto:1b,Command:"say hi"', 'auto:1b,powered:1b', 'auto:0b', 'Command:"say hi"',
+                'auto:1b,conditionMet:1b,TrackOutput:0b']
+
+
+def command_block_cases(facts):
+    """Command blocks placed from an item with or without `minecraft:block_entity_data`, on stone or
+    on a redstone block that powers them, conditional or not. `BlockItem.updateCustomBlockEntityTag`
+    loads the data (`CommandBlockEntity.loadAdditional`, whose `setAutomatic` schedules the first
+    tick of a block that turns automatic while unpowered, chains aside); `CommandBlock.setPlacedBy`
+    then applies the defaults to an item without data and powers the block from its neighbours
+    (`setPoweredAndUpdate`). Each case prints the block's flags and the block ticks left pending.
+    A player who is not a game master, or not in Creative, places nothing
+    (`GameMasterBlockItem.getPlacementState`)."""
+    rng = random.Random('command blocks')
+    states = d.States(facts)
+
+    def case(block, data, ground, conditional, creative=True, game_master=True):
+        components = []
+        if data is not None:
+            components.append('"minecraft:block_entity_data":{id:"minecraft:command_block",%s}' % data)
+        if conditional:
+            components.append('"minecraft:block_state":{conditional:"true"}')
+        patch = ',components:{%s}' % ','.join(components) if components else ''
+        out = {**h.environment(rng), 'pos': [0, 0, 0], 'cells': [[0, 0, 0, states.get(ground)]],
+               'items': [], 'mode': 'dispense', 'pending': True,
+               'use_item': {'item': '{id:"minecraft:%s",count:1%s}' % (block, patch), 'creative': creative,
+                            'sneaking': False, 'food': 20, 'game_master': game_master}}
+        out.pop('raining', None)
+        out.pop('thundering', None)
+        return out
+
+    for block in COMMAND_BLOCKS:
+        for data in COMMAND_DATA:
+            for ground in ('stone', 'redstone_block'):
+                for conditional in (False, True):
+                    yield case(block, data, ground, conditional)
+        # Not in Creative, or not a game master: nothing placed, nothing scheduled.
+        for creative, game_master in ((False, True), (True, False)):
+            yield case(block, 'auto:1b', 'stone', False, creative, game_master)
+
+
 def d_plain(item, count):
     return d.plain(item, count)
 
@@ -1021,7 +1071,8 @@ def main():
     all_cases = [*cases(facts, args.count, args.seed, not args.no_transformers),
                  *wake_cases(facts, max(args.count // 10, 1), args.seed),
                  *used_stat_cases(facts, max(args.count // 10, 1), args.seed),
-                 *placement_cases(facts, max(args.count // 10, 1), args.seed), *forced_respawn_cases(facts)]
+                 *placement_cases(facts, max(args.count // 10, 1), args.seed), *forced_respawn_cases(facts),
+                 *command_block_cases(facts)]
     (work / 'cases.jsonl').write_text(''.join(json.dumps(case) + '\n' for case in all_cases))
     classes = work / 'classes'
     classes.mkdir(exist_ok=True)

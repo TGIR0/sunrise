@@ -706,13 +706,18 @@ impl crate::game::ClientGame<'_> {
             {
                 continue;
             }
-            if let Some(resolved) = native_entity_renderers::experience_orb_renderer() {
+            let resolved = native_entity_renderers::experience_orb_renderer();
+            if resolved.is_some()
+                || super::native_render_state_modifiers::has_render_state_modifiers(
+                    "minecraft:experience_orb",
+                )
+            {
                 let [width, height, eye_height] = o
                     .size_answer
                     .filter(|s| s.vanilla == sunrise_sim::entities::ExperienceOrb::DIMENSIONS)
                     .and_then(|s| s.size)
                     .unwrap_or(sunrise_sim::entities::ExperienceOrb::DIMENSIONS);
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
                         id: o.id,
                         partial,
@@ -730,30 +735,41 @@ impl crate::game::ClientGame<'_> {
                         painting: None,
                         item_frame: None,
                         attachments: None,
+                        equipment: None,
                     }
                     .into();
-                let light = self.common.world.light(
-                    o.position.x.floor() as i32,
-                    o.light_probe_y().floor() as i32,
-                    o.position.z.floor() as i32,
-                );
-                let packed = o.render_light(i32::from(light));
-                let block = [
-                    o.position.x.floor() as i32,
-                    o.light_probe_y().floor() as i32,
-                    o.position.z.floor() as i32,
-                ];
-                if self.mod_entity_renderer_geometry(
-                    &resolved,
-                    &entity,
+                self.apply_render_state_modifiers(
                     "minecraft:experience_orb",
-                    glam::DVec3::from_array(at) - camera,
-                    Some(glam::DVec3::from_array(at)),
-                    block,
-                    packed,
-                    out,
-                ) {
-                    continue;
+                    None,
+                    (o.id != 0).then_some(o.id),
+                    &mut entity,
+                );
+                if let Some(resolved) = resolved {
+                    let light = self.common.world.light(
+                        o.position.x.floor() as i32,
+                        o.light_probe_y().floor() as i32,
+                        o.position.z.floor() as i32,
+                    );
+                    let packed = o.render_light(i32::from(light));
+                    let block = [
+                        o.position.x.floor() as i32,
+                        o.light_probe_y().floor() as i32,
+                        o.position.z.floor() as i32,
+                    ];
+                    if self.mod_entity_renderer_geometry_prepared(
+                        &resolved,
+                        &entity,
+                        "minecraft:experience_orb",
+                        glam::DVec3::from_array(at) - camera,
+                        Some(glam::DVec3::from_array(at)),
+                        camera,
+                        None,
+                        block,
+                        packed,
+                        out,
+                    ) {
+                        continue;
+                    }
                 }
             }
             let Some(r) = sprite else {

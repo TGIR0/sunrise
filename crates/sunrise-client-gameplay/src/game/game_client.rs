@@ -302,6 +302,25 @@ impl crate::game::ClientGame<'_> {
             let Some((_, tint)) = self.falling_block_face_sprite(f.state) else {
                 continue;
             };
+            self.run_stock_render_state_modifiers("minecraft:falling_block", f.id, || {
+                let partial = alpha as f32;
+                let at = [
+                    f.previous.x + (f.position.x - f.previous.x) * alpha,
+                    f.previous.y + (f.position.y - f.previous.y) * alpha,
+                    f.previous.z + (f.position.z - f.previous.z) * alpha,
+                ];
+                super::client_side::native_render_state_modifiers::basic_entity_render_state(
+                    f.id,
+                    partial,
+                    f.age as f32 + partial,
+                    f.rotation[0],
+                    f.rotation[1],
+                    at,
+                    [0.98, 0.98],
+                    0.98 * 0.85,
+                    camera,
+                )
+            });
             let light = self.common.world.light(x, y + 1, z);
             let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
             let start = out.len();
@@ -1156,40 +1175,47 @@ impl crate::game::ClientGame<'_> {
                 }
                 // Mod block entities: their mods draw them (`native_block_entity_submit`),
                 // culled by the eye-visible section filter (ordinary renderers) and the bounds
-                // they give. A world without any (`has_mods`) has none to find among its other
-                // unrendered block entities (furnaces, hoppers...).
-                let radius = self.effective_render_distance();
-                let untemplated = self.untemplated_mod_block_entities(camera);
-                let mods = self
-                    .common
-                    .world
-                    .block_entities
-                    .has_mods()
-                    .then(|| {
-                        r.visible_block_entities(
+                // they give. Vanilla skips any block entity whose type has no registered
+                // `BlockEntityRenderer` (`BlockEntityRenderDispatcher.getRenderer` returns null);
+                // skip the whole pass when no mod block entity or renderer is present, and filter
+                // per state so unrendered mod block entities do no visibility or geometry work.
+                let mod_cracks = if self.common.world.block_entities.has_mods()
+                    && self.has_mod_block_entity_renderers()
+                {
+                    let radius = self.effective_render_distance();
+                    let untemplated = self.untemplated_mod_block_entities(camera);
+                    let distances = self.view_distances();
+                    let mods = r
+                        .visible_block_entities(
                             self.client.settings.chunk_fade as f32,
                             camera,
                             view,
                             radius,
                         )
                         .filter(|((_, state), _)| {
-                            !self.client_res().block_entity_render().renders(*state)
-                        })
-                    })
-                    .into_iter()
-                    .flatten();
-                let untemplated_eye = untemplated.iter().map(|block| {
-                    (
-                        block,
-                        r.block_entity_section_in_eye_view(block.0, camera, view.as_ref(), radius),
+                            distances.renders(*state)
+                                && !self.client_res().block_entity_render().renders(*state)
+                        });
+                    let untemplated_eye = untemplated.iter().map(|block| {
+                        (
+                            block,
+                            r.block_entity_section_in_eye_view(
+                                block.0,
+                                camera,
+                                view.as_ref(),
+                                radius,
+                            ),
+                        )
+                    });
+                    self.mod_block_entity_geometry(
+                        mods.chain(untemplated_eye),
+                        camera,
+                        alpha as f32,
+                        &mut out,
                     )
-                });
-                let mod_cracks = self.mod_block_entity_geometry(
-                    mods.chain(untemplated_eye),
-                    camera,
-                    alpha as f32,
-                    &mut out,
-                );
+                } else {
+                    Vec::new()
+                };
                 self.mark_stage(out.len(), "DESTROY");
                 out.extend(mod_cracks);
                 for &(pos, stage) in &cracks {
@@ -1950,13 +1976,23 @@ impl crate::game::ClientGame<'_> {
                         sunrise_level::spans::thread_cpu()
                     };
                     sunrise_threads::work::tick_start();
-                    let elapsed = now.duration_since(self.common.previous);
+                    let previous = self.common.previous;
+                    let elapsed = now.duration_since(previous);
                     self.client.frame_ticks = elapsed.as_secs_f32() * 20.0;
                     self.common.previous = now;
                     let booked = self.client.profile.unbooked.take();
+                    let started = self
+                        .client
+                        .profile
+                        .perf
+                        .at(booked.as_ref().map_or(previous, |frame| frame.started));
+                    if !self.client.profile.perf.includes_frame(started) {
+                        sunrise_level::spans::take_raw();
+                    }
                     if let Some(frame) = &booked {
                         self.record_perf_frame(
-                            elapsed.as_secs_f32() * 1000.0,
+                            started,
+                            now.duration_since(frame.started).as_secs_f32() * 1000.0,
                             cpu_at_redraw.zip(frame.cpu_at_redraw).map(|(end, start)| {
                                 end.saturating_sub(start).as_secs_f32() * 1000.0
                             }),
@@ -2164,6 +2200,7 @@ impl crate::game::ClientGame<'_> {
                     self.record_streaming_work(rendered, block_entity_work, &frame_spans);
                     if let Some(gpu_ms) = own_work {
                         self.client.profile.unbooked = Some(profile_capture::UnbookedFrame {
+                            started: now,
                             cpu_at_redraw,
                             gpu_ms,
                             spans: frame_spans,

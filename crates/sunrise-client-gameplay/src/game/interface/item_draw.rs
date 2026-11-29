@@ -28,6 +28,12 @@ use sunrise_core::geometry::{Aabb, Vec3};
 use sunrise_gameplay_common::game::api_values::TryIntoApi;
 use sunrise_items::items::ItemStack;
 
+struct GuiModelDrawOpts<'a> {
+    owner: Option<&'a OwnerState>,
+    head_skins: Option<&'a HeadSkinJournal>,
+    skip_cache_lookup: bool,
+}
+
 struct ItemEntityDraw<'a> {
     item: &'a sunrise_sim::entities::ItemEntity,
     at: [f64; 3],
@@ -715,14 +721,31 @@ impl crate::game::ClientGame<'_> {
         seed: i32,
         head_skins: Option<&HeadSkinJournal>,
     ) {
+        // E3: on a memo hit, avoid constructing `OwnerState`/`LevelState` unless this stack
+        // is actively in use (where `player_owner` must run to dispatch `native_use_duration`).
+        let stack_in_use = self
+            .common
+            .using
+            .is_some_and(|(slot, _)| self.common.stack_in(slot) == Some(stack));
+        let checked_cache = if !stack_in_use {
+            if self.try_draw_cached_gui_item_model(batch, stack, [x, y], seed, head_skins) {
+                return;
+            }
+            true
+        } else {
+            false
+        };
         let owner = self.player_owner(Some(stack));
-        self.draw_item_model_with_owner_and_skins(
+        self.draw_item_model_with_owner_and_skins_inner(
             batch,
             stack,
             [x, y],
             seed,
-            Some(&owner),
-            head_skins,
+            GuiModelDrawOpts {
+                owner: Some(&owner),
+                head_skins,
+                skip_cache_lookup: checked_cache,
+            },
         );
     }
     /// `GuiGraphicsExtractor.item`: `fakeItem` uses the same model draw with no owner.
@@ -734,59 +757,143 @@ impl crate::game::ClientGame<'_> {
         y: f32,
         owner: Option<&OwnerState>,
     ) {
-        self.draw_item_model_with_owner_and_skins(batch, stack, [x, y], 0, owner, None);
+        self.draw_item_model_with_owner_and_skins_inner(
+            batch,
+            stack,
+            [x, y],
+            0,
+            GuiModelDrawOpts {
+                owner,
+                head_skins: None,
+                skip_cache_lookup: false,
+            },
+        );
     }
-    fn draw_item_model_with_owner_and_skins(
+    fn gui_resolve_key<'a>(
+        &self,
+        batch: &HudBatch,
+        stack: &'a ItemStack,
+        seed: i32,
+    ) -> item_render::gui::GuiResolveKey<'a> {
+        item_render::gui::GuiResolveKey {
+            stack,
+            display: DisplayContext::Gui,
+            seed,
+            hdr_on: self.client.renderer.0.as_ref().is_some_and(|r| r.hdr_on()),
+            gui_scale: batch.scale.max(1.0),
+        }
+    }
+    fn is_gui_memo_eligible(&self, stack: &ItemStack) -> bool {
+        // Match `sunrise_sim::item_models::stack_view`'s `i32` count conversion so
+        // nonpositive signed counts (e.g. `u32::MAX`) never hit the static cache.
+        (stack.count as i32) > 0
+            && &*stack.item != "minecraft:air"
+            && self.client.client_pack.item_renderer.cit.is_none()
+    }
+    fn is_gui_memo_recordable(&self, stack: &ItemStack) -> bool {
+        !self.has_foil(stack) && self.client.client_pack.item_renderer.is_static_stack(stack)
+    }
+    fn try_draw_cached_gui_item_model(
         &self,
         batch: &mut HudBatch,
         stack: &ItemStack,
         [x, y]: [f32; 2],
         seed: i32,
-        owner: Option<&OwnerState>,
         head_skins: Option<&HeadSkinJournal>,
-    ) {
+    ) -> bool {
+        if !self.is_gui_memo_eligible(stack) {
+            return false;
+        }
         let renderer = &self.client.client_pack.item_renderer;
-        // Match `sunrise_sim::item_models::stack_view`'s `i32` count conversion so
-        // nonpositive signed counts (e.g. `u32::MAX`) never hit the static cache.
-        let plain_cacheable = stack.damage == 0
-            && stack.extra.is_none()
-            && (stack.count as i32) > 0
-            && &*stack.item != "minecraft:air"
-            && renderer.cit.is_none();
-        let hdr_on = self.client.renderer.0.as_ref().is_some_and(|r| r.hdr_on());
-        let cached_state = if plain_cacheable {
-            match renderer.cached_gui_plain_state(&stack.item, hdr_on) {
-                Some(Some(state)) => Some(state),
-                Some(None) => None,
-                None => {
-                    let state = self.resolve_item(stack, DisplayContext::Gui, owner, seed);
-                    Some(renderer.record_gui_plain_state(&stack.item, state, hdr_on))
-                }
-            }
-        } else {
-            None
-        };
-        let owned_state;
-        let state = match &cached_state {
-            Some(state) => state.as_ref(),
-            None => {
-                owned_state = self.resolve_item(stack, DisplayContext::Gui, owner, seed);
-                &owned_state
-            }
+        let key = self.gui_resolve_key(batch, stack, seed);
+        let Some(cached) = renderer.cached_gui_resolved_state(key) else {
+            return false;
         };
         let host = Host {
             head_skins,
             ..self.item_host()
         };
-        item_render::gui::draw_with_frame(
-            state,
-            renderer,
-            &self.client.gui.atlas.sprites,
-            &host,
+        item_render::gui::draw_with_frame_and_slot(
+            &cached.state,
+            &item_render::gui::GuiItemEnv {
+                renderer,
+                sprites: &self.client.gui.atlas.sprites,
+                host: &host,
+            },
             batch,
-            x,
-            y,
+            [x, y],
             self.client.glint_frame,
+            Some(cached.preallocated_slot),
+        );
+        true
+    }
+    fn draw_item_model_with_owner_and_skins_inner(
+        &self,
+        batch: &mut HudBatch,
+        stack: &ItemStack,
+        [x, y]: [f32; 2],
+        seed: i32,
+        opts: GuiModelDrawOpts<'_>,
+    ) {
+        let renderer = &self.client.client_pack.item_renderer;
+        let host = Host {
+            head_skins: opts.head_skins,
+            ..self.item_host()
+        };
+        let env = item_render::gui::GuiItemEnv {
+            renderer,
+            sprites: &self.client.gui.atlas.sprites,
+            host: &host,
+        };
+        if self.is_gui_memo_eligible(stack) {
+            let key = self.gui_resolve_key(batch, stack, seed);
+            let cached = if !opts.skip_cache_lookup {
+                renderer.cached_gui_resolved_state(key)
+            } else {
+                None
+            };
+            if let Some(cached) = cached {
+                item_render::gui::draw_with_frame_and_slot(
+                    &cached.state,
+                    &env,
+                    batch,
+                    [x, y],
+                    self.client.glint_frame,
+                    Some(cached.preallocated_slot),
+                );
+                return;
+            }
+            let state = self.resolve_item(stack, DisplayContext::Gui, opts.owner, seed);
+            if self.is_gui_memo_recordable(stack) {
+                let cached = renderer.record_gui_resolved_state(key, state);
+                item_render::gui::draw_with_frame_and_slot(
+                    &cached.state,
+                    &env,
+                    batch,
+                    [x, y],
+                    self.client.glint_frame,
+                    Some(cached.preallocated_slot),
+                );
+                return;
+            }
+            item_render::gui::draw_with_frame_and_slot(
+                &state,
+                &env,
+                batch,
+                [x, y],
+                self.client.glint_frame,
+                None,
+            );
+            return;
+        }
+        let state = self.resolve_item(stack, DisplayContext::Gui, opts.owner, seed);
+        item_render::gui::draw_with_frame_and_slot(
+            &state,
+            &env,
+            batch,
+            [x, y],
+            self.client.glint_frame,
+            None,
         );
     }
     /// An item under `pose` (GUI pixels), cut by no slot and with a depth of its own: what
@@ -1171,8 +1278,24 @@ impl crate::game::ClientGame<'_> {
             {
                 continue;
             }
+            if entity {
+                self.run_stock_render_state_modifiers("minecraft:item", item.id, || {
+                    super::native_render_state_modifiers::basic_entity_render_state(
+                        item.id,
+                        partial,
+                        item.age as f32 + partial,
+                        0.0,
+                        0.0,
+                        at,
+                        [0.25, 0.25],
+                        0.125,
+                        camera,
+                    )
+                });
+            }
             // `extractItemGroupRenderState`: GROUND, seeded by the entity id.
-            let owner = owner_at([q.x, q.y, q.z], 0.0, "minecraft:item");
+            let mut owner = owner_at([q.x, q.y, q.z], 0.0, "minecraft:item");
+            owner.entity_id = Some(item.id);
             let state = self.resolve_item(
                 &item.stack,
                 DisplayContext::Ground,
@@ -2826,7 +2949,8 @@ pub(in crate::game) mod tests {
                     game.common.pack.item_models = std::sync::Arc::clone(&renderer.models);
                 }
 
-                // 6. High-bit negative wire entity id: renderer and client mod API agree.
+                // 6. High-bit negative wire entity id: renderer, body-target lookup, and client
+                //    mod API agree for both burnable and fire-immune stacks.
                 let neg_id = i32::MIN + 7;
                 let neg_uuid = 0x6827_0002_u128;
                 spawn_item(game, neg_id, neg_uuid, r#"{id:"minecraft:stick",count:1}"#);
@@ -2838,7 +2962,20 @@ pub(in crate::game) mod tests {
                 assert!(game.dropped_item_is_on_fire(&game.common.entities.dropped[0]));
                 let epoch = game.common.native_lifecycle.epoch().unwrap();
                 let entity_ref = mod_api::EntityRef::new(epoch, neg_id as u32);
+                assert_eq!(
+                    game.native_client_entity_target(entity_ref),
+                    Some(
+                        sunrise_gameplay_common::game::commands_common::Target::Item(neg_id as u32)
+                    )
+                );
                 assert_eq!(game.entity_is_on_fire(entity_ref), Some(true));
+                set_stack(
+                    game,
+                    neg_id,
+                    r#"{id:"minecraft:stick",count:1,components:{"minecraft:damage_resistant":{types:"minecraft:in_fire"}}}"#,
+                );
+                assert!(!game.dropped_item_is_on_fire(&game.common.entities.dropped[0]));
+                assert_eq!(game.entity_is_on_fire(entity_ref), Some(false));
             },
         );
     }

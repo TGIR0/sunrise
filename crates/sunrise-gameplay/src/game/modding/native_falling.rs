@@ -897,7 +897,7 @@ mod tests {
                     }
                     fn entity_leave_level(
                         &self,
-                        _: &mut dyn ServerHost,
+                        _: mod_api::HostSide<'_>,
                         event: &mut EntityLeaveLevelEvent<'_>,
                     ) {
                         if event.kind == "minecraft:falling_block" {

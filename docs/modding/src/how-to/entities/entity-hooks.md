@@ -90,7 +90,8 @@ and leaves the current age unchanged. The drop survives only if its age is below
 and it hasn't otherwise been removed.
 
 To observe actual removals instead, listen to `entity_leave_level` and check for
-`event.kind == "minecraft:item"`. It reports departures from any cause, not just expiry. A drop
+`event.kind == "minecraft:item"`. It fires on both logical sides (`HostSide::Server` and
+`HostSide::Client`) and reports departures from any cause, not just expiry. A drop
 discarded at expiry leaves before the next drop ticks; extending its life does not fire a leave
 notice.
 

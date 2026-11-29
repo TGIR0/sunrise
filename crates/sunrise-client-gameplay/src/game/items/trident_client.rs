@@ -77,6 +77,19 @@ impl ClientGame<'_> {
             .and_then(|e| self.client.gui.atlas.sprites.get(e))
             .map(|r| [r.u0, r.v0, r.u1, r.v1]);
         for (t, at) in tridents {
+            self.run_stock_render_state_modifiers("minecraft:trident", t.id, || {
+                super::native_render_state_modifiers::basic_entity_render_state(
+                    t.id,
+                    0.0,
+                    t.life as f32,
+                    t.yaw,
+                    t.pitch,
+                    at,
+                    [2.0 * HALF as f32, 2.0 * HALF as f32],
+                    0.13,
+                    camera,
+                )
+            });
             let p = glam::DVec3::from_array(at) - camera;
             let base = glam::Mat4::from_translation(p.as_vec3())
                 * glam::Mat4::from_rotation_y((t.yaw - 90.0).to_radians())

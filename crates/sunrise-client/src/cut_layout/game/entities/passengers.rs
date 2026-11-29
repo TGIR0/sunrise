@@ -634,9 +634,12 @@ pub(crate) mod nested_vehicle_discard_tests {
         }
         fn entity_leave_level(
             &self,
-            host: &mut dyn mod_api::ServerHost,
+            host: mod_api::HostSide<'_>,
             event: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
+            let mod_api::HostSide::Server(host) = host else {
+                return;
+            };
             if event.entity == 71 {
                 self.leaves.fetch_add(1, Ordering::Relaxed);
                 let key = self.key.lock().unwrap().clone().unwrap();

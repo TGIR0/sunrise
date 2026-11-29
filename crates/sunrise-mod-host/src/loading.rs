@@ -31,7 +31,7 @@ fn runs_on_side(declared: Side, installation: Side) -> bool {
     }
 }
 
-/// Filter statically linked built-ins before `Runtime::load`: any built-in switched off in
+/// Filter statically linked built-ins before `Runtime::load_with_builtins`: any built-in switched off in
 /// `sunrise-mods.txt` (`mod.<id>:false`) and not required by any enabled mod, or targeting the
 /// other side, is omitted without calling its hook factory, so it allocates nothing and never
 /// enters `native.built()`, the join list, `code_ids`, or `level_mods`. Duplicate built-in ids are
@@ -341,7 +341,7 @@ mod tests {
             "a".repeat(40), "b".repeat(40),
         )).unwrap();
         let executable = root.0.join("sunrise-client");
-        let native = Runtime::load(&executable, &BUILT[..1]).unwrap();
+        let native = Runtime::load_with_builtins(&executable, &BUILT[..1], &[]).unwrap();
         let manifests = [&native.packages()[0].manifest];
         assert_eq!(
             resolve_startup(&manifests, Side::Client, &root.0).unwrap_err(),
@@ -357,7 +357,7 @@ mod tests {
 
         // If the executable actually includes the dependency's code, its package
         // is required before logical policy can be applied, even with the drop.
-        let error = Runtime::load(&executable, BUILT).unwrap_err();
+        let error = Runtime::load_with_builtins(&executable, BUILT, &[]).unwrap_err();
         assert_eq!(error.refused.len(), 1);
         assert!(error.to_string().contains("data 1.0.0:"), "{error}");
     }
