@@ -2165,7 +2165,8 @@ impl Content {
                     ));
                 }
                 // `AbstractArrow.setBaseDamage` takes any value, and `onHitEntity`
-                // clamps the damage to 0 or more.
+                // clamps `speed * baseDamage` to `0..=Integer.MAX_VALUE` before it
+                // rounds up, as `Projectile::arrow_damage_rounded` does on every hit.
                 if file.base_damage.is_some_and(|d| !d.is_finite()) {
                     return Err(format!("{name}: base_damage is a finite number"));
                 }

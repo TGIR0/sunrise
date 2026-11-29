@@ -228,29 +228,23 @@ pub fn is_abstract_arrow(kind: &str) -> bool {
 /// the arrow types content mods declare, in registry order.
 static ARROW_TYPES: std::sync::OnceLock<Vec<ArrowType>> = std::sync::OnceLock::new();
 /// registers the content mods' arrow types, `(id, item, base damage)`, a
-/// list set once per process (false when it already was).
-///
-/// # Panics
-///
-/// On an id with no namespace: the content checks (`sunrise-mod-package`)
-/// refuse one before it gets here.
+/// list set once per process (false when it already was). An id with no
+/// namespace has no texture to sit under and is left out; the content checks
+/// (`sunrise-mod-package`) give every type a namespaced id.
 pub fn register_arrow_types(types: impl IntoIterator<Item = (String, String, f64)>) -> bool {
     if ARROW_TYPES.get().is_some() {
         return false;
     }
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-    let types = types.into_iter().map(|(id, item, base_damage)| {
-        // The content checks (`sunrise-mod-package`) give every type a namespaced id.
-        let (namespace, path) = id
-            .split_once(':')
-            .expect("a content mod's entity type id is namespaced");
+    let types = types.into_iter().filter_map(|(id, item, base_damage)| {
+        let (namespace, path) = id.split_once(':')?;
         let texture = leak(format!("{namespace}:entity/projectiles/{path}"));
-        ArrowType {
+        Some(ArrowType {
             id: leak(id),
             item: leak(item),
             base_damage,
             texture,
-        }
+        })
     });
     ARROW_TYPES.set(types.collect()).is_ok()
 }
