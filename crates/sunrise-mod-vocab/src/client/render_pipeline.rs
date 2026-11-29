@@ -4946,6 +4946,7 @@ mod tests {
             PackPassSlot::Shadow,
             PackPassSlot::AfterSky,
             PackPassSlot::AfterOpaqueGbuffers,
+            PackPassSlot::BeforeTranslucentGbuffers,
             PackPassSlot::AfterTranslucentGbuffers,
             PackPassSlot::AfterWeather,
         ];
