@@ -315,6 +315,30 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, active: &mut BTreeSet<Pa
     active.remove(&canonical);
 }
 
+/// Whether `dir` holds a file at any depth: [`walk`]'s traversal, stopping at the first file.
+fn holds_file(dir: &Path, active: &mut BTreeSet<PathBuf>) -> bool {
+    let Ok(canonical) = fs::canonicalize(dir) else {
+        return false;
+    };
+    if !active.insert(canonical.clone()) {
+        return false;
+    }
+    let found = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            let directory = match entry.file_type() {
+                Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+                _ => path.is_dir(),
+            };
+            !directory || holds_file(&path, active)
+        });
+    active.remove(&canonical);
+    found
+}
+
 impl ResourceSource {
     /// Observe whether any reader still owns this resource generation, without retaining it.
     pub fn liveness(&self) -> impl Fn() -> bool + Send + Sync + use<> {
@@ -367,7 +391,17 @@ impl ResourceSource {
                 hidden,
                 ..
             } if hidden.is_empty() => {
-                let mut names: BTreeSet<String> = base.namespaces(top).into_iter().collect();
+                // A namespace is a folder holding a file, as in the index this replaces: a
+                // directory base also reports its empty folders, so those are dropped here.
+                let mut names: BTreeSet<String> = base
+                    .namespaces(top)
+                    .into_iter()
+                    .filter(|namespace| {
+                        base.as_directory().is_none_or(|root| {
+                            holds_file(&root.join(top).join(namespace), &mut BTreeSet::new())
+                        })
+                    })
+                    .collect();
                 names.extend(collect(overrides.keys().map(String::as_str), top));
                 names.into_iter().collect()
             }
@@ -1622,9 +1656,9 @@ mod tests {
             indexed.list_under("data", &["tags"])
         );
         assert_eq!(overlay.namespaces("assets"), indexed.namespaces("assets"));
-        // Also exercise the empty-`hidden` fast path of `namespaces`: it delegates to
-        // `base.namespaces` (which reports namespace directories, including empty ones,
-        // matching `Storage::Directory`) while `list` still omits empty directories.
+        // The empty-`hidden` fast path of `namespaces`. Intended result: a namespace is a
+        // folder holding a file, as in the index this overlay replaces, so the empty folder
+        // `empty_ns` is not listed (a plain directory source still lists it).
         let empty_dir = fixture.0.join("base/assets/empty_ns");
         fs::create_dir_all(&empty_dir).unwrap();
         let overlay_no_hidden = ResourceSource::overlay_with_layers(
@@ -1639,7 +1673,11 @@ mod tests {
         );
         assert_eq!(
             overlay_no_hidden.namespaces("assets"),
-            ["empty_ns", "minecraft", "mod_a"]
+            ["minecraft", "mod_a"]
+        );
+        assert_eq!(
+            ResourceSource::directory(fixture.0.join("base")).namespaces("assets"),
+            ["empty_ns", "minecraft"]
         );
         assert!(
             overlay_no_hidden
