@@ -1754,6 +1754,7 @@ fn mod_pass_slot(slot: PackPassSlot) -> sunrise_render_shaderpack::pack_post::Mo
         PackPassSlot::Shadow => S::Shadow,
         PackPassSlot::AfterSky => S::AfterSky,
         PackPassSlot::AfterOpaqueGbuffers => S::AfterOpaqueGbuffers,
+        PackPassSlot::BeforeTranslucentGbuffers => S::BeforeTranslucentGbuffers,
         PackPassSlot::AfterTranslucentGbuffers => S::AfterTranslucentGbuffers,
         PackPassSlot::AfterWeather => S::AfterWeather,
         _ => S::AfterOpaqueGbuffers,
@@ -1766,9 +1767,9 @@ fn shader_group_for_slot(slot: PackPassSlot) -> sunrise_shaders::Group {
         PackPassSlot::AfterSky | PackPassSlot::AfterOpaqueGbuffers => {
             sunrise_shaders::Group::Gbuffers
         }
-        PackPassSlot::AfterTranslucentGbuffers | PackPassSlot::AfterWeather => {
-            sunrise_shaders::Group::Translucent
-        }
+        PackPassSlot::BeforeTranslucentGbuffers
+        | PackPassSlot::AfterTranslucentGbuffers
+        | PackPassSlot::AfterWeather => sunrise_shaders::Group::Translucent,
         _ => sunrise_shaders::Group::Gbuffers,
     }
 }
@@ -1953,6 +1954,7 @@ pub(crate) fn pack_program_requests_of(
             default_blend: match pass_slot {
                 PackPassSlot::AfterOpaqueGbuffers | PackPassSlot::Shadow => None,
                 PackPassSlot::AfterSky
+                | PackPassSlot::BeforeTranslucentGbuffers
                 | PackPassSlot::AfterTranslucentGbuffers
                 | PackPassSlot::AfterWeather => pack_blend_for(pipeline.state.blend),
                 _ => None,

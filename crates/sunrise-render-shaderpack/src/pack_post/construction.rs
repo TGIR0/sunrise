@@ -3097,7 +3097,9 @@ impl PackPost {
                         .filter(|m| {
                             matches!(
                                 m.pass_slot,
-                                ModPassSlot::AfterTranslucentGbuffers | ModPassSlot::AfterWeather
+                                ModPassSlot::BeforeTranslucentGbuffers
+                                    | ModPassSlot::AfterTranslucentGbuffers
+                                    | ModPassSlot::AfterWeather
                             ) || m.depth_target.is_some()
                         })
                         .map(|m| &m.pass),
@@ -3109,7 +3111,9 @@ impl PackPost {
         let mod_writes_post_opaque_depth0 = mod_passes.iter().any(|m| {
             matches!(
                 m.pass_slot,
-                ModPassSlot::AfterTranslucentGbuffers | ModPassSlot::AfterWeather
+                ModPassSlot::BeforeTranslucentGbuffers
+                    | ModPassSlot::AfterTranslucentGbuffers
+                    | ModPassSlot::AfterWeather
             ) && m.depth_target.is_none()
         });
         // Without a shader hand, depth1 also serves depth2: both exclude only translucency.

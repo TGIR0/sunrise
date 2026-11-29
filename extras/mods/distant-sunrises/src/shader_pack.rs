@@ -311,45 +311,61 @@ void sunrise_pack_vertex_init() {
     uint ds_mflags = ds_models[ds_mbase + 12u];
     uint ds_tint_kind = (ds_mflags >> 4) & 15u;
     bool ds_is_water = (ds_mflags & 1u) != 0u && ds_tint_kind == 3u;
-    if (ds_detail >= 1u && ds_face == 1u && ds_is_water) {
-        int ds_top_y = ((ds_sy << int(ds_detail)) << 5) + int(ds_local.y) * int(1u << ds_detail);
-        if (ds_top_y == 64) {
-            ds_world.y -= 1.0;
+    if (ds_face == 1u && ds_is_water) {
+        if (ds_detail >= 1u) {
+            int ds_top_y = ((ds_sy << int(ds_detail)) << 5) + int(ds_local.y) * int(1u << ds_detail);
+            if (ds_top_y == 64) {
+                ds_world.y -= 1.0;
+            }
         }
+        ds_world.y -= 1.0 / 9.0;
     }
 
     uint ds_tile_origin = ds_models[ds_mbase + ds_face];
     uint ds_tile_size = ds_models[ds_mbase + 14u];
     vec2 ds_tile_px = vec2(float(ds_tile_size & 0xFFFFu), float(ds_tile_size >> 16));
     vec2 ds_face_uv = vec2(0.0);
-    vec4 ds_color;
     if (ds_tile_px.x > 0.0) {
         vec2 ds_origin_px = vec2(float(ds_tile_origin & 0xFFFFu), float(ds_tile_origin >> 16));
         ds_face_uv = (ds_origin_px + ds_tile_px * 0.5) / vec2(textureSize(ds_block_atlas, 0));
-        ds_color = textureLod(ds_block_atlas, ds_face_uv, 0.0);
-    } else {
-        uint ds_avg = ds_models[ds_mbase + 6u + ds_face];
-        ds_color = vec4(
-            float(ds_avg & 0xFFu),
-            float((ds_avg >> 8) & 0xFFu),
-            float((ds_avg >> 16) & 0xFFu),
-            float(ds_avg >> 24)
-        ) / 255.0;
     }
-    ds_color.a = DS_TRANSLUCENT ? max(ds_color.a, 1.0 / 255.0) : 1.0;
+    uint ds_avg = ds_models[ds_mbase + 6u + ds_face];
+    vec4 ds_color = vec4(
+        float(ds_avg & 0xFFu),
+        float((ds_avg >> 8) & 0xFFu),
+        float((ds_avg >> 16) & 0xFFu),
+        float(ds_avg >> 24)
+    ) / 255.0;
     uint ds_tint = 0xFFFFFFFFu;
     if (ds_tint_kind == 4u) {
         ds_tint = ds_models[ds_mbase + 13u];
     } else if (ds_tint_kind >= 1u && ds_tint_kind <= 3u) {
         ds_tint = ds_biome_tints[ds_biome * 3u + (ds_tint_kind - 1u)];
     }
-    if (ds_tint != 0xFFFFFFFFu) {
-        ds_color.rgb *= vec3(
+    uint ds_face_tint_state = (ds_mflags >> (16u + ds_face * 2u)) & 3u;
+    if (ds_tint != 0xFFFFFFFFu && ds_tint != 0u) {
+        vec3 ds_tint_rgb = vec3(
             float(ds_tint & 0xFFu),
             float((ds_tint >> 8) & 0xFFu),
             float((ds_tint >> 16) & 0xFFu)
         ) / 255.0;
+        if (ds_tint_kind == 4u || ds_face_tint_state == 2u) {
+            ds_color.rgb *= ds_tint_rgb;
+        } else if (ds_face_tint_state == 1u && ds_tile_px.x > 0.0) {
+            ivec2 ds_iorigin = ivec2(int(ds_tile_origin & 0xFFFFu), int(ds_tile_origin >> 16));
+            ivec2 ds_itile = ivec2(ds_tile_px);
+            vec4 ds_q0 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(0, 0), 0);
+            vec4 ds_q1 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(ds_itile.x - 1, 0), 0);
+            vec4 ds_q2 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(0, ds_itile.y - 1), 0);
+            vec4 ds_q3 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(ds_itile.x - 1, ds_itile.y - 1), 0);
+            if (abs(ds_q0.r - ds_q0.g) < 0.06 && abs(ds_q0.g - ds_q0.b) < 0.06) ds_q0.rgb *= ds_tint_rgb;
+            if (abs(ds_q1.r - ds_q1.g) < 0.06 && abs(ds_q1.g - ds_q1.b) < 0.06) ds_q1.rgb *= ds_tint_rgb;
+            if (abs(ds_q2.r - ds_q2.g) < 0.06 && abs(ds_q2.g - ds_q2.b) < 0.06) ds_q2.rgb *= ds_tint_rgb;
+            if (abs(ds_q3.r - ds_q3.g) < 0.06 && abs(ds_q3.g - ds_q3.b) < 0.06) ds_q3.rgb *= ds_tint_rgb;
+            ds_color = 0.25 * (ds_q0 + ds_q1 + ds_q2 + ds_q3);
+        }
     }
+    ds_color.a = DS_TRANSLUCENT ? max(ds_color.a, 1.0 / 255.0) : 1.0;
     float ds_shade = (ds_shading_enabled != 0 && (ds_mflags & 2u) != 0u) ? DS_FACE_SHADE[ds_face] : 1.0;
     ds_color.rgb *= ds_shade;
 
@@ -357,12 +373,14 @@ void sunrise_pack_vertex_init() {
     gl_Normal = DS_FACE_NORMALS[ds_face];
     gl_Color = ds_color;
     gl_MultiTexCoord0 = vec4(ds_face_uv, 0.0, 1.0);
+    gl_TextureMatrix[1] = mat4(1.0);
     gl_MultiTexCoord1 = vec4(
-        float(((ds_light >> 4) & 0xFu) * 16u),
-        float((ds_light & 0xFu) * 16u),
+        (float((ds_light >> 4) & 0xFu) + 0.5) / 16.0,
+        (float(ds_light & 0xFu) + 0.5) / 16.0,
         0.0,
         1.0
     );
+    gl_MultiTexCoord2 = gl_MultiTexCoord1;
     dhMaterialId = int((ds_mflags >> 8) & 0xFu);
     if (!DS_SHADOW) {
         gl_ProjectionMatrix = dhProjection;
@@ -394,16 +412,18 @@ impl DhPackSlot {
 
     /// Pass slot for each DH program.
     ///
-    /// `Terrain` runs at `AfterSky` (before vanilla `gbuffers_terrain`), matching Iris + Distant
+    /// Both `Terrain` (`AfterSky`, before vanilla `gbuffers_terrain`) and `Water`
+    /// (`BeforeTranslucentGbuffers`, before vanilla `gbuffers_water`) match Iris + Distant
     /// Horizons (`MixinChunkSectionsToRender.java:68-86,131-158`, `FabricClientProxy.java:222-242`):
     /// `dh_terrain` writes to its own `Aux` depth plane (`dhDepthTex`) without testing vanilla
-    /// `depthtex0`, so vanilla solid terrain must draw after it and overwrite `colortex0..N`
-    /// wherever vanilla geometry exists. `Water` stays at `AfterTranslucentGbuffers` because pack
-    /// `dh_water` programs explicitly sample `depthtex0` and discard where `depthtex0 < 1.0`.
+    /// `depthtex0`, so vanilla solid terrain must draw after it; `dh_water` discards where
+    /// `depthtex0 < 1.0`, so it must run before vanilla `gbuffers_water` writes to `depthtex0`
+    /// (allowing packs like Complementary that alpha-fade `gbuffers_water` without discarding to
+    /// blend smoothly over `dh_water` at the chunk edge).
     pub const fn pass_slot(self) -> PackPassSlot {
         match self {
             DhPackSlot::Terrain => PackPassSlot::AfterSky,
-            DhPackSlot::Water => PackPassSlot::AfterTranslucentGbuffers,
+            DhPackSlot::Water => PackPassSlot::BeforeTranslucentGbuffers,
             DhPackSlot::Shadow => PackPassSlot::Shadow,
         }
     }
@@ -709,7 +729,7 @@ mod tests {
         assert_eq!(t.depth_target, Some(expected_aux.clone()));
         let w = DhPackSlot::Water.pack_binding();
         assert_eq!(w.programs, vec!["dh_water", "dh_terrain"]);
-        assert_eq!(w.slot, Some(PackPassSlot::AfterTranslucentGbuffers));
+        assert_eq!(w.slot, Some(PackPassSlot::BeforeTranslucentGbuffers));
         assert_eq!(w.depth_target, Some(expected_aux));
         let sh = DhPackSlot::Shadow.pack_binding();
         assert_eq!(sh.programs, vec!["dh_shadow"]);

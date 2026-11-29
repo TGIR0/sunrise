@@ -888,6 +888,7 @@ impl PackPost {
             && self.hand_water.is_none()
             && self.weather.is_none()
             && !late_entities
+            && !self.has_mod_slot(ModPassSlot::BeforeTranslucentGbuffers)
             && !self.has_mod_slot(ModPassSlot::AfterTranslucentGbuffers)
             && !self.has_mod_slot(ModPassSlot::AfterWeather);
         let mut shadow_drawn = false;
@@ -1671,7 +1672,11 @@ impl PackPost {
                     rp.set_bind_group(4, g, &[]);
                 }
                 if m.pass.draw {
-                    let stage = if slot == ModPassSlot::AfterTranslucentGbuffers {
+                    let stage = if matches!(
+                        slot,
+                        ModPassSlot::BeforeTranslucentGbuffers
+                            | ModPassSlot::AfterTranslucentGbuffers
+                    ) {
                         "TERRAIN_TRANSLUCENT"
                     } else {
                         "TERRAIN_SOLID"
@@ -2504,6 +2509,13 @@ impl PackPost {
         boundaries: WorldBoundaries,
         boundary: &mut impl FnMut(&mut wgpu::CommandEncoder, WorldBoundaryContext<'_>) -> bool,
     ) {
+        self.draw_mod_slot(
+            device,
+            queue,
+            encoder,
+            size,
+            ModPassSlot::BeforeTranslucentGbuffers,
+        );
         self.draw_terrain(
             device,
             queue,

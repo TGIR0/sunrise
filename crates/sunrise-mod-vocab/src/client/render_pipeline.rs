@@ -661,6 +661,8 @@ pub enum PackPassSlot {
     AfterSky,
     /// After vanilla opaque gbuffers and before `deferred*`.
     AfterOpaqueGbuffers,
+    /// After `deferred*` and before vanilla translucent gbuffers (`gbuffers_water`).
+    BeforeTranslucentGbuffers,
     /// After vanilla translucent gbuffers and before `composite*`.
     AfterTranslucentGbuffers,
     /// After weather gbuffers and before `composite*` and `final`.

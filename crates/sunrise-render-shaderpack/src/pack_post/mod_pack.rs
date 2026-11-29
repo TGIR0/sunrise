@@ -139,6 +139,7 @@ pub enum ModPassSlot {
     Shadow,
     AfterSky,
     AfterOpaqueGbuffers,
+    BeforeTranslucentGbuffers,
     AfterTranslucentGbuffers,
     AfterWeather,
 }
