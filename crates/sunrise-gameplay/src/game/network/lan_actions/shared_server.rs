@@ -199,53 +199,81 @@ pub(in crate::game) fn building_player(g: &sunrise_sim::lan::guest::Guest) -> Bu
     }
 }
 
+pub(in crate::game) struct BuildingCache {
+    bodies: HubBodies,
+    dirty: bool,
+}
+
 thread_local! {
     /// The hub's bodies for the turns of one `tick_guests`, built once instead
-    /// of for every turn (players x turns a tick). A guest's entry is refreshed
-    /// when its turn ends ([`refresh_building_player`]), so the turns after it
-    /// see it where it went (a pearl, a death, spectator mode).
-    pub(in crate::game) static BUILDING_CACHE: std::cell::RefCell<Option<HubBodies>> =
+    /// of for every turn (players x turns a tick). A guest's entry is marked
+    /// dirty when its turn ends ([`refresh_building_player`]) and refreshed in
+    /// place on the next read (or immediately when an outer nested turn holds
+    /// a shared handle), so later turns always see every guest where it is now.
+    pub(in crate::game) static BUILDING_CACHE: std::cell::RefCell<Option<BuildingCache>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn sync_in_place(list: &HubBodies, host: &LanHost) -> bool {
+    let mut count = 0usize;
+    for g in host.hub.guests.simulation_iter() {
+        let Some(cell) = list.get(count) else {
+            return false;
+        };
+        if cell.get().conn != Some(g.conn) {
+            return false;
+        }
+        cell.set(building_player(g));
+        count += 1;
+    }
+    count == list.len()
 }
 
 /// The hub's current bodies, across dimensions. A borrowed ancestor's
 /// live body takes precedence over this saved state until its turn returns.
 pub(in crate::game) fn building_players(host: &LanHost) -> HubBodies {
     let kept = BUILDING_CACHE.with(|c| {
-        c.borrow()
-            .as_ref()
-            .filter(|list| {
-                list.iter().map(|p| p.get().conn).eq(host
-                    .hub
-                    .guests
-                    .simulation_iter()
-                    .map(|g| Some(g.conn)))
-            })
-            .cloned()
+        let mut slot = c.borrow_mut();
+        let cache = slot.as_mut()?;
+        if cache.dirty {
+            if sync_in_place(&cache.bodies, host) {
+                cache.dirty = false;
+                return Some(std::rc::Rc::clone(&cache.bodies));
+            }
+            return None;
+        }
+        let matches = cache.bodies.iter().map(|p| p.get().conn).eq(host
+            .hub
+            .guests
+            .simulation_iter()
+            .map(|g| Some(g.conn)));
+        matches.then(|| std::rc::Rc::clone(&cache.bodies))
     });
     kept.unwrap_or_else(|| shared(host.hub.guests.simulation_iter().map(building_player)))
 }
 
 /// Builds the hub's bodies once for the turns to come (`Some`), or drops them.
 pub fn building_cache(host: Option<&LanHost>) {
-    let bodies = host.map(|host| shared(host.hub.guests.simulation_iter().map(building_player)));
-    BUILDING_CACHE.with(|c| *c.borrow_mut() = bodies);
+    let cache = host.map(|host| BuildingCache {
+        bodies: shared(host.hub.guests.simulation_iter().map(building_player)),
+        dirty: false,
+    });
+    BUILDING_CACHE.with(|c| *c.borrow_mut() = cache);
 }
 
 /// The cached bodies as they are now in the hub, after `conn`'s turn (or its
 /// death step). Every entry, not only the actor's: a turn can move, kill or
 /// change another guest too (`/tp`, an attack, an explosion), and the turns
 /// after it must see that guest where it is now, as a list built afresh would.
-/// Copies into the shared cells, no allocation.
+/// Copies into the shared cells, no allocation; deferred until the next
+/// [`building_players`] read when no outer turn shares the buffer.
 pub(in crate::game) fn refresh_building_player(host: &LanHost, _conn: u32) {
     BUILDING_CACHE.with(|c| {
-        if let Some(list) = c.borrow().as_ref()
-            && list.len() == host.hub.guests.simulation_iter().count()
-        {
-            for (p, g) in list.iter().zip(host.hub.guests.simulation_iter()) {
-                if p.get().conn == Some(g.conn) {
-                    p.set(building_player(g));
-                }
+        if let Some(cache) = c.borrow_mut().as_mut() {
+            if std::rc::Rc::strong_count(&cache.bodies) > 1 {
+                cache.dirty = !sync_in_place(&cache.bodies, host);
+            } else {
+                cache.dirty = true;
             }
         }
     });

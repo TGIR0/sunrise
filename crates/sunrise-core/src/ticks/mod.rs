@@ -137,7 +137,8 @@ impl ChunkTicks {
     }
     /// First schedule wins for a type/position, irrespective of timing/priority.
     pub fn schedule(&mut self, tick: ScheduledTick) -> bool {
-        if self.held.contains_key(&tick.key()) || !self.positions.insert(tick.key()) {
+        let key = tick.key();
+        if (!self.held.is_empty() && self.held.contains_key(&key)) || !self.positions.insert(key) {
             return false;
         }
         self.queue.push(tick, ScheduledTick::drain_cmp);
@@ -165,7 +166,7 @@ impl ChunkTicks {
     }
     pub fn has_scheduled(&self, pos: BlockPos, kind: TickTypeId) -> bool {
         let key = (kind, pos);
-        self.positions.contains(&key) || self.held.contains_key(&key)
+        self.positions.contains(&key) || (!self.held.is_empty() && self.held.contains_key(&key))
     }
     pub fn count(&self) -> usize {
         self.queue.values.len()

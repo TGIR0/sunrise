@@ -1282,6 +1282,7 @@ impl Guest {
     /// body's own pose (`Entity.getPose`) once its server tick has run
     /// (swimming, crawling, crouching); else crouching while the shift key is
     /// held and it isn't flying.
+    #[inline]
     pub fn pose(&self) -> Pose {
         if self.sleeping {
             Pose::Sleeping
@@ -1298,6 +1299,7 @@ impl Guest {
     /// `Avatar.POSES` for the guest's pose, with its scale attribute: also for
     /// a pose the client has announced (gliding) before the body's own tick
     /// has taken it.
+    #[inline]
     pub fn dimensions(&self) -> Dimensions {
         let pose = self.pose();
         match &self.motion {
@@ -1332,6 +1334,7 @@ impl Guest {
         Some(m)
     }
     /// `Entity.getBoundingBox`.
+    #[inline]
     pub fn bounds(&self) -> Aabb {
         let [x, y, z] = self.position;
         let d = self.dimensions();
