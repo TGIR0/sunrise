@@ -5201,6 +5201,7 @@ impl crate::game::ServerGame<'_> {
             ),
         );
         Some(PlayerView {
+            dimension: self.common.dim.key(),
             position: p.position,
             bounds,
             eye: [
@@ -6481,6 +6482,12 @@ impl crate::game::ServerGame<'_> {
                 ticked.clear();
                 // With guests on, each mob sees its nearest player (game/network/lan_mobs.rs).
                 let mut guests = game.lan_guest_views();
+                // A mob's target who went to another level is still its target.
+                let held_guests = game.held_guest_views(
+                    mobs.iter()
+                        .filter(|m| m.ai.target == Some(Who::Player))
+                        .filter_map(|m| m.ai.target_player),
+                );
                 // What stands in a guest's slot while a mob holds that guest's view for
                 // its tick (see `lent` below).
                 let mut spare = guests.first().map(|g| g.1.clone());
@@ -6527,6 +6534,7 @@ impl crate::game::ServerGame<'_> {
                         died: &mut died,
                         ticked: &mut ticked,
                         guests: &mut guests,
+                        held_guests: &held_guests,
                         spare: &mut spare,
                         bindings: &mut bindings,
                         guest_ids: &mut guest_ids,

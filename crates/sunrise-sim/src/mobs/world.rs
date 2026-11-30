@@ -1084,6 +1084,7 @@ fn run_test_world(
     build(&mut world, registry);
     let lid_openers = std::collections::HashMap::new();
     let w = MobWorld {
+        dimension: mod_api::DimensionKey::OVERWORLD,
         side: &crate::block_contact::DrySide(&motion.health.damage),
         variant_tables: None,
         mob_maps: crate::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
@@ -1154,6 +1155,7 @@ fn run_test_world(
 #[cfg(test)]
 pub(crate) fn test_player(position: Vec3) -> super::PlayerView {
     super::PlayerView {
+        dimension: mod_api::DimensionKey::OVERWORLD,
         position,
         bounds: Aabb::new(
             Vec3::new(position.x - 0.3, position.y, position.z - 0.3),

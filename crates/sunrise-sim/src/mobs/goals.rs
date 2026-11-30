@@ -460,6 +460,11 @@ impl Mob {
         let Some(t) = w.target_info(who).filter(|_| !super::ravager::blind(self)) else {
             return false;
         };
+        // LivingEntity.hasLineOfSight: never a target in another level.
+        if who == Who::Player && w.player_elsewhere() {
+            self.ai.seen_cache.push((who, false));
+            return false;
+        }
         let eye = Vec3::new(self.core.position.x, self.eye_y(), self.core.position.z);
         let v = w.line_of_sight_for(
             Some(self.core.position.y),
@@ -614,7 +619,18 @@ impl Mob {
         let is_brain = super::ai::brain_target(self).is_some();
         let change = w.change_target(self, is_brain, target);
         if let super::TargetChange::Set(target) = change {
+            let held = self.ai.target == Some(Who::Player);
             self.set_target(target);
+            // The mob let go of the player it held: the rest of the pass sees whom
+            // vanilla's level queries find (GoalSelector.tick tries canUse after the stop),
+            // and the sight cached for the held player is not theirs (Sensing caches by id).
+            if held
+                && target != Some(Who::Player)
+                && w.player_selection
+                    .is_some_and(|selection| selection.release())
+            {
+                self.ai.seen_cache.retain(|(who, _)| *who != Who::Player);
+            }
         }
         change
     }
@@ -3342,5 +3358,155 @@ mod breed_continue_tests {
             (Some(true), Some(true)),
             "the breed goal starts for a calm partner and stops when it panics"
         );
+    }
+}
+
+#[cfg(test)]
+mod departed_target_tests {
+    use super::*;
+    use crate::mobs::player_selection::{PlayerSelection, TickPlayer};
+    use crate::mobs::world::{test_player, with_built_test_world};
+    use std::sync::Arc;
+
+    /// A zombie's target selector (`NearestAttackableTargetGoal<Player>`, mustSee) with
+    /// no interval roll, on a stone floor in Normal: each call runs one full selector pass
+    /// with `players` lent the way the server lends them, and says whether that pass moved
+    /// the tick to another player, and which player the zombie then targets.
+    fn passes(
+        lend: impl Fn(u32) -> (Option<crate::mobs::PlayerView>, Option<PlayerSelection>),
+        count: u32,
+    ) -> Option<Vec<(bool, Option<u32>)>> {
+        let build = |world: &mut crate::world::World,
+                     registry: &sunrise_world::registry::BlockRegistry| {
+            for cx in -1..2 {
+                for cz in -1..2 {
+                    world.chunks.insert(
+                        (cx, cz),
+                        std::sync::Arc::new(crate::chunk::Chunk::empty(cx, cz)),
+                    );
+                }
+            }
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            for x in -8..9 {
+                for z in -8..20 {
+                    world.set(x, 64, z, stone).unwrap();
+                }
+            }
+        };
+        let mut out = Vec::new();
+        let ran = with_built_test_world(&[], build, |w, types| {
+            let mut m = Mob::new(
+                100,
+                Arc::new(types.types["minecraft:zombie"].clone()),
+                Vec3::new(0.5, 65.0, 0.5),
+                0.0,
+            );
+            let mut targets = GoalSelector::default();
+            targets.add(2, NearestTarget::player(true).interval(0));
+            for pass in 0..count {
+                let (player, selection) = lend(pass);
+                let mut world = w.clone();
+                world.difficulty = super::super::spawning::LocalDifficulty::new(2, 0, 0, 0.0);
+                world.player = player;
+                world.player_selection = selection.as_ref();
+                let mut level = crate::health::TestLevel::new(0);
+                let mut events = Vec::new();
+                let mut cx = Cx {
+                    w: &world,
+                    level: &mut level.level(),
+                    events: &mut events,
+                };
+                // Sensing.tick: sight is cached for one tick only.
+                m.ai.seen_cache.clear();
+                targets.tick(&mut m, &mut cx);
+                let switched = selection
+                    .as_ref()
+                    .is_some_and(PlayerSelection::has_switched);
+                let seen = (m.ai.target == Some(Who::Player)).then(|| {
+                    selection
+                        .as_ref()
+                        .and_then(|s| s.selected())
+                        .map_or(1, |p| p.entity_id)
+                });
+                out.push((switched, seen));
+            }
+        });
+        ran.then_some(out)
+    }
+
+    fn tick_player(id: u32, conn: u32, view: crate::mobs::PlayerView) -> TickPlayer {
+        TickPlayer {
+            entity_id: id,
+            connection: Some(conn),
+            view,
+        }
+    }
+
+    /// `ServerPlayer.teleport` to another level keeps the same live player, so `Mob.target`
+    /// still names them: `TargetGoal.canContinueToUse` keeps them while `distanceToSqr` (no
+    /// level in it) is within the follow range, out of sight (`LivingEntity.hasLineOfSight`
+    /// is false across levels), until `++unseenTicks > reducedTickDelay(60)`: the 31st pass
+    /// away. That pass stops the goal, and `GoalSelector.tick` tries `canUse` right after,
+    /// whose `getNearestPlayer` finds Alex, the player of the zombie's own level.
+    #[test]
+    #[ignore = "daily"]
+    fn a_target_in_another_level_is_kept_unseen_then_the_same_pass_finds_the_player_here() {
+        let steve = test_player(Vec3::new(0.5, 65.0, 6.5));
+        let mut away = steve.clone();
+        away.dimension = mod_api::DimensionKey::NETHER;
+        let alex = test_player(Vec3::new(0.5, 65.0, 14.5));
+        let Some(out) = passes(
+            |pass| {
+                if pass == 0 {
+                    return (Some(steve.clone()), None);
+                }
+                let selection = PlayerSelection::holding(
+                    vec![tick_player(2, 8, alex.clone())],
+                    None,
+                    Some(tick_player(1, 7, away.clone())),
+                    Some(2),
+                );
+                (Some(away.clone()), selection)
+            },
+            33,
+        ) else {
+            return;
+        };
+        assert_eq!(out[0], (false, Some(1)), "the first pass picks Steve, here");
+        for (pass, &result) in out.iter().enumerate().take(31).skip(1) {
+            assert_eq!(result, (false, Some(1)), "kept out of sight, pass {pass}");
+        }
+        assert_eq!(
+            out[31],
+            (true, Some(2)),
+            "unseen memory ran out: Alex, in the same pass"
+        );
+    }
+
+    /// `PlayerList.remove` leaves the player removed, so `Mob.asValidTarget` refuses them to
+    /// every reader: the next full pass stops the goal, and the same pass finds Alex.
+    #[test]
+    #[ignore = "daily"]
+    fn a_target_gone_from_the_server_gives_way_to_the_player_here_in_one_pass() {
+        let steve = test_player(Vec3::new(0.5, 65.0, 6.5));
+        let alex = test_player(Vec3::new(0.5, 65.0, 14.5));
+        let Some(out) = passes(
+            |pass| {
+                if pass == 0 {
+                    return (Some(steve.clone()), None);
+                }
+                let selection = PlayerSelection::holding(
+                    vec![tick_player(2, 8, alex.clone())],
+                    None,
+                    None,
+                    Some(2),
+                );
+                (Some(alex.clone()), selection)
+            },
+            2,
+        ) else {
+            return;
+        };
+        assert_eq!(out, vec![(false, Some(1)), (true, Some(2))]);
     }
 }

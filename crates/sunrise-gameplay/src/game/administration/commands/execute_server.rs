@@ -159,6 +159,30 @@ impl crate::game::ServerGame<'_> {
             .collect()
     }
     /// `ExecuteCommand.createRelationOperations`: the entities `on <relation>` reaches.
+    /// The player with entity id `id` as a command target: a guest in any level, the
+    /// player in place, or none (gone from the server, or the host while a guest's
+    /// turn has the host's body put away).
+    fn held_player_target(&self, id: u32) -> Option<Target> {
+        let guest = self.server.lan.as_ref().and_then(|host| {
+            host.hub
+                .guests
+                .iter()
+                .find(|g| {
+                    !g.is_fake()
+                        && sunrise_gameplay_common::game::entity_ids::entity_id_bits(g.entity_id)
+                            == id
+                })
+                .map(|g| g.conn)
+        });
+        match guest {
+            Some(conn) if self.server.lan_acting == Some(conn) => Some(Target::Player),
+            Some(conn) => Some(Target::Guest(conn)),
+            None => self
+                .player_identity()
+                .filter(|(_, own)| *own == id)
+                .map(|_| Target::Player),
+        }
+    }
     pub(in crate::game::server_side) fn relation(&mut self, c: &Context, s: Source) -> Vec<Source> {
         let Some(entity) = s.entity else {
             return Vec::new();
@@ -348,6 +372,12 @@ impl crate::game::ServerGame<'_> {
                                 brain_target(m).unwrap_or(m.ai.target)
                             }?;
                             match who {
+                                // `Mob.getTarget`: the player the mob holds, by the id it
+                                // keeps, wherever they are; `on target` skips a removed
+                                // entity, so a player gone from the server is none.
+                                Who::Player if !attacker && m.ai.target_player.is_some() => {
+                                    self.held_player_target(m.ai.target_player?)
+                                }
                                 Who::Player => {
                                     let conn = if attacker {
                                         // `getLastHurtByMob`: the player who hit it,

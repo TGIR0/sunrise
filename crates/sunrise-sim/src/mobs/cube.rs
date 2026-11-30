@@ -663,6 +663,7 @@ mod golem_touch_tests {
             let mut w = w.clone();
             let at = Vec3::new(0.5, 64.0, 0.5);
             w.player = Some(crate::mobs::PlayerView {
+                dimension: mod_api::DimensionKey::OVERWORLD,
                 position: at,
                 bounds: Aabb::new(
                     Vec3::new(at.x - 0.3, at.y, at.z - 0.3),

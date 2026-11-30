@@ -1,3 +1,4 @@
+use super::super::lan_mobs::Held;
 use super::*;
 use crate::game::server_side::tick_schedule::{drain_stand_cut, stand_cut_before_mob};
 use std::collections::hash_map::Entry;
@@ -158,6 +159,40 @@ fn live_selection_view(
         .cloned()
 }
 
+/// Where the player `m` holds as its target is this tick, by the entity id it holds:
+/// the player in place, a guest here, a guest in another level (`held_guests`), or
+/// nobody, a player gone from the server.
+fn held_player(
+    m: &Mob,
+    host: Option<([i32; 4], u32)>,
+    guests: &GuestViews,
+    held_guests: &[TickPlayer],
+    guest_identity: impl Fn(u32) -> Option<([i32; 4], u32)>,
+) -> Held {
+    let Some(id) =
+        m.ai.target_player
+            .filter(|_| m.ai.target == Some(Who::Player))
+    else {
+        return Held::None;
+    };
+    if host.is_some_and(|(_, own)| own == id) {
+        return Held::Host;
+    }
+    if let Some((conn, _)) = guests
+        .iter()
+        .find(|(conn, _)| guest_identity(*conn).is_some_and(|(_, guest)| guest == id))
+    {
+        return Held::Guest(*conn);
+    }
+    match held_guests.iter().find(|player| player.entity_id == id) {
+        Some(TickPlayer {
+            connection: Some(conn),
+            ..
+        }) => Held::Elsewhere(*conn),
+        _ => Held::Gone,
+    }
+}
+
 /// Commit departures in the borrowed list, not when a tick merely proposes retention.
 /// In particular an interrupted pass keeps the credit of every row it gives back.
 pub(in crate::game) fn retain_mob_rows(
@@ -186,6 +221,9 @@ pub(in crate::game) struct BorrowedMobTick<'a> {
     pub(in crate::game) died: &'a mut sunrise_level::fast_hash::FxHashSet<u32>,
     pub(in crate::game) ticked: &'a mut sunrise_level::fast_hash::FxHashSet<u32>,
     pub(in crate::game) guests: &'a mut GuestViews,
+    /// The guests in another level whom a mob of the pass holds as its target
+    /// (`ServerGame::held_guest_views`).
+    pub(in crate::game) held_guests: &'a [TickPlayer],
     pub(in crate::game) spare: &'a mut Option<PlayerView>,
     pub(in crate::game) bindings: &'a mut sunrise_level::fast_hash::FxHashMap<u32, u32>,
     pub(in crate::game) guest_ids: &'a mut Vec<(u32, u32)>,
@@ -373,6 +411,7 @@ impl crate::game::ServerGame<'_> {
         let mut died = std::mem::take(state.died);
         let mut ticked = std::mem::take(state.ticked);
         let mut guests = std::mem::take(state.guests);
+        let held_guests = state.held_guests;
         let mut guest_slots = guest_slot_index(&guests);
         let mut spare = state.spare.take();
         let mut bindings = std::mem::take(state.bindings);
@@ -637,9 +676,18 @@ impl crate::game::ServerGame<'_> {
                         m.core.position.x.floor() as i32,
                         m.core.position.z.floor() as i32,
                     );
+                    // Where the player this mob holds as its target is: here, in another
+                    // level, or gone (`Ai::target_player`).
+                    let held = if resuming {
+                        Held::None
+                    } else {
+                        held_player(m, base.player_identity, &guests, held_guests, |conn| {
+                            self.guest_identity(conn)
+                        })
+                    };
                     let seen_guest = if resuming {
                         resume_guest
-                    } else if guests.is_empty() {
+                    } else if guests.is_empty() && !matches!(held, Held::Elsewhere(_)) {
                         None
                     } else {
                         let bound = bindings.get(&m.core.id).copied();
@@ -648,6 +696,7 @@ impl crate::game::ServerGame<'_> {
                             base.player.as_ref(),
                             &guests,
                             bound,
+                            held,
                         );
                         match conn {
                             Some(conn) => {
@@ -869,7 +918,11 @@ impl crate::game::ServerGame<'_> {
                         (Some(_), Some(k)) => spare
                             .take()
                             .map(|stand_in| std::mem::replace(&mut guests[k].1, stand_in)),
-                        (Some(_), None) => None,
+                        // A held guest in another level: their own view, from where they are.
+                        (Some(conn), None) => held_guests
+                            .iter()
+                            .find(|player| player.connection == Some(conn))
+                            .map(|player| player.view.clone()),
                     };
                     let active_identity = match seen_guest {
                         None => base.player_identity,
@@ -897,7 +950,8 @@ impl crate::game::ServerGame<'_> {
                             });
                         }
                         selection
-                    } else if mod_api::__private::listened(mod_api::HookId::LivingChangeTarget)
+                    } else if matches!(held, Held::Elsewhere(_) | Held::Gone)
+                        || mod_api::__private::listened(mod_api::HookId::LivingChangeTarget)
                         || sunrise_sim::mobs::tame::reads_another_player(
                             m,
                             active_player.as_ref(),
@@ -918,8 +972,11 @@ impl crate::game::ServerGame<'_> {
                         )
                     {
                         let mut players = Vec::new();
-                        if let (Some(view), Some((_, entity_id))) =
-                            (&active_player, active_identity)
+                        // A held guest in another level is no player of this level: the
+                        // selection keeps them apart from its list.
+                        if !matches!(held, Held::Elsewhere(_))
+                            && let (Some(view), Some((_, entity_id))) =
+                                (&active_player, active_identity)
                         {
                             players.push(TickPlayer {
                                 entity_id,
@@ -949,7 +1006,43 @@ impl crate::game::ServerGame<'_> {
                                 });
                             }
                         }
-                        PlayerSelection::new(players, active_identity.map(|(_, id)| id))
+                        match held {
+                            // The mob holds a player who isn't here: it starts on them (or on
+                            // nobody, for a player gone from the server) and moves to the one it
+                            // sees with no target when its goals let go.
+                            Held::Elsewhere(conn) => {
+                                let fallback = super::super::lan_mobs::unaimed(
+                                    m,
+                                    base.player.as_ref(),
+                                    &guests,
+                                    bindings.get(&m.core.id).copied(),
+                                );
+                                let fallback = match fallback {
+                                    Some(guest) => self.guest_identity(guest),
+                                    None => base.player.as_ref().and(base.player_identity),
+                                };
+                                let outside = held_guests
+                                    .iter()
+                                    .find(|player| player.connection == Some(conn))
+                                    .cloned();
+                                PlayerSelection::holding(
+                                    players,
+                                    None,
+                                    outside,
+                                    fallback.map(|(_, id)| id),
+                                )
+                            }
+                            Held::Gone => PlayerSelection::holding(
+                                players,
+                                None,
+                                None,
+                                active_player
+                                    .as_ref()
+                                    .and(active_identity)
+                                    .map(|(_, id)| id),
+                            ),
+                            _ => PlayerSelection::new(players, active_identity.map(|(_, id)| id)),
+                        }
                     } else {
                         None
                     };
@@ -1278,6 +1371,17 @@ impl crate::game::ServerGame<'_> {
                             bindings.remove(&m.core.id);
                         }
                     }
+                    // `Mob.target` is a reference to a player: the id of whom `Who::Player`
+                    // names, kept from tick to tick while the mob holds them. A tick that
+                    // switched players names the one it ended on; a new target, the one it saw.
+                    m.ai.target_player = if m.ai.target != Some(Who::Player) {
+                        None
+                    } else if let Some(selection) = selection.as_ref().filter(|s| s.has_switched())
+                    {
+                        selection.selected().map(|player| player.entity_id)
+                    } else {
+                        m.ai.target_player.or(active_identity.map(|(_, id)| id))
+                    };
                     m.despawn = mod_api::Despawn::default();
                     if seen_guest.is_none() {
                         base.player = w.player;

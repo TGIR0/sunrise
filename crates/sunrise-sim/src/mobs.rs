@@ -3054,6 +3054,10 @@ pub struct PlayerView {
     pub effects: Vec<&'static str>,
     /// The player's UUID (villagers' gossip is keyed by it).
     pub uuid: [i32; 4],
+    /// The level the player is in (`Entity.level()`): a mob keeps its target
+    /// player wherever they went, and `LivingEntity.hasLineOfSight` refuses one in
+    /// another level than the mob's ([`MobWorld::dimension`]).
+    pub dimension: mod_api::DimensionKey,
     /// The mobs on the player's team (`isAlliedTo`): combat targeting leaves the player alone.
     pub allies: std::sync::Arc<std::collections::HashSet<u32>>,
     /// A LAN guest: its own client moves it, and touching mobs push it there
@@ -3184,6 +3188,9 @@ pub struct MobWorld<'a> {
     pub raining: bool,
     pub thundering: bool,
     pub level: sunrise_core::LevelKey,
+    /// The level this tick runs in, by its key (`level` names only the built-in
+    /// ones): what a player's [`PlayerView::dimension`] is compared with.
+    pub dimension: mod_api::DimensionKey,
     pub block_tags: &'a HashMap<String, std::collections::HashSet<String>>,
     /// [`crate::items::BlockTagFlags`] bits by block state id: the tags the
     /// mob code asks about by name (`minecraft:climbable`, `minecraft:fire`
@@ -3303,6 +3310,13 @@ impl MobWorld<'_> {
             Some(selection) => selection.selected().map(|player| &player.view),
             None => self.player.as_ref(),
         }
+    }
+
+    /// Whether the selected player is in another level than this tick's
+    /// (`LivingEntity.hasLineOfSight` compares the two levels first).
+    pub fn player_elsewhere(&self) -> bool {
+        self.selected_player()
+            .is_some_and(|p| p.dimension != self.dimension)
     }
 
     /// UUID and entity ID of the currently selected player, if any.

@@ -495,6 +495,11 @@ pub struct Ai {
     pub zza: f32,
     pub speed: f32,
     pub target: Option<Who>,
+    /// The entity id of the player `target` names while it is `Who::Player`
+    /// (`Mob.target` is a reference to that player, wherever they go), else
+    /// None. The server records it after each tick of the mob, from the player
+    /// the tick saw, and lends that player to the next tick.
+    pub target_player: Option<u32>,
     pub last_hurt_by: Option<Who>,
     pub last_hurt_by_time: i32,
     /// The bare UUID of an unresolved `lastHurtByMob` (see `hurt_by`).

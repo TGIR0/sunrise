@@ -27,6 +27,15 @@ pub struct TickPlayer {
 #[derive(Debug)]
 pub struct PlayerSelection {
     players: Vec<TickPlayer>,
+    /// The player the mob holds as its target while they are not among this level's
+    /// players (a guest in another level: `Mob.target` is a reference that follows the
+    /// player). Index `players.len()`, outside the list, so no lookup by id, UUID or
+    /// vehicle in this level finds them.
+    held: Option<TickPlayer>,
+    /// Where [`Self::release`] goes when the mob lets go of its player target: the
+    /// player it sees with no target (an index into `players`, or none). `None` for a
+    /// selection that doesn't hold a target.
+    fallback: Option<Option<usize>>,
     initial: Option<usize>,
     selected: Cell<Option<usize>>,
     switched: Cell<bool>,
@@ -49,25 +58,87 @@ impl PlayerSelection {
         };
         Some(Self {
             players,
+            held: None,
+            fallback: None,
             initial: selected,
             selected: Cell::new(selected),
             switched: Cell::new(false),
         })
     }
 
+    /// A selection for a mob that holds a player target: the tick starts on that
+    /// player and moves to `fallback` (the player it sees with no target, by entity id)
+    /// when the mob lets go ([`Self::release`]), so the rest of the pass sees who
+    /// vanilla's level queries find. The held player is `held_id` among `players`, or
+    /// `held_outside` when they are not in this level (a guest in another level), or
+    /// nobody (a player gone from the server: `Mob.asValidTarget` refuses a removed
+    /// entity, so the mob sees no target). An unknown id is invalid.
+    pub fn holding(
+        players: Vec<TickPlayer>,
+        held_id: Option<u32>,
+        held_outside: Option<TickPlayer>,
+        fallback: Option<u32>,
+    ) -> Option<Self> {
+        let mut selection = Self::new(players, held_id)?;
+        let fallback = match fallback {
+            Some(id) => Some(selection.players.iter().position(|p| p.entity_id == id)?),
+            None => None,
+        };
+        if held_id.is_none() && held_outside.is_some() {
+            let outside = Some(selection.players.len());
+            selection.initial = outside;
+            selection.selected.set(outside);
+            selection.held = held_outside;
+        }
+        selection.fallback = Some(fallback);
+        Some(selection)
+    }
+
+    fn at(&self, index: usize) -> &TickPlayer {
+        self.players
+            .get(index)
+            .or(self.held.as_ref())
+            .expect("a selection index is a player or the held slot")
+    }
+
     /// The selected player, or none when the tick sees no player.
     pub fn selected(&self) -> Option<&TickPlayer> {
-        self.selected.get().map(|index| &self.players[index])
+        self.selected.get().map(|index| self.at(index))
     }
 
     /// The player selected at the start of the tick.
     pub fn initial(&self) -> Option<&TickPlayer> {
-        self.initial.map(|index| &self.players[index])
+        self.initial.map(|index| self.at(index))
+    }
+
+    /// The mob let go of its player target (`TargetGoal.stop`, a brain erasing it):
+    /// the rest of its tick sees the player it sees with no target, as vanilla's next
+    /// `getNearestPlayer` finds them in the same pass. False when the selection holds
+    /// no target or already sees that player.
+    pub fn release(&self) -> bool {
+        let Some(fallback) = self.fallback else {
+            return false;
+        };
+        if self.selected.get() == fallback {
+            return false;
+        }
+        self.selected.set(fallback);
+        self.switched.set(true);
+        true
     }
 
     /// A full-host callback ended the prior view's borrow. Refresh the same
     /// players and keep the selected identity, dropping anyone who left the level.
+    /// The held player outside this level keeps the view the tick began with.
     pub fn refresh_views(&mut self, mut live: impl FnMut(&TickPlayer) -> Option<PlayerView>) {
+        let outside = self.players.len();
+        let (initial_held, selected_held) = (
+            self.initial == Some(outside),
+            self.selected.get() == Some(outside),
+        );
+        let fallback = self
+            .fallback
+            .map(|index| index.map(|index| self.players[index].entity_id));
         let initial = self.initial().map(|player| player.entity_id);
         let selected = self.selected().map(|player| player.entity_id);
         self.players.retain_mut(|player| {
@@ -82,8 +153,18 @@ impl PlayerSelection {
                 .iter()
                 .position(|player| Some(player.entity_id) == id)
         };
-        self.initial = index_of(initial);
-        self.selected.set(index_of(selected));
+        let outside = self.players.len();
+        self.initial = if initial_held {
+            Some(outside)
+        } else {
+            index_of(initial)
+        };
+        self.selected.set(if selected_held {
+            Some(outside)
+        } else {
+            index_of(selected)
+        });
+        self.fallback = fallback.map(index_of);
     }
 
     /// Find a real player in this tick's level by entity ID.
@@ -203,6 +284,41 @@ mod tests {
         });
         assert!(players.selected().is_none());
         assert_eq!(players.initial().unwrap().entity_id, 1);
+    }
+
+    /// A mob holding a guest who went to another level sees them, though no lookup of
+    /// this level finds them; letting go moves the tick to the player it sees with no
+    /// target, once, and a gone player is no player at all.
+    #[test]
+    fn a_held_player_outside_the_level_gives_way_to_the_fallback_on_release() {
+        let mut away = player(9, Some(43));
+        away.view.uuid = [9, 9, 9, 9];
+        let players = PlayerSelection::holding(
+            vec![player(1, None), player(2, Some(42))],
+            None,
+            Some(away),
+            Some(2),
+        )
+        .unwrap();
+        assert_eq!(players.selected().unwrap().entity_id, 9);
+        assert_eq!(players.initial().unwrap().connection, Some(43));
+        assert!(players.get(9).is_none() && players.by_uuid([9, 9, 9, 9]).is_none());
+        assert!(!players.has_switched());
+        assert!(players.release());
+        assert_eq!(players.selected().unwrap().entity_id, 2);
+        assert!(players.has_switched());
+        assert!(!players.release());
+        let gone = PlayerSelection::holding(vec![player(1, None)], None, None, Some(1)).unwrap();
+        assert!(gone.selected().is_none());
+        assert!(gone.release());
+        assert_eq!(gone.selected().unwrap().entity_id, 1);
+        let plain =
+            PlayerSelection::new(vec![player(1, None), player(2, Some(42))], Some(1)).unwrap();
+        assert!(
+            !plain.release(),
+            "a selection that holds no target never moves on its own"
+        );
+        assert!(PlayerSelection::holding(vec![player(1, None)], None, None, Some(5)).is_none());
     }
 
     #[test]

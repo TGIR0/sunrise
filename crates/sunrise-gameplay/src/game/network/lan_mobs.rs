@@ -7,7 +7,7 @@ use crate::game::ServerGame;
 use sunrise_core::geometry::{Aabb, Vec3};
 use sunrise_gameplay::lan::mob_players::guest_view;
 pub(in crate::game) use sunrise_gameplay::lan::mob_players::{
-    Present, guest_bounds, omen_of, player_for,
+    Held, Present, guest_bounds, omen_of, player_for, unaimed,
 };
 use sunrise_gameplay_common::lan::mob_players::GuestViews;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
@@ -148,11 +148,7 @@ impl ServerGame<'_> {
         moved: [f64; 3],
     ) -> Result<PlayerView, ViewLoan> {
         use sunrise_core::geometry::border::BorderStatus;
-        use sunrise_gameplay_common::game::{held_items::OFFHAND_SLOT, view_vector};
-        use sunrise_sim::{
-            first_person_sim::Hand,
-            join_seq::residency::{Kind, Source},
-        };
+        use sunrise_sim::join_seq::residency::{Kind, Source};
 
         if self.server.lan_acting.is_some()
             || !self.server.lan_guest_swaps.is_empty()
@@ -296,6 +292,24 @@ impl ServerGame<'_> {
         {
             return Err(ViewLoan::ArmourCallback);
         }
+        Ok(self.guest_record_view(g, p, combat, uuid, moved, self.common.dim.key()))
+    }
+
+    /// A guest's view assembled from their own record: what `parked_guest_view` lends
+    /// once its checks pass, and the view of a guest a mob holds as its target while
+    /// they are in another level (`dimension`: `Entity.level()`), read where it stands.
+    fn guest_record_view(
+        &self,
+        g: &sunrise_sim::lan::guest::Guest,
+        p: &sunrise_sim::motion::PlayerMotion,
+        combat: &crate::game::combat::CombatTracker,
+        uuid: u128,
+        moved: [f64; 3],
+        dimension: mod_api::DimensionKey,
+    ) -> PlayerView {
+        use sunrise_gameplay_common::game::{held_items::OFFHAND_SLOT, view_vector};
+        use sunrise_sim::first_person_sim::Hand;
+        let selected = g.inventory.get(g.selected).and_then(Option::as_ref);
         let position = p.position;
         let width = f64::from(p.dimensions.width) / 2.0;
         let bounds = Aabb::new(
@@ -306,7 +320,8 @@ impl ServerGame<'_> {
                 position.z + width,
             ),
         );
-        Ok(PlayerView {
+        PlayerView {
+            dimension,
             position,
             bounds,
             eye: [
@@ -355,7 +370,80 @@ impl ServerGame<'_> {
             passenger: g.vehicle.is_some(),
             riding_vehicle: g.vehicle,
             vehicle: g.vehicle.and_then(|id| self.mob_player_vehicle(id)),
-        })
+        }
+    }
+
+    /// The guests in another level whom a mob holds as its target, by the entity ids
+    /// `held` gives (`Ai::target_player`): `Mob.target` still names a player who changed
+    /// level, alive where they went, and the mob's goals let go of them as of any target.
+    /// Each view is read from the guest's own record, in their level (`Entity.level()`).
+    /// Nothing is scanned while every guest is in this level.
+    pub(in crate::game) fn held_guest_views(
+        &self,
+        held: impl IntoIterator<Item = u32>,
+    ) -> Vec<sunrise_sim::mobs::player_selection::TickPlayer> {
+        let Some(host) = self.server.lan.as_ref() else {
+            return Vec::new();
+        };
+        if host.hub.guests.iter().all(|g| host.hub.here(g)) {
+            return Vec::new();
+        }
+        let mut views: Vec<sunrise_sim::mobs::player_selection::TickPlayer> = Vec::new();
+        for id in held {
+            if views.iter().any(|v| v.entity_id == id) {
+                continue;
+            }
+            let Some(g) = host.hub.guests.iter().find(|g| {
+                !host.hub.here(g)
+                    && !g.is_fake()
+                    && sunrise_gameplay_common::game::entity_ids::entity_id_bits(g.entity_id) == id
+            }) else {
+                continue;
+            };
+            let (Some(p), Some(combat)) =
+                (g.motion.as_deref(), self.server.guest_combat.0.get(&g.conn))
+            else {
+                continue;
+            };
+            let moved = [0, 1, 2].map(|k| g.position[k] - g.previous_position[k]);
+            let dimension = sunrise_gameplay_common::game::Dim::from_id(&g.dimension).key();
+            views.push(sunrise_sim::mobs::player_selection::TickPlayer {
+                entity_id: id,
+                connection: Some(g.conn),
+                view: self.guest_record_view(g, p, combat, g.uuid, moved, dimension),
+            });
+        }
+        views
+    }
+
+    /// A hit on mob `id` by the guest `conn` (None: the host): the mob now answers to that
+    /// player for its retaliation (the binding `player_for` reads), and a mob holding a
+    /// player target names its attacker, as the one-player view always did.
+    pub(in crate::game) fn bind_mob_to_attacker(&mut self, id: u32, conn: Option<u32>) {
+        let attacker = match conn {
+            Some(conn) => self.guest_identity(conn),
+            None => self.player_identity(),
+        };
+        if let Some(host) = self.server.lan.as_mut() {
+            match conn {
+                Some(conn) => {
+                    host.mob_players.insert(id, conn);
+                }
+                None => {
+                    host.mob_players.remove(&id);
+                }
+            }
+        }
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            && m.ai.target == Some(Who::Player)
+        {
+            m.ai.target_player = attacker.map(|(_, entity)| entity);
+        }
     }
 
     /// The guest `conn`'s real identity — the uuid its lent view carries and
@@ -644,6 +732,7 @@ mod tests {
 
     fn view(x: f64, creative: bool) -> PlayerView {
         PlayerView {
+            dimension: mod_api::DimensionKey::OVERWORLD,
             position: Vec3::new(x, 64.0, 0.0),
             bounds: Aabb::new(Vec3::new(x, 64.0, 0.0), Vec3::new(x, 65.8, 0.0)),
             eye: [x, 65.62, 0.0],
@@ -802,9 +891,9 @@ mod tests {
         cow.extra.leash = Some(sunrise_sim::mobs::leash::Holder::Player);
         cow.extra.leash_player = Some(holder.uuid);
         let guests = vec![(7, holder.clone()), (8, nearby.clone())];
-        assert_eq!(player_for(&cow, None, &guests, None), Some(7));
+        assert_eq!(player_for(&cow, None, &guests, None, Held::None), Some(7));
         assert_eq!(
-            player_for(&cow, Some(&holder), &vec![(8, nearby)], None),
+            player_for(&cow, Some(&holder), &vec![(8, nearby)], None, Held::None),
             None
         );
     }
@@ -835,10 +924,52 @@ mod tests {
         golem.extra.angry_at = Some(Who::Player);
         // The attacker (conn 7) ran off; a bystander (conn 8) is nearer.
         let guests = vec![(7, view(30.0, false)), (8, view(3.0, false))];
-        assert_eq!(player_for(&golem, None, &guests, Some(7)), Some(7));
+        assert_eq!(
+            player_for(&golem, None, &guests, Some(7), Held::None),
+            Some(7)
+        );
         // Calm again (`stopBeingAngry`): the nearest player is seen.
         golem.extra.anger = 0;
         golem.extra.angry_at = None;
-        assert_eq!(player_for(&golem, None, &guests, Some(7)), Some(8));
+        assert_eq!(
+            player_for(&golem, None, &guests, Some(7), Held::None),
+            Some(8)
+        );
+    }
+
+    /// #1278 cases 5 and 6: a zombie holding a guest sees that guest wherever they went
+    /// (the binding to the nearer bystander is no longer what it reads), and a zombie whose
+    /// guest left the server sees whom it would see with no target. Before, a bound guest
+    /// who left this level fell through to the nearest player while the target stayed.
+    #[test]
+    fn a_held_player_is_seen_where_they_are_and_a_gone_one_gives_way() {
+        let Some(mut zombie) = mob_of("minecraft:zombie") else {
+            return;
+        };
+        zombie.ai.target = Some(Who::Player);
+        let host = view(40.0, false);
+        let guests = vec![(8, view(3.0, false))];
+        // Steve (conn 7) is in the Nether; Alex (conn 8) stands nearer, here.
+        assert_eq!(
+            player_for(&zombie, Some(&host), &guests, Some(8), Held::Elsewhere(7)),
+            Some(7)
+        );
+        assert_eq!(
+            player_for(&zombie, Some(&host), &guests, Some(7), Held::Guest(8)),
+            Some(8)
+        );
+        assert_eq!(
+            player_for(&zombie, Some(&host), &guests, Some(8), Held::Host),
+            None
+        );
+        // Steve left: the zombie sees Alex, nearer than the host.
+        assert_eq!(
+            player_for(&zombie, Some(&host), &guests, Some(7), Held::Gone),
+            Some(8)
+        );
+        assert_eq!(
+            player_for(&zombie, None, &Vec::new(), Some(7), Held::Gone),
+            None
+        );
     }
 }

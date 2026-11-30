@@ -3,6 +3,23 @@ use sunrise_core::geometry::{Aabb, Vec3};
 pub use sunrise_gameplay_common::lan::mob_players::{GuestViews, acts_on_player};
 use sunrise_sim::mobs::{Mob, PlayerView, Species, Who};
 
+/// Where the player a mob holds as its target is this tick, found by the entity id
+/// it holds (`Ai::target_player`): `Mob.target` is a reference to that player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// No player target, or one taken before the mob kept the id.
+    None,
+    /// The player in place (the host's).
+    Host,
+    /// A guest in this level.
+    Guest(u32),
+    /// A guest who went to another level: the same live player, still the target.
+    Elsewhere(u32),
+    /// A player gone from the server: `Mob.asValidTarget` refuses a removed entity, so
+    /// no reader sees a target until the mob's goals let go of it.
+    Gone,
+}
+
 /// The player a mob sees this tick: `None` for the host, else a guest.
 /// A mob's target is one player (`Mob.getTarget` is an entity): while it has
 /// one, it keeps that player, host or guest, as long as they are in play, and
@@ -12,11 +29,14 @@ use sunrise_sim::mobs::{Mob, PlayerView, Species, Who};
 /// they are still a valid target; otherwise it sees the nearest player
 /// (`TargetingConditions`: alive, neither creative nor spectator), or the
 /// nearest one that is not a spectator if none qualifies.
+/// A held player target is seen where they are (`held`); a mob whose held player is
+/// gone sees whom it would see with no target ([`unaimed`]).
 pub fn player_for(
     m: &Mob,
     host: Option<&PlayerView>,
     guests: &GuestViews,
     bound: Option<u32>,
+    held: Held,
 ) -> Option<u32> {
     // A tame cat reads its owner wherever they are while they sleep, or just
     // woke up (`CatRelaxOnOwnerGoal` uses `getOwner`, not the nearest player).
@@ -32,13 +52,7 @@ pub fn player_for(
             return Some(*conn);
         }
     }
-    // An iron golem's anger is for the player who hit it (`NeutralMob` keeps
-    // the angry-at UUID), and outlasts the 100 ticks of `getLastHurtByMob`:
-    // while it lasts, the golem keeps that player, not whoever is nearest.
-    let angry = m.species() == Species::IronGolem && m.extra.angry_at == Some(Who::Player);
-    let targeting = m.ai.target == Some(Who::Player)
-        || angry
-        || m.ai.last_hurt_by == Some(Who::Player) && m.age as i32 - m.ai.last_hurt_by_time <= 100;
+    let targeting = m.ai.target == Some(Who::Player) || retaliating(m);
     // A tame wolf, cat or parrot sees its owner (`TamableAnimal.getOwner`), while they
     // are in play, whoever is nearer. Not while it targets or was just hurt by
     // a player: then `Who::Player` is that attacker, whoever it is, and the
@@ -67,8 +81,35 @@ pub fn player_for(
             return Some(*conn);
         }
     }
-    let aimed = m.ai.target == Some(Who::Player);
-    choose(m.core.position, targeting, aimed, host, guests, bound)
+    match held {
+        Held::Host if host.is_some() => None,
+        Held::Guest(conn) | Held::Elsewhere(conn) => Some(conn),
+        Held::Host | Held::Gone => unaimed(m, host, guests, bound),
+        Held::None => {
+            let aimed = m.ai.target == Some(Who::Player);
+            choose(m.core.position, targeting, aimed, host, guests, bound)
+        }
+    }
+}
+
+/// A mob that a guest hurt in the last 100 ticks (`LivingEntity.getLastHurtByMob`),
+/// or an angry golem: it keeps that guest while they are still a valid target.
+fn retaliating(m: &Mob) -> bool {
+    // An iron golem's anger is for the player who hit it (`NeutralMob` keeps
+    // the angry-at UUID), and outlasts the 100 ticks of `getLastHurtByMob`.
+    let angry = m.species() == Species::IronGolem && m.extra.angry_at == Some(Who::Player);
+    angry || m.ai.last_hurt_by == Some(Who::Player) && m.age as i32 - m.ai.last_hurt_by_time <= 100
+}
+
+/// The player `m` sees once it holds no player target: the one its goals' level
+/// queries find (`getNearestPlayer`) when they let go of a target in the same pass.
+pub fn unaimed(
+    m: &Mob,
+    host: Option<&PlayerView>,
+    guests: &GuestViews,
+    bound: Option<u32>,
+) -> Option<u32> {
+    choose(m.core.position, retaliating(m), false, host, guests, bound)
 }
 
 pub fn choose(
