@@ -55,18 +55,15 @@ pub(crate) mod tests {
             let entity = game.entity(32).unwrap();
             assert_eq!(game.entity_bounding_box(entity), Some([min, max]));
             // Only the cart and the armor stand show an outline: keep the cart's.
-            game.armor_stands.clear();
+            game.entities.armor_stands.clear();
             assert_eq!(white_outline(game), (min, max));
             // Aimed over a vanilla cart (y 70.7) but into the answered box: the crosshair
             // picks the cart.
             game.side.title.0 = None;
-            game.player = Some(
-                sunrise_sim::motion::PlayerMotion::new(
-                    game.motion,
-                    sunrise_core::geometry::Vec3::new(5.5, 69.5, 8.5),
-                )
-                .unwrap(),
-            );
+            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                sunrise_core::geometry::Vec3::new(5.5, 69.5, 8.5),
+            ));
             (game.yaw, game.pitch, game.entity_reach) = (-90.0, 0.0, 3.0);
             game.refresh_client_pick(1.0);
             assert!(matches!(

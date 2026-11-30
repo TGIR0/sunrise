@@ -12,6 +12,7 @@ use crate::hud::cit_glint::{GlintTextures, layer_uv, vertex_color};
 use crate::hud::{HudBatch, Rect};
 use glam::{EulerRot, Mat4, Vec2, Vec3};
 use std::{collections::HashMap, f32::consts::PI, sync::Arc};
+use sunrise_core::fast_hash::FxHashMap;
 
 mod depth;
 
@@ -114,10 +115,13 @@ pub fn lit_color(q: &ItemQuad, lights: (Vec3, Vec3)) -> u32 {
 }
 
 /// Encode `ItemQuad`'s explicit lightmap coordinates and item alpha-cutoff flag into
-/// [`crate::hud::HudVertex::light`]. Returns `0` for ordinary HUD quads.
+/// [`crate::hud::HudVertex::light`]. Returns `0` for ordinary HUD quads. A quad whose render
+/// type binds no lightmap ([`ItemQuad::no_lightmap`]) never samples it.
 fn hud_light_word(q: &ItemQuad) -> u32 {
     let mut word = 0u32;
-    if let Some(packed) = q.packed_light {
+    if let Some(packed) = q.packed_light
+        && !q.no_lightmap
+    {
         let block = packed & 0xFF;
         let sky = (packed >> 16) & 0xFF;
         word |= 0x0100_0000 | block | (sky << 8);
@@ -254,29 +258,69 @@ pub fn draw_with_frame(
     y: f32,
     frame: GlintFrame,
 ) {
+    draw_with_frame_and_slot(
+        state,
+        &GuiItemEnv {
+            renderer,
+            sprites,
+            host,
+        },
+        batch,
+        [x, y],
+        frame,
+        None,
+    );
+}
+
+/// [`draw_with_frame`] with an optional preallocated atlas slot from
+/// [`ItemRenderer::cached_gui_resolved_state`], skipping `SlotKey::of` and the
+/// second `gui_item_atlas` mutex lock on memo hits.
+pub fn draw_with_frame_and_slot(
+    state: &ItemRenderState,
+    env: &GuiItemEnv<'_>,
+    batch: &mut HudBatch,
+    [x, y]: [f32; 2],
+    frame: GlintFrame,
+    preallocated_slot: Option<Option<(u32, u32)>>,
+) {
     if state.is_empty() {
         return;
     }
-    // A static item drawn where it was drawn before gives the same vertices:
-    // take them instead of submitting, sorting and clipping its quads again.
-    let key = DrawnKey::of(state, renderer, sprites, x, y);
+    let gui_scale = batch.scale.max(1.0);
+    let slot = match preallocated_slot {
+        Some(slot) => slot,
+        None => (!is_oversized_target(state)).then(|| env.renderer.gui_item_slot(state, gui_scale)),
+    };
+    // A static item drawn where it was drawn before at the same physical slot and
+    // GUI scale gives the same vertices: take them instead of submitting, sorting
+    // and clipping its quads again.
+    let key = DrawnKey::of(state, env.renderer, env.sprites, x, y, slot, gui_scale);
     if let Some(key) = &key
-        && let Some(drawn) = renderer
+        && let Some(drawn) = env
+            .renderer
             .gui_drawn
             .lock()
             .ok()
             .and_then(|d| d.get(key).cloned())
     {
-        if !is_oversized_target(state) {
-            renderer.gui_item_slot(state, batch.scale.max(1.0));
-        }
         batch.vertices.extend_from_slice(&drawn);
         return;
     }
     let start = batch.vertices.len();
-    draw_now(state, renderer, sprites, host, batch, x, y, frame, None);
+    draw_now(
+        state,
+        env.renderer,
+        env.sprites,
+        env.host,
+        batch,
+        x,
+        y,
+        frame,
+        None,
+        slot,
+    );
     if let Some(key) = key
-        && let Ok(mut drawn) = renderer.gui_drawn.lock()
+        && let Ok(mut drawn) = env.renderer.gui_drawn.lock()
     {
         // GUI positions and items are few; a long scroll through every tab stays bounded.
         if drawn.len() >= DRAWN_LIMIT {
@@ -313,23 +357,45 @@ pub fn draw_scissored(
         y,
         GlintFrame::default(),
         Some(scissor),
+        None,
     );
 }
 
 /// Entries of `ItemRenderer::gui_drawn` before it starts over.
 const DRAWN_LIMIT: usize = 8192;
 
+/// Small inline list avoiding heap allocations for the common 0- and 1-element
+/// cases (single-layer items and 0/1-tint layers).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Inline<T> {
+    Empty,
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> Inline<T> {
+    fn from_iter_exact(mut iter: impl ExactSizeIterator<Item = T>) -> Self {
+        match iter.len() {
+            0 => Self::Empty,
+            1 => Self::One(iter.next().expect("len == 1")),
+            _ => Self::Many(iter.collect()),
+        }
+    }
+}
+
 /// What a GUI item's vertices depend on: its layers' baked models (kept for the
 /// renderer's life, so their addresses name them), tints and transforms, the
-/// atlas, and the exact position. None for items whose drawing changes with time
-/// or the host: a glint, or a special model renderer.
+/// atlas, the physical slot and GUI scale, and the exact position. None for items
+/// whose drawing changes with time or the host: a glint, or a special model renderer.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DrawnKey {
     renderer: usize,
     sprites: (usize, usize),
     at: [u32; 2],
+    slot: Option<(u32, u32)>,
+    gui_scale: u32,
     oversized: bool,
-    layers: Vec<(usize, Vec<i32>, [u32; 16], bool)>,
+    layers: Inline<(usize, Inline<i32>, [u32; 16], bool)>,
 }
 impl DrawnKey {
     fn of(
@@ -338,33 +404,53 @@ impl DrawnKey {
         sprites: &HashMap<String, Rect>,
         x: f32,
         y: f32,
+        slot: Option<(u32, u32)>,
+        gui_scale: f32,
     ) -> Option<Self> {
         if state.animated || state.cit_glint.is_some() {
             return None;
         }
-        let layers = state
-            .layers
-            .iter()
-            .map(|layer| match (&layer.geometry, &layer.tints) {
+        let mut many = Vec::new();
+        let mut one = None;
+        for layer in &state.layers {
+            let entry = match (&layer.geometry, &layer.tints) {
                 (super::LayerGeometry::Quads(baked), super::LayerTints::Owned(tints))
                     if layer.foil == super::FoilType::None
                         && layer.submit_options
                             == mod_api::SpecialModelSubmitOptions::default() =>
                 {
-                    Some((
+                    (
                         Arc::as_ptr(baked) as usize,
-                        tints.clone(),
+                        Inline::from_iter_exact(tints.iter().copied()),
                         layer.matrix.to_cols_array().map(f32::to_bits),
                         layer.uses_block_light,
-                    ))
+                    )
                 }
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?;
+                _ => return None,
+            };
+            if !many.is_empty() {
+                many.push(entry);
+            } else if let Some(first) = one.take() {
+                many.reserve(state.layers.len());
+                many.push(first);
+                many.push(entry);
+            } else {
+                one = Some(entry);
+            }
+        }
+        let layers = if !many.is_empty() {
+            Inline::Many(many)
+        } else if let Some(first) = one {
+            Inline::One(first)
+        } else {
+            Inline::Empty
+        };
         Some(Self {
             renderer: std::ptr::from_ref(renderer) as usize,
             sprites: (std::ptr::from_ref(sprites) as usize, sprites.len()),
             at: [x.to_bits(), y.to_bits()],
+            slot,
+            gui_scale: gui_scale.to_bits(),
             oversized: state.oversized_in_gui,
             layers,
         })
@@ -414,7 +500,7 @@ enum SlotGeometryKey {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct SlotLayerKey {
     geometry: SlotGeometryKey,
-    tints: Vec<i32>,
+    tints: Inline<i32>,
     special_tints: Option<String>,
     foil: u8,
     matrix: [u32; 16],
@@ -425,48 +511,217 @@ struct SlotLayerKey {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct SlotKey {
     oversized: bool,
-    layers: Vec<SlotLayerKey>,
+    layers: Inline<SlotLayerKey>,
 }
 
 impl SlotKey {
     fn of(state: &ItemRenderState) -> Self {
-        let layers = state
-            .layers
-            .iter()
-            .map(|layer| {
-                let geometry = match &layer.geometry {
-                    super::LayerGeometry::Quads(baked) => {
-                        SlotGeometryKey::Quads(Arc::as_ptr(baked) as usize)
-                    }
-                    super::LayerGeometry::Special { model, argument } => {
-                        SlotGeometryKey::Special(format!("{model:?}"), argument.to_string())
-                    }
-                };
-                let (tints, special_tints) = match &layer.tints {
-                    super::LayerTints::Owned(tints) => (tints.clone(), None),
-                    super::LayerTints::Special(tints) => (Vec::new(), Some(format!("{tints:?}"))),
-                };
-                let foil = match layer.foil {
-                    super::FoilType::None => 0,
-                    super::FoilType::Standard => 1,
-                    super::FoilType::Special => 2,
-                };
-                SlotLayerKey {
-                    geometry,
-                    tints,
-                    special_tints,
-                    foil,
-                    matrix: layer.matrix.to_cols_array().map(f32::to_bits),
-                    uses_block_light: layer.uses_block_light,
-                    display: layer.display,
+        let layers = Inline::from_iter_exact(state.layers.iter().map(|layer| {
+            let geometry = match &layer.geometry {
+                super::LayerGeometry::Quads(baked) => {
+                    SlotGeometryKey::Quads(Arc::as_ptr(baked) as usize)
                 }
-            })
-            .collect();
+                super::LayerGeometry::Special { model, argument } => {
+                    SlotGeometryKey::Special(format!("{model:?}"), argument.to_string())
+                }
+            };
+            let (tints, special_tints) = match &layer.tints {
+                super::LayerTints::Owned(tints) => {
+                    (Inline::from_iter_exact(tints.iter().copied()), None)
+                }
+                super::LayerTints::Special(tints) => (Inline::Empty, Some(format!("{tints:?}"))),
+            };
+            let foil = match layer.foil {
+                super::FoilType::None => 0,
+                super::FoilType::Standard => 1,
+                super::FoilType::Special => 2,
+            };
+            SlotLayerKey {
+                geometry,
+                tints,
+                special_tints,
+                foil,
+                matrix: layer.matrix.to_cols_array().map(f32::to_bits),
+                uses_block_light: layer.uses_block_light,
+                display: layer.display,
+            }
+        }));
         Self {
             oversized: state.oversized_in_gui,
             layers,
         }
     }
+}
+
+/// Borrowed lookup view for [`ResolvedKey`], allowing zero-allocation `HashMap::get`
+/// without cloning `ItemStack` (or its `Box<StackData>`) on memo hits.
+trait ResolvedKeyView {
+    fn key_parts(
+        &self,
+    ) -> (
+        &sunrise_items::items::ItemStack,
+        i32,
+        sunrise_assets::item_model::DisplayContext,
+        i32,
+        bool,
+        u32,
+    );
+}
+
+impl PartialEq for dyn ResolvedKeyView + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for dyn ResolvedKeyView + '_ {}
+
+impl std::hash::Hash for dyn ResolvedKeyView + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedKey {
+    stack: sunrise_items::items::ItemStack,
+    bundle_selected: i32,
+    display: sunrise_assets::item_model::DisplayContext,
+    seed: i32,
+    hdr_on: bool,
+    gui_scale: u32,
+}
+
+impl Eq for ResolvedKey {}
+
+impl ResolvedKeyView for ResolvedKey {
+    fn key_parts(
+        &self,
+    ) -> (
+        &sunrise_items::items::ItemStack,
+        i32,
+        sunrise_assets::item_model::DisplayContext,
+        i32,
+        bool,
+        u32,
+    ) {
+        (
+            &self.stack,
+            self.bundle_selected,
+            self.display,
+            self.seed,
+            self.hdr_on,
+            self.gui_scale,
+        )
+    }
+}
+
+impl std::hash::Hash for ResolvedKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn ResolvedKeyView + 'a> for ResolvedKey {
+    fn borrow(&self) -> &(dyn ResolvedKeyView + 'a) {
+        self
+    }
+}
+
+struct ResolvedKeyRef<'a> {
+    stack: &'a sunrise_items::items::ItemStack,
+    bundle_selected: i32,
+    display: sunrise_assets::item_model::DisplayContext,
+    seed: i32,
+    hdr_on: bool,
+    gui_scale: u32,
+}
+
+impl ResolvedKeyView for ResolvedKeyRef<'_> {
+    fn key_parts(
+        &self,
+    ) -> (
+        &sunrise_items::items::ItemStack,
+        i32,
+        sunrise_assets::item_model::DisplayContext,
+        i32,
+        bool,
+        u32,
+    ) {
+        (
+            self.stack,
+            self.bundle_selected,
+            self.display,
+            self.seed,
+            self.hdr_on,
+            self.gui_scale,
+        )
+    }
+}
+
+/// Bundle selection index read by `Resolve::bundle_selected` (`StackData::hash` ignores it,
+/// so it is hashed and compared explicitly in [`ResolvedKey`]).
+fn bundle_selected_index(stack: &sunrise_items::items::ItemStack) -> i32 {
+    stack.extra.as_ref().map_or(-1, |e| e.bundle_selected.0)
+}
+
+/// Inputs for looking up or recording a resolved GUI item state in [`GuiItemAtlasSlots`].
+#[derive(Clone, Copy)]
+pub struct GuiResolveKey<'a> {
+    pub stack: &'a sunrise_items::items::ItemStack,
+    pub display: sunrise_assets::item_model::DisplayContext,
+    pub seed: i32,
+    pub hdr_on: bool,
+    pub gui_scale: f32,
+}
+
+/// A memoized GUI item render state together with its preallocated `GuiItemAtlas` slot
+/// (`None` for oversized-in-GUI items that bypass the atlas).
+#[derive(Clone, Debug)]
+pub struct CachedGuiState {
+    pub state: Arc<ItemRenderState>,
+    pub preallocated_slot: Option<(u32, u32)>,
+}
+
+struct ResolvedEntry {
+    state: Arc<ItemRenderState>,
+    /// Physical `GuiItemAtlas` slot index (`None` for oversized-in-GUI items), allowing O(1)
+    /// `used_this_frame[idx] = true` and coordinate computation on hit without hashing `SlotKey`.
+    slot_index: Option<u32>,
+    last_used_frame: u64,
+}
+
+/// Cached decoded & validated `StackData` for a `mod_api::ItemStack`'s copy-on-write
+/// `Arc<mod_api::Components>`. Holding a strong `Arc` keeps `strong_count >= 2` so any
+/// mod mutation via `Arc::make_mut` allocates a new `Arc` at a fresh address.
+struct DecodedPatchEntry {
+    _guard: Arc<mod_api::Components>,
+    extra: Option<Box<sunrise_items::item_data::StackData>>,
+    last_used_frame: u64,
+}
+
+fn is_plain_gui_key(key: &GuiResolveKey<'_>) -> bool {
+    key.stack.damage == 0
+        && key.stack.extra.is_none()
+        && key.stack.count == 1
+        && key.display == sunrise_assets::item_model::DisplayContext::Gui
+        && key.seed == 0
+}
+
+fn is_cacheable_static_state(state: &ItemRenderState) -> bool {
+    if state.is_empty() || state.animated || state.cit_glint.is_some() {
+        return false;
+    }
+    state.layers.iter().all(|layer| {
+        matches!(
+            (&layer.geometry, &layer.tints),
+            (
+                super::LayerGeometry::Quads(_),
+                super::LayerTints::Owned(_)
+            ) if layer.foil == super::FoilType::None
+                && layer.submit_options == mod_api::SpecialModelSubmitOptions::default()
+        )
+    })
 }
 
 fn is_animated_slot(state: &ItemRenderState) -> bool {
@@ -479,10 +734,12 @@ fn is_animated_slot(state: &ItemRenderState) -> bool {
 struct SlotEntry {
     index: u32,
     discard_after_frame: bool,
-    used_this_frame: bool,
 }
 
-/// Vanilla 26.3's `GuiItemAtlas` / `DynamicAtlasAllocator` physical slot tracker per GUI scale.
+/// Vanilla 26.3's `GuiItemAtlas` / `DynamicAtlasAllocator` physical slot tracker per GUI scale,
+/// plus a memo of static [`ItemRenderState`]s and decoded `mod_api::Components` patches, all
+/// bounded by the atlas's slot capacity and invalidated on scale reset, HDR flip, and resource
+/// reload (new `ItemRenderer`).
 #[derive(Default)]
 pub(crate) struct GuiItemAtlasSlots {
     gui_scale: u32,
@@ -490,7 +747,25 @@ pub(crate) struct GuiItemAtlasSlots {
     texture_size: u32,
     storage_size: u32,
     free: Vec<bool>,
-    used: HashMap<SlotKey, SlotEntry>,
+    used_this_frame: Vec<bool>,
+    used: FxHashMap<SlotKey, SlotEntry>,
+    resolved_hdr_on: bool,
+    frame_seq: u64,
+    /// Fast-path memo for plain unit-count GUI stacks (`damage == 0, extra == None, count == 1,
+    /// Gui, seed == 0`), avoiding `ResolvedKey` hashing while sharing the same atlas-capacity
+    /// bound and invalidation lifecycle as `resolved`.
+    plain_resolved: FxHashMap<Arc<str>, ResolvedEntry>,
+    resolved: FxHashMap<ResolvedKey, ResolvedEntry>,
+    /// Crossing-boundary memo of decoded & validated `StackData` keyed by
+    /// `(Arc::as_ptr(&components) as usize, explicit_zero_damage)`, bounded by the same
+    /// `GuiItemAtlas` slot capacity and cleared on reset, HDR flip, and resource reload.
+    decoded_patches: FxHashMap<(usize, bool), DecodedPatchEntry>,
+    #[cfg(any(test, feature = "test-support"))]
+    resolved_hits: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    resolved_misses: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    decoded_patch_hits: u64,
 }
 
 impl GuiItemAtlasSlots {
@@ -502,10 +777,301 @@ impl GuiItemAtlasSlots {
         let total = (self.storage_size * self.storage_size) as usize;
         self.free.clear();
         self.free.resize(total, true);
+        self.used_this_frame.clear();
+        self.used_this_frame.resize(total, false);
         self.used.clear();
+        self.plain_resolved.clear();
+        self.resolved.clear();
+        self.decoded_patches.clear();
+    }
+
+    fn ensure_scale(&mut self, gui_scale: f32, max_texture_size: u32) -> u32 {
+        let scale = (gui_scale.round() as u32).max(1);
+        if self.gui_scale != scale || self.storage_size == 0 {
+            let tex = compute_atlas_texture_size(16 * scale, 1, max_texture_size);
+            self.reset(scale, tex);
+        }
+        scale
+    }
+
+    fn ensure_hdr(&mut self, hdr_on: bool) {
+        if self.resolved_hdr_on != hdr_on {
+            self.plain_resolved.clear();
+            self.resolved.clear();
+            self.decoded_patches.clear();
+            self.resolved_hdr_on = hdr_on;
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_hits(&self) -> u64 {
+        self.resolved_hits
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_misses(&self) -> u64 {
+        self.resolved_misses
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_len(&self) -> usize {
+        self.plain_resolved.len() + self.resolved.len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_capacity(&self) -> usize {
+        self.free.len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn used_len(&self) -> usize {
+        self.used.len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn decoded_patch_hits(&self) -> u64 {
+        self.decoded_patch_hits
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn decoded_patch_len(&self) -> usize {
+        self.decoded_patches.len()
+    }
+
+    pub(crate) fn cached_decoded_patch(
+        &mut self,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
+        hdr_on: bool,
+        gui_scale: f32,
+        max_texture_size: u32,
+    ) -> Option<Option<Box<sunrise_items::item_data::StackData>>> {
+        self.ensure_scale(gui_scale, max_texture_size);
+        self.ensure_hdr(hdr_on);
+        let key = (Arc::as_ptr(arc) as usize, explicit_zero_damage);
+        let entry = self.decoded_patches.get_mut(&key)?;
+        entry.last_used_frame = self.frame_seq;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.decoded_patch_hits += 1;
+        }
+        Some(entry.extra.clone())
+    }
+
+    pub(crate) fn record_decoded_patch(
+        &mut self,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
+        extra: Option<Box<sunrise_items::item_data::StackData>>,
+        hdr_on: bool,
+        gui_scale: f32,
+        max_texture_size: u32,
+    ) {
+        self.ensure_scale(gui_scale, max_texture_size);
+        self.ensure_hdr(hdr_on);
+        let cap = self.free.len().max(1);
+        while self.decoded_patches.len() >= cap {
+            self.evict_one_decoded_patch();
+        }
+        let key = (Arc::as_ptr(arc) as usize, explicit_zero_damage);
+        self.decoded_patches.insert(
+            key,
+            DecodedPatchEntry {
+                _guard: Arc::clone(arc),
+                extra,
+                last_used_frame: self.frame_seq,
+            },
+        );
+    }
+
+    fn evict_one_decoded_patch(&mut self) {
+        if let Some(evict) = self
+            .decoded_patches
+            .iter()
+            .min_by_key(|(_, e)| (e.last_used_frame >= self.frame_seq, e.last_used_frame))
+            .map(|(&k, _)| k)
+        {
+            self.decoded_patches.remove(&evict);
+        }
+    }
+
+    fn finish_hit(
+        &mut self,
+        state: Arc<ItemRenderState>,
+        slot_index: Option<u32>,
+    ) -> CachedGuiState {
+        let preallocated_slot = slot_index.map(|idx| {
+            if let Some(flag) = self.used_this_frame.get_mut(idx as usize) {
+                *flag = true;
+            }
+            (idx % self.storage_size, idx / self.storage_size)
+        });
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.resolved_hits += 1;
+        }
+        CachedGuiState {
+            state,
+            preallocated_slot,
+        }
+    }
+
+    pub(crate) fn cached_resolved_state(
+        &mut self,
+        key: GuiResolveKey<'_>,
+        max_texture_size: u32,
+    ) -> Option<CachedGuiState> {
+        let scale = self.ensure_scale(key.gui_scale, max_texture_size);
+        self.ensure_hdr(key.hdr_on);
+        if is_plain_gui_key(&key) {
+            if let Some(entry) = self.plain_resolved.get_mut(key.stack.item.as_ref()) {
+                entry.last_used_frame = self.frame_seq;
+                let state = Arc::clone(&entry.state);
+                let slot_index = entry.slot_index;
+                return Some(self.finish_hit(state, slot_index));
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                self.resolved_misses += 1;
+            }
+            return None;
+        }
+        let key_ref = ResolvedKeyRef {
+            stack: key.stack,
+            bundle_selected: bundle_selected_index(key.stack),
+            display: key.display,
+            seed: key.seed,
+            hdr_on: key.hdr_on,
+            gui_scale: scale,
+        };
+        let lookup: &dyn ResolvedKeyView = &key_ref;
+        let Some(entry) = self.resolved.get_mut(lookup) else {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                self.resolved_misses += 1;
+            }
+            return None;
+        };
+        entry.last_used_frame = self.frame_seq;
+        let state = Arc::clone(&entry.state);
+        let slot_index = entry.slot_index;
+        Some(self.finish_hit(state, slot_index))
+    }
+
+    fn evict_one_resolved(&mut self) {
+        let plain_min = self
+            .plain_resolved
+            .iter()
+            .min_by_key(|(_, e)| (e.last_used_frame >= self.frame_seq, e.last_used_frame))
+            .map(|(k, e)| {
+                (
+                    Arc::clone(k),
+                    (e.last_used_frame >= self.frame_seq, e.last_used_frame),
+                )
+            });
+        let complex_min = self
+            .resolved
+            .iter()
+            .min_by_key(|(_, e)| (e.last_used_frame >= self.frame_seq, e.last_used_frame))
+            .map(|(k, e)| {
+                (
+                    k.clone(),
+                    (e.last_used_frame >= self.frame_seq, e.last_used_frame),
+                )
+            });
+        match (plain_min, complex_min) {
+            (Some((pk, pscore)), Some((ck, cscore))) => {
+                if pscore <= cscore {
+                    self.plain_resolved.remove(&pk);
+                } else {
+                    self.resolved.remove(&ck);
+                }
+            }
+            (Some((pk, _)), None) => {
+                self.plain_resolved.remove(&pk);
+            }
+            (None, Some((ck, _))) => {
+                self.resolved.remove(&ck);
+            }
+            (None, None) => {}
+        }
+    }
+
+    pub(crate) fn record_resolved_state(
+        &mut self,
+        key: GuiResolveKey<'_>,
+        is_static_model: bool,
+        mut state: ItemRenderState,
+        max_texture_size: u32,
+    ) -> CachedGuiState {
+        let scale = self.ensure_scale(key.gui_scale, max_texture_size);
+        self.ensure_hdr(key.hdr_on);
+        let cacheable = is_static_model && is_cacheable_static_state(&state);
+        if !cacheable {
+            let state = Arc::new(state);
+            let preallocated_slot = (key.display
+                == sunrise_assets::item_model::DisplayContext::Gui
+                && !state.is_empty()
+                && !is_oversized_target(&state))
+            .then(|| {
+                let sk = SlotKey::of(&state);
+                let idx =
+                    self.slot_index_for_key(sk, is_animated_slot(&state), scale, max_texture_size);
+                (idx % self.storage_size, idx / self.storage_size)
+            });
+            return CachedGuiState {
+                state,
+                preallocated_slot,
+            };
+        }
+        state.layers.shrink_to_fit();
+        let state = Arc::new(state);
+        let (slot_index, preallocated_slot) = if key.display
+            == sunrise_assets::item_model::DisplayContext::Gui
+            && !is_oversized_target(&state)
+        {
+            let sk = SlotKey::of(&state);
+            let idx = self.slot_index_for_key(sk, false, scale, max_texture_size);
+            (
+                Some(idx),
+                Some((idx % self.storage_size, idx / self.storage_size)),
+            )
+        } else {
+            (None, None)
+        };
+        // Bound the combined memo by vanilla's `GuiItemAtlas` slot capacity at this scale.
+        let cap = self.free.len().max(1);
+        while self.plain_resolved.len() + self.resolved.len() >= cap {
+            self.evict_one_resolved();
+        }
+        let entry = ResolvedEntry {
+            state: Arc::clone(&state),
+            slot_index,
+            last_used_frame: self.frame_seq,
+        };
+        if is_plain_gui_key(&key) {
+            self.plain_resolved
+                .insert(Arc::clone(&key.stack.item), entry);
+        } else {
+            let owned_key = ResolvedKey {
+                stack: key.stack.clone(),
+                bundle_selected: bundle_selected_index(key.stack),
+                display: key.display,
+                seed: key.seed,
+                hdr_on: key.hdr_on,
+                gui_scale: scale,
+            };
+            self.resolved.insert(owned_key, entry);
+        }
+        CachedGuiState {
+            state,
+            preallocated_slot,
+        }
     }
 
     pub(crate) fn end_frame(&mut self) {
+        self.frame_seq = self.frame_seq.wrapping_add(1);
+        self.used_this_frame.fill(false);
         let free = &mut self.free;
         self.used.retain(|_, entry| {
             if entry.discard_after_frame {
@@ -514,7 +1080,6 @@ impl GuiItemAtlasSlots {
                 }
                 false
             } else {
-                entry.used_this_frame = false;
                 true
             }
         });
@@ -526,32 +1091,46 @@ impl GuiItemAtlasSlots {
         gui_scale: f32,
         max_texture_size: u32,
     ) -> (u32, u32) {
-        let scale = (gui_scale.round() as u32).max(1);
-        if self.gui_scale != scale || self.storage_size == 0 {
-            let tex = compute_atlas_texture_size(16 * scale, 1, max_texture_size);
-            self.reset(scale, tex);
-        }
+        let scale = self.ensure_scale(gui_scale, max_texture_size);
         let key = SlotKey::of(state);
         let animated = is_animated_slot(state);
+        let idx = self.slot_index_for_key(key, animated, scale, max_texture_size);
+        (idx % self.storage_size, idx / self.storage_size)
+    }
+
+    fn slot_index_for_key(
+        &mut self,
+        key: SlotKey,
+        animated: bool,
+        scale: u32,
+        max_texture_size: u32,
+    ) -> u32 {
         if let Some(entry) = self.used.get_mut(&key) {
             entry.discard_after_frame |= animated;
-            entry.used_this_frame = true;
-            return (
-                entry.index % self.storage_size,
-                entry.index / self.storage_size,
-            );
+            if let Some(flag) = self.used_this_frame.get_mut(entry.index as usize) {
+                *flag = true;
+            }
+            return entry.index;
         }
         let mut free_idx = self.free.iter().position(|&f| f);
         if free_idx.is_none() {
-            // `DynamicAtlasAllocator.reclaimSpaceFor`: reclaim a slot not used this frame.
+            // `DynamicAtlasAllocator.reclaimSpaceFor`: reclaim a slot not used this frame,
+            // and evict any resolved-state memo entry pointing at the reclaimed slot.
             if let Some(evict_key) = self
                 .used
                 .iter()
-                .filter(|(_, e)| !e.used_this_frame)
+                .filter(|(_, e)| !self.used_this_frame[e.index as usize])
                 .min_by_key(|(_, e)| e.index)
                 .map(|(k, _)| k.clone())
                 && let Some(evicted) = self.used.remove(&evict_key)
             {
+                self.plain_resolved
+                    .retain(|_, entry| entry.slot_index != Some(evicted.index));
+                self.resolved
+                    .retain(|_, entry| entry.slot_index != Some(evicted.index));
+                if self.decoded_patches.len() > self.used.len() {
+                    self.evict_one_decoded_patch();
+                }
                 self.free[evicted.index as usize] = true;
                 free_idx = Some(evicted.index as usize);
             }
@@ -566,13 +1145,14 @@ impl GuiItemAtlasSlots {
                 let mut live: Vec<(SlotKey, SlotEntry)> = self
                     .used
                     .drain()
-                    .filter(|(_, e)| e.used_this_frame)
+                    .filter(|(_, e)| self.used_this_frame[e.index as usize])
                     .collect();
                 live.sort_by_key(|(_, e)| e.index);
                 self.reset(scale, new_tex);
                 for (i, (k, mut e)) in live.into_iter().enumerate() {
                     if i < self.free.len() {
                         self.free[i] = false;
+                        self.used_this_frame[i] = true;
                         e.index = i as u32;
                         self.used.insert(k, e);
                     }
@@ -581,19 +1161,19 @@ impl GuiItemAtlasSlots {
             }
         }
         let Some(idx) = free_idx else {
-            return (0, 0);
+            return 0;
         };
         self.free[idx] = false;
+        self.used_this_frame[idx] = true;
         let index = idx as u32;
         self.used.insert(
             key,
             SlotEntry {
                 index,
                 discard_after_frame: animated,
-                used_this_frame: true,
             },
         );
-        (index % self.storage_size, index / self.storage_size)
+        index
     }
 }
 
@@ -615,6 +1195,7 @@ fn gui_target_pose(
     state: &ItemRenderState,
     renderer: &ItemRenderer,
     gui_scale: f32,
+    preallocated_slot: Option<(u32, u32)>,
 ) -> (Mat4, f32, f32, f32, f32) {
     if state.oversized_in_gui {
         let (lo, hi) = state.bounding_box();
@@ -641,7 +1222,8 @@ fn gui_target_pose(
             return (pose, rel_x0 as f32, rel_y0 as f32, 0.0, 0.0);
         }
     }
-    let (slot_x, slot_y) = renderer.gui_item_slot(state, gui_scale);
+    let (slot_x, slot_y) =
+        preallocated_slot.unwrap_or_else(|| renderer.gui_item_slot(state, gui_scale));
     let slot_size = 16.0 * gui_scale;
     let slot_left = slot_x as f32 * slot_size;
     let slot_top = slot_y as f32 * slot_size;
@@ -665,10 +1247,11 @@ fn draw_now(
     y: f32,
     frame: GlintFrame,
     scissor: Option<[f32; 4]>,
+    preallocated_slot: Option<(u32, u32)>,
 ) {
     let gui_scale = batch.scale.max(1.0);
     let (target_pose, rel_x0, rel_y0, slot_left, slot_top) =
-        gui_target_pose(state, renderer, gui_scale);
+        gui_target_pose(state, renderer, gui_scale, preallocated_slot);
     let mut quads: Vec<ItemQuad> = Vec::new();
     state.submit(renderer, sprites, host, target_pose, &mut quads);
     // Place submitted target-space geometry onto the GUI screen after decal UV3 projection.
@@ -789,22 +1372,21 @@ pub fn draw_posed(
                     light,
                 );
             }
-            if q.foil != Foil::None && glint.is_some() {
-                foil.push((q.entity_glint, corners));
+            if q.foil != Foil::None
+                && let Some(glint) = glint
+            {
+                foil.push((glint.for_item_quad(q), corners));
             }
         }
     }
     let glint_start = batch.vertices.len();
-    if let Some(glint) = glint {
-        for (entity_glint, corners) in foil {
-            let glint = glint.for_quad(entity_glint);
-            batch.quad_3d_glint(
-                corners.map(|c| c.pos.to_array()),
-                corners.map(|c| c.uv),
-                corners.map(|c| glint.uv(c.glint_uv)),
-                false,
-            );
-        }
+    for (glint, corners) in foil {
+        batch.quad_3d_glint(
+            corners.map(|c| c.pos.to_array()),
+            corners.map(|c| c.uv),
+            corners.map(|c| glint.uv(c.glint_uv)),
+            false,
+        );
     }
     if batch.vertices.len() > start {
         batch.depth_glint_over(start, glint_start, lo, hi);
@@ -873,7 +1455,7 @@ fn draw_quads_with(
                 }
             }
             if q.foil != Foil::None {
-                let quad_glint = glint.map(|g| g.for_quad(q.entity_glint));
+                let quad_glint = glint.map(|g| g.for_item_quad(q));
                 emit(batch, &fan, |_| color, 0, quad_glint.as_ref());
             }
         }
@@ -1053,7 +1635,31 @@ mod tests {
             packed_light: None,
             lightmap_only: false,
             explicit_alpha_cutoff: false,
+            no_lightmap: false,
+            glint_scale: None,
         }
+    }
+
+    /// A GUI quad whose render type binds no lightmap (`RenderSetup.useLightmap` false) never
+    /// samples it, even with explicit packed light; one that binds it samples those coordinates
+    /// (#5786).
+    #[test]
+    fn a_gui_quad_without_a_lightmap_never_samples_it() {
+        let lit = ItemQuad {
+            packed_light: Some(0x00A0_0050),
+            ..face(0.0, 1.0, |_| 0.0, u32::MAX)
+        };
+        assert_eq!(hud_light_word(&lit), 0x0100_0000 | 0x50 | 0xA0 << 8);
+        let unlit = ItemQuad {
+            no_lightmap: true,
+            ..lit
+        };
+        assert_eq!(hud_light_word(&unlit), 0);
+        let cutout = ItemQuad {
+            explicit_alpha_cutoff: true,
+            ..unlit
+        };
+        assert_eq!(hud_light_word(&cutout), 0x0200_0000);
     }
 
     // Sample the emitted triangles in draw order, using opaque test faces.

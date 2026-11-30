@@ -607,11 +607,22 @@ fn read_value(kind: i32, r: &mut Reader) -> Result<Value> {
                 })
             }
         },
-        // VarInt-encoded: direction, block states, optional ints, pose, the
+        // `EntityDataSerializers.BLOCK_STATE` uses `ByteBufCodecs.idMapper(Block.BLOCK_STATE_REGISTRY)`
+        // (`IdMap.byIdOrThrow`), rejecting negative ids and ids past the loaded block-state registry.
+        BLOCK_STATE => {
+            let id = r.varint()?;
+            if usize::try_from(id).is_err()
+                || r.block_state_count()
+                    .is_some_and(|count| (id as usize) >= count)
+            {
+                return Err(crate::Error::new(format!("No value with id {id}")));
+            }
+            Value::Id(id)
+        }
+        // VarInt-encoded: optional block states, direction, optional ints, pose, the
         // holder-registry variants (cat to zombie nautilus), the
         // enum states (sniffer to weathering copper), and dye.
-        BLOCK_STATE
-        | OPTIONAL_BLOCK_STATE
+        OPTIONAL_BLOCK_STATE
         | DIRECTION
         | OPTIONAL_UNSIGNED_INT
         | POSE
@@ -1675,5 +1686,40 @@ mod tests {
             }
             other => panic!("expected Particles, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn block_state_serializer_rejects_negative_and_out_of_range_ids() {
+        struct BlockStates(usize);
+        impl crate::item::Names for BlockStates {
+            fn name(&self, _: &str, _: i32) -> Option<String> {
+                None
+            }
+            fn block_state_count(&self) -> Option<usize> {
+                Some(self.0)
+            }
+        }
+
+        let encode = |id: i32| {
+            let mut w = Writer::new();
+            EntityData::write(&vec![(9, serializer::BLOCK_STATE, Value::Id(id))], &mut w);
+            w.data
+        };
+        let names = BlockStates(4);
+        for valid in [0, 3] {
+            let bytes = encode(valid);
+            let values = EntityData::read(&mut Reader::new(&bytes).with_names(&names))
+                .expect("in-range block state id must decode");
+            assert_eq!(values, vec![(9, serializer::BLOCK_STATE, Value::Id(valid))]);
+        }
+        for invalid in [-5, 4, 999_999] {
+            let bytes = encode(invalid);
+            assert!(
+                EntityData::read(&mut Reader::new(&bytes).with_names(&names)).is_err(),
+                "out-of-range block state id {invalid} must fail decode"
+            );
+        }
+        let negative = encode(-1);
+        assert!(EntityData::read(&mut Reader::new(&negative)).is_err());
     }
 }

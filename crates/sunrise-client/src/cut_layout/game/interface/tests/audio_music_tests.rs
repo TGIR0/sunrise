@@ -43,8 +43,8 @@ fn minecart_loops_gate_both_gains_on_live_interpolated_rails() {
                 // f32 epsilon, while a rail in y=64 can still match the fallback.
                 let position = |x| Vec3::new(x, 64.100005, 1.5);
                 let mut cart = Minecart::new(42, CartKind::Rideable, position(0.5));
-                cart.velocity = Vec3::new(0.4, 0.0, 0.0);
-                game.carts.push(cart);
+                cart.core.velocity = Vec3::new(0.4, 0.0, 0.0);
+                game.entities.carts.push(cart);
                 game.riding = Some(42);
                 let ctx = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>| {
                     let (vehicle, carts) = game.start_cart_sounds();
@@ -68,7 +68,7 @@ fn minecart_loops_gate_both_gains_on_live_interpolated_rails() {
                         |_, at| at,
                         |_, yaw| yaw,
                         |cart| {
-                            cart.position = position(x);
+                            cart.core.position = position(x);
                             true
                         },
                     );
@@ -82,10 +82,10 @@ fn minecart_loops_gate_both_gains_on_live_interpolated_rails() {
                 }
 
                 game.client.remote.as_mut().unwrap().features = Arc::from([]);
-                game.carts.clear();
+                game.entities.carts.clear();
                 let mut old_cart = Minecart::new(43, CartKind::Rideable, position(2.5));
-                old_cart.velocity = Vec3::new(0.4, 0.0, 0.0);
-                game.carts.push(old_cart);
+                old_cart.core.velocity = Vec3::new(0.4, 0.0, 0.0);
+                game.entities.carts.push(old_cart);
                 game.riding = Some(43);
                 let inputs = ctx(game);
                 let old_cart = &inputs.carts[0];
@@ -144,7 +144,7 @@ fn guardian_and_elder_events_admit_two_independent_loops_each() {
                         0.0,
                     );
                     mob.silent = silent;
-                    game.mobs.push(mob);
+                    game.entities.mobs.push(mob);
                     for _ in 0..2 {
                         game.handle_packet(Clientbound::EntityEvent(EntityEvent { id, event: 21 }))
                             .unwrap();
@@ -186,8 +186,7 @@ fn music_selection_and_gain_follow_the_camera_across_a_biome_boundary() {
             with_client_game(|game| {
                 game.client.title.0 = None;
                 game.dim = Dim::Overworld;
-                game.player =
-                    Some(PlayerMotion::new(game.motion, Vec3::new(-20.0, 64.0, 0.0)).unwrap());
+                game.player = Some(PlayerMotion::new(game.motion, Vec3::new(-20.0, 64.0, 0.0)));
 
                 let biome = |sound, volume, min, max, replace| {
                     json!({"attributes": {

@@ -86,11 +86,7 @@ impl crate::game::ClientGame<'_> {
             }
         }
         if binding == Some(self.client.settings.keys.get("key.inventory")) {
-            self.direct_craft_stop();
             self.close_inventory_key();
-            return Ok(true);
-        }
-        if self.sort_key_press(raw) {
             return Ok(true);
         }
         if let Some(key) = self.client.settings.keys.container_hotbar_key(raw) {
@@ -107,7 +103,7 @@ impl crate::game::ClientGame<'_> {
     /// `AbstractContainerScreen.keyPressed`: the inventory binding closes the current menu.
     pub(in crate::game::client_side) fn close_inventory_key(&mut self) {
         if self.client.screen == Screen::Creative {
-            self.pad_clear_focus();
+            self.clear_screen_focus();
             if let Some(c) = self.common.carried.take() {
                 let _ = self.add_stack_to_inventory(c);
             }
@@ -216,23 +212,24 @@ impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn inventory_press(&mut self, right: bool) -> bool {
         use sunrise_client::container_screen::Target;
         use sunrise_sim::menu::Input;
-        self.direct_craft_stop();
         if self.mod_browser_press(right) {
             return true;
         }
-        if !right && self.sort_press() {
-            return true;
-        }
-        // AbstractRecipeBookScreen lets the book handle its buttons before
-        // AbstractContainerScreen starts a drag or chooses an outside slot.
-        // Toggling it can move the inventory under the pointer before release.
-        if self.recipe_book_click(right) {
-            self.client.inv_clicks.skip_release();
-            return true;
+        if !sunrise_client::widgets::is_blocking_engine_widget_click() {
+            // AbstractRecipeBookScreen lets the book handle its buttons before
+            // AbstractContainerScreen starts a drag or chooses an outside slot.
+            // Toggling it can move the inventory under the pointer before release.
+            if self.recipe_book_click(right) {
+                self.client.inv_clicks.skip_release();
+                return true;
+            }
         }
         if self.native_screen_press(right) {
             self.client.inv_clicks.skip_release();
             return true;
+        }
+        if self.is_redirecting_engine_click() {
+            return self.station_widget_click(right);
         }
         let (slot, outside) = self.inventory_target();
         // mouseClicked: `lastClickSlot = slot` for every press that reaches
@@ -263,9 +260,6 @@ impl crate::game::ClientGame<'_> {
                 }
                 None => return false,
             }
-            return true;
-        }
-        if self.tweak_press(slot, right, shift) {
             return true;
         }
         if let Some(slot) = slot
@@ -357,9 +351,6 @@ impl crate::game::ClientGame<'_> {
     }
     /// Mouse movement while a quick craft drag is running.
     pub(in crate::game::client_side) fn inventory_drag_move(&mut self) -> bool {
-        if self.tweaks_on() && self.tweak_drag_move(self.inventory_target().0) {
-            return true;
-        }
         let Some((ty, slots)) = self.client.inv_drag.clone() else {
             return self.common.carried.is_some() || self.inventory_target().0.is_some();
         };
@@ -517,10 +508,9 @@ impl crate::game::ClientGame<'_> {
         }
     }
     /// Settle the slot action before releasing a screen child. Return true
-    /// only for an early swallowed release or a mouse tweak that took it.
+    /// only for an early swallowed release.
     pub(in crate::game::client_side) fn inventory_mouse_release(&mut self, right: bool) -> bool {
         use sunrise_client::container_screen::{Release, Target};
-        let tweaked = self.tweak_release();
         let (slot, outside) = self.inventory_target();
         let dragged = self
             .client
@@ -555,7 +545,7 @@ impl crate::game::ClientGame<'_> {
             }
             _ => self.client.inv_drag = None,
         }
-        tweaked
+        false
     }
     /// A press of the pick block button (`keyPickItem`, the middle button by
     /// default) over an inventory screen: `mouseClicked` with `cloning`

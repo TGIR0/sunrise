@@ -7,20 +7,21 @@ use sunrise_core::nbt::Tag;
 use sunrise_gameplay::game::game_tests::tests::server_game;
 use sunrise_gameplay::game::server_side::potions_server::PotionOwner;
 use sunrise_items::items::ItemStack;
-use sunrise_level::particle_options::ParticleType;
+use sunrise_level::{effects::EffectInstance, particle_options::ParticleType};
 use sunrise_sim::motion::PlayerMotion;
 
 /// A server's game with a player standing at the origin's block.
 fn player_game(
     resources: &mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
-) -> sunrise_gameplay::game::ServerGame<'_> {
-    let mut game = server_game(resources);
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+) -> sunrise_gameplay::game::game_tests::tests::TestServerGame<'_> {
+    let mut fixture = server_game(resources);
+    let game = fixture.game_mut();
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
     // A fixed name: no generated sunrise-player.txt in the working directory.
     game.options.player_name = Some("PotionContents".into());
     game.build_registries();
     game.set_allow_commands(true);
-    game
+    fixture
 }
 
 /// A stack with `custom_effects` of `(effect, duration, amplifier)` on top of
@@ -51,7 +52,8 @@ fn with_custom_effects(mut stack: ItemStack, effects: &[(&str, i32, i32)]) -> It
 #[ignore = "daily"]
 fn a_splash_potion_applies_its_custom_effects_and_duration_scale() {
     let mut resources = None;
-    let mut game = player_game(&mut resources);
+    let mut fixture = player_game(&mut resources);
+    let game = fixture.game_mut();
     let mut stack = with_custom_effects(
         ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:swiftness"),
         &[("poison", 900, 0)],
@@ -109,7 +111,8 @@ fn a_splash_potion_applies_its_custom_effects_and_duration_scale() {
 #[ignore = "daily"]
 fn a_lingering_potion_of_custom_effects_makes_its_cloud() {
     let mut resources = None;
-    let mut game = player_game(&mut resources);
+    let mut fixture = player_game(&mut resources);
+    let game = fixture.game_mut();
     let mut stack = with_custom_effects(
         ItemStack::new("minecraft:lingering_potion", 1),
         &[("poison", 900, 0)],
@@ -134,12 +137,15 @@ fn a_lingering_potion_of_custom_effects_makes_its_cloud() {
         Vec3::ZERO,
     );
     assert_eq!(
-        game.breath_clouds.len(),
+        game.entities.breath_clouds.len(),
         1,
         "a cloud for custom-only contents"
     );
-    let cloud = game.breath_clouds[0].potion.as_ref().unwrap();
-    assert_eq!(cloud.effects, vec![("poison", 900, 0)]);
+    let cloud = game.entities.breath_clouds[0].potion.as_ref().unwrap();
+    assert_eq!(
+        cloud.contents.effects().collect::<Vec<_>>(),
+        [EffectInstance::new("minecraft:poison", 900, 0)]
+    );
     assert_eq!(cloud.settings.duration_scale, 1.0);
     let particle = cloud.particle();
     assert_eq!(particle.ty, ParticleType::EntityEffect);
@@ -162,11 +168,12 @@ fn a_lingering_potion_of_custom_effects_makes_its_cloud() {
 #[ignore = "daily"]
 fn a_water_potion_refills_an_axolotl_once() {
     let mut resources = None;
-    let mut game = player_game(&mut resources);
+    let mut fixture = player_game(&mut resources);
+    let game = fixture.game_mut();
     assert!(game.run_command(
         "summon minecraft:axolotl 0.5 64 0.5 {NoAI:1b,PersistenceRequired:1b,Silent:1b}"
     ));
-    game.mobs[0].air = 0;
+    game.entities.mobs[0].air = 0;
     let water = ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:water");
     game.splash(
         &water,
@@ -179,7 +186,10 @@ fn a_water_potion_refills_an_axolotl_once() {
         true,
         Vec3::ZERO,
     );
-    assert_eq!(game.mobs[0].air, 1800, "one rehydrate, capped at the max");
+    assert_eq!(
+        game.entities.mobs[0].air, 1800,
+        "one rehydrate, capped at the max"
+    );
 }
 
 /// `PotionContents.is(PotionTags.DOUSES_FIRE)` needs `isPotionWithoutCustomEffects`:
@@ -189,7 +199,8 @@ fn a_water_potion_refills_an_axolotl_once() {
 #[ignore = "daily"]
 fn a_water_potion_with_custom_effects_does_not_douse_fire() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     let pos = [2, 4, 3];
     let campfire = game
         .pack
@@ -206,7 +217,7 @@ fn a_water_potion_with_custom_effects_does_not_douse_fire() {
             .and_then(|s| s.properties.get("lit"))
             .is_some_and(|v| v == "true")
     };
-    assert!(lit(&game), "the campfire starts lit");
+    assert!(lit(&*game), "the campfire starts lit");
     // The potion hits the top of the block under the campfire, so the cell
     // `AbstractThrownPotion.douseFire` looks at first is the campfire's.
     let hit = Some(([2, 3, 3], Direction::Up));
@@ -226,15 +237,15 @@ fn a_water_potion_with_custom_effects_does_not_douse_fire() {
     };
     let water = ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:water");
     throw(
-        &mut game,
+        game,
         &with_custom_effects(water.clone(), &[("slowness", 1800, 0)]),
     );
     assert!(
-        lit(&game),
+        lit(&*game),
         "water with custom effects is not in #douses_fire"
     );
-    throw(&mut game, &water);
-    assert!(!lit(&game), "plain water puts the campfire out");
+    throw(game, &water);
+    assert!(!lit(&*game), "plain water puts the campfire out");
 }
 
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

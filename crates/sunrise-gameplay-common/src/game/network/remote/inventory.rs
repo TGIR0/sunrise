@@ -247,15 +247,17 @@ pub fn inventory_screen_slot_with_type<'m>(
                 _ => None,
             }
         }
-        // A content mod's menu type: its container, then the inventory.
+        // A content mod's menu type: its container, then the inventory, then
+        // the armour from head to feet and the off hand (`player_equipment`).
         // A workstation: its inputs, its result, then the inventory.
         m => {
             if let Some(t) = mod_type() {
                 use crate::game::inventory_slots::MOD_MENU_SLOT_BASE;
-                return if t.player_inventory {
-                    slots_with_base(t.slots, MOD_MENU_SLOT_BASE)
-                } else {
-                    (s < t.slots).then_some(MOD_MENU_SLOT_BASE + s)
+                return match t.player_index(s) {
+                    _ if s < t.slots => Some(MOD_MENU_SLOT_BASE + s),
+                    Some(armor @ 36..40) => Some(500 + 39 - armor),
+                    Some(40) => Some(504),
+                    index => index,
                 };
             }
             let kind = crate::game::remote_station_kind(m)?;
@@ -286,4 +288,36 @@ pub fn remote_station_kind(menu: &str) -> Option<crate::game::stations_common::K
         "minecraft:cartography_table" => Kind::Cartography,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inventory_screen_slot_with_type;
+    use crate::game::inventory_slots::MOD_MENU_SLOT_BASE;
+    use sunrise_level::containers::ModMenuType;
+
+    /// A mod menu type's `player_equipment` slots follow its inventory: the armour from head to
+    /// feet (the screen's 500 to 503), then the off hand (504).
+    #[test]
+    fn a_mod_menus_equipment_slots_map_to_the_armour_and_off_hand() {
+        let charger = ModMenuType {
+            id: "test:charger",
+            owner: "test",
+            slots: 2,
+            player_inventory: true,
+            player_equipment: true,
+            data_slots: 0,
+            owned_slots: None,
+            results: Vec::new(),
+            inputs: Vec::new(),
+            crafting: None,
+            links: None,
+        };
+        let slot = |s| inventory_screen_slot_with_type(charger.id, s, || Some(&charger));
+        let slots: Vec<_> = (0..44).map(slot).collect();
+        let mut expected = vec![Some(MOD_MENU_SLOT_BASE), Some(MOD_MENU_SLOT_BASE + 1)];
+        expected.extend((9..36).chain(0..9).map(Some));
+        expected.extend([Some(500), Some(501), Some(502), Some(503), Some(504), None]);
+        assert_eq!(slots, expected);
+    }
 }

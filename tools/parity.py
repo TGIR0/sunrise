@@ -93,7 +93,7 @@ DEFAULT_MEMORY = 3 << 30  # assumed peak for a harness that never ran here
 FIXTURE_RECORD_VERSION = 1
 FIXTURE_ROOTS = "tools/ci/parity-fixture-roots.json"
 FIXTURE_BINARY = "sunrise-parity-fixtures"
-FIXTURE_VARIANTS = {f"{FIXTURE_BINARY}-client-defaults": "client-defaults",
+FIXTURE_VARIANTS = {f"{FIXTURE_BINARY}-client": "client",
                     f"{FIXTURE_BINARY}-no-default-features": "lean"}
 
 FAILURE_TAILS, FAILURE_TAIL_LINES = 10, 30  # the summary prints the end of the first failures' logs
@@ -253,7 +253,9 @@ def artifact_path(kind, name, profile):
     return TARGET / directory / ("examples" if kind == "example" else "") / name
 
 
-SELECTION_FLAGS = {"-p", "--package", "-F", "--features"}  # followed by a value
+# Followed by a value. --target-dir is not a selection, but a build into another folder is another program, and the
+# prebuild must build it there (lab.extras_game).
+SELECTION_FLAGS = {"-p", "--package", "-F", "--features", "--target-dir"}
 SELECTION_SWITCHES = {"--workspace", "--all", "--all-features", "--no-default-features"}
 
 
@@ -766,6 +768,8 @@ def selected_builds(artifacts, packages=None):
         if len(artifact) < 5:
             continue
         kind, name, profile, selection, examples = artifact
+        if unrepeatable_build(selection):
+            continue
         owner = (packages or {}).get((kind, name))
         selected = [value for flag, value in zip(selection, selection[1:]) if flag == "-p"]
         if not name and kind in ("bins", "examples") and "sunrise-client" in selected \
@@ -776,6 +780,26 @@ def selected_builds(artifacts, packages=None):
             # A recorded target may have moved packages; retain its feature flags and old selections.
             selection = [*selection, "-p", owner]
         yield kind, name, profile, selection, examples
+
+
+# lab.extras_target() in a harness, whose CARGO_TARGET_DIR is TARGET (run_environment).
+EXTRAS_TARGET = TARGET / "extras"
+GAME_PACKAGES = {"sunrise-game", "sunrise-official"}
+
+
+def unrepeatable_build(selection):
+    """Whether a recorded build can't be repeated from ROOT as its harness ran it.
+
+    A target folder other than the extras' own (lab.extras_game), taken from ROOT, is another checkout's build:
+    frame_identity builds its base revision in a worktree of its own, with the folder relative to that worktree.
+    A build of the game that names neither the vanilla build (lab.VANILLA_GAME's --no-default-features) nor the
+    extras' folder is from before the harnesses named theirs; prebuilding it would put the game with its extras
+    where the harnesses run the vanilla one. The harness's next run records the real one."""
+    selected = {value for flag, value in zip(selection, selection[1:]) if flag == "-p"}
+    folders = [Path(os.path.abspath(ROOT / value)) for flag, value in zip(selection, selection[1:]) if flag == "--target-dir"]
+    if any(folder != Path(os.path.abspath(EXTRAS_TARGET)) for folder in folders):
+        return True
+    return bool(selected & GAME_PACKAGES) and "--no-default-features" not in selection and not folders
 
 
 def prebuild(artifacts, jobs):
@@ -1482,6 +1506,11 @@ def trace_main(output, script, arguments):
                 # Windows audits the command line Popen built from the list (list2cmdline), not the list.
                 arguments_ = command_line_arguments(arguments_)
             arguments_ = [arguments_] if isinstance(arguments_, (str, bytes, os.PathLike)) else list(arguments_ or [])
+            if details[2] is not None and arguments_ and Path(os.fsdecode(arguments_[0])).name == "cargo" \
+                    and os.path.realpath(os.fsdecode(details[2])) != os.path.realpath(ROOT):
+                # Cargo run in another checkout (frame_identity's base worktree) builds that checkout's sources,
+                # with paths relative to it: not a build of this one, nor one the prebuild can repeat.
+                return
             commands.append([os.fsdecode(a) if isinstance(a, (bytes, os.PathLike)) else str(a) for a in arguments_])
 
     def write():

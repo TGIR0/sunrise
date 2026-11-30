@@ -1,5 +1,5 @@
 //! `TestBlockEditScreen`: the test block's mode and message.
-use crate::game::block_editor::{Editor, Item, Outcome, Pos, cycle, footer_action};
+use crate::game::block_editor::{Editor, Item, Outcome, Pos, cycle};
 use sunrise_client::ui::EditBox;
 use sunrise_game_data::text::Text;
 use sunrise_level::{
@@ -45,7 +45,6 @@ impl Editor for TestBlockEditor {
             w: bw,
             label: text,
             active: true,
-            action: footer_action(id, DONE, CANCEL),
         };
         let mut items = Vec::new();
         // The message box shows unless the block starts tests.

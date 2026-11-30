@@ -19,9 +19,8 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
         fall_distance: 0.0,
         random: sunrise_core::random::LegacyRandom::new(0),
         rotation: [0.0, 0.0],
-        join: Default::default(),
+        core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::ZERO),
         no_gravity: true,
-        id,
         thrower: None,
         target: None,
         stack: ItemStack {
@@ -32,12 +31,11 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
         },
         health: 5,
         fire_ticks: 0,
-        position: at,
         previous: at,
-        velocity: Vec3::ZERO,
         ground: Default::default(),
         vertical_collision: false,
         age: 97,
+        synced_fire: false,
         stack_revision: 0,
         lifespan: ItemEntity::LIFETIME,
         pickup_delay: 0,
@@ -53,7 +51,8 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
 #[ignore = "daily"]
 fn items_past_the_simulation_distance_enter_no_end_gateway() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     game.dim = Dim::End;
     game.server.settings.simulation_distance = 4;
     game.server.settings.render_distance = 12;
@@ -66,16 +65,18 @@ fn items_past_the_simulation_distance_enter_no_end_gateway() {
     // The player in chunk (0, 0); chunk (2, 0) is inside the simulation
     // distance, chunk (8, 0) loaded and in view but past it. In each, an item
     // lies in an End gateway block.
-    game.player = Some(
-        sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(8.5, 65.0, 8.5)).unwrap(),
-    );
+    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+        game.motion,
+        Vec3::new(8.5, 65.0, 8.5),
+    ));
     for (id, cx, x) in [(1, 2, 40), (2, 8, 136)] {
         game.world
             .chunks
             .insert((cx, 0), Arc::new(Chunk::empty(cx, 0)));
         game.load_ticking_neighbourhood(cx, 0);
         game.world.set(x, 64, 8, gateway).unwrap();
-        game.dropped
+        game.entities
+            .dropped
             .push(item(id, Vec3::new(f64::from(x) + 0.5, 64.2, 8.5)));
     }
     game.update_chunk_tickets();
@@ -96,7 +97,7 @@ fn items_past_the_simulation_distance_enter_no_end_gateway() {
     );
     // It waits there: the gateways' pass leaves it alone.
     game.handle_end_gateway_portals();
-    assert!(game.dropped.iter().any(|d| d.id == 2));
+    assert!(game.entities.dropped.iter().any(|d| d.core.id == 2));
 }
 
 /// `TheEndGatewayBlockEntity.portalTick` counts the Age up in the block entity
@@ -107,13 +108,15 @@ fn items_past_the_simulation_distance_enter_no_end_gateway() {
 fn a_ticking_gateway_counts_its_age_in_its_block_entity() {
     use sunrise_level::containers::BlockEntity;
     let mut game_resources = None;
-    let mut game = server_game(&mut game_resources);
+    let mut fixture = server_game(&mut game_resources);
+    let game = fixture.game_mut();
     game.build_registries();
     game.set_allow_commands(true);
     game.dim = Dim::End;
-    game.player = Some(
-        sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(8.5, 65.0, 8.5)).unwrap(),
-    );
+    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+        game.motion,
+        Vec3::new(8.5, 65.0, 8.5),
+    ));
     game.world
         .chunks
         .insert((2, 0), Arc::new(Chunk::empty(2, 0)));
@@ -134,15 +137,15 @@ fn a_ticking_gateway_counts_its_age_in_its_block_entity() {
         Some(BlockEntity::EndGateway(g)) => Some(g.age),
         _ => None,
     };
-    assert_eq!(age(&game), Some(0));
+    assert_eq!(age(&*game), Some(0));
     for _ in 0..5 {
         game.tick_block_entities().unwrap();
     }
-    assert_eq!(age(&game), Some(5));
+    assert_eq!(age(&*game), Some(5));
     for _ in 0..20 {
         game.tick_block_entities().unwrap();
     }
-    assert_eq!(age(&game), Some(25));
+    assert_eq!(age(&*game), Some(25));
 }
 
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

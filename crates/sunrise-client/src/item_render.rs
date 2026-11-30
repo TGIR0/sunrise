@@ -103,7 +103,20 @@ pub struct ItemQuad {
     /// Explicit item render type override (`ItemCutout` / `ItemTranslucent`), using vanilla's
     /// `0.1` alpha cutoff in GUI draws and sorting cutout quads before translucent ones.
     pub explicit_alpha_cutoff: bool,
+    /// The quad's custom render type has no `RenderSetup.useLightmap`: `RenderType.draw` binds
+    /// no lightmap, so the quad is not lit by it. A world draw marks it `light.z = 2`
+    /// ([`NO_LIGHTMAP`]), which `entity.wgsl` leaves unlit; a GUI draw never samples the
+    /// lightmap for it, whatever `packed_light` says.
+    pub no_lightmap: bool,
+    /// The scale of the quad's custom render type's glint `TextureTransform` (`GLINT_TEXTURING`
+    /// 8, `ENTITY_GLINT_TEXTURING` 0.5, `ARMOR_ENTITY_GLINT_TEXTURING` 0.16), which replaces
+    /// [`Self::entity_glint`]'s choice for its glint-only pass.
+    pub glint_scale: Option<f32>,
 }
+/// The world vertex light of a quad whose render type binds no lightmap
+/// ([`ItemQuad::no_lightmap`]): `light.z = 2`, which `entity.wgsl`'s `entity_vertex` reads as
+/// unlit (no lightmap sample, no dynamic or coloured light).
+pub const NO_LIGHTMAP: u32 = 2 << 16;
 /// `TextureTransform.setupGlintTexturing`'s inputs.
 #[derive(Clone, Copy, Debug)]
 pub struct Glint {
@@ -132,6 +145,14 @@ impl Glint {
                 Self::ITEM_SCALE
             },
             ..self
+        }
+    }
+    /// The texturing scale of `quad`'s glint: its custom render type's glint transform, else
+    /// [`Self::for_quad`]'s.
+    pub fn for_item_quad(self, quad: &ItemQuad) -> Self {
+        match quad.glint_scale {
+            Some(scale) => Self { scale, ..self },
+            None => self.for_quad(quad.entity_glint),
         }
     }
     /// `Util.getMillis() * glintSpeed * 8.0` as vanilla's long.
@@ -194,6 +215,34 @@ impl GlintFrame {
     pub fn scroll_ticks(&self) -> f32 {
         Glint::scroll_ticks(self.millis, self.speed)
     }
+}
+/// A custom render type's `TextureTransform` as an item draw applies it: the texture matrix
+/// `RenderType.draw` sets for the render type's own textures (`TextureTransform.createMatrix`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ItemTextureTransform {
+    /// `DEFAULT_TEXTURING`: the UVs as they are.
+    Default,
+    /// `OffsetTextureTransform`: the atlas UVs moved by the offset.
+    Offset([f32; 2]),
+    /// `GLINT_TEXTURING`, `ENTITY_GLINT_TEXTURING` or `ARMOR_ENTITY_GLINT_TEXTURING` at this
+    /// scale: the glint texture, sampled at the matrix times the model's own UVs (the glint
+    /// texture's UV space, repeating), drawn as a glint-only pass, as the item glint is.
+    Glint(f32),
+}
+/// `transform` as an item draw applies it; `None` for a transform this renderer does not draw,
+/// which refuses the layer when it is submitted rather than drawing it untransformed.
+pub(crate) fn item_texture_transform(
+    transform: mod_api::TextureTransform,
+) -> Option<ItemTextureTransform> {
+    use mod_api::TextureTransform as T;
+    Some(match transform {
+        T::Default => ItemTextureTransform::Default,
+        T::Offset(offset) => ItemTextureTransform::Offset(offset),
+        T::Glint => ItemTextureTransform::Glint(Glint::ITEM_SCALE),
+        T::EntityGlint => ItemTextureTransform::Glint(Glint::ENTITY_SCALE),
+        T::ArmorEntityGlint => ItemTextureTransform::Glint(Glint::ARMOR_SCALE),
+        _ => return None,
+    })
 }
 /// Which glint render type a quad uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +400,10 @@ pub struct ItemRenderState {
     pub hdr_light: u8,
     /// A third-person held-item submission's opaque ARGB multiplier, never cached with the model.
     held_tint: Option<u32>,
+    /// This state draws a glowing entity's outline ([`Self::outline_layers`]): `IS_OUTLINE`
+    /// layers are drawn, and no layer's texture transform applies (`RenderTypes.outline` has
+    /// `DEFAULT_TEXTURING`).
+    outline_pass: bool,
 }
 
 #[derive(Default)]
@@ -364,8 +417,58 @@ impl ItemRenderState {
     pub fn set_held_tint(&mut self, rgb: u32) {
         self.held_tint = Some(rgb | 0xFF00_0000);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn empty(display: DisplayContext) -> Self {
+        Self {
+            display,
+            layers: Vec::new(),
+            oversized_in_gui: false,
+            animated: false,
+            cit_glint: None,
+            hdr_tier: 0,
+            hdr_light: 0,
+            held_tint: None,
+            outline_pass: false,
+        }
+    }
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
+    }
+    /// The layers a glowing entity's outline is drawn from, when the drawn vertices are not the
+    /// silhouette as they are (`OutlineBufferSource.getBuffer`): a layer of a custom render type
+    /// adds to it only by `RenderType.isOutline` (an `IS_OUTLINE` layer, drawn only here) or
+    /// `RenderType.outline()` (an `AFFECTS_OUTLINE` layer with its named texture bound). The
+    /// outline samples the item atlas at the quads' untransformed UVs, so a mask bound to an
+    /// atlas sprite is the quads' own texture; a mask on another texture is not drawn (render
+    /// type texture bindings are #5992). `None` when every layer is outlined as drawn.
+    pub fn outline_layers(&self) -> Option<Self> {
+        use sunrise_client_render::mod_pipelines::RenderTypeOutline as O;
+        let outline = |layer: &LayerRender| layer.render_type.map(|resolved| resolved.outline());
+        // Masked by the atlas the quads sample: the default (a built-in or no render type), or
+        // an atlas sprite binding.
+        let atlas_masked = |layer: &LayerRender| {
+            matches!(
+                outline(layer),
+                None | Some(O::Masked(
+                    None | Some(mod_api::RenderTypeTextureSource::AtlasSprite(_))
+                ))
+            )
+        };
+        let as_drawn = |layer: &LayerRender| {
+            atlas_masked(layer)
+                && layer.render_type.is_none_or(|resolved| {
+                    resolved.texture_transform() == mod_api::TextureTransform::Default
+                })
+        };
+        if self.layers.iter().all(as_drawn) {
+            return None;
+        }
+        let mut outlined = self.clone();
+        outlined.outline_pass = true;
+        outlined
+            .layers
+            .retain(|layer| atlas_masked(layer) || outline(layer) == Some(O::Itself));
+        Some(outlined)
     }
     /// `usesBlockLight` of the first layer (GUI lighting choice).
     pub fn uses_block_light(&self) -> bool {
@@ -423,6 +526,21 @@ impl ItemRenderState {
         pose: Mat4,
         sink: &mut dyn ItemSink,
     ) {
+        self.submit_poses(renderer, sprites, host, &[pose], sink);
+    }
+    /// `ItemStackRenderState.submit` under each pose in `poses`, resolving special-model
+    /// state (such as player skins and banner/shield patterns) once across all poses.
+    pub fn submit_poses(
+        &self,
+        renderer: &ItemRenderer,
+        sprites: &HashMap<String, Rect>,
+        host: &dyn SpecialHost,
+        poses: &[Mat4],
+        sink: &mut dyn ItemSink,
+    ) {
+        if poses.is_empty() {
+            return;
+        }
         let mut tinted;
         let sink: &mut dyn ItemSink = if let Some(tint) = self.held_tint {
             tinted = TintedItemSink { sink, tint };
@@ -430,22 +548,77 @@ impl ItemRenderState {
         } else {
             sink
         };
-        for layer in &self.layers {
-            let m = pose * layer.matrix;
-            match &layer.geometry {
-                LayerGeometry::Quads(baked) => {
-                    submit_quads(renderer, baked, layer, m, sprites, sink);
+        if let [pose] = *poses {
+            for layer in &self.layers {
+                let m = pose * layer.matrix;
+                match &layer.geometry {
+                    LayerGeometry::Quads(baked) => {
+                        submit_quads(renderer, baked, layer, m, sprites, self.outline_pass, sink);
+                    }
+                    LayerGeometry::Special { model, argument } => special::submit(
+                        renderer,
+                        model,
+                        argument,
+                        layer.foil != FoilType::None,
+                        &[m],
+                        sprites,
+                        host,
+                        sink,
+                    ),
                 }
-                LayerGeometry::Special { model, argument } => special::submit(
+            }
+            return;
+        }
+        let has_special = self
+            .layers
+            .iter()
+            .any(|layer| matches!(layer.geometry, LayerGeometry::Special { .. }));
+        if !has_special {
+            for &pose in poses {
+                for layer in &self.layers {
+                    let LayerGeometry::Quads(baked) = &layer.geometry else {
+                        continue;
+                    };
+                    submit_quads(
+                        renderer,
+                        baked,
+                        layer,
+                        pose * layer.matrix,
+                        sprites,
+                        self.outline_pass,
+                        sink,
+                    );
+                }
+            }
+            return;
+        }
+        let prepared: Vec<Option<special::Prepared<'_>>> = self
+            .layers
+            .iter()
+            .map(|layer| match &layer.geometry {
+                LayerGeometry::Quads(_) => None,
+                LayerGeometry::Special { model, argument } => Some(special::prepare(
                     renderer,
                     model,
                     argument,
                     layer.foil != FoilType::None,
-                    m,
                     sprites,
                     host,
-                    sink,
-                ),
+                )),
+            })
+            .collect();
+        for &pose in poses {
+            for (layer, special) in self.layers.iter().zip(&prepared) {
+                let m = pose * layer.matrix;
+                match (&layer.geometry, special) {
+                    (LayerGeometry::Quads(baked), _) => {
+                        submit_quads(renderer, baked, layer, m, sprites, self.outline_pass, sink);
+                    }
+                    (LayerGeometry::Special { .. }, Some(prepared)) => {
+                        prepared.submit(m, sink);
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -470,20 +643,62 @@ impl ItemRenderState {
             let m_joml = pose.mul_affine(&crate::camera::joml::Mat4::affine(layer.matrix));
             match &layer.geometry {
                 LayerGeometry::Quads(baked) => {
-                    submit_quads_joml(renderer, baked, layer, m_joml, sprites, sink);
+                    submit_quads_joml(
+                        renderer,
+                        baked,
+                        layer,
+                        m_joml,
+                        sprites,
+                        self.outline_pass,
+                        sink,
+                    );
                 }
                 LayerGeometry::Special { model, argument } => special::submit(
                     renderer,
                     model,
                     argument,
                     layer.foil != FoilType::None,
-                    m_joml.to_glam(),
+                    &[m_joml.to_glam()],
                     sprites,
                     host,
                     sink,
                 ),
             }
         }
+    }
+    /// Number of vertices [`Self::submit_skinned`] would emit into `skin`, or `None` when
+    /// any layer cannot take the GPU skinning path. Registers eligible item models once.
+    pub fn skinned_vertex_count(
+        &self,
+        renderer: &ItemRenderer,
+        skin: &mut crate::mobs::skin::Skin,
+    ) -> Option<u32> {
+        let mut vertices = 0u32;
+        for layer in &self.layers {
+            let LayerGeometry::Quads(baked) = &layer.geometry else {
+                return None;
+            };
+            // A custom render type's settings (texture transform, lightmap, pipeline) are
+            // applied per quad on the CPU path (`submit_quads_with`); the stored skin has none.
+            if layer.foil != FoilType::None
+                || matches!(&layer.tints, LayerTints::Special(_))
+                || layer.render_type.is_some()
+            {
+                return None;
+            }
+            let stored = skin.models.item(baked, skin.frame)?;
+            let translucent = |run: &crate::mobs::skin::ItemRun| {
+                let material = &baked.quads[run.quad].material;
+                material.force_translucent || renderer.sprites.translucent(&material.sprite)
+            };
+            if stored.runs.iter().any(translucent) {
+                return None;
+            }
+            for run in &stored.runs {
+                vertices = vertices.checked_add(run.count)?;
+            }
+        }
+        Some(vertices)
     }
     /// [`Self::submit`] into a [`WorldSink`] of `light`, `lights` and `tier`,
     /// posed on the GPU (`gfx::entity_skin`): the same vertices in the same
@@ -508,23 +723,8 @@ impl ItemRenderState {
             Direction::Down,
             Direction::North,
         ];
-        for layer in &self.layers {
-            let LayerGeometry::Quads(baked) = &layer.geometry else {
-                return false;
-            };
-            if layer.foil != FoilType::None || matches!(&layer.tints, LayerTints::Special(_)) {
-                return false;
-            }
-            let Some(stored) = skin.models.item(baked, skin.frame) else {
-                return false;
-            };
-            let translucent = |run: &crate::mobs::skin::ItemRun| {
-                let material = &baked.quads[run.quad].material;
-                material.force_translucent || renderer.sprites.translucent(&material.sprite)
-            };
-            if stored.runs.iter().any(translucent) {
-                return false;
-            }
+        if self.skinned_vertex_count(renderer, skin).is_none() {
+            return false;
         }
         for layer in &self.layers {
             let LayerGeometry::Quads(baked) = &layer.geometry else {
@@ -944,6 +1144,7 @@ fn submit_quads(
     layer: &LayerRender,
     m: Mat4,
     sprites: &HashMap<String, Rect>,
+    outline_pass: bool,
     sink: &mut dyn ItemSink,
 ) {
     // Non-foil quads keep glam `transform_point3` to match `entity_skin::expand` on the GPU.
@@ -958,6 +1159,7 @@ fn submit_quads(
             None => m.transform_point3(Vec3::from(p)),
         },
         sprites,
+        outline_pass,
         sink,
     );
 }
@@ -968,6 +1170,7 @@ fn submit_quads_joml(
     layer: &LayerRender,
     m: crate::camera::joml::Mat4,
     sprites: &HashMap<String, Rect>,
+    outline_pass: bool,
     sink: &mut dyn ItemSink,
 ) {
     submit_quads_with(
@@ -977,10 +1180,12 @@ fn submit_quads_joml(
         m.to_glam(),
         |p| Vec3::from_array(m.transform_position(p)),
         sprites,
+        outline_pass,
         sink,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn submit_quads_with(
     renderer: &ItemRenderer,
     baked: &BakedItemModel,
@@ -988,12 +1193,39 @@ fn submit_quads_with(
     m: Mat4,
     transform_pos: impl Fn([f32; 3]) -> Vec3,
     sprites: &HashMap<String, Rect>,
+    outline_pass: bool,
     sink: &mut dyn ItemSink,
 ) {
-    let foil = match layer.foil {
-        FoilType::None => Foil::None,
-        FoilType::Standard => Foil::Standard,
-        FoilType::Special => Foil::Special,
+    // `RenderType.isOutline`: an `IS_OUTLINE` render type is an outline pass, drawn only into a
+    // glowing entity's outline, never as colour.
+    if !outline_pass
+        && layer.render_type.is_some_and(|resolved| {
+            resolved.outline() == sunrise_client_render::mod_pipelines::RenderTypeOutline::Itself
+        })
+    {
+        return;
+    }
+    // A custom render type's texture matrix, once per layer. The outline pass draws with
+    // `RenderTypes.outline`, whose texturing is the default. A transform this renderer does not
+    // know was refused at submission.
+    let texture_transform = match layer.render_type {
+        Some(_) if outline_pass => ItemTextureTransform::Default,
+        Some(resolved) => match item_texture_transform(resolved.texture_transform()) {
+            Some(transform) => transform,
+            None => return,
+        },
+        None => ItemTextureTransform::Default,
+    };
+    let glint_scale = match texture_transform {
+        ItemTextureTransform::Glint(scale) => Some(scale),
+        _ => None,
+    };
+    let foil = match (glint_scale, layer.foil) {
+        // The glint transform's render type draws the glint texture only.
+        (Some(_), _) => Foil::GlintOnly,
+        (None, FoilType::None) => Foil::None,
+        (None, FoilType::Standard) => Foil::Standard,
+        (None, FoilType::Special) => Foil::Special,
     };
     let (item_atlas, block_atlas) = if foil == Foil::Standard {
         (
@@ -1022,6 +1254,11 @@ fn submit_quads_with(
         })
         .flatten();
     let mut normals = FaceNormals::new(m);
+    // `RenderSetup.useLightmap`: without it `RenderType.draw` binds no lightmap.
+    let no_lightmap = !outline_pass
+        && layer
+            .render_type
+            .is_some_and(|resolved| !resolved.uses_lightmap());
     // Quads of one layer mostly share a sprite: look its rect and its
     // translucency up once.
     let mut last: Option<(&str, bool)> = None;
@@ -1076,12 +1313,9 @@ fn submit_quads_with(
             ),
             _ => (translucent || q.material.force_translucent, false),
         };
-        let uv = match layer
-            .render_type
-            .map(|resolved| resolved.texture_transform())
-        {
-            Some(mod_api::TextureTransform::Offset([u, v])) => uv.map(|[x, y]| [x + u, y + v]),
-            _ => uv,
+        let uv = match texture_transform {
+            ItemTextureTransform::Offset([u, v]) => uv.map(|[x, y]| [x + u, y + v]),
+            ItemTextureTransform::Default | ItemTextureTransform::Glint(_) => uv,
         };
         let lightmap_only = matches!(
             layer.submit_options.lighting,
@@ -1128,6 +1362,8 @@ fn submit_quads_with(
             packed_light: layer.submit_options.packed_light,
             lightmap_only,
             explicit_alpha_cutoff,
+            no_lightmap,
+            glint_scale,
         });
     }
 }
@@ -1263,7 +1499,8 @@ pub struct ItemRenderer {
     special_generation: Arc<()>,
     /// GUI items already drawn: the HUD vertices of a static item at a GUI position
     /// (`gui::draw`), which are the same every frame it stays there.
-    pub(crate) gui_drawn: Mutex<HashMap<gui::DrawnKey, Arc<[crate::hud::HudVertex]>>>,
+    pub(crate) gui_drawn:
+        Mutex<sunrise_core::fast_hash::FxHashMap<gui::DrawnKey, Arc<[crate::hud::HudVertex]>>>,
     /// Vanilla 26.3's `GuiItemAtlas` / `DynamicAtlasAllocator` physical slot assignment.
     pub(crate) gui_item_atlas: Mutex<gui::GuiItemAtlasSlots>,
     max_texture_size: AtomicU32,
@@ -1589,6 +1826,160 @@ impl ItemRenderer {
             .slot_for(state, gui_scale, max_tex)
     }
 
+    /// Whether `stack`'s item model tree (respecting `minecraft:item_model` overrides
+    /// and any selected bundle item) is context-free and eligible for GUI resolved-state memoization.
+    pub fn is_static_stack(&self, stack: &sunrise_items::items::ItemStack) -> bool {
+        let model_override = match stack
+            .extra
+            .as_deref()
+            .and_then(|e| e.other("minecraft:item_model"))
+        {
+            None => None,
+            Some(sunrise_core::nbt::Tag::String(s)) => match s.to_string() {
+                Ok(id) => Some(id),
+                Err(_) => return false,
+            },
+            Some(_) => return false,
+        };
+        if stack
+            .extra
+            .as_deref()
+            .is_some_and(|e| e.other("!minecraft:item_model").is_some())
+        {
+            return false;
+        }
+        if !self
+            .models
+            .is_static_item(&stack.item, model_override.as_deref())
+        {
+            return false;
+        }
+        if let Some(extra) = stack.extra.as_deref()
+            && extra.bundle_selected.0 >= 0
+            && let Some(selected) = extra.bundle_contents.get(extra.bundle_selected.0 as usize)
+        {
+            return self.is_static_stack(selected);
+        }
+        true
+    }
+
+    /// Look up a previously decoded & validated `StackData` for `arc` (copy-on-write
+    /// `Arc<mod_api::Components>`) in the GUI atlas memo.
+    pub fn cached_gui_decoded_patch(
+        &self,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
+        hdr_on: bool,
+        gui_scale: f32,
+    ) -> Option<Option<Box<sunrise_items::item_data::StackData>>> {
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached_decoded_patch(arc, explicit_zero_damage, hdr_on, gui_scale, max_tex)
+    }
+
+    /// Record a decoded & validated `StackData` for `arc` into the GUI atlas memo.
+    pub fn record_gui_decoded_patch(
+        &self,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
+        extra: Option<Box<sunrise_items::item_data::StackData>>,
+        hdr_on: bool,
+        gui_scale: f32,
+    ) {
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_decoded_patch(arc, explicit_zero_damage, extra, hdr_on, gui_scale, max_tex);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_decoded_patch_hits(&self) -> u64 {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .decoded_patch_hits()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_decoded_patch_len(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .decoded_patch_len()
+    }
+
+    /// Look up a cached resolved [`ItemRenderState`] and its preallocated `GuiItemAtlas`
+    /// slot (invalidated on scale reset, HDR flip, slot eviction, and resource reload).
+    pub fn cached_gui_resolved_state(
+        &self,
+        key: gui::GuiResolveKey<'_>,
+    ) -> Option<gui::CachedGuiState> {
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached_resolved_state(key, max_tex)
+    }
+
+    /// Record a freshly resolved GUI item state into the atlas's resolved-state memo
+    /// when its model tree and layers are statically cacheable, bounded by vanilla's
+    /// `GuiItemAtlas` slot capacity.
+    pub fn record_gui_resolved_state(
+        &self,
+        key: gui::GuiResolveKey<'_>,
+        state: ItemRenderState,
+    ) -> gui::CachedGuiState {
+        let is_static_model = self.is_static_stack(key.stack);
+        let max_tex = self.max_texture_size.load(Ordering::Relaxed);
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_resolved_state(key, is_static_model, state, max_tex)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_hits(&self) -> u64 {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_hits()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_misses(&self) -> u64 {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_misses()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_len(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_resolved_capacity(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolved_capacity()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gui_atlas_used_len(&self) -> usize {
+        self.gui_item_atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .used_len()
+    }
+
     /// `ModelBakery` item baking, cached per model.
     pub fn bake(&self, model: &str) -> Arc<BakedItemModel> {
         self.baked_with(model, || {
@@ -1708,6 +2099,7 @@ impl ItemRenderer {
             hdr_tier: 0,
             hdr_light: 0,
             held_tint: None,
+            outline_pass: false,
         }
     }
 
@@ -1841,7 +2233,28 @@ impl ItemRenderer {
         host: &dyn SpecialHost,
         sink: &mut dyn ItemSink,
     ) {
-        special::submit(self, model, argument, has_foil, pose, sprites, host, sink);
+        special::submit(
+            self,
+            model,
+            argument,
+            has_foil,
+            &[pose],
+            sprites,
+            host,
+            sink,
+        );
+    }
+    /// Resolves a `Head` or `PlayerHead` special model once and submits it at every pose in `poses`.
+    pub fn submit_special_head_poses(
+        &self,
+        model: &SpecialModel,
+        argument: &Value,
+        poses: &[Mat4],
+        sprites: &HashMap<String, Rect>,
+        host: &dyn SpecialHost,
+        sink: &mut dyn ItemSink,
+    ) {
+        special::submit(self, model, argument, false, poses, sprites, host, sink);
     }
     /// Shared `minecraft:item` registry id table (`Item.getId`).
     pub fn item_ids(&self) -> &Arc<HashMap<String, i32>> {
@@ -1908,7 +2321,9 @@ impl ItemSink for WorldSink<'_> {
     fn quad(&mut self, q: ItemQuad) {
         let lights = if q.lightmap_only { None } else { self.lights };
         let color = shaded(q.color, q.normal, lights);
-        let light = if let Some(packed) = q.packed_light {
+        let light = if q.no_lightmap {
+            NO_LIGHTMAP
+        } else if let Some(packed) = q.packed_light {
             // Vanilla `LightCoordsUtil` layout: block byte in bits 0..8, sky byte in bits 16..24.
             // Convert to entity vertex order (sky in bits 0..8, block in bits 8..16) and set
             // `light.z = 1` (bit 16) so `entity.wgsl` bypasses dynamic block light boosts and
@@ -1928,7 +2343,7 @@ impl ItemSink for WorldSink<'_> {
         let glint = (q.foil != Foil::None)
             .then_some(self.glint)
             .flatten()
-            .map(|g| g.for_quad(q.entity_glint));
+            .map(|g| g.for_item_quad(&q));
         if q.foil == Foil::GlintOnly {
             let Some(glint) = glint else {
                 return;
@@ -2442,6 +2857,7 @@ mod tests {
             hdr_tier: 0,
             hdr_light: 0,
             held_tint: None,
+            outline_pass: false,
         };
         let poses = [
             Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)),

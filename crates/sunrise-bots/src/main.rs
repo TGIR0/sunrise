@@ -76,6 +76,8 @@ sunrise-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline m
                          below), flood-recipe (recipe book placements)
   --ack-mode MODE        chunk batch feedback: vanilla (default) or 64 (fixed chunks per tick);
                          one ACK per completed batch; use explore for a controlled pacing test
+  --hold-acks PATH       while PATH exists, the batch ACKs wait (the server's quota then keeps chunks
+                         pending); once it is gone, the next packet sends them
   --flood N              packets a tick for the flood behaviours; default 100
   --attack NAME          attack the player NAME twice a second, from wherever the bot is (a reach test),
                          swinging after each attack as vanilla's client does. NAME,NAME...: each of them
@@ -88,6 +90,7 @@ sunrise-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline m
   --no-swing             attack without swinging (a kill aura hiding its swing, to test an anticheat)
   --no-loaded            never say the level is loaded (ServerboundPlayerLoadedPacket): a vanilla server
                          ignores the player's moves and actions for its first 3 seconds
+  --scene-ticks          stand and acknowledge chunks at a fixed rate under server barriers
   --no-read              stop reading from the server once spawned (a client that lets the
                          server's replies pile up)
   --join-every SECONDS   default 1
@@ -192,6 +195,9 @@ struct Options {
     flood: usize,
     /// None uses vanilla estimation; --ack-mode 64 requests a fixed rate.
     ack_rate: Option<f32>,
+    /// --hold-acks: the file whose presence holds the batch ACKs back.
+    hold_acks: Option<std::path::PathBuf>,
+    scene_ticks: bool,
     no_read: bool,
     no_loaded: bool,
     height: f64,
@@ -235,6 +241,8 @@ fn options() -> Result<Options, String> {
         crits: false,
         flood: 100,
         ack_rate: None,
+        hold_acks: None,
+        scene_ticks: false,
         no_read: false,
         no_loaded: false,
         height: 24.0,
@@ -254,6 +262,10 @@ fn options() -> Result<Options, String> {
         if arg == "-h" || arg == "--help" {
             print!("{HELP}");
             std::process::exit(0);
+        }
+        if arg == "--scene-ticks" {
+            o.scene_ticks = true;
+            continue;
         }
         if arg == "--no-read" {
             o.no_read = true;
@@ -320,6 +332,7 @@ fn options() -> Result<Options, String> {
                     _ => return Err(format!("--ack-mode {value}: use vanilla or 64")),
                 };
             }
+            "--hold-acks" => o.hold_acks = Some(value.into()),
             "--flood" => o.flood = value.parse().map_err(|_| number("packets a tick"))?,
             "--attack" => o.attack = Some(value),
             "--attack-after" => o.attack_after = value.parse().map_err(|_| number("seconds"))?,
@@ -1194,7 +1207,7 @@ fn read(
     track: bool,
     observer: bool,
     ack_rate: Option<f32>,
-    mut capture: Option<Capture>,
+    (hold, mut capture, scene_ticks): (Option<std::path::PathBuf>, Option<Capture>, bool),
 ) {
     use ids::play::clientbound as cb;
     use ids::play::serverbound as sb;
@@ -1202,6 +1215,8 @@ fn read(
     let mut seen = HashSet::new();
     let mut batch = sunrise_protocol::chunk_batch::ChunkBatchSize::default();
     let mut teleports = 0u64;
+    // Batch ACKs held back while `hold` exists, each with the rate it would have asked for.
+    let mut held: Vec<f32> = Vec::new();
     loop {
         if bot.deaf.load(Ordering::Relaxed) {
             while bot.online.load(Ordering::SeqCst) {
@@ -1221,6 +1236,16 @@ fn read(
         if let Some(c) = &mut capture {
             c.record(id, &body);
         }
+        if !held.is_empty() && hold.as_deref().is_none_or(|p| !p.exists()) {
+            for chunks_per_tick in held.drain(..) {
+                let _ = send(
+                    play::Serverbound::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick,
+                    })
+                    .encode(),
+                );
+            }
+        }
         let mut r = Reader::new(&body);
         let sent = match id {
             cb::SET_TIME => {
@@ -1232,7 +1257,25 @@ fn read(
                 Err(_) => Ok(()),
             },
             cb::PING => match r.i32() {
-                Ok(v) => send(raw(sb::PONG, |w| w.i32(v))),
+                Ok(v) => (|| {
+                    if scene_ticks
+                        && v < 0
+                        && v & 1 == 1
+                        && let Some([x, y, z]) = lock(&bot.position).acknowledged
+                    {
+                        send(
+                            play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+                                x,
+                                y,
+                                z,
+                                flags: 1,
+                            })
+                            .encode(),
+                        )?;
+                        send(raw(sb::CLIENT_TICK_END, |_| {}))?;
+                    }
+                    send(raw(sb::PONG, |w| w.i32(v)))
+                })(),
                 Err(_) => Ok(()),
             },
             cb::LEVEL_CHUNK_WITH_LIGHT => {
@@ -1281,13 +1324,18 @@ fn read(
             }
             cb::CHUNK_BATCH_FINISHED => {
                 batch.on_batch_finished(r.varint().unwrap_or(0));
-                send(
-                    play::Serverbound::ChunkBatchReceived(play::ChunkBatchReceived {
-                        chunks_per_tick: ack_rate
-                            .unwrap_or_else(|| batch.desired_chunks_per_tick()),
-                    })
-                    .encode(),
-                )
+                let chunks_per_tick = ack_rate.unwrap_or_else(|| batch.desired_chunks_per_tick());
+                if hold.as_deref().is_some_and(|p| p.exists()) {
+                    held.push(chunks_per_tick);
+                    Ok(())
+                } else {
+                    send(
+                        play::Serverbound::ChunkBatchReceived(play::ChunkBatchReceived {
+                            chunks_per_tick,
+                        })
+                        .encode(),
+                    )
+                }
             }
             cb::PLAYER_POSITION => match play::Clientbound::decode(id, &body) {
                 Ok(play::Clientbound::PlayerPosition(p)) => {
@@ -1313,7 +1361,13 @@ fn read(
                         at.acknowledged = Some(pos);
                         at.pending = Some(pos);
                     }
-                    result
+                    result.and_then(|()| {
+                        if scene_ticks && teleports == 1 {
+                            send(raw(sb::PLAYER_LOADED, |_| {}))
+                        } else {
+                            Ok(())
+                        }
+                    })
                 }
                 _ => Ok(()),
             },
@@ -1404,16 +1458,28 @@ fn run_bot(
         .map(|name| (target_uuid(name), None))
         .collect();
     bot.online.store(true, Ordering::SeqCst);
-    {
+    let read_thread = {
         let (writer, bot) = (writer.clone(), bot.clone());
         let track = matches!(behaviour, Behaviour::Fight | Behaviour::Random);
         let capture = (index == 0)
             .then(|| o.capture.as_deref().and_then(Capture::create))
             .flatten();
-        let ack_rate = o.ack_rate;
         let observer = o.controlled && index == 0;
-        thread::spawn(move || read(reader, writer, bot, track, observer, ack_rate, capture));
-    }
+        let scene_ticks = o.scene_ticks;
+        let ack_rate = if scene_ticks { Some(9.0) } else { o.ack_rate };
+        let hold = o.hold_acks.clone();
+        thread::spawn(move || {
+            read(
+                reader,
+                writer,
+                bot,
+                track,
+                observer,
+                ack_rate,
+                (hold, capture, scene_ticks),
+            )
+        })
+    };
     use ids::play::serverbound as sb;
     // Wait for the spawn position.
     let mut spawn = loop {
@@ -1442,6 +1508,10 @@ fn run_bot(
     if index == 0 {
         // Where the bots gather, for a client that comes to watch them (tools/perf_bench.py --server-bots).
         println!("{}", json!({ "spawn": spawn }));
+    }
+    if o.scene_ticks {
+        let _ = read_thread.join();
+        return;
     }
     let send = |body: Vec<u8>| lock(&writer).send(&body).is_ok();
     let move_to = |pos: [f64; 3], flags| {
@@ -2272,7 +2342,7 @@ mod tests {
                 false,
                 false,
                 ack_rate,
-                None,
+                (None, None, false),
             )
         });
         for (nonce, size) in [0, 1, 5].into_iter().enumerate() {

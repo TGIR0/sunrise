@@ -38,6 +38,7 @@ pub fn in_attack_range(distance: f64, (min, max, margin): (f32, f32, f32), buffe
 
 impl crate::game::CommonGame<'_> {
     /// The stack in an inventory slot, the off hand at `OFFHAND_SLOT`.
+    #[inline(always)]
     pub fn stack_in(&self, slot: usize) -> Option<&ItemStack> {
         if slot == OFFHAND_SLOT {
             self.offhand.as_ref()
@@ -55,6 +56,7 @@ impl crate::game::CommonGame<'_> {
     }
 
     /// The stack in the hand that acts (`getItemInHand(hand)`).
+    #[inline(always)]
     pub fn held(&self) -> Option<&ItemStack> {
         self.stack_in(self.held_slot())
     }
@@ -91,6 +93,7 @@ impl crate::game::CommonGame<'_> {
             .any(|s| immune.is_some_and(|t| t.contains(&*s.item)))
     }
 
+    #[inline(always)]
     pub fn held_slot(&self) -> usize {
         match self.hand {
             Hand::Main => self.selected,
@@ -164,22 +167,22 @@ impl crate::game::CommonGame<'_> {
     /// `Attributes.ATTACK_SPEED` sanitizer from the attribute catalog.
     pub fn sanitize_attack_speed(&self, value: f64) -> f64 {
         self.motion
-            .attributes
+            .attributes()
             .definition("minecraft:attack_speed")
             .map_or(value, |definition| definition.sanitize(value))
     }
 
     /// `Entity.getKnownSpeed` of the mob at `index`, per second: its root vehicle's.
     pub fn mob_speed(&self, index: usize) -> Vec3 {
-        let mut mob = &self.mobs[index];
+        let mut mob = &self.entities.mobs[index];
         while let Some(vehicle) = mob
             .extra
             .mount
-            .and_then(|v| self.mobs.iter().find(|m| m.id == v))
+            .and_then(|v| self.entities.mobs.iter().find(|m| m.core.id == v))
         {
             mob = vehicle;
         }
-        mob.position.subtract(mob.previous).scale(20.0)
+        mob.core.position.subtract(mob.previous).scale(20.0)
     }
 
     /// The armour (head first) and off hand in `EquipmentSlot` order.
@@ -554,6 +557,31 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         }
     }
 
+    /// `EnchantmentHelper.getDamageProtection` for a player's own armor, including
+    /// a guest whose body is parked at the save or restore boundary.
+    fn armor_damage_protection(&self, armor: &[Option<ItemStack>]) -> Vec<(String, f32)> {
+        let mut table = Vec::new();
+        let e = &self.stations().enchantments;
+        let mut random = sunrise_core::random::LegacyRandom::new(0);
+        for (_, def) in self.health_resources.damage.entries() {
+            let ctx = sunrise_items::enchant::EffectContext {
+                items: Some(self.items()),
+                damage_type: Some(&def.name),
+                this: Some("minecraft:player"),
+                ..Default::default()
+            };
+            let total: f32 = armor
+                .iter()
+                .flatten()
+                .map(|s| e.preview_value(s, "minecraft:damage_protection", &ctx, &mut random))
+                .sum();
+            if total > 0.0 {
+                table.push((def.name.clone(), total));
+            }
+        }
+        table
+    }
+
     /// `EnchantmentHelper.getDamageProtection` after equipment changes.
     fn refresh_armor_protection(&mut self) {
         let armor: Vec<Option<ItemStack>> = self.armor.to_vec();
@@ -565,25 +593,7 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 *generation == self.damage_tag_generation && cached == &armor
             })
         {
-            let mut table = Vec::new();
-            let e = &self.stations().enchantments;
-            let mut random = sunrise_core::random::LegacyRandom::new(0);
-            for (_, def) in self.health_resources.damage.entries() {
-                let ctx = sunrise_items::enchant::EffectContext {
-                    items: Some(self.items()),
-                    damage_type: Some(&def.name),
-                    this: Some("minecraft:player"),
-                    ..Default::default()
-                };
-                let total: f32 = armor
-                    .iter()
-                    .flatten()
-                    .map(|s| e.preview_value(s, "minecraft:damage_protection", &ctx, &mut random))
-                    .sum();
-                if total > 0.0 {
-                    table.push((def.name.clone(), total));
-                }
-            }
+            let table = self.armor_damage_protection(&armor);
             self.potions.protection_for = Some((self.damage_tag_generation, armor));
             if let Some(p) = self.player.as_mut() {
                 p.status.protection = table;
@@ -633,19 +643,25 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         }
     }
 
-    /// Whether `kind` belongs to `#minecraft:redirectable_projectile`.
+    /// Whether `kind` belongs to `#minecraft:redirectable_projectile`, reading the server's synced
+    /// entity-type tags on a remote client when present, else the resolved flag of the bound
+    /// entity tags. A type outside the tag, or a level with no such tag bound, is not in it.
     fn is_redirectable_projectile_type(&self, kind: &str) -> bool {
         if let Some(answer) = self.side_redirectable_projectile_tag(kind) {
             return answer;
         }
-        let tags = &self.items().entity_type_tags;
-        if let Some(members) = tags.members().get("minecraft:redirectable_projectile") {
-            return members.contains(kind);
-        }
-        matches!(
+        self.items().entity_type_tags.has_flag(
             kind,
-            "minecraft:fireball" | "minecraft:wind_charge" | "minecraft:breeze_wind_charge"
+            sunrise_items::items::EntityTypeTags::REDIRECTABLE_PROJECTILE,
         )
+    }
+
+    /// `p.is(EntityTypeTags.REDIRECTABLE_PROJECTILE)` for a projectile still in flight: the
+    /// projectiles `Player.attack` turns (`deflectProjectile`) and a projectile's hit redirects
+    /// (`Projectile.onHit`). A stuck arrow is out of reach, as it is not pickable
+    /// (`AbstractArrow.isPickable`).
+    fn projectile_redirectable(&self, p: &sunrise_sim::projectiles::Projectile) -> bool {
+        !p.stuck && self.is_redirectable_projectile_type(p.entity_type())
     }
 
     /// `Projectile.isPickable` (with `ShulkerBullet` and `AbstractArrow` overrides).
@@ -1268,21 +1284,26 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                         .as_ref()
                         .map(|p| (p.position, f64::from(p.dimensions.height)))
                 } else {
-                    self.mobs
+                    self.entities
+                        .mobs
                         .iter()
-                        .find(|m| m.id == id && m.alive())
-                        .map(|m| (m.position, f64::from(m.height())))
+                        .find(|m| m.core.id == id && m.alive())
+                        .map(|m| (m.core.position, f64::from(m.height())))
                         .or_else(|| {
-                            self.carts
+                            self.entities
+                                .carts
                                 .iter()
-                                .find(|c| c.id == id)
-                                .map(|c| (c.position, super::minecarts::HEIGHT))
+                                .find(|c| c.core.id == id)
+                                .map(|c| (c.core.position, super::minecarts::HEIGHT))
                         })
                         .or_else(|| {
-                            self.dropped
+                            self.entities
+                                .dropped
                                 .iter()
-                                .find(|i| i.id == id)
-                                .map(|i| (i.position, sunrise_sim::entities::ItemEntity::WIDTH))
+                                .find(|i| i.core.id == id)
+                                .map(|i| {
+                                    (i.core.position, sunrise_sim::entities::ItemEntity::WIDTH)
+                                })
                         })
                 };
                 return match hooked {

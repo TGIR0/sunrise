@@ -1,7 +1,7 @@
 //! `Zombie.hurtServer`'s reinforcements: a hurt zombie on Hard may call
 //! another of its kind from 7 to 40 blocks away to fight its target.
 use crate::game::ServerGame;
-use sunrise_core::random::{LegacyRandom, LevelRandom, RandomSource};
+use sunrise_core::random::{LegacyRandom, RandomSource};
 use sunrise_sim::mobs::{
     MobType, Species, Who,
     finalize::{self, Attr, Op},
@@ -30,13 +30,19 @@ impl ServerGame<'_> {
     /// and monsters spawning, a copy of it appears out of sight and takes
     /// `target`; both then call less often.
     pub(in crate::game::server_side) fn call_reinforcements(&mut self, caller: u32, target: Who) {
-        let Some(index) = self.common.mobs.iter().position(|m| m.id == caller) else {
+        let Some(index) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == caller)
+        else {
             return;
         };
         if self.common.world.health_rules.difficulty != Difficulty::Hard {
             return;
         }
-        let zombie = &mut self.common.mobs[index];
+        let zombie = &mut self.common.entities.mobs[index];
         if f64::from(zombie.random.next_float()) >= zombie.attrs.spawn_reinforcements {
             return;
         }
@@ -56,17 +62,19 @@ impl ServerGame<'_> {
         }
         let kind = zombie.kind.clone();
         let from = [
-            zombie.position.x.floor() as i32,
-            zombie.position.y.floor() as i32,
-            zombie.position.z.floor() as i32,
+            zombie.core.position.x.floor() as i32,
+            zombie.core.position.y.floor() as i32,
+            zombie.core.position.z.floor() as i32,
         ];
         let mut own = std::mem::replace(&mut zombie.random, LegacyRandom::new(0));
         let mut rules = std::mem::replace(
             &mut self.common.world.random,
-            LevelRandom::for_level(LegacyRandom::new(0)),
+            crate::rng_count::placeholder_level(LegacyRandom::new(0)),
         );
+        let lent = crate::game::server_side::native_level_spawning::LevelRandomLent::start();
         let spot = self.reinforcement_spot(&kind, from, &mut own, &mut rules);
-        self.common.mobs[index].random = own;
+        self.common.entities.mobs[index].random = own;
+        drop(lent);
         self.common.world.random = rules;
         let Some(spot) = spot else {
             return;
@@ -88,7 +96,13 @@ impl ServerGame<'_> {
             .and_then(|host| host.mob_players.get(&caller).copied())
             .or(self.server.lan_acting);
         self.set_event_ai_target(id, Some(target), player);
-        if let Some(reinforcement) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(reinforcement) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             // ZOMBIE_REINFORCEMENT_CALLEE_CHARGE.
             finalize::add_modifier(
                 reinforcement,
@@ -99,7 +113,7 @@ impl ServerGame<'_> {
             );
         }
         // The caller's charge grows by 0.05 each time it calls.
-        let caller = &mut self.common.mobs[index];
+        let caller = &mut self.common.entities.mobs[index];
         let charged = finalize::modifier_amount(
             caller,
             Attr::SpawnReinforcements,

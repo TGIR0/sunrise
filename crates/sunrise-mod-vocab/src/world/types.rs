@@ -382,23 +382,39 @@ impl LevelRef {
     ) -> Option<&'h str> {
         crate::backend::backend_of(host)?.level_block_property(self, pos, key)
     }
-    /// Borrow the named server level's live random stream (`Level.getRandom`) for `draw`
-    /// only: `level.with_random(host, |rng| rng.next_int_bound(bound))`. The closure cannot
-    /// keep or reseed the stream. Draws advance that level's live stream directly in
-    /// vanilla's order, even when the level is parked; this never switches or loads levels.
+    /// Side: both.
+    /// Borrow this level's live random stream (`Level.getRandom`) for `draw` only:
+    /// `level.with_random(host, |rng| rng.next_int_bound(bound))`. Pass the active
+    /// [`ServerHost`], [`ClientHost`], or [`HostSide`]. The closure cannot keep or reseed the
+    /// stream. Draws advance that level's live stream directly in vanilla's order—on the server
+    /// including parked levels without switching or loading them, and on the client advancing
+    /// `ClientLevel.random` in order with client particles, animate ticks and local sounds.
     ///
-    /// Returns `None` without calling `draw` if the host lacks server authority, the
-    /// handle is stale, the level is not resident, or world access is unavailable.
+    /// Returns `None` without calling `draw` if the host has no game backend, the handle is
+    /// stale, the level is not resident (or is not the client's loaded level), or world access
+    /// is unavailable.
     ///
     /// Matching vanilla `Level.getRandom()`, draws are not rolled back if `draw` panics
     /// and unwinds, or if an enclosing transaction aborts.
     pub fn with_random<T>(
         self,
-        host: &mut dyn ServerHost,
+        host: &mut (impl LevelRandomAccess + ?Sized),
         draw: impl FnOnce(&mut dyn RandomSource) -> T,
     ) -> Option<T> {
-        let backend = crate::backend::backend_mut_of(host)?;
-        crate::world::random::with_random_draw(draw, |draw| backend.with_level_random(self, draw))
+        match host.level_random_host() {
+            HostSide::Server(host) => {
+                let backend = crate::backend::backend_mut_of(host)?;
+                crate::world::random::with_random_draw(draw, |draw| {
+                    backend.with_level_random(self, draw)
+                })
+            }
+            HostSide::Client(host) => {
+                let backend = crate::backend::client_backend_mut_of(host)?;
+                crate::world::random::with_random_draw(draw, |draw| {
+                    backend.with_level_random(self, draw)
+                })
+            }
+        }
     }
     /// The loaded entity of this server level with `uuid`, as vanilla's
     /// `ServerLevel.getEntity(UUID)` reads the level's entity lookup; NeoForge mods call the
@@ -441,10 +457,86 @@ impl LevelRef {
     pub fn entity_by_uuid(self, host: &dyn ServerHost, uuid: EntityUuid) -> Option<EntityRef> {
         crate::backend::backend_of(host)?.level_entity_by_uuid(self, uuid)
     }
+    /// Side: both.
+    /// Check the block light at `pos` again (`LevelLightEngine.checkBlock`), at the level's
+    /// next light update, as an edit there is checked; checking the same position again before
+    /// then queues nothing. A block declaring `dynamic_light` is asked `light_emission` again
+    /// first: the light engine never asks on its own, so a part whose answer reads more than
+    /// the block's state (the block below, the depth, synced block-entity data) calls this
+    /// when that changes. On a server, clients take the new light from the server's light
+    /// update and ask their own parts again. On a client, it asks the client's `light_emission`
+    /// part again and queues on the client's own `light_edits` to relight locally; nothing goes
+    /// to the server. False, with nothing queued, off the level in place, for a stale handle,
+    /// for a viewed foreign client level, before client login, and for a position that isn't
+    /// loaded or is outside build height.
+    /// Pass the active server or client hook host, or borrow its `HostSide`.
+    pub fn check_light(self, host: &mut (impl HostSideMut + ?Sized), pos: [i32; 3]) -> bool {
+        match host.host_side_mut() {
+            HostSide::Server(host) => crate::backend::backend_mut_of(host)
+                .is_some_and(|backend| backend.level_check_light(self, pos)),
+            HostSide::Client(host) => crate::backend::client_backend_mut_of(host)
+                .is_some_and(|backend| backend.level_check_light(self, pos)),
+        }
+    }
     /// The open of the world the handle belongs to.
     pub fn epoch(self) -> WorldEpoch {
         self.epoch
     }
+}
+
+#[cfg(test)]
+#[test]
+fn check_light_uses_the_active_sides_backend() {
+    struct Stub {
+        server_calls: Vec<[i32; 3]>,
+        client_calls: Vec<[i32; 3]>,
+    }
+    impl Host for Stub {}
+    crate::impl_host_areas!(Stub);
+    impl ServerHost for Stub {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(BackendMutRef::of(self))
+        }
+    }
+    crate::impl_server_host_areas!(Stub);
+    impl BackendMut for Stub {}
+    crate::impl_backend_mut_areas!(Stub, except(level_light));
+    impl prelude::LevelLightBackendMut for Stub {
+        fn level_check_light(&mut self, _: LevelRef, pos: [i32; 3]) -> bool {
+            self.server_calls.push(pos);
+            true
+        }
+    }
+    impl ClientHost for Stub {
+        fn client_backend_mut(&mut self) -> Option<ClientBackendMutRef<'_>> {
+            Some(ClientBackendMutRef::of(self))
+        }
+    }
+    crate::impl_client_host_areas!(Stub);
+    impl ClientBackendMut for Stub {}
+    crate::impl_client_backend_mut_areas!(Stub, except(level_light));
+    impl prelude::LevelLightClientBackendMut for Stub {
+        fn level_check_light(&mut self, _: LevelRef, pos: [i32; 3]) -> bool {
+            self.client_calls.push(pos);
+            true
+        }
+    }
+
+    let level = LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD);
+    let mut stub = Stub {
+        server_calls: Vec::new(),
+        client_calls: Vec::new(),
+    };
+    assert!(level.check_light(&mut stub, [1, 64, 2]));
+    assert!(level.check_light(&mut stub as &mut dyn ServerHost, [3, 64, 4]));
+    let mut server_side = HostSide::Server(&mut stub);
+    assert!(level.check_light(&mut server_side, [5, 64, 6]));
+    let client: &mut dyn ClientHost = &mut stub;
+    assert!(level.check_light(client, [7, 64, 8]));
+    let mut client_side = HostSide::Client(client);
+    assert!(level.check_light(&mut client_side, [9, 64, 10]));
+    assert_eq!(stub.server_calls, [[1, 64, 2], [3, 64, 4], [5, 64, 6]]);
+    assert_eq!(stub.client_calls, [[7, 64, 8], [9, 64, 10]]);
 }
 
 /// A live watered area in one server level. Created by [`LevelRef::add_water_ticket`].
@@ -985,6 +1077,24 @@ impl Default for SpawnFlags {
     }
 }
 
+/// The light a spawn-rule check reads (`LevelRef::check_spawn_rules`): the level's own, one level
+/// everywhere, or every level in turn. Vanilla has no such input: Apothic Spawners' "Ignore
+/// Light" gets it by wrapping the level so `getRawBrightness` and `getBrightness` answer
+/// another value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sunrise_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub enum LightOverride {
+    /// The light the level has at the position.
+    #[default]
+    Real,
+    /// Sky and block light both read this level (0 to 15; more is 15), at every position the
+    /// rule reads.
+    Level(u8),
+    /// True when the rule passes at some light level from 0 to 15, tried from 0 up, each try
+    /// drawing after the one before (see `LevelRef::check_spawn_rules`).
+    Any,
+}
+
 /// Why a mob spawns (`EntitySpawnReason`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1304,6 +1414,46 @@ pub enum ClipBlock {
     /// fences are their outline (`getShape`). A mod block on one of these templates follows
     /// its template. NeoForge adds nothing here.
     Visual,
+}
+
+/// The order a scheduled tick runs in among those due on the same game tick
+/// (`net.minecraft.world.ticks.TickPriority`): lower runs first, then the earlier scheduled;
+/// `Normal` is the default. Within one chunk an earlier trigger tick still comes first; across
+/// chunks the trigger tick is not compared, so an overdue tick can run after a higher-priority
+/// one due later in another chunk (`LevelTicks.collectTicks`).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sunrise_mod_api_macros::Wire)]
+pub enum TickPriority {
+    /// `EXTREMELY_HIGH` (-3).
+    ExtremelyHigh,
+    /// `VERY_HIGH` (-2).
+    VeryHigh,
+    /// `HIGH` (-1).
+    High,
+    /// `NORMAL` (0), what `scheduleTick(pos, block, delay)` uses.
+    #[default]
+    Normal,
+    /// `LOW` (1).
+    Low,
+    /// `VERY_LOW` (2).
+    VeryLow,
+    /// `EXTREMELY_LOW` (3).
+    ExtremelyLow,
+}
+
+impl TickPriority {
+    /// `TickPriority.getValue()`: -3 for `ExtremelyHigh` to 3 for `ExtremelyLow`, 0 for `Normal`.
+    pub const fn value(self) -> i32 {
+        match self {
+            Self::ExtremelyHigh => -3,
+            Self::VeryHigh => -2,
+            Self::High => -1,
+            Self::Normal => 0,
+            Self::Low => 1,
+            Self::VeryLow => 2,
+            Self::ExtremelyLow => 3,
+        }
+    }
 }
 
 /// Fluid mode for a level ray (`ClipContext.Fluid`).
@@ -1799,6 +1949,20 @@ pub trait LevelHost {
     fn has_item_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
         None
     }
+    /// Whether the first provider for [`crate::ENERGY`] at `pos` and `side` answers, as in
+    /// NeoForge's `Level.getCapability(Capabilities.Energy.BLOCK, pos, side)`. `None` as the
+    /// side means unsided, not a search over faces. A provider with zero capacity still answers.
+    /// Returns `Some(false)` for a resident block with no answer, and `None` for an unavailable
+    /// view, unloaded chunk or invalid position. Clients use their resident world and installed
+    /// providers. The game's own answer is a buffer declared with `Registrar::block_energy`. The
+    /// declared-buffer table is built only by the server's block entity pass, so a client view
+    /// (a placement prediction included), or a server before its first block entity pass, cannot
+    /// resolve the game's buffer. Where it would reach it, at a resident mod block entity that no
+    /// provider registered `before_game` answers for, it returns `None`, and no provider after
+    /// the game's is asked. Does not allocate a handler, load chunks or query the server.
+    fn has_energy_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
+        None
+    }
     /// The number of slots on this side, using local resident storage on client views.
     /// Never generates loot or loads chunks. None for unloaded positions or
     /// unsupported storage. Owning game thread only, never in worker hook bodies.
@@ -1944,6 +2108,15 @@ pub trait LevelHost {
     /// (`>= 9`). Both sides answer for the level the view belongs to. None where
     /// [`Self::is_raining`] is None.
     fn sky_darken(&self) -> Option<i32> {
+        None
+    }
+    /// The dimension of the level this view belongs to, as `LevelRef::dimension` gives it
+    /// (`DimensionKey::OVERWORLD`), so a hook that carries no dimension can name the level it
+    /// fires in. Both sides answer for the level the view belongs to; the returned
+    /// `DimensionKey` compares directly or borrows its name via `dim.id(host)` where a `Host` is
+    /// available. `None` in a callback whose level view has no dimension: the friction and hit
+    /// hooks have none.
+    fn dimension(&self) -> Option<DimensionKey> {
         None
     }
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
@@ -2113,13 +2286,41 @@ pub trait HitHost: LevelRandomHost {
 
 /// A `LevelReader` with vanilla's `ScheduledTickAccess`. Shape updates cannot write blocks.
 pub trait LevelTicksHost: LevelHost {
-    /// Schedule a block tick through `native_schedule_block_tick`.
+    /// Schedule a block tick through `native_schedule_block_tick`, at `TickPriority::Normal`
+    /// (`ScheduledTickAccess.scheduleTick(pos, block, delay)`).
     fn schedule_block_tick(&mut self, _pos: [i32; 3], _block: BlockKey, _delay: i32) -> bool {
         unimplemented!("LevelTicksHost::schedule_block_tick")
     }
-    /// Schedule a fluid tick through `native_schedule_fluid_tick`.
+    /// Schedule a fluid tick through `native_schedule_fluid_tick`, at `TickPriority::Normal`
+    /// (`ScheduledTickAccess.scheduleTick(pos, fluid, delay)`).
     fn schedule_fluid_tick(&mut self, _pos: [i32; 3], _fluid: &str, _delay: i32) -> bool {
         unimplemented!("LevelTicksHost::schedule_fluid_tick")
+    }
+    /// `schedule_block_tick` at `priority` (`ScheduledTickAccess.scheduleTick(pos, block, delay,
+    /// priority)`), as `DiodeBlock.checkTickOnNeighbor` schedules a diode's tick at `HIGH`,
+    /// `VERY_HIGH` or `EXTREMELY_HIGH` from `neighborChanged`. The same queue and the same
+    /// [`TickPriority`] as `LevelRef::schedule_block_tick`: among the ticks that come due on the
+    /// same game tick, a higher priority runs first, then the earlier scheduled; the order across
+    /// chunks of ticks due on different game ticks is `LevelRef::schedule_block_tick`'s.
+    fn schedule_block_tick_with_priority(
+        &mut self,
+        _pos: [i32; 3],
+        _block: BlockKey,
+        _delay: i32,
+        _priority: TickPriority,
+    ) -> bool {
+        unimplemented!("LevelTicksHost::schedule_block_tick_with_priority")
+    }
+    /// `schedule_fluid_tick` at `priority` (`ScheduledTickAccess.scheduleTick(pos, fluid, delay,
+    /// priority)`): the same queue and type as `LevelRef::schedule_fluid_tick`.
+    fn schedule_fluid_tick_with_priority(
+        &mut self,
+        _pos: [i32; 3],
+        _fluid: &str,
+        _delay: i32,
+        _priority: TickPriority,
+    ) -> bool {
+        unimplemented!("LevelTicksHost::schedule_fluid_tick_with_priority")
     }
 }
 
@@ -2293,5 +2494,203 @@ impl From<BlockStateError> for BlockEditError {
             BlockStateError::Unavailable => Self::Unavailable,
             error => Self::InvalidState(error),
         }
+    }
+}
+
+/// The mixer group a sound plays on (`SoundSource`), in vanilla's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+// no wire: local sound mixer category.
+pub enum SoundSource {
+    /// The master volume, which scales every other source.
+    Master,
+    /// Music discs aside, the game's music.
+    Music,
+    /// Jukeboxes and music discs.
+    Records,
+    /// Rain and thunder.
+    Weather,
+    /// Sounds blocks make.
+    Blocks,
+    /// Hostile creatures.
+    Hostile,
+    /// Friendly and neutral creatures.
+    Neutral,
+    /// Players.
+    Players,
+    /// Ambient and cave sounds.
+    Ambient,
+    /// Voice sounds.
+    Voice,
+    /// Interface sounds, such as a button click.
+    Ui,
+}
+
+impl SoundSource {
+    /// Its position in vanilla's `SoundSource` order, as the network sends it.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+    /// Every source, in vanilla's order (`SoundSource.values()`).
+    pub const ALL: [SoundSource; 11] = [
+        Self::Master,
+        Self::Music,
+        Self::Records,
+        Self::Weather,
+        Self::Blocks,
+        Self::Hostile,
+        Self::Neutral,
+        Self::Players,
+        Self::Ambient,
+        Self::Voice,
+        Self::Ui,
+    ];
+}
+
+/// `ParticleStatus`: how many particles a client shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum ParticleStatus {
+    /// All particles.
+    All,
+    /// Fewer particles.
+    Decreased,
+    /// Only the essential particles.
+    Minimal,
+}
+
+/// A custom boss bar (vanilla's `CustomBossEvent`, the `/bossbar` ones) of an
+/// open server world. It holds the world's epoch and the bar's UUID, so a bar
+/// that was removed (even if its id was added again) or a handle from an
+/// earlier open reads as `None` and changes nothing. Mob and raid bars are not
+/// custom boss events and have no handle.
+#[derive(sunrise_mod_api_macros::Wire, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// exhaustive: its fields are private, so mods cannot build or destructure it
+pub struct BossBarRef {
+    pub(crate) epoch: WorldEpoch,
+    pub(crate) uuid: u128,
+}
+
+/// `BossEvent.BossBarColor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum BossBarColor {
+    /// A pink bar.
+    Pink,
+    /// A blue bar.
+    Blue,
+    /// A red bar.
+    Red,
+    /// A green bar.
+    Green,
+    /// A yellow bar.
+    Yellow,
+    /// A purple bar.
+    Purple,
+    /// A white bar.
+    White,
+}
+
+impl BossBarColor {
+    /// Every color, in ordinal order.
+    pub const ALL: [Self; 7] = [
+        Self::Pink,
+        Self::Blue,
+        Self::Red,
+        Self::Green,
+        Self::Yellow,
+        Self::Purple,
+        Self::White,
+    ];
+    /// `BossBarColor.getName`: `pink`, `blue`, `red`, `green`, `yellow`,
+    /// `purple` or `white`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pink => "pink",
+            Self::Blue => "blue",
+            Self::Red => "red",
+            Self::Green => "green",
+            Self::Yellow => "yellow",
+            Self::Purple => "purple",
+            Self::White => "white",
+        }
+    }
+    /// The color with that name, or None for one vanilla doesn't have.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|color| color.name() == name)
+    }
+}
+
+/// `BossEvent.BossBarOverlay`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum BossBarOverlay {
+    /// Progress.
+    Progress,
+    /// Notched6.
+    Notched6,
+    /// Notched10.
+    Notched10,
+    /// Notched12.
+    Notched12,
+    /// Notched20.
+    Notched20,
+}
+
+impl BossBarOverlay {
+    /// Every overlay, in ordinal order.
+    pub const ALL: [Self; 5] = [
+        Self::Progress,
+        Self::Notched6,
+        Self::Notched10,
+        Self::Notched12,
+        Self::Notched20,
+    ];
+    /// `BossBarOverlay.getName`: `progress`, `notched_6`, `notched_10`,
+    /// `notched_12` or `notched_20`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Progress => "progress",
+            Self::Notched6 => "notched_6",
+            Self::Notched10 => "notched_10",
+            Self::Notched12 => "notched_12",
+            Self::Notched20 => "notched_20",
+        }
+    }
+    /// The overlay with that name, or None for one vanilla doesn't have.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|overlay| overlay.name() == name)
+    }
+}
+
+#[cfg(test)]
+mod level_host_dimension_tests {
+    use crate::{BlockEntityRef, Compound, DimensionKey, LevelHost, LevelRandomHost};
+
+    struct BareLevel;
+
+    impl LevelHost for BareLevel {
+        fn block_entity_data(&self, _: BlockEntityRef) -> Option<Compound> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_level_view_that_does_not_know_its_level_answers_no_dimension() {
+        let level = BareLevel;
+        assert_eq!(level.dimension(), None);
+        assert_eq!(LevelHost::dimension(&level), None);
+    }
+
+    /// Compile-only: a level random host, such as the one `pre_remove_side_effects` lends,
+    /// reaches the dimension through its `LevelHost` supertrait.
+    #[allow(dead_code)]
+    fn a_dimension_is_reachable_through_a_random_host(
+        host: &mut dyn LevelRandomHost,
+    ) -> Option<DimensionKey> {
+        host.dimension()
     }
 }

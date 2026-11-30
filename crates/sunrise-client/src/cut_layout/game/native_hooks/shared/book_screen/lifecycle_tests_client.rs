@@ -499,7 +499,7 @@ fn hidden_player_slots_are_no_target_and_come_back_on_reopen() {
             assert!(!game.slots().contains(&9) && !game.slots().contains(&0));
             assert_eq!(game.slot_count(), 36);
             let pad: Vec<[f32; 4]> = game
-                .pad_slot_targets(&batch)
+                .inventory_slot_targets(&batch)
                 .iter()
                 .map(|t| t.rect)
                 .collect();
@@ -687,7 +687,7 @@ fn a_moved_slot_takes_its_place_for_drawing_and_input_from_the_next_frame() {
 
             // The controller's slot targets read the same committed position.
             let pad: Vec<[f32; 4]> = game
-                .pad_slot_targets(&batch)
+                .inventory_slot_targets(&batch)
                 .iter()
                 .map(|t| t.rect)
                 .collect();
@@ -752,6 +752,7 @@ fn a_registered_recipe_book_screen_opens_for_a_blockless_menu() {
                         window: 7,
                         pos: None,
                         data: Vec::new(),
+                        opening: None,
                     }),
                 ));
                 let screen = game
@@ -818,11 +819,15 @@ fn a_reopened_window_uses_only_its_new_screen_instance() {
                                 marker: i32| {
                         game.handle_packet(C::CustomPayload(CustomPayload {
                             channel: CHANNEL.into(),
-                            data: menu_extra::encode(&menu_extra::Message {
-                                window: 23,
-                                pos: None,
-                                data: marker.to_be_bytes().to_vec(),
-                            })
+                            data: menu_extra::encode(
+                                &menu_extra::Message {
+                                    window: 23,
+                                    pos: None,
+                                    data: marker.to_be_bytes().to_vec(),
+                                    opening: None,
+                                },
+                                LIVE_DATA_REVISION,
+                            )
                             .unwrap(),
                         }))
                         .unwrap();
@@ -953,6 +958,7 @@ fn authoritative_custom_book_rebuilds_cached_geometry_without_observe_screen() {
                         recipe_book: Some(key.clone()),
                         recipe_book_toggle: None,
                         recipe_book_big_result: false,
+                        ..Default::default()
                     }),
                 ),
             });

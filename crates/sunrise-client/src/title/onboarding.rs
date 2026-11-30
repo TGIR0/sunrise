@@ -190,11 +190,11 @@ impl Title {
                 y,
                 w: 150.0,
                 label,
+                text: None,
                 enabled,
                 id,
                 icon: None,
                 trailing: icon,
-                action: None,
             };
         // The Narrator button is inactive without a narrator, and shows
         // `options.narrator.notavailable`.

@@ -126,8 +126,6 @@ pub(super) struct Guestside<'a> {
     /// Whether the client answers a correction at once (the default); a test that looks at the
     /// server while the correction is on its way turns it off and calls [`Self::confirm`].
     answers: bool,
-    /// What the hub sent the guest: see [`Self::sent`].
-    rx: std::sync::mpsc::Receiver<crate::lan::Out>,
 }
 
 impl<'a> Guestside<'a> {
@@ -136,7 +134,7 @@ impl<'a> Guestside<'a> {
         walls: &[(i32, i32)],
         rtt_ms: i32,
     ) -> Self {
-        let (mut hub, rx) = hub_with_a_guest();
+        let (mut hub, _) = hub_with_a_guest();
         hub.guests.update(0, |g| {
             g.latency.store(rtt_ms, Ordering::Relaxed);
             g.on_ground = true;
@@ -151,7 +149,6 @@ impl<'a> Guestside<'a> {
             warnings: Vec::new(),
             corrected: None,
             answers: true,
-            rx,
         }
     }
 
@@ -183,6 +180,7 @@ impl<'a> Guestside<'a> {
             collision: Some(&self.fixture.collision),
             border: &self.border,
             streaming: None,
+            ticking: None,
         };
         let hub = &mut self.hub;
         rig.within(|| hub.drain_packets(&mut ctx))
@@ -289,26 +287,6 @@ impl<'a> Guestside<'a> {
         hint: Option<u8>,
     ) -> (bool, bool, bool) {
         self.send(rig, to, hint, true)
-    }
-
-    /// The packets the hub sent the guest since the last call, in order.
-    pub(super) fn sent(&self) -> Vec<play::Clientbound> {
-        let mut out = Vec::new();
-        while let Ok(sent) = self.rx.try_recv() {
-            let bodies = match sent {
-                crate::lan::Out::Packet(body) => vec![body],
-                crate::lan::Out::Packets(bodies) => bodies,
-                crate::lan::Out::Disconnect(_) => Vec::new(),
-            };
-            for body in bodies {
-                let mut reader = sunrise_protocol::buf::Reader::new(&body);
-                let id = reader.varint().unwrap();
-                if let Ok(packet) = play::Clientbound::decode(id, &body[reader.position()..]) {
-                    out.push(packet);
-                }
-            }
-        }
-        out
     }
 
     pub(super) fn guest(&self) -> &Guest {
@@ -1329,6 +1307,7 @@ fn a_carried_guests_settle_asks_a_part_about_the_guest() {
         collision: Some(&collision),
         border: &side.border,
         streaming: None,
+        ticking: None,
     };
     let looped = Arc::new(crate::native_client_hooks::test_hooks::loop_context());
     let parts = Rc::new(crate::collision_parts::ModParts::new(looped.clone()));

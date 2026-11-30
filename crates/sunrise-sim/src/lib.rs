@@ -7,7 +7,11 @@ mod rule_replacements;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_fixtures;
 #[cfg(test)]
+mod test_game_dir;
+#[cfg(test)]
 mod test_log;
+#[cfg(test)]
+mod worldgen_fluid_tag_tests;
 
 pub use sunrise_assets::resource_source;
 pub use sunrise_assets::zip;
@@ -25,6 +29,7 @@ pub use sunrise_game_data::nbt_path;
 pub use sunrise_game_data::scoreboard;
 pub use sunrise_game_data::snbt;
 pub use sunrise_game_data::text;
+pub use sunrise_game_data::top_k;
 pub use sunrise_items::blocks;
 pub use sunrise_items::bundle;
 pub use sunrise_items::cooldowns;
@@ -66,7 +71,6 @@ pub use sunrise_level::jigsaw_block;
 pub use sunrise_level::level_loading;
 pub use sunrise_level::light;
 pub use sunrise_level::light_border;
-pub use sunrise_level::lod_data;
 pub use sunrise_level::logging;
 pub use sunrise_level::mod_chunk_tickets;
 pub use sunrise_level::pack_image;
@@ -124,13 +128,16 @@ pub mod content_identity;
 pub mod control;
 pub mod crafting;
 pub mod cushion;
+pub mod custom_registry_net;
 pub mod data_cmd;
+pub mod data_map_net;
 pub mod datapack_net;
 pub mod debugworld;
 pub mod dialog;
 pub mod enchantment_levels;
 pub mod end_gateway;
 pub mod entities;
+pub mod entity_core;
 pub mod entity_nbt;
 pub mod entity_rules;
 pub mod entity_solids;
@@ -144,7 +151,6 @@ pub mod gossip;
 pub mod health;
 pub mod hotbar;
 pub mod hunger;
-pub mod inv_sort;
 pub mod item_attributes;
 pub mod item_damage;
 pub mod item_models;
@@ -155,7 +161,6 @@ pub mod lan;
 pub mod landing;
 pub mod lang_load;
 pub mod living_attributes;
-pub mod lod_net;
 pub mod map_decoration_types;
 pub mod menu;
 pub mod menu_extra_net;
@@ -182,6 +187,9 @@ pub mod portal_sections;
 pub mod pose;
 pub mod powder_snow;
 pub mod pregen;
+#[cfg(test)]
+#[path = "../../sunrise-core/src/prepared_test_root.rs"]
+pub(crate) mod prepared_test_root;
 pub mod projectiles;
 pub mod raid;
 pub mod random_tick_sections;
@@ -202,6 +210,7 @@ pub mod text_display_data;
 pub mod text_grammar;
 pub mod thrown_trident;
 pub mod tick_chunk_membership;
+pub mod tick_schedule;
 pub mod ticket_levels;
 pub mod travel_gate;
 pub mod vanillagen;

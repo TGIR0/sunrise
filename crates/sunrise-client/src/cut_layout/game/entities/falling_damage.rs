@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
 #[cfg(test)]
 mod tests {
     use mod_api::{
@@ -98,7 +98,7 @@ mod tests {
         log: &Mutex<Log>,
         helmet: Option<ItemStack>,
     ) {
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         game.armor[0] = helmet;
         game.apply_equipment();
         game.refresh_armor_protection();
@@ -208,6 +208,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "falling_damage/helmet_tests.rs"]
 pub(crate) mod helmet_tests;

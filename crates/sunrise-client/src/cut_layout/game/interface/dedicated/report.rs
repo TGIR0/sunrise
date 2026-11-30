@@ -80,7 +80,7 @@ mod tests {
         let at = sunrise_core::geometry::Vec3::new(0.5, 4.0, 0.5);
         let mut cow = sunrise_sim::mobs::Mob::new(1, kind, at, 0.0);
         cow.custom_name = Some("Zorblax".into());
-        game.mobs.push(cow);
+        game.entities.mobs.push(cow);
         let sign = SignData {
             front: SignText {
                 lines: [
@@ -100,7 +100,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hz-privacy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut perf = sunrise_sim::server_perf::ServerPerf::new(0.0, 250.0);
-        let sunrise = sunrise_sim::server_perf::sunrise_options(0);
+        let sunrise = sunrise_sim::server_perf::sunrise_options();
         let plan = Plan {
             seconds: 2,
             samples: true,
@@ -117,7 +117,7 @@ mod tests {
                 spans: vec![spans::Span {
                     name: "tick",
                     ms: 10.0,
-                    cpu_ms: 9.0,
+                    cpu_ms: Some(9.0),
                     depth: 0,
                 }],
             };

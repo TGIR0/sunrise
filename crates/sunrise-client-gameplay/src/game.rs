@@ -268,8 +268,22 @@ impl ClientGame<'_> {
         self.client.mod_gpu.as_ref()
     }
 
-    pub fn set_renderer(&mut self, renderer: Box<Renderer>) {
-        self.client.mod_gpu = Some(renderer.mod_gpu().clone());
+    /// Installs `renderer`. On another device than the last renderer's (`Renderer::device_id`: a
+    /// device recovery, any newly opened device), a pack refused before is tried again
+    /// (`native_shaders::follow_device`).
+    pub fn set_renderer(&mut self, mut renderer: Box<Renderer>) {
+        // The old renderer's pack builds still running: the new one waits for them, so the swap
+        // doesn't.
+        if let Some(old) = &mut self.client.renderer.0 {
+            renderer.adopt_pack_builds(old.take_pack_builds());
+            renderer.continue_pack_generation(old.pack_generation());
+        }
+        client_side::native_shaders::follow_device(renderer.device_id());
+        let gpu = renderer.mod_gpu();
+        if let Some(previous) = &self.client.mod_gpu {
+            gpu.continue_ids_from(previous);
+        }
+        self.client.mod_gpu = Some(gpu.clone());
         self.client.renderer.0 = Some(renderer);
     }
 
@@ -313,9 +327,6 @@ pub(in crate::game) use client_side::composter_client;
 pub(in crate::game) use client_side::extras;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
-pub(in crate::game) use client_side::far_terrain_edits;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
 pub(in crate::game) use client_side::focused_text_field;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
@@ -347,9 +358,6 @@ pub(in crate::game) use client_side::hand;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::headless;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::hud_editor;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::hud_room;
@@ -464,6 +472,9 @@ pub(in crate::game) use client_side::native_book_receive;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::native_claimed_items;
+#[cfg(feature = "client")]
+#[allow(unused_imports)]
+pub(in crate::game) use client_side::native_client_input;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::native_client_particles;
@@ -704,18 +715,6 @@ pub(in crate::game) use client_side::pack_sources_tests;
 pub use client_side::packs;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
-pub(in crate::game) use client_side::pad;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_actions;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_craft;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_menu;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
 pub(in crate::game) use client_side::paintings_client;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
@@ -751,9 +750,6 @@ pub(in crate::game) use client_side::potions;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::profile_capture;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pvp;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::quick_actions;
@@ -806,8 +802,6 @@ pub(in crate::game) use client_side::render_control;
 pub(in crate::game) use client_side::render_settings;
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::render_tick;
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::replay;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::repro;
@@ -892,9 +886,6 @@ pub(in crate::game) use client_side::storage;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::structure_edit;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::studio;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::subtitle_hud;
@@ -1145,8 +1136,6 @@ pub(in crate::game) struct WrappedClientInit {
     pending_initial_models:
         client_side::ClientOnly<Option<Box<initial_client_models::PendingClientStart>>>,
     stitching_block_atlas: client_side::ClientOnly<Option<Arc<RenderAssets>>>,
-    lod: client_side::ClientOnly<Option<sunrise_client::lod::Lod>>,
-    lod_blue_map: client_side::ClientOnly<Option<Arc<sunrise_client::bluemap::BlueMap>>>,
     video_modes: client_side::ClientOnly<sunrise_client::window::VideoModeList>,
     screen_state: client_side::ClientOnly<screen_build::ScreenState>,
     window: client_side::ClientShared<Option<Arc<Window>>>,
@@ -1155,7 +1144,6 @@ pub(in crate::game) struct WrappedClientInit {
     lent_level_random: client_side::ClientOnly<
         Option<std::rc::Rc<std::cell::RefCell<mod_api::LegacyRandomSource>>>,
     >,
-    pad: client_side::ClientShared<pad::Pads>,
     live_scenes: client_side::ClientOnly<std::cell::RefCell<native_scene_live::LiveScenes>>,
     debug_renderers:
         client_side::ClientOnly<Vec<sunrise_client::debug_entries::ActiveDebugRenderer>>,
@@ -1212,14 +1200,11 @@ impl<const NO_SLOT: bool> ConstructInit<NO_SLOT> {
             dialogs: client_side::ClientOnly::new(Default::default()),
             pending_initial_models: client_side::ClientOnly::new(None),
             stitching_block_atlas: client_side::ClientOnly::new(None),
-            lod: client_side::ClientOnly::new(None),
-            lod_blue_map: client_side::ClientOnly::new(None),
             video_modes: client_side::ClientOnly::new(Default::default()),
             screen_state: client_side::ClientOnly::new(screen_build::ScreenState::default()),
             window: client_side::ClientShared::new(None),
             skin_models: client_side::ClientOnly::new(Default::default()),
             lent_level_random: client_side::ClientOnly::new(None),
-            pad: client_side::ClientShared::new(Default::default()),
             live_scenes: client_side::ClientOnly::new(Default::default()),
             debug_renderers: client_side::ClientOnly::new(Vec::new()),
             pickups: client_side::ClientOnly::new(Default::default()),
@@ -1511,6 +1496,12 @@ impl mod_api::AttachmentHost for ClientGame<'_> {
     ) -> std::result::Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachments(
             self, holder, access,
+        )
+    }
+
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(
+            self,
         )
     }
 }

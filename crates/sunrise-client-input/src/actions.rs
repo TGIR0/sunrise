@@ -95,9 +95,6 @@ actions! {
     DebugNetworkCharts, "key.debug.networkCharts", None;
     DebugLightmapTexture, "key.debug.lightmapTexture", None;
     DebugImprovedTransparency, "key.debug.improvedTransparency", None;
-    HotbarPrevious, "pad.hotbarPrevious", None;
-    HotbarNext, "pad.hotbarNext", None;
-    Radial, "pad.radial", None;
 }
 
 impl Action {
@@ -115,10 +112,7 @@ mod tests {
     fn every_mapping_is_an_action_in_order() {
         let names: Vec<&str> = Action::ALL.iter().map(|a| a.name()).collect();
         let mappings: Vec<&str> = MAPPINGS.iter().map(|m| m.0).collect();
-        assert_eq!(names[..mappings.len()], mappings[..]);
-        for action in &names[mappings.len()..] {
-            assert!(action.starts_with("pad."), "{action}");
-        }
+        assert_eq!(names, mappings);
     }
 
     #[test]
@@ -131,13 +125,6 @@ mod tests {
                 keybinds::key_code(KeyBinds::default_of(name))
             };
             assert_eq!(action.key(), want, "{name}");
-        }
-    }
-
-    #[test]
-    fn every_bindable_action_is_an_action() {
-        for (name, _) in crate::gamepad::ACTIONS {
-            assert!(Action::parse(name).is_some(), "{name}");
         }
     }
 }

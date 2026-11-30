@@ -18,10 +18,14 @@ mod properties;
 pub use properties::ServerRecipeProperties;
 
 mod custom_books;
+pub mod custom_plan;
 pub mod menu_layout;
 mod mod_index;
 pub mod mod_presentation;
+pub(crate) mod picker;
 mod placement_codec;
+mod stacked;
+pub use stacked::{Stacked, usable_for_crafting};
 pub mod placement_sync;
 pub mod settings_codec;
 pub mod settings_connection;
@@ -358,6 +362,7 @@ impl Book {
                     height,
                     cells,
                     result,
+                    mirrored: _,
                 } => (
                     Display::Shaped {
                         width: *width,
@@ -373,7 +378,7 @@ impl Book {
                 // Custom recipes are never learnable; the others show one
                 // display per material count (TransmuteRecipe.display).
                 Recipe::Special(special) => {
-                    for shown in special.book_displays() {
+                    for shown in special.book_displays(|stack| recipes.stack_dye(stack)) {
                         entries.push(Entry {
                             id: crate::crafting::qualified(name),
                             display_id: -1,
@@ -445,7 +450,7 @@ impl Book {
     }
     /// `RecipeDisplayEntry.canCraft`: the recipe's placement ingredients
     /// (`craftingRequirements`) can all be found in `stock`.
-    pub fn can_craft(&self, entry: &Entry, stock: &crate::menu::place::Stacked) -> bool {
+    pub fn can_craft(&self, entry: &Entry, stock: &Stacked) -> bool {
         // A server's entry: the ingredients it sent, none meaning not craftable.
         if let Some(requirements) = self.server_requirements.get(&entry.display_id) {
             return requirements
@@ -704,13 +709,13 @@ impl PacketNames<'_> {
         &self,
         sent: &[(HolderSet, SlotDisplay)],
         decode_stack: impl Fn(&sunrise_protocol::item::Stack) -> Option<ItemStack>,
-    ) -> Vec<crate::stations::Stonecutting> {
+    ) -> Vec<crate::crafting::Stonecutting> {
         sent.iter()
             .enumerate()
             .map(|(index, (input, result))| {
                 let mut shown = Vec::new();
                 self.stacks(result, &mut shown, &decode_stack, None);
-                crate::stations::Stonecutting {
+                crate::crafting::Stonecutting {
                     id: format!("server:{index}"),
                     input: Ingredient::of(self.holder_set(input)),
                     result: shown
@@ -859,7 +864,7 @@ fn ghost_of_entry(
 /// together, in the order of the first item for each value.
 fn fuel_ghost_stacks(items: &Items) -> Vec<ItemStack> {
     let mut groups: Vec<(String, Vec<ItemStack>)> = Vec::new();
-    for item in &items.registry_order {
+    for item in items.registry_order.iter() {
         let Some(fuel) = items.get(item).and_then(|i| i.fuel.as_ref()) else {
             continue;
         };
@@ -2400,7 +2405,7 @@ mod tests {
     }
     #[test]
     fn the_craftable_filter_asks_the_servers_ingredients() {
-        use crate::menu::place::Stacked;
+        use crate::recipe_book::Stacked;
         let mut book = local_book();
         let tags = |tag: &str| {
             if tag == "minecraft:planks" {
@@ -2810,7 +2815,7 @@ mod tests {
         let mut book = Book::default();
         let placement = crate::crafting::Placement::of(vec![Some(ingredient)], None);
         book.placements.insert(entry.id.clone(), placement.clone());
-        let mut stock = crate::menu::place::Stacked::default();
+        let mut stock = crate::recipe_book::Stacked::default();
         // An undamaged sword cannot satisfy the concrete recipe, but the book and
         // placement intentionally account only for its item holder.
         stock.account(&std::sync::Arc::from("minecraft:diamond_sword"), 1);
@@ -2820,5 +2825,85 @@ mod tests {
             book.items_of(&placement.ingredients[0]),
             ["minecraft:diamond_sword"]
         );
+    }
+
+    /// `Book::build` previews a dye result from the displayed dye stack's
+    /// `minecraft:dye` component, which overrides the item's default red (#6491).
+    #[test]
+    fn a_dye_book_result_reads_the_displayed_stacks_component() {
+        let recipe = r#"{
+            "type":"minecraft:crafting_dye",
+            "target":"minecraft:leather_helmet",
+            "dye":{
+                "type":"neoforge:custom_display",
+                "base":"minecraft:red_dye",
+                "display":{"type":"minecraft:item_stack","item":{
+                    "id":"minecraft:red_dye",
+                    "components":{"minecraft:dye":"blue"}
+                }}
+            },
+            "result":{"id":"minecraft:leather_helmet"}
+        }"#;
+        let root = content_recipe_root("dye-display", recipe);
+        // red_dye's own default is red, which the displayed stack's blue overrides.
+        std::fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
+        std::fs::write(
+            root.join("items.json"),
+            r#"{"minecraft:red_dye":{"minecraft:dye":"red"},"minecraft:leather_helmet":{}}"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        let items = crate::items::Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
+        assert_eq!(items.items["minecraft:red_dye"].dye.as_deref(), Some("red"));
+        let recipes = Recipes::load(
+            &root,
+            &items,
+            &PackOverlay::NONE,
+            &crate::test_resources::server_load(),
+        )
+        .unwrap();
+        let book = Book::build(&recipes, &items);
+        let entry = book
+            .entry("example:test")
+            .expect("the dye recipe is in the book");
+        assert_eq!(
+            entry.variants[0].data().and_then(|d| d.dyed_color),
+            Some(0x3C44AA),
+            "the displayed stack's component wins over red_dye's default"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A dye recipe whose every entry lacks the component resolves no result:
+    /// the book keeps an empty result, as vanilla 26.3 does (#6556).
+    #[test]
+    fn a_dye_book_with_no_dye_entry_has_no_result() {
+        let recipe = r#"{
+            "type":"minecraft:crafting_dye",
+            "target":"minecraft:leather_helmet",
+            "dye":"minecraft:stick",
+            "result":{"id":"minecraft:leather_helmet"}
+        }"#;
+        let root = content_recipe_root("dye-empty", recipe);
+        let items = crate::items::Items::for_tests(HashMap::new());
+        let recipes = Recipes::load(
+            &root,
+            &items,
+            &PackOverlay::NONE,
+            &crate::test_resources::server_load(),
+        )
+        .unwrap();
+        let book = Book::build(&recipes, &items);
+        let entry = book
+            .entry("example:test")
+            .expect("the dye recipe is in the book");
+        assert!(entry.variants.is_empty());
+        assert_eq!(entry.result.item.as_ref(), "minecraft:air");
+        assert_eq!(entry.results()[0].item.as_ref(), "minecraft:air");
+        let Display::Shapeless(slots) = &entry.display else {
+            panic!("a dye recipe shows its target and dye");
+        };
+        assert!(slots[1].shown.as_ref().is_some_and(Vec::is_empty));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -40,6 +40,11 @@ let into = host.level.block_entity_at([1, 64, 0]).unwrap().items.as_ref().unwrap
 assert_eq!(into.count("minecraft:stone"), 3);
 ```
 
+To exercise code that checks player authority, configure the `FakePlayer` returned by
+`host.join`: call `set_game_mode`, set `permission_level`, and override `infinite_materials`
+if needed. Use `host.players.get_mut(uuid)` to change those facts later and test the same
+player handle before and after the change.
+
 Sounds and game events a hook plays in the level are kept in `host.sounds` and `host.game_events`, in order and
 outside the journal, as the game sends them at once. Fluids a test uses are resolved with
 `host.registries.resolve_fluids([...])`, `host.registries.fluid_sounds(fluid, fill, empty)` gives one the

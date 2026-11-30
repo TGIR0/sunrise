@@ -6,17 +6,23 @@ use sunrise_gameplay::game::game_tests::tests::server_game;
 /// A pig summoned at a known place takes the rotation `rotate` gives it.
 fn summoned_pig(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> u32 {
     assert!(game.run_command("summon minecraft:pig 0.5 100 0.5"));
-    game.mobs.last().expect("the pig is in the level").id
+    game.entities
+        .mobs
+        .last()
+        .expect("the pig is in the level")
+        .core
+        .id
 }
 
 #[test]
 #[ignore = "daily"]
 fn facing_wraps_and_uses_mth_atan2() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     game.build_registries();
     game.set_allow_commands(true);
-    let pig = summoned_pig(&mut game);
+    let pig = summoned_pig(game);
     // `Entity.forceSetRotation` of a relative `~` gives back the source's
     // rotation, so the mob's yaw is the one `facing` computed. The bits are
     // `CommandSourceStack.facing`'s output on vanilla 26.3. A horizontal
@@ -42,7 +48,12 @@ fn facing_wraps_and_uses_mth_atan2() {
             )),
             "{target}"
         );
-        let mob = game.mobs.iter().find(|m| m.id == pig).unwrap();
+        let mob = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == pig)
+            .unwrap();
         assert_eq!(mob.yaw.to_bits(), yaw, "yaw for {target}");
         if let Some(pitch) = pitch {
             assert_eq!(mob.head_pitch.to_bits(), pitch, "pitch for {target}");
@@ -54,7 +65,8 @@ fn facing_wraps_and_uses_mth_atan2() {
 #[ignore = "daily"]
 fn over_world_surface_skips_cave_air_and_void_air() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     game.build_registries();
     game.set_allow_commands(true);
     let registry = game.pack.assets.registry;
@@ -79,7 +91,12 @@ fn over_world_surface_skips_cave_air_and_void_air() {
             "column {x}"
         );
     }
-    let heights: Vec<f64> = game.mobs.iter().map(|m| m.position.y).collect();
+    let heights: Vec<f64> = game
+        .entities
+        .mobs
+        .iter()
+        .map(|m| m.core.position.y)
+        .collect();
     assert_eq!(heights, [61.0, 61.0, 61.0]);
 }
 

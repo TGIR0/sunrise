@@ -210,7 +210,7 @@ fn a_panicking_cauldron_registrar_leaves_no_exact_tag_or_all_entries() {
         ]
         .into(),
         || {
-            sunrise_gameplay_common::game::api_values::install_parts(&[]).unwrap();
+            crate::game::api_values::install_parts(&[]).unwrap();
             mod_api::__private::resolve_block_keys(["minecraft:water_cauldron"], |_| {
                 BlockDefinition::new(&[&Default::default()], 0).map_err(|err| format!("{err:?}"))
             })
@@ -388,10 +388,10 @@ fn setup_common_with<'g, G: sunrise_gameplay_common::game::SideGame<'g>>(
     };
     let id = game.pack.assets.registry.resolve(&state).unwrap();
     game.world.set(0, 64, 0, id).unwrap();
-    game.player = Some(
-        sunrise_sim::motion::PlayerMotion::new(game.motion, sunrise_core::geometry::Vec3::ZERO)
-            .unwrap(),
-    );
+    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+        game.motion,
+        sunrise_core::geometry::Vec3::ZERO,
+    ));
     game.creative = false;
     game.selected = 0;
     game.hand = Hand::Main;
@@ -435,7 +435,7 @@ pub(crate) fn unchanged<'g, G: sunrise_gameplay_common::game::SideGame<'g>>(game
     let held = game.inventory[0].as_ref().unwrap();
     assert_eq!((&*held.item, held.count), ("test:syrup_bottle", 2));
     assert_eq!(seen.drops.load(Ordering::SeqCst), 0);
-    assert_eq!(game.dropped.len(), 0);
+    assert_eq!(game.entities.dropped.len(), 0);
     assert_eq!(
         game.inventory
             .iter()
@@ -577,9 +577,12 @@ fn cauldron_transfer_awards_two_statistics_once() {
             ("test:syrup_cauldron".into(), Some("1".into()))
         );
         assert_eq!(seen.drops.load(Ordering::SeqCst), 1);
-        assert_eq!(game.dropped.len(), 1);
+        assert_eq!(game.entities.dropped.len(), 1);
         assert_eq!(
-            (&*game.dropped[0].stack.item, game.dropped[0].stack.count),
+            (
+                &*game.entities.dropped[0].stack.item,
+                game.entities.dropped[0].stack.count
+            ),
             ("minecraft:glass_bottle", 1)
         );
         assert_eq!(game.stats.get("custom", "minecraft:use_cauldron"), 1);
@@ -651,7 +654,7 @@ fn cauldron_register_to_all_and_admission_errors() {
             );
         }
         let mut items = game.items().clone();
-        items.items.remove("test:syrup_bottle");
+        std::sync::Arc::make_mut(&mut items.items).remove("test:syrup_bottle");
         let mut registrar = Registrar::new(&items, game.pack.assets.registry);
         assert_eq!(
             registrar.register_to_all(item, handler.clone()),
@@ -1392,7 +1395,7 @@ fn cauldron_displaced_handlers_drop_under_original_owner_and_order_edits() {
         .into(),
         || {
             let _ = mod_api::__private::take_hook_panics();
-            sunrise_gameplay_common::game::api_values::install_parts(&[]).unwrap();
+            crate::game::api_values::install_parts(&[]).unwrap();
             mod_api::__private::resolve_block_keys(
                 ["minecraft:water_cauldron", "test:custom_cauldron"],
                 |_| {

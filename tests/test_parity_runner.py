@@ -43,6 +43,38 @@ class ParityRunnerTests(unittest.TestCase):
         self.assertEqual(parity.artifacts_of(["cargo", "build", "--release", "-p", "sunrise-world", "--bin=sunrise-world"]),
                          [["bin", "sunrise-world", "release", ["-p", "sunrise-world"], False]])
 
+    def test_a_build_into_another_target_folder_is_rebuilt_there(self):
+        # lab.extras_game: a harness that tests an Extra builds the game with its extras into a folder of its own.
+        command = ["cargo", "build", "--locked", "--profile", "fast", "-p", "sunrise-game", "-p", "sunrise-client-lib",
+                   "--bins", "--target-dir", ".local/parity-target/extras"]
+        artifacts = parity.artifacts_of(command)
+        self.assertEqual(artifacts, [["bins", "", "fast", ["-p", "sunrise-game", "-p", "sunrise-client-lib", "--target-dir",
+                                                           ".local/parity-target/extras"], False]])
+        self.assertEqual(parity.prebuild_commands(artifacts), [
+            ["cargo", "build", "--locked", "--profile", "fast", "-p", "sunrise-game", "-p", "sunrise-client-lib",
+             "--target-dir", ".local/parity-target/extras", "--bins"]])
+
+    def test_a_game_build_recorded_without_its_variant_is_not_prebuilt(self):
+        # From before the harnesses named the vanilla build or the extras' folder: it would put the game with its
+        # extras where the vanilla harnesses run theirs.
+        old = parity.artifacts_of(["cargo", "build", "--profile", "fast", "-p", "sunrise-game", "--bin", "sunrise-client"])
+        vanilla = parity.artifacts_of(["cargo", "build", "--profile", "fast", "-p", "sunrise-game", "--bin", "sunrise-client",
+                                       "--no-default-features", "--features", "audio"])
+        official = parity.artifacts_of(["cargo", "build", "--profile", "fast", "-p", "sunrise-official", "--bins"])
+        world = parity.artifacts_of(["cargo", "build", "--release", "-p", "sunrise-world", "--bin", "sunrise-world"])
+        self.assertEqual(parity.prebuild_commands(old + official + vanilla + world), [
+            ["cargo", "build", "--locked", "--profile", "fast", "-p", "sunrise-game", "--no-default-features", "--features",
+             "audio", "--bin", "sunrise-client"],
+            ["cargo", "build", "--locked", "--profile", "release", "-p", "sunrise-world", "--bin", "sunrise-world"],
+        ])
+
+    def test_a_build_into_another_checkouts_folder_is_not_prebuilt(self):
+        # frame_identity's base revision, built in a worktree of its own with the folder relative to it: from the
+        # repository root the same command would build this checkout's sources.
+        base = parity.artifacts_of(["cargo", "build", "--locked", "--profile", "fast", "-p", "sunrise-game", "--bin",
+                                    "sunrise-client", "--target-dir", "../target-base"])
+        self.assertEqual(parity.prebuild_commands(base), [])
+
     def test_prebuild_follows_a_moved_target_without_losing_features(self):
         selection = ["-p", "sunrise-client", "--no-default-features", "--features", "sunrise-client/rng-trace"]
         artifacts = [["example", "client_probe", "fast", selection, True],
@@ -370,6 +402,22 @@ class TraceTests(unittest.TestCase):
             commands = json.loads(trace.read_text(encoding="utf-8"))["commands"]
         self.assertIn(arguments, commands)
 
+    def test_a_cargo_run_in_another_checkout_is_not_recorded(self):
+        """frame_identity builds its base revision in a worktree of its own, with paths relative to it: the trace keeps
+        only the cargo runs made from the repository root, which the probe prebuild can repeat."""
+        here = ["/nonexistent/cargo", "build", "--target-dir", "here"]
+        there = ["/nonexistent/cargo", "build", "--target-dir", "../there"]
+        with tempfile.TemporaryDirectory() as tmp:
+            script, trace = Path(tmp) / "harness.py", Path(tmp) / "trace.json"
+            script.write_text("import subprocess\n"
+                              f"for arguments, cwd in (({here!r}, {str(parity.ROOT)!r}), ({there!r}, {tmp!r})):\n"
+                              "    try:\n        subprocess.run(arguments, cwd=cwd)\n"
+                              "    except OSError:\n        pass\n", encoding="utf-8")
+            subprocess.run([sys.executable, str(Path(parity.__file__)), "--trace", str(trace), str(script)], check=True)
+            commands = json.loads(trace.read_text(encoding="utf-8"))["commands"]
+        self.assertIn(here, commands)
+        self.assertNotIn(there, commands)
+
     @unittest.skipUnless(os.name == "nt", "Windows command lines")
     def test_a_windows_command_line_splits_into_its_arguments(self):
         for arguments in (["cargo", "build", "--profile", "fast"],
@@ -429,15 +477,15 @@ class DependencyPathTests(unittest.TestCase):
             roles = {
                 "lean": {"packages": owners[:2], "dispatcher": dispatcher, "inputs": [],
                          "fixtures": {"legacy::serve": paths["fixture-server"]}},
-                "client-defaults": {"packages": owners, "dispatcher": dispatcher, "inputs": [],
-                                    "fixtures": {"legacy::render": paths["fixture-client"]}},
+                "client": {"packages": owners, "dispatcher": dispatcher, "inputs": [],
+                           "fixtures": {"legacy::render": paths["fixture-client"]}},
             }
             mapping.write_text(json.dumps({"version": parity.FIXTURE_RECORD_VERSION, "variants": roles}))
             found = {name: root / f"tools/test_{name}.py" for name in roles}
             hasher = lambda path: path.read_text() if path.is_file() else "missing"
             records = {}
             for variant, suffix, selector in (("lean", "no-default-features", "legacy::serve"),
-                                              ("client-defaults", "client-defaults", "legacy::render")):
+                                              ("client", "client", "legacy::render")):
                 record = {"status": "pass", "fixture_record_version": parity.FIXTURE_RECORD_VERSION,
                           "fixture_ownership": True, "fixture_runs": parity.fixture_runs([
                               [f"sunrise-parity-fixtures-{suffix}", selector, "--exact"],
@@ -463,7 +511,7 @@ class DependencyPathTests(unittest.TestCase):
             self.assertEqual(parity.affected_harnesses(found, records, {added}, reach=False), set(found))
             client_change = {paths["fixture-client"]}
             self.assertEqual(parity.affected_harnesses(found, records, client_change, reach=False),
-                             {"client-defaults", "lean"})
+                             {"client", "lean"})
 
     def test_changed_probes_and_oracles_accept_legacy_separators(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(parity, "ROOT", Path(temp)):

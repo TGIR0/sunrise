@@ -166,7 +166,7 @@ impl crate::game::ServerGame<'_> {
         let reward = experience.filter(|_| !consumed)?;
         let reward = self.mob_kill_experience(m, reward);
         let kind = sunrise_gameplay_common::game::native_hooks::mob_kind(m);
-        Some(self.living_experience_drop(m.id, &kind, player_uuid, reward))
+        Some(self.living_experience_drop(m.core.id, &kind, player_uuid, reward))
     }
     /// Hurt and settle a living target before the projectile resumes its on-hit work.
     /// The weapon is committed only when hurtServer accepts this projectile's source.
@@ -178,7 +178,7 @@ impl crate::game::ServerGame<'_> {
         source: Damage,
         aim: Option<sunrise_sim::mobs::Aim>,
     ) -> bool {
-        if self.server.combat.0.attack().projectile != Some(projectile.id as i32) {
+        if self.server.combat.0.attack().projectile != Some(projectile.core.id as i32) {
             let attack = self.projectile_attack(projectile);
             return self.with_attack(attack, |game| {
                 game.damage_projectile_with_weapon(projectile, id, amount, source, aim)
@@ -187,8 +187,8 @@ impl crate::game::ServerGame<'_> {
         let Some(index) = self
             .common
             .mob_index
-            .find(&self.common.mobs, id)
-            .filter(|&i| !self.common.mobs[i].removed)
+            .find(&self.common.entities.mobs, id)
+            .filter(|&i| !self.common.entities.mobs[i].removed)
         else {
             return false;
         };
@@ -214,7 +214,7 @@ impl crate::game::ServerGame<'_> {
             amount,
             source,
             aim,
-            [projectile.velocity.x, projectile.velocity.z],
+            [projectile.core.velocity.x, projectile.core.velocity.z],
         );
         let Some((index, hurt)) = self.complete_mob_hurt(index, hurt) else {
             return false;
@@ -244,7 +244,13 @@ impl crate::game::ServerGame<'_> {
             .accepted_hit
             .take()
             .filter(|hit| hit.belongs_to(m.last_damage));
-        if let Some(body) = self.common.mobs.iter_mut().find(|body| body.id == m.id) {
+        if let Some(body) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|body| body.core.id == m.core.id)
+        {
             body.accepted_hit = None;
         }
         let weapon = accepted.as_ref().and_then(|hit| hit.weapon.as_ref());
@@ -258,9 +264,10 @@ impl crate::game::ServerGame<'_> {
                 Some(Who::Player) => Some(player()),
                 Some(Who::Mob(id)) => self
                     .common
+                    .entities
                     .mobs
                     .iter()
-                    .any(|mob| mob.id == id)
+                    .any(|mob| mob.core.id == id)
                     .then(|| self.target_loot_entity(crate::game::commands::Target::Mob(id)))
                     // A charged creeper's blast kills after the creeper left the list.
                     .or_else(|| {
@@ -278,17 +285,13 @@ impl crate::game::ServerGame<'_> {
             };
             loot_damage(d, source)
         });
-        let vehicle = m
-            .extra
-            .mount
-            .and_then(|id| self.common.mobs.iter().find(|o| o.id == id))
-            .map(|o| LootEntity::new(&o.kind.id));
+        let vehicle = m.extra.mount.and_then(|id| self.vehicle_loot_entity(id));
         let kind = sunrise_gameplay_common::game::native_hooks::mob_kind(m);
         let death_variants = matches!(m.species(), Species::Chicken | Species::Frog)
             .then(|| self.world_variants().clone());
         let death = drops::Death {
             this_nbt: if loot.copies_entity_nbt() {
-                self.command_target_nbt(crate::game::commands::Target::Mob(m.id))
+                self.command_target_nbt(crate::game::commands::Target::Mob(m.core.id))
                     .map(std::sync::Arc::new)
             } else {
                 None
@@ -316,9 +319,10 @@ impl crate::game::ServerGame<'_> {
             }
         };
         // LootContextParams.ORIGIN of a death: the mob's position.
-        let place = self
-            .common
-            .loot_place_at([m.position.x, m.position.y, m.position.z], None);
+        let place = self.common.loot_place_at(
+            [m.core.position.x, m.core.position.y, m.core.position.z],
+            None,
+        );
         let hurt = accepted.as_ref().map(|hit| hit.source()).or_else(|| {
             source.map(|(damage_type, causing)| {
                 let mut hit = death_hurt_source(damage_type, causing);
@@ -329,7 +333,7 @@ impl crate::game::ServerGame<'_> {
         let enchanted_loot = hurt
             .as_ref()
             .filter(|_| mod_api::__private::listened(mod_api::HookId::EnchantedEntityLoot))
-            .zip(self.effect_living_ref(Some(m.id as i32)));
+            .zip(self.effect_living_ref(Some(m.core.id as i32)));
         let (items, skulls) = sunrise_world::loot::with_native_loot_place(place, || {
             let rolled = match enchanted_loot {
                 Some((source, entity)) => {
@@ -349,7 +353,7 @@ impl crate::game::ServerGame<'_> {
                 return drops::finish_death(m, &death, rolled, None);
             };
             // GetEquipmentDropChanceEvent, asked for each slot just before its roll.
-            let id = m.id;
+            let id = m.core.id;
             let mut choose = |choice: drops::EquipmentChoice<'_>| {
                 let stack = match choice.stack {
                     drops::Drop::Item(stack) => to_stack(stack),
@@ -380,7 +384,13 @@ impl crate::game::ServerGame<'_> {
         if skulls && let Some(Who::Mob(id)) = m.last_damage.and_then(|(d, _)| d.attacker) {
             // Creeper.droppedSkulls: one head per charged explosion.
             self.server.combat.0.charged_exploders.retain(|c| *c != id);
-            if let Some(creeper) = self.common.mobs.iter_mut().find(|o| o.id == id) {
+            if let Some(creeper) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|o| o.core.id == id)
+            {
                 creeper.extra.charged = false;
             }
         }
@@ -405,9 +415,9 @@ impl crate::game::ServerGame<'_> {
             weapon: weapon.as_ref(),
             table: table.as_deref().unwrap_or_default(),
             dimension: self.common.dim.id(),
-            origin: [m.position.x, m.position.y, m.position.z],
+            origin: [m.core.position.x, m.core.position.y, m.core.position.z],
             block: None,
-            entity: Some((m.id, &kind)),
+            entity: Some((m.core.id, &kind)),
             player: player_uuid,
             tool: None,
             explosion: None,
@@ -426,7 +436,7 @@ impl crate::game::ServerGame<'_> {
             match d {
                 drops::Drop::CarriedBlock(state) => {
                     use sunrise_sim::mobs::enderman;
-                    let at = [m.position.x, m.position.y, m.position.z];
+                    let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                     let special = self.local_difficulty(at).special();
                     let tool = enderman::carried_block_tool(
                         &server_world_stations!(self).enchantments,
@@ -437,7 +447,7 @@ impl crate::game::ServerGame<'_> {
                     let drops = self.roll_block_loot(
                         at.map(|c| c.floor() as i32),
                         state,
-                        Some(m.id),
+                        Some(m.core.id),
                         enderman::carried_block_roll(&tool),
                     );
                     stacks.extend(
@@ -461,7 +471,7 @@ impl crate::game::ServerGame<'_> {
             // CopperGolem.dropEquipment: the preserved equipment is part of
             // dropAllDeathLoot, so the mods hear it with the rest. It is
             // `spawnAtLocation` with no offset: at the golem's feet.
-            let feet = [m.position.x, m.position.y, m.position.z];
+            let feet = [m.core.position.x, m.core.position.y, m.core.position.z];
             stacks.extend(
                 sunrise_gameplay_common::game::golem_preserved_equipment(m)
                     .into_iter()
@@ -474,7 +484,7 @@ impl crate::game::ServerGame<'_> {
         // at the mob's centre, without disturbing the level random that the
         // orbs' merge ids and block ticks read next).
         let dying = DyingDrops {
-            entity: m.id,
+            entity: m.core.id,
             kind: &kind,
             player: None,
             source: hurt,
@@ -511,7 +521,7 @@ impl crate::game::ServerGame<'_> {
         let causing = if attack.attacker != 0 {
             attack.attacker
         } else {
-            shot.id as i32
+            shot.core.id as i32
         };
         let source = attack.player_source(
             if trident {
@@ -529,6 +539,7 @@ impl crate::game::ServerGame<'_> {
         };
         let victim = if victim >= sunrise_gameplay_common::game::dragon_common::SPECIAL {
             self.common
+                .entities
                 .dragon
                 .as_ref()
                 .map_or(victim, |dragon| dragon.id)

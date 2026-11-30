@@ -182,6 +182,85 @@ impl crate::game::ClientGame<'_> {
             .map(|(x, y)| [x + SHIFT, y, 22.0, 22.0])
             .collect()
     }
+    /// Directly activate a beacon button by its bound native action, without coordinate
+    /// re-hit-testing. Returns `false` when the button's live preconditions fail (declined press).
+    pub(in crate::game) fn beacon_press_child(
+        &mut self,
+        action: crate::game::client_side::screen_widgets::BeaconAction,
+    ) -> bool {
+        use crate::game::client_side::screen_widgets::BeaconAction;
+        let levels = self.beacon_levels();
+        let Some((sel, paid)) = self
+            .common
+            .station
+            .as_ref()
+            .filter(|s| s.kind == super::stations::Kind::Beacon)
+            .map(|s| (s.beacon, s.inputs[0].is_some()))
+        else {
+            return false;
+        };
+        match action {
+            BeaconAction::Power { primary, effect } => {
+                let effect = usize::from(effect);
+                if effect >= EFFECTS.len() {
+                    return false;
+                }
+                let tier = EFFECTS[effect].1;
+                let selected = if primary {
+                    sel[0] == Some(effect)
+                } else {
+                    sel[1] == Some(effect)
+                };
+                if tier <= levels.min(if primary { 3 } else { 4 })
+                    && !selected
+                    && (primary || levels >= 4)
+                {
+                    if let Some(s) = self.common.station.as_mut() {
+                        if primary {
+                            s.beacon[0] = Some(effect);
+                            if s.beacon[1] != Some(effect) {
+                                s.beacon[1] = None;
+                            }
+                        } else {
+                            s.beacon[1] = Some(effect);
+                        }
+                    }
+                    self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                    true
+                } else {
+                    false
+                }
+            }
+            BeaconAction::Upgrade => {
+                if levels >= 4
+                    && let Some(p) = sel[0]
+                    && sel[1] != Some(p)
+                    && let Some(s) = self.common.station.as_mut()
+                {
+                    s.beacon[1] = Some(p);
+                    self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                    true
+                } else {
+                    false
+                }
+            }
+            BeaconAction::Confirm => {
+                if paid && sel[0].is_some() {
+                    self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                    self.confirm_beacon(sel);
+                    self.close_beacon_screen();
+                    true
+                } else {
+                    false
+                }
+            }
+            BeaconAction::Cancel => {
+                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                self.close_beacon_screen();
+                true
+            }
+        }
+    }
     pub(in crate::game::client_side) fn beacon_click(&mut self, local: (f32, f32)) -> bool {
         let l = (local.0 - SHIFT, local.1);
         let levels = self.beacon_levels();
@@ -320,7 +399,7 @@ impl crate::game::ClientGame<'_> {
             (left..left + width).contains(&anchor[0]) && (top..top + height).contains(&anchor[1])
         };
         let focused = if self.key_focus_driving() {
-            self.pad_focus_rect()
+            self.screen_focus_rect()
                 .map(|rect| rect.map(|value| value as i32))
         } else {
             None
@@ -338,29 +417,86 @@ impl crate::game::ClientGame<'_> {
                 };
                 (text, positioner)
             });
-        let button =
-            |batch: &mut HudBatch, x: f32, y: f32, active: bool, selected: bool, icon: &str| {
-                let hover = inside(local, x, y, 22.0, 22.0);
-                let sprite = if !active {
-                    "button_disabled"
-                } else if selected {
-                    "button_selected"
-                } else if hover {
-                    "button_highlighted"
-                } else {
-                    "button"
-                };
-                batch.sprite(atlas, &format!("container/beacon/{sprite}"), bx + x, by + y);
-                batch.sprite_scaled(
-                    atlas,
-                    icon,
-                    bx + x + 2.0,
-                    by + y + 2.0,
-                    18.0,
-                    18.0,
-                    u32::MAX,
-                );
-            };
+        let button = |batch: &mut HudBatch,
+                      x: f32,
+                      y: f32,
+                      active: bool,
+                      selected: bool,
+                      icon: &str,
+                      key: &str,
+                      label: Option<&Text>| {
+            let hover = inside(local, x, y, 22.0, 22.0);
+            let rect = [bx + x, by + y, 22.0, 22.0];
+            match sunrise_client::widgets::resolve_engine_widget(
+                sunrise_client::widgets::EngineWidgetInput {
+                    bucket: sunrise_client::widgets::WidgetBucket::Button,
+                    rect,
+                    label,
+                    explicit_key: Some(key),
+                    active,
+                    hovered: hover,
+                    focused: false,
+                    tab_order_group: 0,
+                },
+            ) {
+                sunrise_client::widgets::ResolvedEngineWidget::Skip => {}
+                sunrise_client::widgets::ResolvedEngineWidget::Unchanged => {
+                    let sprite = if !active {
+                        "button_disabled"
+                    } else if selected {
+                        "button_selected"
+                    } else if hover {
+                        "button_highlighted"
+                    } else {
+                        "button"
+                    };
+                    batch.sprite(atlas, &format!("container/beacon/{sprite}"), bx + x, by + y);
+                    batch.sprite_scaled(
+                        atlas,
+                        icon,
+                        bx + x + 2.0,
+                        by + y + 2.0,
+                        18.0,
+                        18.0,
+                        u32::MAX,
+                    );
+                }
+                sunrise_client::widgets::ResolvedEngineWidget::Draw(props) => {
+                    let lit = props
+                        .override_render_highlighted_sprite
+                        .unwrap_or(props.hovered);
+                    let sprite = if !props.active {
+                        "button_disabled"
+                    } else if selected {
+                        "button_selected"
+                    } else if lit {
+                        "button_highlighted"
+                    } else {
+                        "button"
+                    };
+                    let tint = sunrise_client::widgets::white_abgr_alpha(props.alpha);
+                    batch.sprite_scaled(
+                        atlas,
+                        &format!("container/beacon/{sprite}"),
+                        props.rect[0],
+                        props.rect[1],
+                        props.rect[2],
+                        props.rect[3],
+                        tint,
+                    );
+                    batch.sprite_scaled(
+                        atlas,
+                        icon,
+                        props.rect[0] + 2.0,
+                        props.rect[1] + 2.0,
+                        18.0,
+                        18.0,
+                        tint,
+                    );
+                }
+            }
+        };
+        use crate::game::client_side::screen_widgets::{BeaconAction, InventoryNativeAction};
         for (e, x, y, primary) in buttons {
             let tier = EFFECTS[e].1;
             let active = if primary {
@@ -374,22 +510,61 @@ impl crate::game::ClientGame<'_> {
                 sel[1] == Some(e)
             };
             let icon = format!("mob_effect/{}", EFFECTS[e].0);
-            button(batch, x, y, active, selected, &icon);
+            let key = format!(
+                "beacon/{}/{}",
+                if primary { "primary" } else { "secondary" },
+                EFFECTS[e].0
+            );
+            InventoryNativeAction::Beacon(BeaconAction::Power {
+                primary,
+                effect: e as u16,
+            })
+            .with_tag(|| {
+                button(batch, x, y, active, selected, &icon, &key, None);
+            });
         }
         if let Some(p) = sel[0] {
             let (x, y) = upgrade_button();
             let icon = format!("mob_effect/{}", EFFECTS[p].0);
-            button(batch, x, y, levels >= 4, sel[1] == Some(p), &icon);
+            InventoryNativeAction::Beacon(BeaconAction::Upgrade).with_tag(|| {
+                button(
+                    batch,
+                    x,
+                    y,
+                    levels >= 4,
+                    sel[1] == Some(p),
+                    &icon,
+                    "beacon/upgrade",
+                    None,
+                );
+            });
         }
-        button(
-            batch,
-            164.0,
-            107.0,
-            paid && sel[0].is_some(),
-            false,
-            "container/beacon/confirm",
-        );
-        button(batch, 190.0, 107.0, true, false, "container/beacon/cancel");
+        let confirm_label = Text::translate("gui.done", &[]);
+        InventoryNativeAction::Beacon(BeaconAction::Confirm).with_tag(|| {
+            button(
+                batch,
+                164.0,
+                107.0,
+                paid && sel[0].is_some(),
+                false,
+                "container/beacon/confirm",
+                "gui.done",
+                Some(&confirm_label),
+            );
+        });
+        let cancel_label = Text::translate("gui.cancel", &[]);
+        InventoryNativeAction::Beacon(BeaconAction::Cancel).with_tag(|| {
+            button(
+                batch,
+                190.0,
+                107.0,
+                true,
+                false,
+                "container/beacon/cancel",
+                "gui.cancel",
+                Some(&cancel_label),
+            );
+        });
         let slots: Vec<usize> = (0..36).chain([INPUT]).collect();
         self.draw_hovered_slot_highlight(batch, false, ox, oy);
         for i in slots {

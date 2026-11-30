@@ -85,12 +85,14 @@ impl crate::game::ServerGame<'_> {
         } else {
             let play = host.play.get(&guest.conn);
             let menus = host.menus.get(&guest.conn);
+            // A table's or station's click lifts its menu out while mods decide it: the
+            // player still has that menu open, not the inventory menu, so it still refuses.
             if menu.fields().window != 0
                 || menus.is_some_and(|m| {
                     m.closing
-                        || m.crafting.table.is_some()
-                        || m.station.is_some()
-                        || m.merchant.is_some()
+                        || m.crafting.table.is_open()
+                        || m.station.is_open()
+                        || m.merchant.is_open()
                 })
                 || play.is_some_and(|p| p.lectern.is_some() || p.mount_window.is_some())
             {
@@ -113,6 +115,23 @@ impl crate::game::ServerGame<'_> {
         );
         self.native_menu_guest(menu)?;
         Some(menu)
+    }
+
+    pub(in crate::game) fn menu_opening(&self, menu: MenuRef) -> Option<mod_api::MenuOpening> {
+        let guest = self.native_menu_guest(menu)?;
+        let open = guest.menu.as_ref().filter(|open| !open.removed)?;
+        (guest.sender.menu_extra_rev >= sunrise_protocol::menu_extra::OPENING_REVISION)
+            .then(|| mod_api::__private::game::menu_opening(open.window, guest.menu_generation))
+    }
+
+    pub(in crate::game) fn menu_still_valid(&self, menu: MenuRef) -> Option<bool> {
+        let guest = self.native_menu_guest(menu)?;
+        if guest.dimension != self.common.dim.id()
+            || guest.menu.as_ref().is_some_and(|open| open.removed)
+        {
+            return None;
+        }
+        Some(self.container_menu_valid(guest))
     }
 
     /// Container id (0 for the player's inventory menu).
@@ -270,9 +289,13 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         if slot >= open.size {
+            // A mod menu type's `player_equipment`: the armour from head to feet, then the
+            // off hand.
             return match slot - open.size {
                 n @ 0..=26 => Some(MenuSlotBacking::Player(n + 9)),
                 n @ 27..=35 => Some(MenuSlotBacking::Player(n - 27)),
+                n @ 36..=39 => Some(MenuSlotBacking::Player(75 - n)),
+                40 => Some(MenuSlotBacking::Player(40)),
                 _ => None,
             };
         }

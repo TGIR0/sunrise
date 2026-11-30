@@ -320,19 +320,13 @@ To generate the world around spawn ahead of the players, Sunrise has its own `pr
 `server.toml` has `sunrise-pregen = true` under `[properties]`: `sunrise-server cmd pregen start 2500`
 ([pregeneration](pregeneration.md)).
 To let only the Sunrise client join, set `sunrise-clients-only = true` under `[properties]` (off by default).
-Other clients are turned away while they connect with "This server is for the Sunrise client:
-playsunrise.net", and the console says which client it was. The check reads the brand a client names itself
-by (`minecraft:brand`), which any client can fake: it keeps out players who didn't install Sunrise, not
+Other clients are turned away while they connect, and the console says which client it was. The full official
+game executable (shipped to players as `sunrise-client`) sends the branded reason, "This server is for the
+Sunrise client: playsunrise.net", as a translatable text, so a Sunrise client reads it in its own language;
+the packaged Linux headless server (`sunrise-engine`) and other plain builds of the game send the neutral
+"This server only accepts its own game client." and name no address. The check reads the brand a client names
+itself by (`minecraft:brand`), which any client can fake: it keeps out players who didn't install Sunrise, not
 cheaters. The server's own checks (reach, movement) are what protect it.
-
-Sunrise clients can get their far terrain (Sunrise Settings → General → LOD Distance) from the server: set
-`sunrise-lod-distance` under `[properties]` to how far, in chunks (1024 at most), and the server samples the
-tiles each player's client asks for out to there. It is off (0) by default: far tiles show the world's terrain
-far past the view distance, which helps players find the seed. A player's own LOD Distance applies when it is
-shorter. Each player may have 8 tiles waiting and ask for 64 a second on average, and one background thread
-samples them for everyone in turn, behind the ticks, so far terrain never slows the server down; a tile past the
-distance or over a player's limits is refused, and a client that keeps breaking the limits is disconnected.
-Tiles are sampled again for each player who asks (there is no cache yet). Vanilla clients never hear of it.
 
 `sunrise-server report` records the running server for 60 seconds (`report 300` for five minutes, up to 600) into
 `reports/profile-<time>Z.hzperf`, a capture the performance tools read ([perf-platform.md](perf-platform.md)), and

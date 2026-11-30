@@ -31,7 +31,7 @@ fn deferred_position_records_do_not_resurrect_a_rejected_duplicate_uuid() {
         game.world.queue_entity_nbt(source, vec![duplicate]);
         game.spawn_loaded_entities();
         // Remove the original after disk admission has rejected the duplicate.
-        game.mobs.retain(|mob| mob.id != id);
+        game.entities.mobs.retain(|mob| mob.core.id != id);
         game.forget_entity(id);
         let unloaded = game.entity_chunks(&HashSet::from([source]), true);
         assert!(
@@ -114,13 +114,19 @@ fn neutral_mob_load_notifies_target_even_without_saved_anger() {
                 None,
             )
             .unwrap();
-            assert_eq!(decoded.position, Vec3::ZERO);
+            assert_eq!(decoded.core.position, Vec3::ZERO);
             let wolf = game.load_mob(entity("minecraft:wolf"), None).unwrap();
             let golem = game.load_mob(entity("minecraft:iron_golem"), None).unwrap();
             let pig = game.load_mob(entity("minecraft:pig"), None).unwrap();
             for id in [wolf, golem, pig] {
                 assert_eq!(
-                    game.mobs.iter().find(|mob| mob.id == id).unwrap().position,
+                    game.entities
+                        .mobs
+                        .iter()
+                        .find(|mob| mob.core.id == id)
+                        .unwrap()
+                        .core
+                        .position,
                     Vec3::ZERO
                 );
             }
@@ -134,7 +140,13 @@ fn neutral_mob_load_notifies_target_even_without_saved_anger() {
                     Tag::compound([("id", Tag::String("minecraft:pig".into())), ("Pos", pos)]);
                 let id = game.load_mob(raw, None).unwrap();
                 assert_eq!(
-                    game.mobs.iter().find(|mob| mob.id == id).unwrap().position,
+                    game.entities
+                        .mobs
+                        .iter()
+                        .find(|mob| mob.core.id == id)
+                        .unwrap()
+                        .core
+                        .position,
                     Vec3::ZERO
                 );
             }

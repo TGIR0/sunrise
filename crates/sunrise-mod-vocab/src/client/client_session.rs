@@ -41,6 +41,9 @@ pub struct ClientServer<'a> {
     /// This window owns the connected integrated server. A loopback address
     /// alone does not make this true.
     pub integrated_local: bool,
+    /// This server was discovered on the local network (`ServerData.isLan`).
+    /// False for an owned integrated world or a server joined by address.
+    pub is_lan: bool,
     /// Folder name relative to the instance's saves directory for the owned
     /// integrated world. Renaming the world in-game leaves this key unchanged.
     /// Connections to a server this window does not own return `None`.

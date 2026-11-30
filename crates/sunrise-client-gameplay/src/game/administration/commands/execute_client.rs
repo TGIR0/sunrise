@@ -15,13 +15,20 @@ impl crate::game::ClientGame<'_> {
             }
             Target::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map_or(0.0, |m| m.eye_y() - m.position.y),
+                .find(|m| m.core.id == id)
+                .map_or(0.0, |m| m.eye_y() - m.core.position.y),
             // ArmorStand.getDefaultDimensions: a marker's are empty, a small
             // stand's are BABY_DIMENSIONS, whose eye height is 0.9875F.
-            Target::Stand(id) => match self.common.armor_stands.iter().find(|a| a.id == id) {
+            Target::Stand(id) => match self
+                .common
+                .entities
+                .armor_stands
+                .iter()
+                .find(|a| a.core.id == id)
+            {
                 Some(a) if a.marker => 0.0,
                 Some(a) if a.small => f64::from(0.9875f32),
                 _ => self.common.type_eye_height("minecraft:armor_stand"),
@@ -43,15 +50,21 @@ impl crate::game::ClientGame<'_> {
             Target::Projectile(id) => {
                 let ty = self
                     .common
-                    .creatures
+                    .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)
+                    .find(|p| p.core.id == id)
                     .map_or("", |p| p.entity_type());
                 self.common.type_eye_height(ty)
             }
             Target::Frame(id) => {
-                let ty = if self.common.item_frames.iter().any(|f| f.id == id && f.glow) {
+                let ty = if self
+                    .common
+                    .entities
+                    .item_frames
+                    .iter()
+                    .any(|f| f.id == id && f.glow)
+                {
                     "minecraft:glow_item_frame"
                 } else {
                     "minecraft:item_frame"
@@ -61,18 +74,20 @@ impl crate::game::ClientGame<'_> {
             Target::Boat(id) => {
                 let ty = self
                     .common
+                    .entities
                     .boats
                     .iter()
-                    .find(|b| b.id == id)
+                    .find(|b| b.core.id == id)
                     .map_or_else(|| "minecraft:oak_boat".into(), |b| b.entity_type());
                 self.common.type_eye_height(&ty)
             }
             Target::Cart(id) => {
                 let ty = self
                     .common
+                    .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id)
+                    .find(|c| c.core.id == id)
                     .map_or("minecraft:minecart", |c| c.kind.id());
                 self.common.type_eye_height(ty)
             }

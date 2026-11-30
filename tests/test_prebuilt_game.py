@@ -18,7 +18,7 @@ from pathlib import Path
 import tools
 from tests.git_fixture import isolated_git_env
 from tools import lab, prebuilt_game
-from tests.os_support import needs_runner_shell, needs_symlinks
+from tests.os_support import BASH, needs_runner_shell, needs_symlinks
 
 COMMIT = "c" * 40
 
@@ -1427,7 +1427,7 @@ class LauncherPinTests(unittest.TestCase):
             with patch.object(prebuilt_game, "LAUNCHER_PIN", pin):
                 for value, accepted in (("a" * 40, True), ("A" * 40, False), ("a" * 39, False), ("main", False), ("a" * 41, False)):
                     pin.write_text(value + "\n")
-                    shell = subprocess.run([str(script)], capture_output=True, text=True)
+                    shell = subprocess.run([BASH, str(script)], capture_output=True, text=True)
                     self.assertEqual(shell.returncode == 0, accepted, value)
                     if accepted:
                         self.assertEqual(prebuilt_game.launcher_pin(), value)
@@ -1437,7 +1437,7 @@ class LauncherPinTests(unittest.TestCase):
         # The tracked pin is read, never written: the script and the tool agree on it.
         tracked = prebuilt_game.LAUNCHER_PIN.read_text().strip()
         script = prebuilt_game.ROOT / "tools/ci/launcher_pin.sh"
-        self.assertEqual(subprocess.run([str(script)], capture_output=True, text=True).stdout.strip(), tracked)
+        self.assertEqual(subprocess.run([BASH, str(script)], capture_output=True, text=True).stdout.strip(), tracked)
         self.assertEqual(prebuilt_game.launcher_pin(), tracked)
 
 
@@ -1459,14 +1459,14 @@ class LauncherCheckoutTests(unittest.TestCase):
                 commits.append(subprocess.run(["git", "-C", str(source), "rev-parse", "HEAD"], env=env, check=True,
                                               capture_output=True, text=True).stdout.strip())
             pin_file.write_text(commits[0] + "\n")
-            done = subprocess.run([str(script), str(root / "out")], env=env, capture_output=True, text=True)
+            done = subprocess.run([BASH, str(script), str(root / "out")], env=env, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual((root / "out/file").read_text(), "one")
             state = subprocess.run(["git", "-C", str(root / "out"), "symbolic-ref", "-q", "HEAD"], env=env,
                                    capture_output=True)
             self.assertNotEqual(state.returncode, 0)  # detached
             pin_file.write_text("f" * 40 + "\n")
-            done = subprocess.run([str(script), str(root / "out2")], env=env, capture_output=True, text=True)
+            done = subprocess.run([BASH, str(script), str(root / "out2")], env=env, capture_output=True, text=True)
             self.assertNotEqual(done.returncode, 0)
 
 
@@ -1545,6 +1545,97 @@ class SmokeStartTests(unittest.TestCase):
                 environment = run.call_args.kwargs["env"]
                 for key in ("SUNRISE_HOME", "SUNRISE_LAUNCHER_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
                     self.assertTrue(Path(environment[key]).is_relative_to(root))
+
+    def test_stage_catalog_and_prebuilt_game_import_cleanly_as_scripts(self):
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            for args in (
+                [sys.executable, "-E", str(root / "tools/ci/test_stage_catalog.py"), "--help"],
+                [sys.executable, "-E", str(root / "tools/prebuilt_game.py"), "--help"],
+            ):
+                with self.subTest(args=args):
+                    done = subprocess.run(args, cwd=directory, capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class BuiltInModsTests(unittest.TestCase):
+    def test_copy_builtins_delegates_to_xtask_and_runtime_slice_separates_libraries_and_packages(self):
+        with tempfile.TemporaryDirectory() as directory, linux_package():
+            root = Path(directory)
+            staged, out, app = root / "staged", root / "out", root / "app"
+            source_root = staged / "extras"
+            probe = source_root / "mods" / "probe"
+            (probe / "assets/sunrise_probe/lang").mkdir(parents=True)
+            (probe / "sunrise-mod.toml").write_text(
+                'id = "sunrise_probe"\nname = "Probe"\nversion = "0.1.0"\nside = "client"\nbuiltin = true\n'
+            )
+            (probe / "assets/sunrise_probe/lang/en_us.json").write_text('{"k": "v"}\n')
+            out.mkdir()
+            write_build_data(out)
+
+            commands: list[list[str]] = []
+
+            def fake_run(command, **kwargs):
+                commands.append(command)
+                side = command[command.index("stage-builtins") + 1]
+                dest = Path(command[command.index("stage-builtins") + 2])
+                if side == "client":
+                    target = dest / "sunrise-native-mods/sunrise_probe"
+                    shutil.copytree(probe, target, dirs_exist_ok=True)
+                    return "\n".join([
+                        "sunrise-native-mods/sunrise_probe/sunrise-mod.toml",
+                        "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json",
+                    ]) + "\n"
+                return ""
+
+            with patch.object(prebuilt_game, "run", side_effect=fake_run):
+                copied = prebuilt_game.copy_builtins(staged, out, server=False)
+                server_copied = prebuilt_game.copy_builtins(staged, root / "server_out", server=True)
+            self.assertEqual(
+                commands,
+                [
+                    ["cargo", "run", "--locked", "-q", "-p", "xtask", "--",
+                     "stage-builtins", "client", str(out), "--source", str(source_root)],
+                    ["cargo", "run", "--locked", "-q", "-p", "xtask", "--",
+                     "stage-builtins", "server", str(root / "server_out"), "--source", str(source_root)],
+                ],
+            )
+            self.assertEqual(
+                copied,
+                [
+                    "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json",
+                    "sunrise-native-mods/sunrise_probe/sunrise-mod.toml",
+                ],
+            )
+            self.assertEqual(server_copied, [])
+            identity = json.loads((out / prebuilt_game.IDENTITY).read_text())
+            identity["slices"]["runtime"].extend(copied)
+            (out / prebuilt_game.IDENTITY).write_text(json.dumps(identity))
+            prebuilt_game.check(out)
+
+            libraries, packages = prebuilt_game.runtime_slice_files(out)
+            self.assertEqual(libraries, prebuilt_game.runtime_libraries(out))
+            self.assertIn(out / "deps/libsunrise_mod_host.so", libraries)
+            self.assertEqual(
+                packages,
+                [
+                    (
+                        out / "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json",
+                        Path("sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json"),
+                    ),
+                    (
+                        out / "sunrise-native-mods/sunrise_probe/sunrise-mod.toml",
+                        Path("sunrise-native-mods/sunrise_probe/sunrise-mod.toml"),
+                    ),
+                ],
+            )
+            app.mkdir()
+            prebuilt_game.stage_runtime_files(out, app)
+            self.assertTrue((app / "libsunrise_mod_host.so").is_file())
+            self.assertTrue((app / "sunrise-native-mods/sunrise_probe/sunrise-mod.toml").is_file())
+            self.assertTrue(
+                (app / "sunrise-native-mods/sunrise_probe/assets/sunrise_probe/lang/en_us.json").is_file()
+            )
 
 
 if __name__ == "__main__":

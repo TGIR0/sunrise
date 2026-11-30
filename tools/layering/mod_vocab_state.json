@@ -1,4 +1,9 @@
 {
+  "__private.rs::REQUIRED_BUILTINS": {
+    "type": "std::sync::OnceLock<std::collections::BTreeSet<String>>",
+    "category": "set-once socket",
+    "reason": "Process state, not world or mod state: the IDs of linked built-in mods that startup auto-selected because an enabled mod requires them, set once at startup from the linked built-ins and read by live switch reconciliation to keep them active."
+  },
   "__private/platform.rs::PLATFORM": {
     "type": "OnceLock<Platform>",
     "category": "set-once socket",
@@ -39,20 +44,15 @@
     "category": "reentrancy guard",
     "reason": "Per-thread flag marking that a retained mod callback is currently running under CallbackOwner containment so the panic hook knows the unwind will be caught and reported."
   },
-  "client/arm_pose.rs::TEST_POSES": {
-    "type": "std::cell::Cell<Option<&'static[PoseInfo]>>",
-    "category": "Parts lookup table",
-    "reason": "Thread-local test lookup of installed Parts metadata by engine-issued slot."
-  },
   "client/client_reload.rs::model_manager::ID": {
     "type": "LazyLock<Identifier>",
     "category": "immutable cache",
     "reason": "Immutable vanilla reload-boundary identifier, allocated once and shared by anchor declarations."
   },
-  "client/particle_keys.rs::resolved::EMPTY": {
-    "type": "OnceLock<Particles>",
-    "category": "immutable cache",
-    "reason": "Empty or set-once resolved registry lookup returned when no installed Parts inventory supplies one."
+  "content/arm_pose.rs::TEST_POSES": {
+    "type": "std::cell::Cell<Option<&'static[PoseInfo]>>",
+    "category": "Parts lookup table",
+    "reason": "Thread-local test lookup of installed Parts metadata by engine-issued slot."
   },
   "content/crash.rs::CURRENT_CRASH_OWNER": {
     "type": "Cell<CrashOwner>",
@@ -90,7 +90,7 @@
     "reason": "Test installations retain one resolved block table per distinct payload, shared by full equality, so repeated fixtures do not each keep a copy; production builds keep their one install's own table."
   },
   "content/registry_keys.rs::share_names::SHARED": {
-    "type": "std::sync::Mutex<Vec<Arc<Table>>>",
+    "type": "std::sync::Mutex<Vec<Names>>",
     "category": "test-support",
     "reason": "Test installations retain one registry key table per distinct payload, shared by full equality, so repeated fixtures do not each keep a copy; compiled only for tests and the testing feature, so production builds hold no pool."
   },
@@ -98,6 +98,11 @@
     "type": "OnceLock<Option<Backend>>",
     "category": "set-once socket",
     "reason": "Set-once platform callback registration; mutable platform storage lives above the engine."
+  },
+  "item/item_stack.rs::INSTANCE_IDENTITY_COMPONENTS": {
+    "type": "std::sync::OnceLock<Vec<String>>",
+    "category": "set-once socket",
+    "reason": "Frozen sorted list of custom component IDs registered with per_stack_instance_identity, installed once during register_components so mod_api::ItemStack::split strips them on a partial split."
   },
   "parts/attachment_types.rs::attachment_sync_projection::COMPONENTS": {
     "type": "std::cell::RefCell<[String;2]>",
@@ -219,6 +224,11 @@
     "category": "scratch buffer",
     "reason": "Per-thread reusable inside-block collector storage, lent exclusively to one sweep and returned empty; a nested sweep takes its own, and no callback runs under the borrow."
   },
+  "world/particle_keys.rs::resolved::EMPTY": {
+    "type": "OnceLock<Particles>",
+    "category": "immutable cache",
+    "reason": "Empty or set-once resolved registry lookup returned when no installed Parts inventory supplies one."
+  },
   "world/scheduler.rs::allocate::NEXT_ID": {
     "type": "AtomicU64",
     "category": "monotonic counter",
@@ -258,5 +268,15 @@
     "type": "OnceLock<()>",
     "category": "set-once socket",
     "reason": "One-shot latch ensuring installed TicketActivation startup authority can only be claimed once before native mods load."
+  },
+  "client/widgets_label.rs::LAYOUT_CACHE": {
+    "type": "RefCell<Vec<LayoutEntry>>",
+    "category": "bounded layout cache",
+    "reason": "Per-thread cache of the last split label layouts keyed by message, width and row budget, so a steady frame reuses the styled lines and their measured widths instead of re-splitting; it holds no live registration or world state."
+  },
+  "client/widgets_label.rs::default_font::FONT": {
+    "type": "OnceLock<Option<Identifier>>",
+    "category": "immutable lookup cache",
+    "reason": "The default GUI font identifier parsed once on first use; it never changes after initialization."
   }
 }

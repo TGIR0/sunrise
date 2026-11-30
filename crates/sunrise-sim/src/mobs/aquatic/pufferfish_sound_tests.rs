@@ -94,7 +94,10 @@ fn a_flopping_fish_plays_at_its_voice_pitch_or_in_silence() {
                 let mut events = Vec::new();
                 let mut test_level = crate::health::TestLevel::new(0);
                 ai_step(&mut m, w, &mut test_level.level(), &mut events);
-                assert!(!m.ground.on_ground && m.velocity.y > 0.0, "{name} hops");
+                assert!(
+                    !m.ground.on_ground && m.core.velocity.y > 0.0,
+                    "{name} hops"
+                );
                 let played = sounds(&events);
                 if silent {
                     assert!(played.is_empty(), "a silent {name} flops in silence");
@@ -124,6 +127,7 @@ fn the_fish_ai_never_plays_the_players_sting() {
         let p = crate::mobs::world::test_player(Vec3::new(0.5, 64.0, 0.5));
         let world = MobWorld {
             side: crate::motion::dry_side(),
+            variant_tables: None,
             player: Some(p),
             ..w.clone()
         };

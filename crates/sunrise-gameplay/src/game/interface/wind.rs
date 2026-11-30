@@ -72,7 +72,7 @@ impl VehicleWinds {
         ) {
             return None;
         }
-        let i = self.before.iter().position(|w| w.id == id)?;
+        let i = self.before.iter().position(|w| w.core.id == id)?;
         Some(self.before.swap_remove(i))
     }
 }
@@ -241,7 +241,7 @@ impl ServerGame<'_> {
     /// `Player.itemAttackInteraction` applies trigger-only held-item effects
     /// after an EnderDragonPart is successfully hit.
     pub(in crate::game::server_side) fn post_attack_dragon_burst(&mut self) {
-        if let Some(id) = self.common.dragon.as_ref().map(|dragon| dragon.id) {
+        if let Some(id) = self.common.entities.dragon.as_ref().map(|dragon| dragon.id) {
             let held = self.common.held().cloned();
             let motion = self
                 .common
@@ -265,6 +265,7 @@ impl ServerGame<'_> {
     ) {
         let Some(d) = self
             .common
+            .entities
             .dragon
             .as_ref()
             .filter(|d| self.server.combat.0.visits(d.id))
@@ -276,6 +277,7 @@ impl ServerGame<'_> {
         let exposure = self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
         let Some((id, mut push)) = self
             .common
+            .entities
             .dragon
             .as_ref()
             .and_then(|d| Some((d.id, d.explosion_knockback(center, radius, exposure)?)))
@@ -286,7 +288,7 @@ impl ServerGame<'_> {
             *component *= f64::from(multiplier);
         }
         self.native_explosion_knockback(self.common.dim.id(), center, blocks, Some(id), &mut push);
-        if let Some(d) = self.common.dragon.as_mut() {
+        if let Some(d) = self.common.entities.dragon.as_mut() {
             d.velocity = Vec3::new(
                 d.velocity.x + push[0],
                 d.velocity.y + push[1],
@@ -320,15 +322,21 @@ impl ServerGame<'_> {
         // The charge owner is the indirect source of the explosion.
         let owner = match p.owner {
             Some(Who::Player) => Some(self.own_entity_id() as u32),
-            Some(Who::Mob(id)) => self.common.mobs.iter().any(|m| m.id == id).then_some(id),
+            Some(Who::Mob(id)) => self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .any(|m| m.core.id == id)
+                .then_some(id),
             None => None,
         };
         let cause = BurstCause {
-            source: Some(p.id),
+            source: Some(p.core.id),
             owner,
         };
         self.server.wind_source = Some(p.join_seq());
-        let silent = self.entity_silent(p.id);
+        let silent = self.entity_silent(p.core.id);
         let burst = self.wind_burst(
             center,
             radius,
@@ -342,10 +350,10 @@ impl ServerGame<'_> {
         // Projectile.onHit posts PROJECTILE_LAND after onHitEntity/onHitBlock (not above top).
         match hit {
             Hit::Entity { at, .. } => {
-                self.projectile_landed_event(p.id, p.owner, [at.x, at.y, at.z]);
+                self.projectile_landed_event(p.core.id, p.owner, [at.x, at.y, at.z]);
             }
             Hit::Block { pos, face, .. } if face != [0; 3] => {
-                self.projectile_block_landed_event(p.id, p.owner, pos);
+                self.projectile_block_landed_event(p.core.id, p.owner, pos);
             }
             _ => {}
         }
@@ -354,8 +362,8 @@ impl ServerGame<'_> {
     /// The boats and minecarts of this tick's projectile pass.
     pub(in crate::game::server_side) fn vehicle_winds(&self) -> VehicleWinds {
         VehicleWinds {
-            vehicles: (self.common.boats.iter().map(|b| b.id))
-                .chain(self.common.carts.iter().map(|c| c.id))
+            vehicles: (self.common.entities.boats.iter().map(|b| b.core.id))
+                .chain(self.common.entities.carts.iter().map(|c| c.core.id))
                 .collect(),
             before: Vec::new(),
         }
@@ -364,14 +372,14 @@ impl ServerGame<'_> {
     /// discard, which leaves the vehicle row in place until commit.
     pub(in crate::game) fn wind_vehicle_broken(&self, hit: Hit) -> bool {
         matches!(hit, Hit::Entity { who: Who::Mob(id), .. }
-            if !self.boats.iter().any(|b| b.id == id) && !self.carts.iter().any(|c| c.id == id))
+            if !self.entities.boats.iter().any(|b| b.core.id == id) && !self.entities.carts.iter().any(|c| c.core.id == id))
     }
 
     /// AbstractWindCharge bursts above the world's top without hitting anything.
     pub(in crate::game) fn wind_ceiling_contact(&self, p: &Projectile) -> Option<Hit> {
-        above_the_top(self.common.world.shape, p.position.y).then_some(Hit::Block {
+        above_the_top(self.common.world.shape, p.core.position.y).then_some(Hit::Block {
             pos: [0; 3],
-            at: p.position,
+            at: p.core.position,
             face: [0; 3],
         })
     }
@@ -401,7 +409,7 @@ impl ServerGame<'_> {
     /// `AbstractWindCharge.onHitEntity`: one point of damage.
     pub(in crate::game::server_side) fn wind_charge_damage(&mut self, p: &Projectile, who: Who) {
         let owner_breeze = matches!(p.owner, Some(Who::Mob(id))
-            if self.mobs.iter().any(|m| m.id == id && m.species() == Species::Breeze));
+            if self.entities.mobs.iter().any(|m| m.core.id == id && m.species() == Species::Breeze));
         match who {
             Who::Player => {
                 if self.mob_hits_player(
@@ -429,7 +437,7 @@ impl ServerGame<'_> {
                         );
                     };
                     if mod_api::__private::enabled_listened(mod_api::HookId::LivingDeath)
-                        && self.server.combat.0.attack().projectile != Some(p.id as i32)
+                        && self.server.combat.0.attack().projectile != Some(p.core.id as i32)
                     {
                         let attack = self.projectile_attack(p);
                         self.with_attack(attack, hit);
@@ -439,7 +447,7 @@ impl ServerGame<'_> {
                 }
             }
             // Non-mob pickable target (stand, painting, frame, knot, cushion, vehicle, falling block).
-            Who::Mob(id) if !self.common.mobs.iter().any(|m| m.id == id) => {
+            Who::Mob(id) if !self.common.entities.mobs.iter().any(|m| m.core.id == id) => {
                 let info = sunrise_gameplay_common::game::creatures::projectile_targets::ProjectileHitInfo::from_projectile(
                     p,
                     "minecraft:wind_charge",
@@ -456,12 +464,14 @@ impl ServerGame<'_> {
                     attacker: p.owner,
                     from: Some([p.previous.x, p.previous.y, p.previous.z]),
                     direct: Some(p.entity_type()),
-                    attacker_species: owner_breeze.then_some(Species::Breeze),
+                    direct_on_fire: false,
+                    attacker_species: owner_breeze
+                        .then_some(sunrise_sim::mobs::species::vanilla_id(Species::Breeze)),
                 };
-                let Some(index) = self.common.mob_index.find(&self.common.mobs, id) else {
+                let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id) else {
                     return;
                 };
-                let m = &self.common.mobs[index];
+                let m = &self.common.entities.mobs[index];
                 // Breeze.isInvulnerableTo: its own kind's charges. A refused hit does
                 // not get kill credit, but `wind_charge_hit` still makes the burst.
                 if (owner_breeze && m.species() == Species::Breeze)
@@ -754,15 +764,15 @@ impl ServerGame<'_> {
         if late.is_empty() {
             return;
         }
-        let mut entities = self.take_entities();
-        for_each_entity_mut!(entities, entity => {
-            // Every burst of the tick pushed it, one after the other.
-            let id = entity.id();
-            for (_, push) in late.iter().filter(|(pushed, _)| *pushed == id) {
-                entity.push_from_explosion(*push);
-            }
+        self.with_taken_entities(|_, entities| {
+            for_each_entity_mut!(entities, entity => {
+                // Every burst of the tick pushed it, one after the other.
+                let id = entity.id();
+                for (_, push) in late.iter().filter(|(pushed, _)| *pushed == id) {
+                    entity.push_from_explosion(*push);
+                }
+            });
         });
-        self.restore_entities(entities);
     }
     /// `ServerExplosion.hurtEntities` for the player: the push, less
     /// explosion knockback resistance, and `ServerPlayer.onExplosionHit`.
@@ -981,10 +991,10 @@ impl ServerGame<'_> {
         }
         let breeze = self.server.combat.0.explosion_source.is_some_and(|id| {
             self.common
-                .creatures
+                .entities
                 .projectiles
                 .iter()
-                .any(|p| p.id == id && p.kind == ProjectileKind::BreezeWindCharge)
+                .any(|p| p.core.id == id && p.kind == ProjectileKind::BreezeWindCharge)
         });
         if breeze
             && !self
@@ -1128,10 +1138,8 @@ pub(in crate::game) mod tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            id: 1,
-            position: Vec3::ZERO,
+            core: sunrise_sim::entity_core::EntityCore::new(1, Vec3::ZERO, Vec3::ZERO),
             previous: Vec3::ZERO,
-            velocity: Vec3::ZERO,
             fuse: 80,
             ticks: 0,
             ground: Default::default(),
@@ -1144,7 +1152,6 @@ pub(in crate::game) mod tests {
             power: 4.0,
             used_portal: false,
             block_state: None,
-            join: Default::default(),
         };
         assert!(Entity::ticks_after_projectiles(&tnt));
         let arrow = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
@@ -1154,9 +1161,9 @@ pub(in crate::game) mod tests {
     #[test]
     fn a_deflected_projectile_turns_around_at_half_speed() {
         let mut p = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
-        p.velocity = Vec3::new(2.0, -1.0, 0.0);
+        p.core.velocity = Vec3::new(2.0, -1.0, 0.0);
         reverse(&mut p);
-        assert!((p.velocity.x + 1.0).abs() < 1e-9 && (p.velocity.y - 0.5).abs() < 1e-9);
+        assert!((p.core.velocity.x + 1.0).abs() < 1e-9 && (p.core.velocity.y - 0.5).abs() < 1e-9);
         assert!((170.0..190.0).contains(&p.yaw));
     }
 }

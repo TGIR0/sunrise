@@ -1,8 +1,5 @@
-#![cfg(test)]
-use sunrise_core::geometry::Aabb;
-use sunrise_core::geometry::Vec3;
-use sunrise_sim::mobs::Who;
-#[cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod arrow_hit_sound_tests {
     use std::fmt::Write as _;
     use std::path::PathBuf;
@@ -145,7 +142,7 @@ pub(crate) mod arrow_hit_sound_tests {
                     .unwrap();
                 receivers.push(rx);
             }
-            let mut body = PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0)).unwrap();
+            let mut body = PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0));
             body.entity_id = victim as i32;
             game.server
                 .lan
@@ -190,10 +187,10 @@ pub(crate) mod arrow_hit_sound_tests {
                 Some(Who::Player),
             );
             arrow.guest = Some(shooter);
-            arrow.velocity = Vec3::new(0.0, -1.0, 0.0);
+            arrow.core.velocity = Vec3::new(0.0, -1.0, 0.0);
             if case.silent {
                 game.persist.raw.insert(
-                    arrow.id,
+                    arrow.core.id,
                     sunrise_core::nbt::Tag::compound([("Silent", sunrise_core::nbt::Tag::Byte(1))]),
                 );
             }
@@ -253,15 +250,17 @@ pub(crate) mod arrow_hit_sound_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use sunrise_command::args::GameMode;
+    use sunrise_core::geometry::{Aabb, Vec3};
     use sunrise_game_data::gamerules::Value;
     use sunrise_gameplay::game::native_entity_refs::tests::{
         bind_local_player, fixture_resident_column, run_fresh_cases, run_with_game_stack,
     };
     use sunrise_gameplay::game::native_guest_turn_tests::with_guests;
     use sunrise_gameplay::game::server_side::lan_pvp::{Strike, Sweep, Victim};
+    use sunrise_gameplay_common::game::native_server::NativeServerGameExt1 as _;
     use sunrise_items::items::ItemStack;
+    use sunrise_sim::mobs::Who;
     use sunrise_sim::{
         mobs::Mob,
         motion::PlayerMotion,
@@ -297,7 +296,7 @@ mod tests {
     /// A fresh survival body for guest `conn` (entity `conn`), where `with_guests` stands it.
     fn fresh_body(game: &mut sunrise_gameplay::game::ServerGame<'_>, conn: u32) {
         let mut body =
-            sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0)).unwrap();
+            sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0));
         body.entity_id = conn as i32;
         game.server
             .lan
@@ -347,15 +346,16 @@ mod tests {
                 strike.amount = 5.0;
                 strike.damage_type = "minecraft:mace_smash".into();
                 let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
-                game.mobs
+                game.entities
+                    .mobs
                     .push(Mob::new(41, cow, Vec3::new(3.0, 64.0, 5.0), 0.0));
-                let bystander_health = game.mobs[0].health;
+                let bystander_health = game.entities.mobs[0].health;
                 assert!(game.pvp_land(Victim::Guest(13), &strike).is_some());
                 let victim = game.server.lan.as_ref().unwrap().hub.guest(13).unwrap();
                 // CombatRules.getDamageAfterAbsorb: full diamond blocks 0.75 of a 5-point
                 // hit; Breach IV subtracts 0.60 from that fraction, leaving 4.25 damage.
                 assert_eq!(victim.health, 15.75);
-                assert_eq!(game.mobs[0].health, bystander_health);
+                assert_eq!(game.entities.mobs[0].health, bystander_health);
             });
         });
     }
@@ -375,7 +375,7 @@ mod tests {
                 fixture_resident_column(&mut game.world, (0, 0));
                 ready_victim(game, false);
                 let start = Vec3::new(1.0, 65.0, 5.0);
-                game.player = Some(PlayerMotion::new(game.motion, start).unwrap());
+                game.player = Some(PlayerMotion::new(game.motion, start));
                 bind_local_player(game, 77, 77);
                 game.set_mode(GameMode::Survival);
                 let before = game.player.as_ref().unwrap().health.health();
@@ -389,9 +389,9 @@ mod tests {
                     at,
                     Some(Who::Player),
                 );
-                arrow.id = 90;
+                arrow.core.id = 90;
                 arrow.previous = start;
-                arrow.velocity = Vec3::new(2.0, 0.0, 0.0);
+                arrow.core.velocity = Vec3::new(2.0, 0.0, 0.0);
                 game.projectile_hits_player(
                     &arrow,
                     Hit::Entity {
@@ -541,4 +541,3 @@ mod tests {
         });
     }
 }
-use sunrise_gameplay_common::game::native_server::NativeServerGameExt1 as _;

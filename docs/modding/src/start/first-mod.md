@@ -24,6 +24,10 @@ cargo sunrise-mod new greeter --template native
 cd greeter
 ```
 
+You can also fill in the [mod generator](https://playsunrise.net/mods/generator) on the website: it makes the
+same project as a `.zip` in your browser, with your mod's name, ID, description, authors, licence and SDK build.
+Unzip it and `cd` into the folder.
+
 The tool records the current Nightly's exact Sunrise build in `sunrise-mod.toml` and fetches that build's
 signed [SDK](../reference/sdk.md), which gives your code the API it can call. To start from a different build,
 pass [`--sunrise <build>`](../reference/sdk/03-in-a-project.md#build-names) when you make the project. Open
@@ -97,8 +101,14 @@ never builds with another compiler.
 
 A mod with crates.io dependencies is compiled with them, as `cargo build` would, and `build` pins them in
 `Cargo.lock` the first time. After you change `Cargo.toml`, `cargo sunrise-mod build --update-lock` resolves again.
-When a build stops on a package the lock doesn't pin, its error ends with that command. The
-[build log](../how-to/native-mods/04-what-the-launcher-does.md#build-log) shows the compiler's output when a build fails.
+When a build stops on a package the lock doesn't pin, its error ends with that command.
+If compilation fails, look for `Build log:` in the error. It points to the compiler output in
+`work/<mod-id>-<checkout-hash>/build.log` inside the tool's cache.
+
+Use `cargo sunrise-mod build --verbose` (or `-v`) to see compiler stderr live without losing the build log.
+Use `cargo sunrise-mod build --timings` to get the path to Cargo's retained HTML report on stderr after a
+successful Cargo build. It measures Cargo's compile units; the direct Rust routes do not run Cargo and say
+so instead. Both flags are for native mods only.
 
 The template also writes `.github/workflows/sunrise-release.yml`. To publish your mod, see
 [Releasing](../how-to/publish.md#releasing).

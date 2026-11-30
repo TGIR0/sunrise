@@ -25,14 +25,14 @@ impl crate::game::ClientGame<'_> {
             // Where the other players' entities are (harnesses check movement).
             // What the other players hold and wear, as this client draws them.
             "player_equipment": self
-                .mobs
+                .entities.mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)))
+                .filter(|m| r.level_players.contains_key(&(m.core.id as i32)))
                 .map(|m| {
                     let e = &m.extra;
                     let armor = sunrise_items::equipment::ARMOR.map(|slot| e.slot_id(slot));
                     serde_json::json!({
-                        "id": m.id,
+                        "id": m.core.id,
                         "swinging": m.ai.swinging,
                         "using": m.extra.using_item,
                         "armor": armor,
@@ -49,17 +49,17 @@ impl crate::game::ClientGame<'_> {
                 .collect::<Vec<_>>(),
             // The other players this client draws dead (lying down, after EntityEvent DEATH).
             "dead_players": self
-                .mobs
+                .entities.mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)) && !m.alive())
-                .map(|m| m.id)
+                .filter(|m| r.level_players.contains_key(&(m.core.id as i32)) && !m.alive())
+                .map(|m| m.core.id)
                 .collect::<Vec<_>>(),
             // The other players this client draws lying in a bed (SLEEPING_POS).
             "lying_players": self
-                .mobs
+                .entities.mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)) && m.extra.ints[1] != 0)
-                .map(|m| m.id)
+                .filter(|m| r.level_players.contains_key(&(m.core.id as i32)) && m.extra.ints[1] != 0)
+                .map(|m| m.core.id)
                 .collect::<Vec<_>>(),
             // The player's own model exists (third person and the inventory draw it).
             "player_model": self.client.player_model.is_some(),
@@ -190,11 +190,12 @@ impl crate::game::ClientGame<'_> {
         // Build once: resolving each player must not scan every level entity.
         let players: HashMap<_, _> = self
             .common
+            .entities
             .mobs
             .iter()
             .enumerate()
             .filter(|(_, m)| &*m.kind.id == "minecraft:player")
-            .map(|(i, m)| (m.id, i))
+            .map(|(i, m)| (m.core.id, i))
             .collect();
         for (id, uuid) in level {
             let Some(&i) = players.get(&id) else {
@@ -204,7 +205,7 @@ impl crate::game::ClientGame<'_> {
                 skins::drawable_skin(uuid, skins.get(&uuid), true, |sprite| {
                     self.again_skin(sprite)
                 });
-            let mob = &mut self.common.mobs[i];
+            let mob = &mut self.common.entities.mobs[i];
             mob.skin = Some(skin.to_owned());
             mob.slim = is_slim;
             mob.cape = cape.map(str::to_owned);
@@ -233,6 +234,7 @@ impl crate::game::ClientGame<'_> {
         // player's, never required to be signed.
         let mannequins: Vec<(usize, sunrise_client::skins::Textures)> = self
             .common
+            .entities
             .mobs
             .iter()
             .enumerate()
@@ -278,7 +280,7 @@ impl crate::game::ClientGame<'_> {
         for (i, skin, slim) in resolved {
             let skin = skin.filter(|s| !s.starts_with("skins/") || self.again_skin(s));
             // Resolution and atlas uploads do not insert or remove mobs.
-            let mob = &mut self.common.mobs[i];
+            let mob = &mut self.common.entities.mobs[i];
             mob.slim = slim && skin.is_some();
             mob.skin = skin;
         }

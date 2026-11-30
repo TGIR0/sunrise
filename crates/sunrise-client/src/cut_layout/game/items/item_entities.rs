@@ -10,9 +10,16 @@ pub(crate) mod destroyed_contents_tests {
 
     /// The motion of each spilled stack, in the order the spill made them.
     fn spilled_motions(game: &sunrise_gameplay::game::ServerGame<'_>) -> Vec<[f64; 3]> {
-        game.dropped
+        game.entities
+            .dropped
             .iter()
-            .map(|item| [item.velocity.x, item.velocity.y, item.velocity.z])
+            .map(|item| {
+                [
+                    item.core.velocity.x,
+                    item.core.velocity.y,
+                    item.core.velocity.z,
+                ]
+            })
             .collect()
     }
 
@@ -26,7 +33,8 @@ pub(crate) mod destroyed_contents_tests {
     #[ignore = "daily"]
     fn spilled_stacks_rise_from_their_own_randoms() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let at = Vec3::new(8.5, 70.0, 8.5);
         let stacks = ["minecraft:stone", "minecraft:dirt", "minecraft:glass"]
             .into_iter()
@@ -34,7 +42,7 @@ pub(crate) mod destroyed_contents_tests {
             .collect();
         let mut level = game.world.random.clone();
         game.spawn_destroyed_contents(stacks);
-        let motions = spilled_motions(&game);
+        let motions = spilled_motions(&*game);
         assert_eq!(motions.len(), 3);
         for motion in &motions {
             assert_eq!(motion[1], 0.2, "the four-argument constructor rises 0.2");
@@ -56,7 +64,8 @@ pub(crate) mod destroyed_contents_tests {
     #[ignore = "daily"]
     fn a_damaged_shulker_box_spills_its_stacks_upward() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.world.chunks.insert(
@@ -64,7 +73,7 @@ pub(crate) mod destroyed_contents_tests {
             std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
         );
         let feet = Vec3::new(8.5, 70.0, 8.5);
-        game.player = Some(sunrise_sim::motion::PlayerMotion::new(game.motion, feet).unwrap());
+        game.player = Some(sunrise_sim::motion::PlayerMotion::new(game.motion, feet));
         game.update_chunk_tickets();
         let boxed = sunrise_items::item_data::parse_stack(
             r#"{id:"minecraft:shulker_box",count:1,components:{"minecraft:container":[
@@ -75,9 +84,10 @@ pub(crate) mod destroyed_contents_tests {
         .unwrap()
         .unwrap();
         game.spawn_item(boxed, [8.5, 70.0, 8.5], [0.0; 3], 0);
-        assert_eq!(game.dropped.len(), 1);
+        assert_eq!(game.entities.dropped.len(), 1);
         assert!(game.run_command("damage @e[type=minecraft:item,limit=1] 100 minecraft:generic"));
         let mut spilled: Vec<_> = game
+            .entities
             .dropped
             .iter()
             .map(|item| (item.stack.item.to_string(), item.stack.count))
@@ -91,8 +101,8 @@ pub(crate) mod destroyed_contents_tests {
                 ("minecraft:stone".to_owned(), 2)
             ]
         );
-        for item in &game.dropped {
-            assert_eq!(item.velocity.y, 0.2, "{item:?}");
+        for item in &game.entities.dropped {
+            assert_eq!(item.core.velocity.y, 0.2, "{item:?}");
         }
     }
 }
@@ -110,11 +120,12 @@ pub(crate) mod escape_tests {
     #[ignore = "daily"]
     fn an_item_escapes_a_block_at_its_own_randoms_speed() {
         let mut game_resources = None;
-        let mut game = server_game(&mut game_resources);
+        let mut fixture = server_game(&mut game_resources);
+        let game = fixture.game_mut();
         let feet = sunrise_core::geometry::Vec3::new(8.5, 70.0, 8.5);
-        game.player = Some(sunrise_sim::motion::PlayerMotion::new(game.motion, feet).unwrap());
+        game.player = Some(sunrise_sim::motion::PlayerMotion::new(game.motion, feet));
         crate::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
-            &mut game,
+            game,
             sunrise_core::position::ChunkPos::new(0, 0),
         );
         game.update_chunk_tickets();
@@ -128,15 +139,15 @@ pub(crate) mod escape_tests {
         game.world.set(8, 64, 8, stone).unwrap();
         let stack = ItemStack::new("minecraft:stone", 2);
         game.spawn_item(stack, [8.5, 64.4, 8.5], [0.0, 0.0, 0.0], 10);
-        let item = game.dropped.last_mut().unwrap();
+        let item = game.entities.dropped.last_mut().unwrap();
         item.random = sunrise_core::random::LegacyRandom::new(12345);
         let mut level = game.world.random.clone();
         game.server.ticked_entities_through = u32::MAX;
         game.tick_items();
-        let item = game.dropped.last().unwrap();
+        let item = game.entities.dropped.last().unwrap();
         // Up is the nearest open side. Independent Java Random(12345):
         // nextFloat()*0.2F+0.1F, widened before multiplying by widened 0.98F.
-        assert_eq!(item.velocity.y, f64::from_bits(0x3fc5_9ef4_570f_5500));
+        assert_eq!(item.core.velocity.y, f64::from_bits(0x3fc5_9ef4_570f_5500));
         assert_eq!(item.random.clone().next_float().to_bits(), 0x3f03_61b3);
         assert_eq!(game.world.random.next_float(), level.next_float());
     }
@@ -176,9 +187,9 @@ pub(crate) mod expire_tests {
 
     fn drop_at_age(game: &mut ServerGame<'_>, name: &str, age: i32) -> u32 {
         game.push_item_entity(ItemStack::new(name, 1), AT, Some([0.0; 3]), 0, None);
-        let item = game.dropped.last_mut().unwrap();
+        let item = game.entities.dropped.last_mut().unwrap();
         item.age = age;
-        let id = item.id;
+        let id = item.core.id;
         game.native_joins_flush(false, 0);
         game.server.ticked_entities_through = id;
         id
@@ -210,7 +221,7 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
             if self.record_leave {
@@ -260,9 +271,10 @@ pub(crate) mod expire_tests {
                 // First expiry at age 6000: listeners add 60 + 40 -> lifespan 6100, age stays 6000.
                 game.tick_items();
                 let item = game
+                    .entities
                     .dropped
                     .iter()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                     .expect("extended item survives");
                 assert_eq!(item.age, 6000);
                 assert_eq!(item.lifespan, 6100);
@@ -280,21 +292,22 @@ pub(crate) mod expire_tests {
                 // The sum 6100 + 30000 fits a Java int but exceeds Short.MAX_VALUE - 1.
                 extra_a.store(30000, Ordering::Relaxed);
                 extra_b.store(0, Ordering::Relaxed);
-                game.dropped.last_mut().unwrap().age = 6099;
+                game.entities.dropped.last_mut().unwrap().age = 6099;
                 game.tick_items();
                 let item = game
+                    .entities
                     .dropped
                     .iter()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                     .expect("clamped item survives at age 6100 < 32766");
                 assert_eq!(item.age, 6100);
                 assert_eq!(item.lifespan, 32766);
 
                 // Reaching 32766 discards even when listeners still request extra life;
                 // entity_leave_level fires immediately at removal and does not duplicate on flush.
-                game.dropped.last_mut().unwrap().age = 32765;
+                game.entities.dropped.last_mut().unwrap().age = 32765;
                 game.tick_items();
-                assert!(!game.dropped.iter().any(|item| item.id == id));
+                assert!(!game.entities.dropped.iter().any(|item| item.core.id == id));
                 assert_eq!(
                     log.lock().unwrap().leaves.as_slice(),
                     &[(id, "minecraft:item".to_owned())]
@@ -333,9 +346,9 @@ pub(crate) mod expire_tests {
                 ] {
                     extra.store(extension, Ordering::Relaxed);
                     let id = drop_at_age(game, "minecraft:stone", age);
-                    game.dropped.last_mut().unwrap().lifespan = lifespan;
+                    game.entities.dropped.last_mut().unwrap().lifespan = lifespan;
                     game.tick_items();
-                    assert!(game.dropped.is_empty(), "extension {extension}");
+                    assert!(game.entities.dropped.is_empty(), "extension {extension}");
                     assert_eq!(
                         std::mem::take(&mut log.lock().unwrap().leaves),
                         [(id, "minecraft:item".to_owned())]
@@ -359,9 +372,12 @@ pub(crate) mod expire_tests {
     impl mod_api::Hooks for LeaveObserver {
         fn entity_leave_level(
             &self,
-            host: &mut dyn ServerHost,
+            host: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
+            let mod_api::HostSide::Server(host) = host else {
+                return;
+            };
             let next_age = host
                 .entity(self.0.next_drop.load(Ordering::Relaxed))
                 .and_then(|entity| host.item_entity(entity))
@@ -392,7 +408,7 @@ pub(crate) mod expire_tests {
                     *observed.heard.lock().unwrap(),
                     [(first, Some(5999)), (next, None)]
                 );
-                assert!(game.dropped.is_empty());
+                assert!(game.entities.dropped.is_empty());
                 game.native_leaves_flush();
                 assert_eq!(observed.heard.lock().unwrap().len(), 2);
             });
@@ -442,7 +458,7 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
             self.0.lock().unwrap().leaves.push(event.entity);
@@ -462,8 +478,10 @@ pub(crate) mod expire_tests {
             with_game(|game| {
                 expiry_level(game);
                 prepare_entity_ticking_neighborhood(game, ChunkPos::new(0, 0));
-                game.player =
-                    Some(PlayerMotion::new(game.motion, Vec3::new(AT[0], AT[1], AT[2])).unwrap());
+                game.player = Some(PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(AT[0], AT[1], AT[2]),
+                ));
                 game.update_chunk_tickets();
                 assert!(game.entity_ticking_area()(2, 2));
 
@@ -480,7 +498,7 @@ pub(crate) mod expire_tests {
                     };
 
                     game.tick_items();
-                    assert!(game.dropped.is_empty(), "{commit:?}");
+                    assert!(game.entities.dropped.is_empty(), "{commit:?}");
                     let picked_up: Vec<&str> = game
                         .inventory
                         .iter()
@@ -558,7 +576,7 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
             self.0.lock().unwrap().events.push(("leave", event.entity));
@@ -589,7 +607,7 @@ pub(crate) mod expire_tests {
                     };
 
                     game.tick_items();
-                    assert!(game.dropped.is_empty(), "{commit:?}");
+                    assert!(game.entities.dropped.is_empty(), "{commit:?}");
                     assert_eq!(
                         log.lock().unwrap().events,
                         [
@@ -642,9 +660,10 @@ pub(crate) mod expire_tests {
                 game.tick_items();
                 assert_eq!(*edited.lock().unwrap(), Some(true));
                 let item = game
+                    .entities
                     .dropped
                     .iter()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                     .expect("item survives at age 6000 < 6001");
                 assert_eq!(item.age, 6000);
                 assert_eq!(item.lifespan, 6001);
@@ -674,9 +693,12 @@ pub(crate) mod expire_tests {
 
         fn entity_leave_level(
             &self,
-            host: &mut dyn ServerHost,
+            host: mod_api::HostSide<'_>,
             event: &mut EntityLeaveLevelEvent<'_>,
         ) {
+            let mod_api::HostSide::Server(host) = host else {
+                return;
+            };
             let still_resident = host.entity(event.entity).is_some();
             self.left
                 .lock()
@@ -716,8 +738,8 @@ pub(crate) mod expire_tests {
                     let x = 2.5 + (idx % 10) as f64 * 1.1;
                     let z = 2.5 + ((idx / 10) % 10) as f64 * 1.1;
                     game.push_item_entity(stack, [x, 64.0, z], Some([0.0; 3]), 0, None);
-                    let item = game.dropped.last_mut().unwrap();
-                    let id = item.id;
+                    let item = game.entities.dropped.last_mut().unwrap();
+                    let id = item.core.id;
                     if idx % 2 == 0 {
                         item.age = 5999;
                         expected_expired.push(id);
@@ -756,7 +778,12 @@ pub(crate) mod expire_tests {
                         "departed item {id} must not resolve during entity_leave_level"
                     );
                 }
-                let survivors: Vec<u32> = game.dropped.iter().map(|item| item.id).collect();
+                let survivors: Vec<u32> = game
+                    .entities
+                    .dropped
+                    .iter()
+                    .map(|item| item.core.id)
+                    .collect();
                 assert_eq!(survivors, expected_survivors);
                 // Baseline before Row 5 was 404,829 allocations (O(KN) ItemCells rebuilds + stack clones).
                 assert!(
@@ -817,10 +844,10 @@ pub(crate) mod expire_tests {
                     let stack = ItemStack::new("minecraft:diamond_sword", 1);
                     let x = 2.5 + idx as f64 * 2.0;
                     game.push_item_entity(stack, [x, 64.0, 2.5], Some([0.0; 3]), 0, None);
-                    let item = game.dropped.last_mut().unwrap();
+                    let item = game.entities.dropped.last_mut().unwrap();
                     item.age = age;
-                    ids.push(item.id);
-                    game.server.ticked_entities_through = item.id;
+                    ids.push(item.core.id);
+                    game.server.ticked_entities_through = item.core.id;
                 }
                 game.native_joins_flush(false, 0);
 
@@ -829,8 +856,8 @@ pub(crate) mod expire_tests {
                 // First expiring drop sees all 3 live drops; second expiring drop sees only 2
                 // (itself + the non-expiring survivor), never the first already-expired drop.
                 assert_eq!(*counts.lock().unwrap(), vec![(ids[0], 3), (ids[1], 2)]);
-                assert_eq!(game.dropped.len(), 1);
-                assert_eq!(game.dropped[0].id, ids[2]);
+                assert_eq!(game.entities.dropped.len(), 1);
+                assert_eq!(game.entities.dropped[0].core.id, ids[2]);
             });
         });
     }

@@ -7,7 +7,6 @@ use sunrise_core::position::ChunkPos;
 use sunrise_gameplay::game::server_side::persist::ChunkKey;
 use sunrise_gameplay_common::game::GameGameExt1;
 use sunrise_gameplay_common::game::commands_common::Target;
-#[cfg(test)]
 use sunrise_sim::entity_nbt;
 use sunrise_sim::save::uuid_text;
 use {
@@ -179,14 +178,14 @@ fn collect_projectile_uuids(
     game: &sunrise_gameplay::game::ServerGame<'_>,
 ) -> HashMap<String, (usize, u32)> {
     let mut by_uuid = HashMap::new();
-    for (idx, p) in game.creatures.projectiles.iter().enumerate() {
+    for (idx, p) in game.entities.projectiles.iter().enumerate() {
         let ints = game
             .persist
-            .uuid_of(p.id)
-            .unwrap_or_else(|| panic!("projectile {} missing persisted UUID", p.id));
+            .uuid_of(p.core.id)
+            .unwrap_or_else(|| panic!("projectile {} missing persisted UUID", p.core.id));
         let uuid = uuid_text(ints);
         assert!(
-            by_uuid.insert(uuid.clone(), (idx, p.id)).is_none(),
+            by_uuid.insert(uuid.clone(), (idx, p.core.id)).is_none(),
             "duplicate resident projectile UUID: {uuid}"
         );
     }
@@ -280,7 +279,7 @@ pub(crate) fn run_a_moved_thrown_item_projectile_saves_its_loaded_item() {
         game.remove_unloading_entities(&keys);
         game.server.save.0.flush().unwrap();
         assert!(
-            game.creatures.projectiles.is_empty(),
+            game.entities.projectiles.is_empty(),
             "chunk unload failed to remove resident projectiles"
         );
         for case in &cases {

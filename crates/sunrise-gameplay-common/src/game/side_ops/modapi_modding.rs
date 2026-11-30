@@ -5,8 +5,8 @@ use core::ops::ControlFlow;
 use mod_api::{
     BlockCapabilitySite, BlockEntityRef, BlockFace, BlockSide, CollisionFlags, Compound,
     DatapackRegistrySet, DimensionKey, EntityReadError, EntityRef, EntityResidency, EntityTypeKey,
-    EquipmentSlot, ItemEntityRef, LevelReadError, LevelRef, LivingRef, MainHand, MenuRef,
-    PlayerRef, SupportType, WorldEpoch, client::first_person::Hand,
+    EquipmentSlot, Hand, ItemEntityRef, LevelReadError, LevelRef, LivingRef, MainHand, MenuRef,
+    PlayerRef, SupportType, WorldEpoch,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -147,6 +147,16 @@ pub trait ModapiModdingSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     #[inline(always)]
+    fn side_remote_fire_damage<'s>(
+        &'s self,
+    ) -> Option<&'s sunrise_sim::item_damage::ResolvedDamageType>
+    where
+        '__sg: 's,
+    {
+        <Self::State as SideOps>::side_remote_fire_damage(self.side_state())
+    }
+
+    #[inline(always)]
     fn side_server_registry_protocol_id(
         &self,
         registry: &Identifier,
@@ -212,8 +222,8 @@ pub trait ModapiModdingSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
         <Self::State as SideOps>::side_entity_residency(self, entity)
     }
 
-    fn side_entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
-        <Self::State as SideOps>::side_entity_velocity(self, entity)
+    fn side_entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        <Self::State as SideOps>::side_entity_delta_movement(self, entity)
     }
 
     fn side_item_combat_actor(&self, actor: LivingRef) -> Option<(bool, bool, f64, bool)> {
@@ -240,6 +250,14 @@ pub trait ModapiModdingSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
 
     fn side_received_registry_datapacks(&self) -> Option<Arc<DatapackRegistrySet>> {
         <Self::State as SideOps>::side_received_registry_datapacks(self.side_state())
+    }
+
+    #[inline(always)]
+    fn side_custom_tag_source<'s>(&'s self) -> crate::game::native_tags::CustomTagSource<'s>
+    where
+        '__sg: 's,
+    {
+        <Self::State as SideOps>::side_custom_tag_source(self.side_state())
     }
 
     fn side_level_handle_current(&self, level: LevelRef) -> bool {
@@ -534,6 +552,7 @@ pub trait SideOps: Sized {
     ) -> Option<&sunrise_level::effects::PlayerEffects>;
     fn side_guest_used_hand(&self, conn: u32) -> Option<sunrise_sim::first_person_sim::Hand>;
     fn side_remote_registry_names(&self) -> Option<sunrise_protocol::registry::SyncedNames<'_>>;
+    fn side_remote_fire_damage(&self) -> Option<&sunrise_sim::item_damage::ResolvedDamageType>;
     fn side_server_registry_protocol_id(
         &self,
         registry: &Identifier,
@@ -560,7 +579,7 @@ pub trait SideOps: Sized {
     fn side_entity_level(game: &Self::Game<'_>, entity: EntityRef) -> Option<LevelRef>;
     fn side_entity_main_arm(game: &Self::Game<'_>, entity: EntityRef) -> Option<MainHand>;
     fn side_entity_residency(game: &Self::Game<'_>, entity: EntityRef) -> EntityResidency;
-    fn side_entity_velocity(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]>;
+    fn side_entity_delta_movement(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]>;
     fn side_item_combat_actor(
         game: &Self::Game<'_>,
         actor: LivingRef,
@@ -579,6 +598,9 @@ pub trait SideOps: Sized {
     ) -> Option<Arc<DatapackRegistrySet>>;
     fn side_received_registry_datapacks(&self) -> Option<Arc<DatapackRegistrySet>> {
         None
+    }
+    fn side_custom_tag_source(&self) -> crate::game::native_tags::CustomTagSource<'_> {
+        crate::game::native_tags::CustomTagSource::None
     }
     fn side_level_handle_current(game: &Self::Game<'_>, level: LevelRef) -> bool;
     fn side_level_is_raining_at(

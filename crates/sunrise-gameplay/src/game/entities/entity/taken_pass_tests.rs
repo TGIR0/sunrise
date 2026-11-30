@@ -134,34 +134,44 @@ pub fn assert_mob_spawn_survives(
             0.0,
         );
         mob.no_ai = true;
-        game.mobs.push(mob);
+        game.entities.mobs.push(mob);
     }
     balance.drain_balanced();
-    let mut expected: Vec<_> = game.mobs.iter().map(|mob| (mob.id, mob.join)).collect();
+    let mut expected: Vec<_> = game
+        .entities
+        .mobs
+        .iter()
+        .map(|mob| (mob.core.id, mob.core.join))
+        .collect();
     with_spawn(spawn, || action(game));
     assert!(
         balance.drain_balanced() > 0,
         "actual caller did not emit its lift"
     );
     let index = game
+        .entities
         .mobs
         .iter()
-        .position(|m| m.id == SPAWNED)
+        .position(|m| m.core.id == SPAWNED)
         .expect("nested spawn was dropped");
-    assert_eq!(game.mobs[index].age, 0, "spawn ticked in the current pass");
-    let join = game.mobs[index].join;
+    assert_eq!(
+        game.entities.mobs[index].age, 0,
+        "spawn ticked in the current pass"
+    );
+    let join = game.entities.mobs[index].core.join;
     expected.push((SPAWNED, join));
     assert_eq!(
-        game.mobs
+        game.entities
+            .mobs
             .iter()
-            .map(|mob| (mob.id, mob.join))
+            .map(|mob| (mob.core.id, mob.core.join))
             .collect::<Vec<_>>(),
         expected,
         "caller changed survivor identity or spawn admission order"
     );
-    let mut original = game.mobs.lift();
+    let mut original = game.entities.mobs.lift();
     let spawned = original.extract(join).unwrap();
-    game.mobs.push(spawned);
+    game.entities.mobs.push(spawned);
     if !game.world.chunks.contains_key(&(0, 0)) {
         game.world.chunks.insert(
             (0, 0),
@@ -169,11 +179,14 @@ pub fn assert_mob_spawn_survives(
         );
     }
     game.tick_creature_entities().unwrap();
-    assert_eq!(game.mobs[0].id, SPAWNED);
-    assert_eq!(game.mobs[0].join, join);
-    assert_eq!(game.mobs[0].age, 1, "spawn missed the next entity pass");
-    game.mobs.clear();
-    game.mobs.restore(
+    assert_eq!(game.entities.mobs[0].core.id, SPAWNED);
+    assert_eq!(game.entities.mobs[0].core.join, join);
+    assert_eq!(
+        game.entities.mobs[0].age, 1,
+        "spawn missed the next entity pass"
+    );
+    game.entities.mobs.clear();
+    game.entities.mobs.restore(
         original,
         sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
     );
@@ -192,43 +205,43 @@ pub fn assert_projectile_spawn_survives(
             sunrise_core::geometry::Vec3::new(3.5, 80.0, 3.5),
             None,
         );
-        p.id = ID;
-        game.creatures.projectiles.push(p);
+        p.core.id = ID;
+        game.entities.projectiles.push(p);
     }
     let mut expected: Vec<_> = game
-        .creatures
+        .entities
         .projectiles
         .iter()
-        .filter(|p| p.id != 72)
-        .map(|p| (p.id, p.join))
+        .filter(|p| p.core.id != 72)
+        .map(|p| (p.core.id, p.core.join))
         .collect();
     with_spawn(spawn, || action(game));
     let p = game
-        .creatures
+        .entities
         .projectiles
         .iter()
-        .find(|p| p.id == ID)
+        .find(|p| p.core.id == ID)
         .expect("pickup dropped a nested projectile");
     assert_eq!(p.age, 0);
-    let join = p.join;
+    let join = p.core.join;
     expected.push((ID, join));
     assert_eq!(
-        game.creatures
+        game.entities
             .projectiles
             .iter()
-            .map(|p| (p.id, p.join))
+            .map(|p| (p.core.id, p.core.join))
             .collect::<Vec<_>>(),
         expected
     );
-    let mut original = game.creatures.projectiles.lift();
-    game.creatures
+    let mut original = game.entities.projectiles.lift();
+    game.entities
         .projectiles
         .push(original.extract(join).unwrap());
     game.tick_projectiles().unwrap();
-    assert_eq!(game.creatures.projectiles[0].age, 1);
-    assert_eq!(game.creatures.projectiles[0].join, join);
-    game.creatures.projectiles.clear();
-    game.creatures.projectiles.restore(
+    assert_eq!(game.entities.projectiles[0].age, 1);
+    assert_eq!(game.entities.projectiles[0].core.join, join);
+    game.entities.projectiles.clear();
+    game.entities.projectiles.restore(
         original,
         sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
     );

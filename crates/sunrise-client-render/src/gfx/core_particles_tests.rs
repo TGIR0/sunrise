@@ -139,7 +139,7 @@ fn frame(
         .collect();
     particles.decide(
         device,
-        queue,
+        || queue,
         (FORMAT, linear),
         (&lightmap, &sampler),
         &requests,
@@ -568,8 +568,13 @@ struct OnDevice<'a> {
 impl GpuParticleRenderer for OnDevice<'_> {
     fn decide_polytone_shaders(&mut self, requests: &[ShaderRequest]) {
         let lightmap = (&self.lightmap, &self.sampler);
-        self.particles
-            .decide(self.device, self.queue, (FORMAT, false), lightmap, requests);
+        self.particles.decide(
+            self.device,
+            || self.queue,
+            (FORMAT, false),
+            lightmap,
+            requests,
+        );
     }
 
     fn polytone_fallback_quads(&self) -> usize {
@@ -715,4 +720,23 @@ fn a_block_no_uniform_gives_is_named_at_its_declaration() {
         })
     );
     assert!(others(&shader(&["Brightness"])).is_ok());
+}
+
+#[test]
+#[ignore = "daily"]
+fn empty_shader_decision_does_not_acquire_the_submit_queue() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut particles = CoreParticles::new(&device, &queue, (FORMAT, false));
+    let lightmap = lightmap(&device, &queue, 200);
+    let sampler = device.create_sampler(&Default::default());
+    particles.decide(
+        &device,
+        || panic!("acquiring this queue would wait for the outstanding submission"),
+        (FORMAT, false),
+        (&lightmap, &sampler),
+        &[],
+    );
 }

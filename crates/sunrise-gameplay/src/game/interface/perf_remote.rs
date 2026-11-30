@@ -272,8 +272,7 @@ impl ServerGame<'_> {
                         viewer: None,
                     };
                     match self.start_server_capture(target, Live::new()) {
-                        Ok(path) => {
-                            let path: std::path::PathBuf = path;
+                        Ok((path, _)) => {
                             self.perf_started(conn, name, &wanted, &shown(&path));
                         }
                         Err(e) => {

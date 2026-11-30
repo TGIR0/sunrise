@@ -46,7 +46,7 @@ fn a_withers_nether_star_lives_12000_ticks() {
                 game.world.set(x, 199, z, stone).unwrap();
             }
         }
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 200.0, 8.5)).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 200.0, 8.5)));
         sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 1, 1);
         game.update_chunk_tickets();
         assert!(game.entity_ticking_area()(4, 4), "the drops tick");
@@ -62,18 +62,20 @@ fn a_withers_nether_star_lives_12000_ticks() {
         )
         .unwrap();
         let wither_at = game
+            .entities
             .mobs
             .iter()
             .find(|m| m.species() == Species::Wither)
-            .map(|m| m.position)
+            .map(|m| m.core.position)
             .expect("the wither mob");
         // `Entity.kill` through `/kill`: the hit runs LivingEntity.die now.
         game.kill_target(wither);
         let star = |game: &sunrise_gameplay::game::ServerGame<'_>| {
-            game.dropped
+            game.entities
+                .dropped
                 .iter()
                 .find(|i| &*i.stack.item == "minecraft:nether_star")
-                .map(|i| (i.age, i.position))
+                .map(|i| (i.age, i.core.position))
         };
         let (age, position) = star(game).expect("the wither drops its nether star");
         assert_eq!(age, -6000, "ItemEntity.setExtendedLifetime");
@@ -83,7 +85,8 @@ fn a_withers_nether_star_lives_12000_ticks() {
             "spawnAtLocation at the death drop's position"
         );
         let ordinary = |game: &sunrise_gameplay::game::ServerGame<'_>| {
-            game.dropped
+            game.entities
+                .dropped
                 .iter()
                 .any(|i| &*i.stack.item == "minecraft:stone")
         };
@@ -228,6 +231,7 @@ fn loot_stack_edits_leave_custom_drop_age_attached() {
                 "LivingDrops sees complete records after table edits"
             );
             let spawned: Vec<_> = game
+                .entities
                 .dropped
                 .iter()
                 .map(|drop| (&*drop.stack.item, drop.age))

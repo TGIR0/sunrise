@@ -42,6 +42,14 @@ pub trait ScreensClientHost {
     /// no screen up.
     fn screen_exclusion(&self) -> Vec<[f32; 4]>;
     /// Side: client.
+    /// Where the visible toasts are (`ToastManager.visibleToasts`): one `[x, y, width, height]`
+    /// in GUI pixels per toast, in vanilla's draw order, as the last frame drew it, slide-in
+    /// included, so a toast still sliding in is partly or wholly off the right edge. A recipe
+    /// viewer reflows its top-right panel around them. Empty with no toast shown, and while F1
+    /// hides the GUI (and so ordinary toasts); the now-playing music toast at the top left is not
+    /// one of them.
+    fn visible_toasts(&self) -> Vec<[f32; 4]>;
+    /// Side: client.
     /// The full stack in the slot under the pointer on the open container or creative screen
     /// (`AbstractContainerScreen.getHoveredSlot().getItem()`), including creative catalog
     /// display slots; `None` over no slot, an empty slot, or with no container or creative
@@ -51,7 +59,7 @@ pub trait ScreensClientHost {
     /// Where the shown mod menu screen for `menu` puts menu slot `slot` from the next
     /// frame (`Slot.x`, `Slot.y` in GUI pixels from the screen's top left, the item's top left
     /// corner): where `set_screen_slot` last put it, else where the screen declared it. `slot`
-    /// ranges over `0..(container_len + player_slots)` as `set_screen_slot` documents. None
+    /// ranges over the menu's slots as `set_screen_slot` documents. None
     /// for an inactive/hidden slot, a slot the menu does not have, another menu type's screen,
     /// or no shown mod screen.
     fn screen_slot(&self, menu: &str, slot: usize) -> Option<[f32; 2]>;
@@ -59,12 +67,15 @@ pub trait ScreensClientHost {
     /// Moves menu slot `slot` of the open screen of mod menu type `menu` to `pos`, or
     /// deactivates/hides it with None, as a Java screen that lays its slots out again sets
     /// `Slot.x`/`Slot.y` or toggles `Slot.isActive()` (Tinkers' station layouts). `slot`
-    /// ranges over `0..(container_len + player_slots)`, in menu order
+    /// ranges over `0..(container_len + player_slots + equipment)`, in menu order
     /// (`AbstractContainerMenu.addStandardInventorySlots`): `0..container_len` indexes
     /// `MenuScreenLayout::slots` (including slots declared `None` at open, which start
     /// inactive and may be activated later with `Some([x, y])`), and the `player_slots` the
     /// menu declared (`MenuScreenOpen::player_slots`) follow: the main inventory's three rows,
     /// then the hotbar. A player slot starts at the screen's `inventory_x`/`inventory_y` grid.
+    /// A menu type declaring `player_equipment` adds 5 more (`equipment`; 0 otherwise): the
+    /// armour from head to feet, from `armor_x`/`armor_y`, then the off hand at
+    /// `offhand_x`/`offhand_y`.
     /// From the next frame the slot is a vanilla slot at that position: the hovered slot (the
     /// 18 by 18 box around it), its highlight, its contents, its empty-slot icon and the
     /// recipe book's ghost items; a hidden one is none of these, and is neither a drag target
@@ -116,10 +127,77 @@ pub trait ScreensClientHost {
     /// focused mounted controls. That activation does not dispatch screen mouse hooks.
     fn mod_screen_open(&mut self, mod_id: &str) -> bool;
     /// Side: client.
-    /// Closes mod `mod_id`'s own screen, if it is open: to the Mods screen when its
-    /// [`ConfigScreenFactory`](crate::ConfigScreenFactory) opened it, otherwise as Escape
-    /// closes a screen (back to the game, or to the title screen with no world).
+    /// Opens mod `mod_id`'s own screen as a child of the currently open screen (vanilla
+    /// `OptionsSubScreen` / `lastScreen` navigation): runs the normal `screen_opening` /
+    /// `screen_closing` / `screen_init_post` transition path, preserves the actual parent
+    /// screen, and returns directly to that parent when closed via [`mod_screen_close`](Self::mod_screen_close)
+    /// or Escape. Refusal or cancellation leaves the caller in place and returns `false`.
+    fn mod_screen_open_child(&mut self, mod_id: &str) -> bool;
+    /// Side: client.
+    /// Opens vanilla screen `target` as a child of the currently open screen through the normal
+    /// `screen_opening` / `screen_closing` / `screen_init_post` transition path, returning to
+    /// the actual parent when the child screen closes via Done or Escape. Targets that cannot
+    /// open in the current context (for example, [`ScreenTarget::HdrCalibration`] while HDR
+    /// output is inactive) or transitions cancelled by `screen_opening` leave the caller in
+    /// place and return `false`.
+    fn open_vanilla_screen_child(&mut self, target: ScreenTarget) -> bool;
+    /// Side: client.
+    /// Closes mod `mod_id`'s own screen, if it is open: to its actual parent screen when opened
+    /// as a child screen (including [`ConfigScreenFactory`](crate::ConfigScreenFactory) and
+    /// [`mod_screen_open_child`](Self::mod_screen_open_child)), else to the container screen it
+    /// was opened over with [`mod_screen_open_over_menu`](Self::mod_screen_open_over_menu) (the
+    /// menu stays open), otherwise as Escape closes a screen (back to the game, or to the title
+    /// screen with no world).
     fn mod_screen_close(&mut self, mod_id: &str);
+    /// Side: client.
+    /// Opens mod `mod_id`'s own screen over the open menu's container screen and keeps the
+    /// menu open under it: vanilla's `Minecraft.setScreen(new Screen(..))` with
+    /// `player.containerMenu` untouched, as AE2's sub-screens (`AESubScreen`, the priority and
+    /// amount dialogs) open over a terminal. The screen is a mod screen as
+    /// [`mod_screen_open`](Self::mod_screen_open) opens one (`ScreenView.id` `mod`,
+    /// `ScreenView.mod_screen` its mod; widgets in `screen_init_post`, drawing in
+    /// `screen_render_post`, input in the screen hooks), and recipe viewers and other overlays
+    /// see it as the open screen. The container screen isn't drawn under it.
+    ///
+    /// The menu keeps syncing, its slots, data and the carried stack stay as they are, and its
+    /// buttons and the mod's payloads still reach the server. Escape,
+    /// [`close_screen`](Self::close_screen) and [`mod_screen_close`](Self::mod_screen_close)
+    /// return to the same container screen with nothing sent (`Minecraft.setScreen(parent)`),
+    /// and the mouse stays where it was. When the server closes the menu (its container close,
+    /// the player's death) the screen closes to the game; when the server opens another menu,
+    /// its screen replaces this one. Any other screen replacing it (the death screen, a
+    /// respawn's or level change's, [`mod_screen_open`](Self::mod_screen_open)) ends the menu as
+    /// it ends a container screen it replaces: `mod_screen_open` closes it as Escape closes a
+    /// container screen.
+    ///
+    /// The container screen is covered, not closed, as NeoForge's `pushScreenLayer` covers a
+    /// screen (not as `Gui.setScreen` replaces one): it gets no `screen_closing`, its
+    /// `removed()` does not run, and its own state (the recipe book's page and search) stays.
+    /// Its mounted widgets and the gamepad's focus belong to it and go while it is covered;
+    /// the focus of the sub-screen never carries over to it.
+    ///
+    /// Hooks: `screen_opening` fires from the container screen to `mod` (the vetoable
+    /// `ScreenEvent.Opening` of the new screen), then `screen_init_post`. On return,
+    /// `screen_opening` (from `mod` to the container screen), `screen_closing` for this screen,
+    /// then the container screen's `screen_init_post` again, which mounts its widgets as after
+    /// a resize. A `screen_opening` `ModScreen` answer opens that mod's screen over the menu
+    /// instead. One level: called while such a screen shows, it replaces it (`screen_closing`
+    /// fires for the replaced one) and Escape still returns to the container screen; `true`
+    /// with nothing fired when `mod_id`'s is already the one shown.
+    ///
+    /// While the container screen is covered, host queries about the shown container screen
+    /// (`screen_slot`, `screen_pos`, `screen_hovered_stack`) answer as with none open, and the
+    /// sub-screen's `ScreenView.slots` is 0: its slots stay in the menu, not on this screen.
+    ///
+    /// Returns `true` when `mod_id`'s screen shows over the menu. `false`, with nothing
+    /// changed, where `mod_screen_open` refuses (no window, a world loading, a guest's
+    /// context), with no container screen of a menu the server opened shown (the world, the
+    /// player's own inventory, the creative screen), with a book, sign editor, dialog or prompt
+    /// over it, or when `screen_opening` cancels the opening. A `Vanilla` answer returns `false`
+    /// too, but changes what shows: that screen opens in place of the container screen, which
+    /// hears `screen_closing`, and the menu closes with it (a container close goes to the
+    /// server), as when `mod_screen_open` is redirected.
+    fn mod_screen_open_over_menu(&mut self, mod_id: &str) -> bool;
     /// Side: client.
     /// Takes (`grab` true) or gives back (`grab` false) the pointer for the calling mod's own
     /// open screen: the cursor is hidden and held, and the screen hears the device's relative
@@ -175,7 +253,9 @@ pub trait ScreensClientHost {
     /// Declining a required pack disconnects rather than returning to the
     /// screen underneath. The screen hooks fire as for Escape.
     /// The death screen, the code of conduct and a dialog Escape cannot
-    /// close do not close this way. False when no screen is open (or,
+    /// close do not close this way. A mod's screen opened with
+    /// [`mod_screen_open_over_menu`](Self::mod_screen_open_over_menu) returns to its
+    /// container screen, the menu still open. False when no screen is open (or,
     /// outside a world, when it cannot act).
     fn close_screen(&mut self) -> bool;
     /// Side: client.
@@ -186,6 +266,17 @@ pub trait ScreensClientHost {
     /// screen already open, for a spectator, in a portal transition, or with
     /// no world.
     fn open_inventory(&mut self) -> bool;
+    /// Side: client.
+    /// Live access to the open screen's widgets (both the game's own controls and mounted mod
+    /// widgets), exposing the same [`ScreenWidgets`] surface handed to `Hooks::screen_init_pre`
+    /// and `Hooks::screen_init_post`. Returns `None` while playing with no screen or overlay open,
+    /// or outside a client window.
+    ///
+    /// Mutations take effect on the next frame and on subsequent input; stale widget identifiers
+    /// from a closed or rebuilt screen return `false` without panicking. Call from a tick, input,
+    /// or widget callback (render hooks hold a read-only `&dyn ClientHost` while drawing reads
+    /// the widget override table).
+    fn screen_widgets(&mut self) -> Option<&mut dyn ScreenWidgets>;
     /// Side: client.
     /// The sign the sign editor is on, its block position and side; None when
     /// no sign editor is open or outside a world.
@@ -252,4 +343,19 @@ pub trait ScreensClientHost {
     /// before it draws, if it is canceled, or outside the HUD pass (including screen render hooks).
     /// Returns `Err(LevelReadError::Unavailable)` outside a client window.
     fn hud_layer_bounds(&self, layer: &str) -> Result<Option<[f32; 4]>, LevelReadError>;
+    /// Side: client.
+    /// Whether the open screen currently captures keyboard typing in a focused text field or
+    /// input-capturing widget (`Screen.isInputCaptured` / `EditBox.capturesInput`). False when no
+    /// screen is open or while a context menu is open.
+    fn is_input_captured(&self) -> bool;
+    /// Side: client.
+    /// The currently focused widget rectangle and slider-edit state on the open screen
+    /// (`ContainerEventHandler.getCurrentFocusPath` + `AbstractSliderButton.canChangeValue`), or
+    /// `None` when no screen widget has focus.
+    fn screen_focus(&self) -> Option<ScreenFocus>;
+    /// Side: client.
+    /// Container slot rectangles and scrollable regions drawn on the open screen
+    /// (`AbstractContainerMenu.slots`, `AbstractScrollArea`). Empty when no screen is open or
+    /// before the current screen has drawn its first frame.
+    fn screen_targets(&self) -> ScreenTargets;
 }

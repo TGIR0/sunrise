@@ -20,9 +20,10 @@ impl crate::game::ServerGame<'_> {
         };
         let Some(mob) = self
             .common
+            .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         else {
             return Ok(false);
         };
@@ -36,9 +37,10 @@ impl crate::game::ServerGame<'_> {
         };
         Some(
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .ai
                 .mov
                 .wanted,
@@ -51,9 +53,10 @@ impl crate::game::ServerGame<'_> {
         };
         Some(
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .ai
                 .mov
                 .speed_modifier,

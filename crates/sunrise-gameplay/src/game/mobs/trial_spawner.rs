@@ -65,17 +65,18 @@ impl TrialSpawnerLevel for GameLevel<'_, '_> {
     }
     fn entity_block(&self, uuid: Uuid) -> Option<[i32; 3]> {
         let (id, _) = self.game.persist.uuids.iter().find(|(_, u)| **u == uuid)?;
-        let m = self.game.mobs.iter().find(|m| m.id == *id)?;
-        (!m.removed && m.alive())
-            .then(|| [m.position.x, m.position.y, m.position.z].map(|v| v.floor() as i32))
+        let m = self.game.entities.mobs.iter().find(|m| m.core.id == *id)?;
+        (!m.removed && m.alive()).then(|| {
+            [m.core.position.x, m.core.position.y, m.core.position.z].map(|v| v.floor() as i32)
+        })
     }
     fn entity_box(&self, uuid: Uuid) -> Option<([f64; 3], f32)> {
         let (id, _) = self.game.persist.uuids.iter().find(|(_, u)| **u == uuid)?;
-        let m = self.game.mobs.iter().find(|m| m.id == *id)?;
+        let m = self.game.entities.mobs.iter().find(|m| m.core.id == *id)?;
         let b = m.bounds();
         (!m.removed && m.alive()).then(|| {
             (
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 (b.max_position().y - b.min_position().y) as f32,
             )
         })
@@ -178,8 +179,9 @@ impl crate::game::ServerGame<'_> {
         let pos = [key.0, key.1, key.2];
         let mut random = std::mem::replace(
             &mut self.common.world.random,
-            LevelRandom::for_level(LegacyRandom::new(0)),
+            crate::rng_count::placeholder_level(LegacyRandom::new(0)),
         );
+        let lent = crate::game::server_side::native_level_spawning::LevelRandomLent::start();
         let sequences = std::cell::RefCell::new(std::mem::take(&mut self.server.rand_sequences));
         let mut events = Vec::new();
         let mut planned: Vec<Planned> = Vec::new();
@@ -250,6 +252,7 @@ impl crate::game::ServerGame<'_> {
             );
             state
         };
+        drop(lent);
         self.common.world.random = random;
         self.server.rand_sequences = sequences.into_inner();
         let (created, rides) = extras;
@@ -289,11 +292,12 @@ impl crate::game::ServerGame<'_> {
                         self.common.persist.uuids.iter().find(|(_, u)| **u == uuid)
                         && let Some(m) = self
                             .common
+                            .entities
                             .mobs
                             .iter_mut()
-                            .find(|m| m.id == id && !m.removed)
+                            .find(|m| m.core.id == id && !m.removed)
                     {
-                        let at = m.position;
+                        let at = m.core.position;
                         let drops = sunrise_sim::mobs::drops::drop_preserved_equipment(m);
                         for stack in drops {
                             self.spawn_at_location(at, 0.0, stack);
@@ -474,12 +478,15 @@ mod omen_tests {
                 [(None, [-1.5, 2.5, 0.5]), (Some(&previous), [2.5, 2.5, 0.5])]
             {
                 let mut spawner = TrialSpawner::load(&data, previous);
-                let count = game.ominous_spawners.len();
+                let count = game.entities.ominous_spawners.len();
                 game.world.random = LevelRandom::for_level(LegacyRandom::new(13));
                 game.server_tick_trial_spawner((0, 0, 0), &mut spawner, TrialState::Active, true)
                     .unwrap();
-                assert_eq!(game.ominous_spawners.len(), count + 1);
-                assert_eq!(game.ominous_spawners.last().unwrap().position, expected);
+                assert_eq!(game.entities.ominous_spawners.len(), count + 1);
+                assert_eq!(
+                    game.entities.ominous_spawners.last().unwrap().position,
+                    expected
+                );
             }
         });
     }

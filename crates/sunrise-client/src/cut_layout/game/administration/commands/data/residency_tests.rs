@@ -10,16 +10,16 @@ fn identity<'a>(
     target: Target,
 ) -> (&'a mut JoinSeq, &'a mut AttachmentLifetime) {
     macro_rules! fields {
-        ($list:expr, $id:expr) => {{
-            let entity = $list.iter_mut().find(|entity| entity.id == $id).unwrap();
-            (&mut entity.join, &mut entity.attachment_lifetime)
+        ($list:expr, $id:expr $(, $core:ident)?) => {{
+            let entity = $list.iter_mut().find(|entity| entity.$($core .)?id == $id).unwrap();
+            (&mut entity.$($core .)?join, &mut entity.attachment_lifetime)
         }};
     }
     match target {
-        Target::Mob(id) => fields!(game.mobs, id),
-        Target::Item(id) => fields!(game.dropped, id),
-        Target::Stand(id) => fields!(game.armor_stands, id),
-        Target::Frame(id) => fields!(game.item_frames, id),
+        Target::Mob(id) => fields!(game.entities.mobs, id, core),
+        Target::Item(id) => fields!(game.entities.dropped, id, core),
+        Target::Stand(id) => fields!(game.entities.armor_stands, id, core),
+        Target::Frame(id) => fields!(game.entities.item_frames, id),
         _ => unreachable!("fixture only admits the four decoder-replacement kinds"),
     }
 }
@@ -52,15 +52,21 @@ fn reload_preserves_runtime_identity(kind: &str) {
             .expect("fixture entity loads");
         match target {
             Target::Mob(id) => {
-                let mob = game.mobs.iter_mut().find(|mob| mob.id == id).unwrap();
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|mob| mob.core.id == id)
+                    .unwrap();
                 mob.age = 17;
                 mob.invulnerable = 9;
                 mob.last_hurt = 2.0;
             }
             Target::Item(id) => {
-                game.dropped
+                game.entities
+                    .dropped
                     .iter_mut()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                     .unwrap()
                     .bob_offset = 2.25
             }
@@ -97,13 +103,19 @@ fn reload_preserves_runtime_identity(kind: &str) {
         );
         match target {
             Target::Mob(id) => {
-                let mob = game.mobs.iter().find(|mob| mob.id == id).unwrap();
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|mob| mob.core.id == id)
+                    .unwrap();
                 assert_eq!((mob.age, mob.invulnerable, mob.last_hurt), (17, 9, 2.0));
             }
             Target::Item(id) => assert_eq!(
-                game.dropped
+                game.entities
+                    .dropped
                     .iter()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                     .unwrap()
                     .bob_offset,
                 2.25
@@ -155,13 +167,20 @@ fn data_edits_keep_hit_cooldown_separate_from_saved_immunity() {
         game.set_allow_commands(true);
         assert!(game.run_command("summon cow 8.5 65 8.5"));
         let id = game
+            .entities
             .mobs
             .iter()
             .find(|m| m.species() == sunrise_sim::mobs::Species::Cow)
             .unwrap()
+            .core
             .id;
         let health = |game: &sunrise_gameplay::game::ServerGame<'_>| {
-            game.mobs.iter().find(|m| m.id == id).unwrap().health
+            game.entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == id)
+                .unwrap()
+                .health
         };
         assert!(game.run_command("damage @e[type=cow,limit=1] 4 minecraft:generic"));
         assert_eq!(health(game), 6.0);
@@ -179,7 +198,7 @@ fn data_edits_keep_hit_cooldown_separate_from_saved_immunity() {
             "a stronger hit only deals the difference"
         );
         assert!(game.run_command("data merge entity @e[type=cow,limit=1] {invulnerable_time:7}"));
-        let mob = game.mobs.iter().find(|m| m.id == id).unwrap();
+        let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
         assert_eq!(mob.invulnerable, 20);
         assert_eq!(mob.invulnerable_time, 7);
     });

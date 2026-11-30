@@ -1,7 +1,7 @@
 //! A read-only view of one capture: names resolved through the string tables, spans and ticks gathered per side.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sunrise_perf_format::v1::{Capture, CounterKind, Side, SlowEvent, SpanSummary, Unit};
 
@@ -36,7 +36,7 @@ pub struct SpanRow {
     pub parent: Option<String>,
     pub depth: u32,
     pub wall_ms: f64,
-    pub cpu_ms: f64,
+    pub cpu_ms: Option<f64>,
     pub seen: u64,
 }
 
@@ -82,6 +82,7 @@ struct Acc {
     depth: u32,
     wall_ms: f64,
     cpu_ms: f64,
+    cpu_unmeasured: bool,
 }
 
 #[derive(Default)]
@@ -97,14 +98,15 @@ impl Merger {
         parent: Option<&str>,
         depth: u32,
         wall: f64,
-        cpu: f64,
+        cpu: Option<f64>,
         seen: u64,
     ) {
         let is_new = !self.by_name.contains_key(name);
         let acc = self.by_name.entry(name.to_string()).or_default();
         acc.depth = if is_new { depth } else { acc.depth.min(depth) };
         acc.wall_ms += wall;
-        acc.cpu_ms += cpu;
+        acc.cpu_ms += cpu.unwrap_or_default();
+        acc.cpu_unmeasured |= cpu.is_none();
         let entry = acc.parents.entry(parent.map(str::to_string)).or_default();
         entry.0 += wall;
         entry.1 += seen;
@@ -123,7 +125,7 @@ impl Merger {
                     parent: parents.into_iter().next().and_then(|(p, _)| p),
                     depth: acc.depth,
                     wall_ms: acc.wall_ms,
-                    cpu_ms: acc.cpu_ms,
+                    cpu_ms: (!acc.cpu_unmeasured).then_some(acc.cpu_ms),
                     seen,
                 }
             })
@@ -142,7 +144,7 @@ pub struct TickSpan {
     pub name: String,
     pub depth: u32,
     pub wall_ms: f64,
-    pub cpu_ms: f64,
+    pub cpu_ms: Option<f64>,
 }
 
 /// One tick or frame kept with its spans.
@@ -151,7 +153,7 @@ pub struct TickUnit {
     pub counter: u64,
     pub t: f64,
     pub wall_ms: f64,
-    pub cpu_ms: f64,
+    pub cpu_ms: Option<f64>,
     pub spans: Vec<TickSpan>,
     /// The whole span tree, not just the 8 largest spans.
     pub complete: bool,
@@ -344,7 +346,7 @@ impl<'a> View<'a> {
                 parent.as_deref(),
                 s.depth,
                 s.wall_ms,
-                s.cpu_ms,
+                (!s.cpu_unmeasured).then_some(s.cpu_ms),
                 s.seen,
             );
         }
@@ -365,6 +367,7 @@ impl<'a> View<'a> {
         }) {
             any = true;
             units += u64::from(block.units);
+            let unmeasured: HashSet<_> = block.cpu_unmeasured_rows.iter().copied().collect();
             for (i, &name) in block.span.iter().enumerate() {
                 let parent = block.parent.get(i).and_then(|&p| self.opt_text(side, p));
                 let depth = Self::block_depth(block, i);
@@ -373,7 +376,8 @@ impl<'a> View<'a> {
                     parent.as_deref(),
                     depth,
                     f64::from(block.wall_ms.get(i).copied().unwrap_or(0.0)),
-                    f64::from(block.cpu_ms.get(i).copied().unwrap_or(0.0)),
+                    (!unmeasured.contains(&(i as u32)))
+                        .then_some(f64::from(block.cpu_ms.get(i).copied().unwrap_or(0.0))),
                     u64::from(block.seen.get(i).copied().unwrap_or(0)),
                 );
             }
@@ -438,7 +442,7 @@ impl<'a> View<'a> {
         let events = self.slow_events(side, unit, window);
         let mut merger = Merger::default();
         for event in &events {
-            let mut once: HashMap<String, (u32, f64, f64)> = HashMap::new();
+            let mut once: HashMap<String, (u32, f64, f64, bool)> = HashMap::new();
             for cost in &event.top {
                 let e = once
                     .entry(self.text(side, cost.name).into_owned())
@@ -446,9 +450,10 @@ impl<'a> View<'a> {
                 e.0 = e.0.min(cost.depth);
                 e.1 += f64::from(cost.wall_ms);
                 e.2 += f64::from(cost.cpu_ms);
+                e.3 |= cost.cpu_unmeasured;
             }
-            for (name, (depth, wall, cpu)) in once {
-                merger.add(&name, None, depth, wall, cpu, 1);
+            for (name, (depth, wall, cpu, unmeasured)) in once {
+                merger.add(&name, None, depth, wall, (!unmeasured).then_some(cpu), 1);
             }
         }
         SpanTable {
@@ -475,7 +480,7 @@ impl<'a> View<'a> {
                         counter: w.counter,
                         t: w.t,
                         wall_ms: f64::from(w.wall_ms),
-                        cpu_ms: f64::from(w.cpu_ms),
+                        cpu_ms: (!w.cpu_unmeasured).then_some(f64::from(w.cpu_ms)),
                         spans: self.tick_spans(side, &w.spans),
                         complete: true,
                     });
@@ -488,7 +493,7 @@ impl<'a> View<'a> {
                     counter: e.counter,
                     t: e.t,
                     wall_ms: f64::from(e.wall_ms),
-                    cpu_ms: f64::from(e.cpu_ms),
+                    cpu_ms: (!e.cpu_unmeasured).then_some(f64::from(e.cpu_ms)),
                     spans: self.tick_spans(side, &e.top),
                     complete: false,
                 });
@@ -504,7 +509,7 @@ impl<'a> View<'a> {
                 name: self.text(side, c.name).into_owned(),
                 depth: c.depth,
                 wall_ms: f64::from(c.wall_ms),
-                cpu_ms: f64::from(c.cpu_ms),
+                cpu_ms: (!c.cpu_unmeasured).then_some(f64::from(c.cpu_ms)),
             })
             .collect()
     }

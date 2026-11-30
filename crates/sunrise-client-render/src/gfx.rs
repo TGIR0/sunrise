@@ -52,9 +52,7 @@ mod section_gpu;
 mod static_entity;
 
 pub(crate) use section_gpu::collect_animated_layers;
-use section_gpu::{
-    Part, SectionGpu, begin_shrink, decide_fade, forget_records, hold_fading, mark_fades,
-};
+use section_gpu::{Part, SectionGpu, begin_shrink, decide_fade, forget_records, mark_fades};
 use static_entity::{GpuStaticEntitySection, StaticEntityUniform};
 pub mod outline;
 mod overlay;
@@ -94,13 +92,15 @@ mod renderer_construction;
 mod section_fade;
 mod section_upload;
 mod shader_pack;
+pub use shader_pack::PackPoll;
 mod surface_lifecycle;
 use entity_draw::*;
 #[cfg(test)]
 mod sprite_arrays_tests;
 mod terrain_model;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_gpu;
+#[doc(hidden)]
+pub mod test_gpu;
 #[cfg(feature = "test-support")]
 pub use test_gpu::lock as lock_test_gpu;
 mod weather;
@@ -231,7 +231,6 @@ mod in_flight;
 mod material_animation;
 #[cfg(test)]
 mod material_animation_renderer_tests;
-mod sourced_geometry;
 mod terrain_normals;
 use display_watch::DisplayWatch;
 #[cfg(test)]
@@ -245,8 +244,7 @@ pub mod lightning;
 mod linear_blend;
 #[cfg(test)]
 use frame_policy::frame_format;
-use frame_policy::{frame_configuration, overlay_format, sunrise_tone_curve};
-mod lod;
+use frame_policy::{frame_configuration, overlay_format, pack_owns_tone_curve, sunrise_tone_curve};
 pub mod mod_compute;
 pub mod mod_frame_graph;
 pub mod mod_gpu;
@@ -295,6 +293,8 @@ mod off_page;
 use off_page::move_off_page;
 pub mod submit;
 mod sunrise_fan;
+#[cfg(feature = "test-support")]
+pub mod test_hooks;
 mod timing;
 pub mod translucency;
 pub(crate) mod upload;
@@ -551,9 +551,10 @@ fn on_off(on: bool) -> &'static str {
 }
 impl Renderer {
     /// The first-person hand's quads, which follow `first` quads of the entity buffer.
-    /// Unmarks the clouds just drawn (`fs_hdr_cloud_mark`).
-    fn mark_clouds(&self, pass: &mut wgpu::RenderPass<'_>, quads: u32) {
-        if !light_marks(self.output.frame.format, self.hdr.is_some())
+    /// Unmarks the clouds just drawn (`fs_hdr_cloud_mark_plain`).
+    fn mark_clouds(&self, pass: &mut wgpu::RenderPass<'_>, ranges: &[std::ops::Range<u32>]) {
+        if ranges.is_empty()
+            || !light_marks(self.output.frame.format, self.hdr.is_some())
             || self.hdr.as_ref().is_none_or(|h| !h.lighting)
         {
             return;
@@ -563,7 +564,9 @@ impl Renderer {
         pass.set_bind_group(1, &self.cloud_group, &[]);
         pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..quads * 6, 0, 0..1);
+        for range in ranges {
+            pass.draw_indexed(range.clone(), 0, 0..1);
+        }
         pass.set_bind_group(0, &self.group, &[]);
     }
     /// Unmarks translucent terrain, over the draws that just blended it (`fs_translucent_mark`).
@@ -647,6 +650,25 @@ impl Renderer {
     /// frame, empty when the world's sky has none.
     pub fn custom_sky_draws(&mut self) -> &mut Vec<crate::custom_sky::Draw> {
         &mut self.custom_sky_draws
+    }
+    /// The pack's custom lightmaps (`crate::custom_lightmap::load`): a world with one takes its
+    /// light texture from them in place of the default one. A pack without any costs a frame
+    /// nothing.
+    pub fn set_custom_lightmap(
+        &mut self,
+        pack: std::sync::Arc<dyn crate::custom_lightmap::Lightmaps>,
+    ) {
+        self.custom_lightmap = (!pack.is_empty()).then_some(pack);
+        self.lightmap_uploaded = false;
+    }
+    /// Whether the pack has custom lightmaps: only then does the game hand over the weather.
+    pub fn has_custom_lightmap(&self) -> bool {
+        self.custom_lightmap.is_some()
+    }
+    /// The world and weather of the next frame's light texture (custom lightmaps read them). Only
+    /// that frame reads them: a frame the game sets none for has no custom lightmap.
+    pub fn set_lightmap_weather(&mut self, weather: crate::custom_lightmap::Weather) {
+        self.lightmap_weather = Some(weather);
     }
     fn quad_indices(device: &wgpu::Device, quads: u32) -> wgpu::Buffer {
         surface_setup::ray_query::quad_indices(device, quads)
@@ -916,6 +938,19 @@ impl Renderer {
     pub fn device_lost(&self) -> bool {
         self.device_lost.load(std::sync::atomic::Ordering::Relaxed)
     }
+    /// The device this renderer draws on: equal for two renderers exactly when the later one was
+    /// made on the earlier one's device (`RendererDevice::Reuse`). A recovery after a device loss
+    /// or any other newly opened device gets a new one.
+    pub fn device_id(&self) -> u64 {
+        self.device_id
+    }
+    /// Marks the device lost, as its loss callback does, so a test drives the game's recovery.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn test_mark_device_lost(&self) {
+        self.device_lost
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 /// Encodes the copy of `texture`'s `size` pixels into a mappable buffer.
 pub(crate) fn copy_frame(
@@ -1040,72 +1075,15 @@ mod sprite_upload_tests;
 #[cfg(test)]
 mod shadow_tests;
 
-/// A `shaders/` pack building on its own thread (`Renderer::load_shader_pack`): the dimension it
-/// is for, the thread (a panic in it contained), and what the game named it with and when.
-/// Dropping it (another pack, none, or another dimension) cancels the build: the thread stops at
-/// the next program instead of compiling the rest for nothing.
-pub(crate) struct PackLoading {
-    dimension: i32,
-    /// Held to be dropped with it: that cancels the build.
-    _cancel: CancelOnDrop,
-    #[allow(clippy::type_complexity)]
-    thread: std::thread::JoinHandle<
-        std::result::Result<
-            (
-                std::result::Result<pack_post::PackPost, pack_post::Refused>,
-                Vec<i32>,
-            ),
-            String,
-        >,
-    >,
-    label: String,
-    started: std::time::Instant,
-    /// What its terrain and shadow programs will draw from the game's sections, as the built
-    /// pack's `has_terrain` and `has_shadow` will say (`PackLoading::draws_of`), for the layouts
-    /// the frames drawn meanwhile keep (`Renderer::pack_pending`).
-    draws: PackDraws,
-}
+#[cfg(test)]
+mod pack_build_retire_tests;
+
+mod pack_builds;
+#[cfg(feature = "test-support")]
+pub use pack_builds::PackBuildWatch;
+pub use pack_builds::PackBuilds;
+pub(crate) use pack_builds::{BuildOrigin, PackDraws, PackLoading, RetiredPackBuilds};
 
 /// A running `shaders/` pack's block ids (`Renderer::pack_block_ids`).
 #[derive(Debug)]
 pub(crate) struct PackBlockIds(pub(crate) Vec<i32>);
-
-/// What a pack's programs will draw, as the built pack's `has_terrain`, `has_shadow` and
-/// `draws_sections` will say.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PackDraws {
-    pub(crate) terrain: bool,
-    pub(crate) shadow: bool,
-    pub(crate) sections: bool,
-}
-
-impl PackLoading {
-    /// What `post`'s programs draw once built, with terrain geometry (`atlas`, the pack's block
-    /// atlas) or without: `PackPost::has_terrain` (a solid or cutout terrain program, built with
-    /// that geometry, or terrain the pack leaves undrawn), `has_shadow` (the shadow pass, with a
-    /// terrain or translucent shadow program built with it) and `draws_sections` (a solid,
-    /// cutout or translucent terrain program, or that shadow pass). A program the device then
-    /// refuses to build is not foreseen: the layouts follow the built pack once it runs.
-    pub(crate) fn draws_of(post: &sunrise_shaders::Post, atlas: bool) -> PackDraws {
-        let shadow = atlas
-            && post.shadow_pass
-            && (post.shadow.is_some()
-                || post.shadow_water.is_some()
-                || post.shadow_water_plain.is_some());
-        let programs = post.terrain.is_some() || post.terrain_cutout.is_some();
-        PackDraws {
-            terrain: atlas && programs || post.terrain_undrawn,
-            shadow,
-            sections: atlas && (programs || post.water.is_some()) || shadow,
-        }
-    }
-}
-
-/// Sets its flag when dropped: `PackLoading`'s cancel, which `PackPost::new` checks per program.
-struct CancelOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}

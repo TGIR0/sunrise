@@ -74,7 +74,7 @@ fn heard(test: impl FnOnce(&mut ServerGame<'_>, &Mutex<Heard>)) -> Heard {
 
 fn player_with_sword(game: &mut ServerGame<'_>) {
     use sunrise_sim::motion::PlayerMotion;
-    let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+    let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
     player.entity_id = 7;
     game.player = Some(player);
     game.common.inventory[game.common.selected] = Some(ItemStack::new("minecraft:iron_sword", 1));
@@ -87,7 +87,7 @@ fn zombie_at(game: &mut ServerGame<'_>, id: u32, at: Vec3) {
         .get("minecraft:zombie")
         .unwrap()
         .clone();
-    game.mobs.push(Mob::new(id, kind, at, 0.0));
+    game.entities.mobs.push(Mob::new(id, kind, at, 0.0));
 }
 
 fn with_detached_credit<R>(
@@ -163,16 +163,16 @@ fn a_loaded_sulfur_cube_launch_does_not_reach_the_living_listener() {
                 mob.attacker_aim = Some(aim);
                 mob.knockback(level, 0.4, 1.0, 0.0, &hit, 4.0);
                 assert_eq!(
-                    mob.velocity.x,
+                    mob.core.velocity.x,
                     -f64::from(expected_speed),
                     "{body} (r={resistance_attr})"
                 );
 
-                mob.velocity = Vec3::ZERO;
+                mob.core.velocity = Vec3::ZERO;
                 mob.attacker_aim = Some(aim);
                 mob.knockback_full(level, 1.0, 1.0, 0.0, &hit, 4.0, true);
                 assert_eq!(
-                    mob.velocity.x,
+                    mob.core.velocity.x,
                     -f64::from(expected_speed) / 4.0,
                     "{body} (r={resistance_attr})"
                 );
@@ -207,10 +207,11 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
         player_with_sword(game);
         bind_local_player(game, 7, 777);
         zombie_at(game, 42, Vec3::ZERO);
-        game.mobs[0].ai.last_hurt_by_player = 100;
+        game.entities.mobs[0].ai.last_hurt_by_player = 100;
         game.remember_mob_player_credit(42);
 
         let by_player = sunrise_sim::mobs::Damage {
+            direct: None,
             attacker: Some(Who::Player),
             ..sunrise_sim::mobs::Damage::of(sunrise_sim::mobs::DamageKind::Generic)
         };
@@ -218,8 +219,8 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
             let attack = game.attack_of(7);
             let plan = game.prepare_knockback_credit(42, None, &attack);
             let mut credit = plan.lend(&mut game.server.last_hurt_by_player);
-            let mob = &mut game.common.mobs[0];
-            mob.velocity = Vec3::ZERO;
+            let mob = &mut game.common.entities.mobs[0];
+            mob.core.velocity = Vec3::ZERO;
             mob.ground.on_ground = false;
             mob.knockback(
                 damage_level_of!(game, &attack, &mut credit, None),
@@ -229,7 +230,7 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
                 &by_player,
                 0.0,
             );
-            mob.velocity
+            mob.core.velocity
         };
 
         let doubled_push_velocity = Vec3::new(f64::from(0.8_f32), 0.0, 0.0);

@@ -40,7 +40,6 @@ impl ClientGame<'_> {
         );
         self.play_audio_unshared("minecraft:item.totem.use", Some(body.bounds.feet), 1.0, 1.0);
         if target == TrackingTarget::LocalPlayer {
-            self.input_feedback(sunrise_client::input_source::Feedback::Totem);
             // findTotem, then LocalPlayer.displayItemActivation. The offsets
             // come from the player's own random in vanilla, not the level's:
             // the client-only particle random stands in for it. The server
@@ -97,9 +96,6 @@ impl ClientGame<'_> {
             to_world.transform_vector3(a).normalize(),
             to_world.transform_vector3(b).normalize(),
         );
-        // PvP & HUD's totem animation size (100% is vanilla's), about the item's centre.
-        let size = self.pvp_totem_scale();
-        let pose = pose * glam::Mat4::from_scale(glam::Vec3::splat(size));
         self.submit_item_lit(&state, to_world * pose, vertex_light(0xFF), lights, out);
     }
 }

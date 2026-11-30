@@ -52,12 +52,14 @@ impl crate::game::ServerGame<'_> {
             ))?;
         }
         let mut seed = 0;
-        self.common.mobs.for_each_mut(|mob| {
+        self.common.entities.mobs.for_each_mut(|mob| {
             seed += 1;
             mob.random = LegacyRandom::new(seed);
         });
-        if self.common.mobs.len() as u64 != count {
-            return Err(format!("{} of {count} mobs were summoned", self.mobs.len()).into());
+        if self.common.entities.mobs.len() as u64 != count {
+            return Err(
+                format!("{} of {count} mobs were summoned", self.entities.mobs.len()).into(),
+            );
         }
         // The summoned mobs join the level as its next tick opens. A level that opened has
         // bound its entities to their holders; this one does it here.
@@ -130,13 +132,14 @@ impl crate::game::ServerGame<'_> {
     fn hot_level_state(&self) -> (Vec<[u64; 3]>, Vec<((i32, i32, i32), u32)>) {
         let mobs = self
             .common
+            .entities
             .mobs
             .iter()
             .map(|mob| {
                 [
-                    mob.position.x.to_bits(),
-                    mob.position.y.to_bits(),
-                    mob.position.z.to_bits(),
+                    mob.core.position.x.to_bits(),
+                    mob.core.position.y.to_bits(),
+                    mob.core.position.z.to_bits(),
                 ]
             })
             .collect();

@@ -226,6 +226,10 @@ impl ClientGame<'_> {
             .audio
             .0
             .set_listener_reserve(self.client.settings.extras.ui_sound_reserve);
+        self.client
+            .audio
+            .0
+            .set_directional_audio(self.client.settings.file.bool("directionalAudio"));
         // Client mods' sounds asked for since the last update start with it, then their stops
         // and fades apply.
         self.apply_mod_sounds();

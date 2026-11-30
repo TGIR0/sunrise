@@ -85,7 +85,9 @@ pub(crate) fn with_vanilla_peer(run: impl FnOnce(Arc<Transport>)) {
             "raw channels are never offered"
         );
         assert!(transport.connection.is_some(), "raw-only still keeps state");
-        transport.accept(&[]).unwrap();
+        transport
+            .accept_peer(&[], mod_api::ConnectionType::Other)
+            .unwrap();
         transport.finish_configuration().unwrap();
         run(transport)
     });

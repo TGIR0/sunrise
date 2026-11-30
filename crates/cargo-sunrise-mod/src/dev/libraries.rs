@@ -23,9 +23,34 @@ struct LocalSource {
 
 pub(super) struct Libraries {
     local: BTreeMap<String, LocalSource>,
-    /// Read only when a required library isn't given with `--with`.
+    /// Built-in library manifests (`builtin = true`, `library = true`) provided by the active SDK.
+    sdk_builtins: BTreeMap<String, Manifest>,
+    /// Read only when a required library isn't given with `--with` or provided by the SDK.
     registry: Option<Registry>,
     side: Side,
+}
+
+/// Discover built-in library manifests (`builtin = true`, `library = true`) in `roots`.
+pub(super) fn discover_sdk_builtins(roots: &[&Path]) -> BTreeMap<String, Manifest> {
+    let mut found = BTreeMap::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let toml_path = entry.path().join("sunrise-mod.toml");
+            let Ok(text) = std::fs::read_to_string(&toml_path) else {
+                continue;
+            };
+            let Ok(manifest) = Manifest::parse(&text) else {
+                continue;
+            };
+            if manifest.builtin && manifest.library {
+                found.insert(manifest.id.clone(), manifest);
+            }
+        }
+    }
+    found
 }
 
 /// What fills one library slot.
@@ -58,11 +83,22 @@ impl Source<'_> {
 type Take<'a> = Result<Result<Taken<'a>, String>, String>;
 
 impl Libraries {
+    #[cfg(test)]
     pub(super) fn read(
         project: &Manifest,
         paths: &[&Path],
         side: Side,
         cache: &Path,
+    ) -> Result<Self, String> {
+        Self::read_with_sdk_builtins(project, paths, side, cache, BTreeMap::new())
+    }
+
+    pub(super) fn read_with_sdk_builtins(
+        project: &Manifest,
+        paths: &[&Path],
+        side: Side,
+        cache: &Path,
+        sdk_builtins: BTreeMap<String, Manifest>,
     ) -> Result<Self, String> {
         let mut local = BTreeMap::new();
         for path in paths {
@@ -95,6 +131,13 @@ impl Libraries {
                     if seen.insert(source.package.manifest.id.as_str()) {
                         todo.push(&source.package.manifest);
                     }
+                } else if let Some(builtin) = sdk_builtins.get(&dep.id) {
+                    if !dep.requirement.matches(&builtin.version) {
+                        return Err(format!(
+                            "{} requires built-in library {} {}, but this SDK ships {} {}",
+                            manifest.id, dep.id, dep.requirement, builtin.id, builtin.version
+                        ));
+                    }
                 } else if !dep.optional && dep.id != project.id {
                     registry = Some(Registry::read(cache).map_err(|error| format!(
                         "{} needs {} {}. Supply the library with --with <path> or use the Sunrise mod registry. Could not read the mod registry: {error}",
@@ -106,6 +149,7 @@ impl Libraries {
         }
         Ok(Self {
             local,
+            sdk_builtins,
             registry,
             side,
         })
@@ -131,7 +175,10 @@ impl Libraries {
             for dep in edges {
                 let (id, optional) = (dep.id.clone(), dep.optional);
                 needs.push((owner.clone(), dep));
-                if id == project.id || chosen.contains_key(&id) {
+                if id == project.id
+                    || chosen.contains_key(&id)
+                    || self.sdk_builtins.contains_key(&id)
+                {
                     continue;
                 }
                 let source = if let Some(local) = self.local.get(&id) {
@@ -153,7 +200,10 @@ impl Libraries {
             let version = match chosen.get(&dep.id) {
                 Some(source) => &source.manifest().version,
                 None if dep.id == project.id => &project.version,
-                None => continue,
+                None => match self.sdk_builtins.get(&dep.id) {
+                    Some(builtin) => &builtin.version,
+                    None => continue,
+                },
             };
             if !dep.requirement.matches(version) {
                 return Err(format!(
@@ -365,30 +415,29 @@ fn check_fit(
     build_data: &mut Option<PathBuf>,
     private: Option<&Path>,
 ) -> Result<(), String> {
-    use sunrise_native_build::{
-        check::{self, Unlisted, Verdict},
-        contract::CONTRACT,
-    };
+    use sunrise_native_build::check::{self, Unlisted, Verdict};
     let build = &sdk.index.build.commit;
     let pin = &manifest.native.as_ref().expect("native library").sunrise;
     let id = &manifest.id;
-    let mut plan = check::Plan {
-        contract: CONTRACT,
-        mods: root.to_owned(),
-        build: build.clone(),
-        surface: Some(sdk.surface()),
-        build_data: build_data.clone(),
-    };
     let refused =
         |why: String| format!("library {id} pins {pin} and cannot be built for {build}: {why}");
-    let judge = |plan: &check::Plan| {
-        check::check(plan)?
+    let surface = || {
+        sdk.surface.get().map_err(|e| {
+            let path = sdk
+                .dir
+                .join(crate::sdk_fetch::METADATA_DIR)
+                .join(crate::sdk_fetch::SURFACE);
+            format!("{}: {e}", path.display())
+        })
+    };
+    let judge = |data: Option<&Path>| {
+        check::check_with_surface(root, build, surface, data)?
             .mods
             .into_iter()
             .next()
             .ok_or_else(|| "native-check returned no verdict for this library".to_owned())
     };
-    let mut row = judge(&plan).map_err(refused)?;
+    let mut row = judge(build_data.as_deref()).map_err(refused)?;
     if row.needs == Some("build-data") {
         // A release judges with build data fetched from the signed SDK into its private build
         // folder, never the project's own cache, which the checkout can edit.
@@ -407,8 +456,7 @@ fn check_fit(
             }
             None => crate::sdk_fetch::build_data(project, build).map_err(refused)?,
         });
-        plan.build_data = build_data.clone();
-        row = judge(&plan).map_err(refused)?;
+        row = judge(build_data.as_deref()).map_err(refused)?;
     }
     match row.verdict {
         Some(verdict) if verdict.usable() => (),

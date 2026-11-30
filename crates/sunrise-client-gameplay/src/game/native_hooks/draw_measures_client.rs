@@ -7,6 +7,14 @@ impl crate::game::ClientGame<'_> {
     pub(in crate::game) fn native_text_width(&self, _draw: &HudBatch, text: &str) -> f32 {
         HudBatch::text_width(&self.client.gui.atlas, text)
     }
+    /// The width of styled `text` in GUI pixels (`Font.width(Component)`).
+    pub(in crate::game) fn native_text_width_styled(&self, text: &Text) -> f32 {
+        self.client
+            .gui
+            .atlas
+            .font
+            .width_text_with_font(text, "minecraft:default")
+    }
     /// The size of a GUI atlas sprite in its own pixels, if present.
     pub fn gui_sprite_pixels(&self, name: &str) -> Option<[f32; 2]> {
         let r = self.client.gui.atlas.gui_rect(name)?;

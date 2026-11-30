@@ -49,9 +49,8 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
     // Equipment breaks are server notifications, with no local visual RNG.
     game.server.lan_acting = Some(1);
     let position = Vec3::new(4.5, 100.0, 4.5);
-    game.common.falling.push(FallingBlock {
+    game.common.entities.falling.push(FallingBlock {
         size_answer: None,
-        id: 71,
         state: game
             .common
             .pack
@@ -61,15 +60,13 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
             .unwrap(),
         blocks_building: true,
         start_pos: BlockPos::new(4, 100, 4),
-        position,
+        core: sunrise_sim::entity_core::EntityCore::new(71, position, Vec3::ZERO),
         previous: position,
-        velocity: Vec3::ZERO,
         ground: Default::default(),
         fire_ticks: 0,
         sync_velocity: false,
         attachment_lifetime: Default::default(),
         rotation: [0.0; 2],
-        join: Default::default(),
         age: 0,
         no_gravity: false,
         portal: Default::default(),
@@ -79,7 +76,7 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
         damage: Default::default(),
         saved: None,
     });
-    let entity = game.falling[0].id;
+    let entity = game.entities.falling[0].core.id;
     let cases: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/helmet_damage.json"
@@ -91,7 +88,7 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
         // that same hit, while one that survives still does (#11696).
         for path in 0..2 {
             let index = case_index * 2 + path;
-            game.player = Some(PlayerMotion::new(game.motion, position).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, position));
             game.armor = [None, None, None, None];
             if let Some(item) = case["head"].as_str() {
                 let mut stack = ItemStack::new(&format!("minecraft:{item}"), 1);
@@ -169,7 +166,7 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
     // LivingEntity.hurtServer wears the helmet even when the cooldown then
     // rejects an equal hit: the second hit has no ordinary armor wear.
     for (initial, expected) in [(0, Some(5)), (160, None)] {
-        game.player = Some(PlayerMotion::new(game.motion, position).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, position));
         let mut helmet = ItemStack::new("minecraft:iron_helmet", 1);
         helmet.damage = initial;
         game.armor = [Some(helmet), None, None, None];
@@ -209,7 +206,7 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
     }
     // Refreshing equipment protection during a hit must preserve absorption
     // that the damage pipeline has not consumed yet.
-    game.player = Some(PlayerMotion::new(game.motion, position).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, position));
     game.armor = [
         Some(ItemStack::new("minecraft:iron_helmet", 1)),
         None,

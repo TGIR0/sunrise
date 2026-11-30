@@ -69,7 +69,7 @@ fn end_game<'a>(
 
 /// The level's dragon fireballs: its projectiles of that kind.
 fn dragon_fireballs<'a>(game: &'a ServerGame<'_>) -> Vec<&'a sunrise_sim::projectiles::Projectile> {
-    game.creatures
+    game.entities
         .projectiles
         .iter()
         .filter(|p| p.kind == sunrise_sim::projectiles::ProjectileKind::DragonFireball)
@@ -98,9 +98,12 @@ fn the_dragons_fireball_starts_at_its_start_with_a_tenth_of_its_direction() {
         .last()
         .copied()
         .expect("one fireball");
-    assert_eq!(b.position, start);
+    assert_eq!(b.core.position, start);
     // `Vec3.normalize().scale(0.1)` in doubles: 4 / 5 × 0.1 is 0.08000000000000002.
-    assert_eq!(b.velocity, Vec3::new(3.0 / 5.0 * 0.1, 0.0, 4.0 / 5.0 * 0.1));
+    assert_eq!(
+        b.core.velocity,
+        Vec3::new(3.0 / 5.0 * 0.1, 0.0, 4.0 / 5.0 * 0.1)
+    );
 }
 
 /// The old engine's first End world tick (recorded, then compared with
@@ -119,12 +122,12 @@ fn the_dragons_fireball_first_world_tick() {
     let _ = game.enter_command_level(sunrise_gameplay_common::game::Dim::End);
     let after: Vec<(Vec3, Vec3)> = dragon_fireballs(&game)
         .iter()
-        .map(|b| (b.position, b.velocity))
+        .map(|b| (b.core.position, b.core.velocity))
         .collect();
     eprintln!(
         "H127 after one End tick: fireballs {}, breath clouds {}, dim end {}",
         dragon_fireballs(&game).len(),
-        game.breath_clouds.len(),
+        game.entities.breath_clouds.len(),
         game.dimension_type().has_ender_dragon_fight
     );
     let v = Vec3::new(0.06, 0.0, 0.08);
@@ -157,7 +160,7 @@ fn the_dragons_fireball_direction_is_normalized_twice() {
         .copied()
         .expect("one fireball");
     assert_eq!(
-        b.velocity,
+        b.core.velocity,
         Vec3::new(0.07071067811865477, 0.0, -0.07071067811865477)
     );
 }

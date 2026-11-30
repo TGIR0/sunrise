@@ -160,35 +160,26 @@ pub fn linear_fragment_finish(out_name: &str) -> String {
 }
 
 /// Returns the GLSL output variable name bound to fragment `location = 0` in `module`, if any.
+///
+/// Relies on the vendored `naga` 30.0.1 GLSL frontend's entry-point lowering
+/// (`third_party/naga/src/front/glsl/functions.rs`, `Frontend::add_entry_point`): when the entry
+/// point has outputs, it builds a `TypeInner::Struct` result with `binding: None` whose member
+/// carrying `Binding::Location { location: 0, .. }` holds the GLSL `out` variable's name (and
+/// sets `result: None` when the entry point has no outputs).
 fn fragment_loc0_output_name(module: &naga::Module) -> Option<&str> {
     let ep = module
         .entry_points
         .iter()
         .find(|e| e.stage == naga::ShaderStage::Fragment)?;
     let res = ep.function.result.as_ref()?;
-    if let Some(naga::Binding::Location { location: 0, .. }) = res.binding {
-        // Trace the entry point's returned expression back to the GLSL output GlobalVariable.
-        let ret_expr = ep.function.body.iter().rev().find_map(|stmt| match stmt {
-            naga::Statement::Return { value: Some(expr) } => Some(*expr),
-            _ => None,
-        })?;
-        let ptr = match ep.function.expressions[ret_expr] {
-            naga::Expression::Load { pointer } => pointer,
-            _ => ret_expr,
-        };
-        if let naga::Expression::GlobalVariable(gv) = ep.function.expressions[ptr] {
-            return module.global_variables[gv].name.as_deref();
-        }
+    let naga::TypeInner::Struct { ref members, .. } = module.types[res.ty].inner else {
         return None;
-    }
-    if let naga::TypeInner::Struct { ref members, .. } = module.types[res.ty].inner {
-        for m in members {
-            if let Some(naga::Binding::Location { location: 0, .. }) = m.binding {
-                return m.name.as_deref();
-            }
-        }
-    }
-    None
+    };
+    members.iter().find_map(|m| {
+        matches!(m.binding, Some(naga::Binding::Location { location: 0, .. }))
+            .then(|| m.name.as_deref())
+            .flatten()
+    })
 }
 
 /// `sampleSprite`'s texel arithmetic, for testing without a GPU: the integer texel of an atlas
@@ -276,6 +267,9 @@ pub struct ModBinding<'a> {
 /// Deterministic set-1 binding indices assigned in declaration order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Set1Bindings<'a> {
+    /// The binding each entry of `bindings` starts at, in declaration order (a combined image
+    /// sampler's texture; its sampler is at start + 1).
+    pub starts: Vec<u32>,
     pub blocks: Vec<(&'a str, u32)>,
     pub samplers: Vec<(&'a str, u32)>,
     pub texel_buffers: Vec<(&'a str, u32)>,
@@ -294,6 +288,7 @@ pub fn assign_set1_bindings<'a>(
     let mut out = Set1Bindings::default();
     let mut next = 0u32;
     for b in bindings {
+        out.starts.push(next);
         match b.kind {
             ModBindingKind::UniformBuffer => {
                 out.blocks.push((b.name, next));
@@ -775,7 +770,8 @@ pub const COMPUTE_BIND_GROUP: u32 = 0;
 pub const COMPUTE_FOLDER: &str = "shaders/compute";
 
 /// Translate and validate one mod compute shader (`.csh`) on a guarded 64 MiB stack thread with
-/// the same crash/memory containment bounds as [`translate`]. Refusals name the compute stage;
+/// the same crash/memory containment bounds as [`translate`]. Includes are expanded once and
+/// shared between the guard check and GLSL translation. Refusals name the compute stage;
 /// an include expansion refusal names the file and line of the failing directive.
 pub fn translate_compute(
     sources: &ComputeSources<'_>,
@@ -791,8 +787,10 @@ pub fn translate_compute(
     })
 }
 
-/// Check expanded source before translating the compute shader, keeping each refusal at its
-/// source position when known.
+/// Expand includes once, check the expanded source with [`guard::refusal`], and pass
+/// that same [`Expanded`] text to [`sunrise_glsl::translate_compute_expanded`] so validation and
+/// translation share one expansion without re-reading includes, keeping each refusal at its
+/// authored source position when known.
 fn translate_compute_inner(
     sources: &ComputeSources<'_>,
     options: &ComputeOptions<'_>,
@@ -826,14 +824,8 @@ fn translate_compute_inner(
         defines: options.defines,
         includes: &includes,
     };
-    let translated = sunrise_glsl::translate_compute(
-        sources.source,
-        sources.file,
-        sources.dir,
-        &inputs,
-        options.interface,
-    )
-    .map_err(|errors| map_glsl_errors(errors, false))?;
+    let translated = sunrise_glsl::translate_compute_expanded(expanded, &inputs, options.interface)
+        .map_err(|errors| map_glsl_errors(errors, false))?;
     if options.check_backends {
         let errors: Vec<Problem> = translate_backends(&translated.module)
             .into_iter()
@@ -1406,16 +1398,25 @@ void main() { fragColor = texture(Sampler0, texCoord0); }
         .unwrap_err();
         assert_eq!(err[0].file, "assets/example/shaders/core/glow.fsh");
         assert!(err[0].line > 0, "{err:?}");
-        assert!(err[0].message.contains("chains more than 200"), "{err:?}");
+        assert!(
+            err[0].message.contains("Shader nesting exceeds 200"),
+            "{err:?}"
+        );
     }
 
-    /// The guard refuses an expression chained too long in an included file, and the refusal
+    /// The frontend refuses an expression nested too deeply in an included file, and the refusal
     /// names that file and the line in it, not the stage file and a line of the expanded text.
     #[test]
     fn a_guard_refusal_in_an_include_is_located_in_the_include() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let reads = AtomicUsize::new(0);
         let chain = format!("float a = 1.0;\nfloat x = a{};\n", "+a".repeat(250));
         let include = |id: &str| match id {
-            "example:shaders/include/chain.glsl" => Ok(Some(chain.clone())),
+            "example:shaders/include/chain.glsl" => {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(chain.clone()))
+            }
             other => stub_include(other),
         };
         let fsh = "#version 330\nin vec2 texCoord0;\nout vec4 fragColor;\n\
@@ -1424,8 +1425,12 @@ void main() { fragColor = texture(Sampler0, texCoord0); }
         assert_eq!(err.len(), 1, "{err:?}");
         assert_eq!(err[0].file, "assets/example/shaders/include/chain.glsl");
         assert_eq!(err[0].line, 2);
-        assert!(err[0].message.contains("chains more than 200"), "{err:?}");
+        assert!(
+            err[0].message.contains("Shader nesting exceeds 200"),
+            "{err:?}"
+        );
 
+        reads.store(0, Ordering::SeqCst);
         let csh = "#version 450\nlayout(local_size_x = 1) in;\n\
             #include <example:chain.glsl>\nvoid main() {}\n";
         let compute = ComputeSources {
@@ -1443,6 +1448,55 @@ void main() { fragColor = texture(Sampler0, texCoord0); }
         assert_eq!(err.len(), 1, "{err:?}");
         assert_eq!(err[0].file, "assets/example/shaders/include/chain.glsl");
         assert_eq!(err[0].line, 2);
+        assert!(err[0].column > 0, "{err:?}");
+        assert_eq!(err[0].stage, Some(ShaderStage::Compute));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    /// A compute shader that uses subgroups, through an operation or a barrier alone, passes every
+    /// backend check at the targets the engine ships (#7202), and is read as a subgroup shader.
+    #[test]
+    fn subgroup_compute_shader_passes_all_backend_checks() {
+        let options = ComputeOptions {
+            defines: &[],
+            mod_bindings: &[],
+            check_backends: true,
+            interface: DEVICELESS_INTERFACE_LIMITS,
+        };
+        for body in [
+            "subgroupBarrier();",
+            "uint total = subgroupAdd(gl_SubgroupInvocationID); if (total == 0u) { subgroupBarrier(); }",
+        ] {
+            let csh = format!(
+                "#version 450
+#extension GL_KHR_shader_subgroup_basic : enable
+                 #extension GL_KHR_shader_subgroup_arithmetic : enable
+                 layout(local_size_x = 32) in;
+void main() {{ {body} }}
+"
+            );
+            let sources = ComputeSources {
+                file: "assets/example/shaders/compute/cull.csh",
+                dir: "example:shaders/compute/",
+                source: &csh,
+            };
+            let translated = translate_compute(&sources, &options, &stub_include)
+                .unwrap_or_else(|problems| panic!("{body}: {problems:?}"));
+            assert!(translated.uses_subgroup, "{body}");
+        }
+    }
+
+    /// A deliberate downgrade tripwire (#7202): changing any backend target changes what mods are
+    /// checked against, so it must be a conscious edit here too. It restates the constants and is
+    /// no proof that they match the engine's.
+    #[test]
+    fn the_check_pins_the_engines_backend_targets() {
+        assert_eq!(check::SPIRV_VERSION, (1, 3));
+        assert_eq!(check::MSL_VERSION, (2, 4));
+        assert_eq!(
+            check::HLSL_SHADER_MODEL,
+            naga::back::hlsl::ShaderModel::V6_0
+        );
     }
 
     /// `sampleSprite`'s texel arithmetic: `uv` 0 to 1 spans the sprite's rect once, the far edge
@@ -2153,6 +2207,126 @@ void main() {{
         );
     }
 
+    /// Each active `#include` in a compute shader is read once and shared between guard validation
+    /// and GLSL translation: if a second read would return invalid GLSL, translation still succeeds
+    /// using the first expansion, with defines and backend translation enabled.
+    #[test]
+    fn compute_shader_reads_each_include_once_and_reuses_guarded_text() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let helper_reads = AtomicUsize::new(0);
+        let local_reads = AtomicUsize::new(0);
+        let skipped_reads = AtomicUsize::new(0);
+        let include = |id: &str| match id {
+            "example:shaders/include/helper.glsl" => {
+                if helper_reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(Some(
+                        "uint helper_value() { return uint(SCALE_FACTOR); }\n".to_owned(),
+                    ))
+                } else {
+                    Ok(Some("not valid glsl ???;\n".to_owned()))
+                }
+            }
+            "example:shaders/compute/local.glsl" => {
+                local_reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("uint local_bias() { return 2u; }\n".to_owned()))
+            }
+            "example:shaders/include/skipped.glsl" => {
+                skipped_reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("uint skipped() { return 0u; }\n".to_owned()))
+            }
+            other => stub_include(other),
+        };
+        let sources = ComputeSources {
+            file: "assets/example/shaders/compute/pass.csh",
+            dir: "example:shaders/compute/",
+            source: "#version 450\n\
+                     #ifdef USE_HELPER\n\
+                     #include <example:helper.glsl>\n\
+                     #endif\n\
+                     #ifdef UNSET_BRANCH\n\
+                     #include <example:skipped.glsl>\n\
+                     #endif\n\
+                     #include \"local.glsl\"\n\
+                     const uint scaleConst = uint(SCALE_FACTOR);\n\
+                     layout(local_size_x = 4) in;\n\
+                     layout(std430) buffer Out { uint values[]; };\n\
+                     void main() {\n\
+                         values[gl_GlobalInvocationID.x] = helper_value() + local_bias() + scaleConst;\n\
+                     }\n",
+        };
+        let bindings = [ModBinding {
+            name: "Out",
+            kind: ModBindingKind::StorageBuffer { read_only: false },
+        }];
+        let options = ComputeOptions {
+            defines: &["USE_HELPER", "SCALE_FACTOR 7"],
+            mod_bindings: &bindings,
+            check_backends: true,
+            interface: DEVICELESS_INTERFACE_LIMITS,
+        };
+        let translated = translate_compute(&sources, &options, &include)
+            .expect("translator must reuse the first expanded text checked by the guard");
+        assert_eq!(translated.workgroup_size, [4, 1, 1]);
+        assert_eq!(translated.read, [0]);
+        let (_, constant) = translated
+            .module
+            .constants
+            .iter()
+            .find(|(_, c)| c.name.as_deref() == Some("scaleConst"))
+            .expect("missing scaleConst");
+        assert!(matches!(
+            translated.module.global_expressions[constant.init],
+            naga::Expression::Literal(naga::Literal::U32(7))
+        ));
+        assert_eq!(helper_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(local_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(skipped_reads.load(Ordering::SeqCst), 0);
+    }
+
+    /// A GLSL type error inside a compute shader include reads the include once and reports the
+    /// authored file, line, column, and compute stage.
+    #[test]
+    fn compute_glsl_error_in_include_reads_once_and_keeps_authored_location() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let reads = AtomicUsize::new(0);
+        let include = |id: &str| match id {
+            "example:shaders/include/bad_type.glsl" => {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(
+                    "uint bad_type() {\n    uint x = vec2(1.0);\n    return x;\n}\n".to_owned(),
+                ))
+            }
+            other => stub_include(other),
+        };
+        let sources = ComputeSources {
+            file: "assets/example/shaders/compute/bad_type.csh",
+            dir: "example:shaders/compute/",
+            source: "#version 450\n#include <example:bad_type.glsl>\n\
+                     layout(local_size_x = 1) in;\n\
+                     void main() { uint v = bad_type(); }\n",
+        };
+        let options = ComputeOptions {
+            defines: &[],
+            mod_bindings: &[],
+            check_backends: false,
+            interface: DEVICELESS_INTERFACE_LIMITS,
+        };
+        let Err(problems) = translate_compute(&sources, &options, &include) else {
+            panic!("type mismatch in compute include must fail translation");
+        };
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(
+            problems[0].file,
+            "assets/example/shaders/include/bad_type.glsl"
+        );
+        assert_eq!(problems[0].line, 2);
+        assert_eq!(problems[0].column, 10, "{problems:?}");
+        assert_eq!(problems[0].stage, Some(ShaderStage::Compute));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
     /// A translator error in an included file names it by its asset path, as a stage file is.
     #[test]
     fn a_translator_error_in_an_include_names_its_asset_path() {
@@ -2204,5 +2378,38 @@ void main() {{
         );
         assert!(other.contains("MySampler0 is not"), "{other}");
         assert!(!other.contains(hint), "{other}");
+    }
+
+    #[test]
+    fn set1_bindings_record_each_entry_start_with_a_sampler_taking_two() {
+        let bindings = [
+            ModBinding {
+                name: "A",
+                kind: ModBindingKind::UniformBuffer,
+            },
+            ModBinding {
+                name: "Tex",
+                kind: ModBindingKind::CombinedImageSampler,
+            },
+            ModBinding {
+                name: "B",
+                kind: ModBindingKind::StorageBuffer { read_only: true },
+            },
+            ModBinding {
+                name: "Img",
+                kind: ModBindingKind::StorageImage {
+                    access: sunrise_glsl::ImageAccess::WriteOnly,
+                },
+            },
+        ];
+        let set = assign_set1_bindings(&bindings, 16);
+        assert_eq!(set.starts, vec![0, 1, 3, 4]);
+        assert_eq!(set.blocks, vec![("A", 0)]);
+        assert_eq!(set.samplers, vec![("Tex", 1)]);
+        assert_eq!(set.storage_buffers, vec![("B", 3, true)]);
+        assert_eq!(set.storage_images[0].1, 4);
+        assert_eq!(set.push_constant_binding, Some(5));
+        assert_eq!(set.next_binding, 6);
+        assert!(assign_set1_bindings(&[], 0).starts.is_empty());
     }
 }

@@ -448,6 +448,17 @@ impl SpecialModelSubmission for PoseWriter<'_, '_, '_> {
         let render_type = match options.render_type {
             mod_api::SpecialModelRenderType::Custom(handle) => {
                 match self.layer.env.render_type(handle) {
+                    Ok(resolved)
+                        if super::item_texture_transform(resolved.texture_transform())
+                            .is_none() =>
+                    {
+                        let error = format!(
+                            "the special model's render type has a texture transform this renderer does not draw: {:?}",
+                            resolved.texture_transform()
+                        );
+                        self.layer.failure = Some(SubmissionFailure::Fault(error.clone()));
+                        return Err(error);
+                    }
                     Ok(resolved) => {
                         // The layering is applied to the model-view the layer draws under
                         // (`RenderSetup.layeringTransform`); the GUI projection is orthographic.

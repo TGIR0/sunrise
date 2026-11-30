@@ -295,6 +295,19 @@ Both configured ordinary spawners and chunk-generation packs lend the real candi
 loads its configured entity data before the position check. Trial spawners post placement checks, but run
 obstruction checks directly without posting a position check.
 
+A monster spawner block or spawner minecart creates any entity type its `SpawnData` names, as vanilla's
+`BaseSpawner` does: an armor stand, a boat, a minecart or primed TNT spawns with its passengers. Such a type is
+not a `Mob`, so neither `mob_spawn_position_check` nor `finalize_spawn` fires for it, as NeoForge's events are a
+`Mob`'s. Each attempt's entity joins before the next attempt counts the entities near: `entity_join_level` fires
+for it then, and a join you cancel still counts as a spawn for the spawner's effects and delay, but leaves nothing
+near for the next attempt. A spawner's entity is a fresh spawn: no `entities_load` fires for it, and a lightning
+bolt it makes fires no `lightning_strike`. Spawners do not yet make the ender dragon, and
+an entity riding a spawned entity is kept only when it is a mob, a general type or a lightning bolt.
+A fishing bobber spawner leaves no hook in the level, where vanilla keeps the ownerless hook
+until its first tick. The `entity_place` of an entity kept out of the level (a cancelled join, or
+nothing left resident) carries no source entity, where vanilla passes the entity itself.
+Trial spawners still spawn only types in the mob table.
+
 To keep a monster spawner running with no player near, or idle with one beside it, answer [`spawner_active`](https://github.com/sunrise-org/sunrise/blob/main/crates/sunrise-mod-vocab/src/hooks/spawner_active.rs).
 
 ## Stopping a spawn or leaving a mob plain
@@ -331,13 +344,18 @@ In `finalize_spawn` (hook version 3), `event.mob` is a scoped `UnspawnedMobEdito
 not in a level, so it is not an `EntityRef`, and the borrow lasts only for this hook call. Read it directly without
 `host` (`kind`, `position`, `equipment`, `attribute_base`, `attribute_value`, `tags`, `custom_name`, or `as_view` for a
 read-only `UnspawnedMobView<'_>`) and edit it directly: equipment (an API-owned `ItemStack`), an attribute's base or a
-permanent modifier, tags and the custom name. An edit applies at once, so later reads and the next listener see it.
+permanent modifier, tags and the custom name, and its flags and values: `set_no_ai` (`Mob.setNoAi`), `set_silent`,
+`set_baby` (`Unsupported` for a mob that cannot be a baby), `set_health` (kept between 0 and the max health it has
+now, so set `minecraft:max_health` first to raise it) and `set_fire_ticks` (`Entity.setRemainingFireTicks`). An edit
+applies at once, so later reads and the next listener see it.
 
 ```rust,ignore
 fn finalize_spawn(&self, _: &dyn mod_api::Host, event: &mut mod_api::FinalizeSpawnEvent<'_>) -> mod_api::Flow {
     if event.mob.kind().is_ok_and(|kind| kind.path() == "zombie") {
         let health = mod_api::Identifier::parse("minecraft:max_health").unwrap();
         let _ = event.mob.set_attribute_base(&health, 40.0);
+        let _ = event.mob.set_health(40.0);
+        let _ = event.mob.set_silent(true);
         let _ = event.mob.add_tag("mymod:tough");
     }
     mod_api::Flow::Continue
@@ -345,7 +363,8 @@ fn finalize_spawn(&self, _: &dyn mod_api::Host, event: &mut mod_api::FinalizeSpa
 ```
 
 Listeners run before finalization. Finalization's own rolls follow them: equipment it rolls for a
-slot replaces what a listener put there, and the attribute bonuses it adds apply on top of a listener's base. Return
+slot replaces what a listener put there, the attribute bonuses it adds apply on top of a listener's base, and a baby
+it rolls from the pack's group data (or a zombie leader's full health) replaces a listener's. Return
 `Flow::Cancel` to keep exactly what the listener left, since no finalization runs. Attribute edits reach the
 attributes a mob keeps itself (max health, movement speed, follow range, attack damage, knockback resistance,
 spawn reinforcements, jump strength, burning time, flying speed); the others answer `Unsupported` until the mob has
@@ -545,6 +564,37 @@ fn level_load(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::Le
 ```
 
 Only natural spawning reads the policy: spawners, trial spawners, patrols, sieges, phantoms, a new chunk's creatures and custom spawners keep their own rules. A change counts from the level's next spawn pass, and mobs already there stay. The policy is not saved. It survives parking and reopening a level within the same world session, but closing the world resets it. Set it in `level_load`. Reads work on any host and answer `None` on a client or for a stale handle; the writes need a `ServerHost` and return `false` there.
+
+`LevelRef::check_spawn_rules(host, kind, pos, reason, light)` runs the type's placement
+predicate (`SpawnPlacements.checkSpawnRules`), then `mob_spawn_placement_check`, without
+spawning anything. Use it before `spawn_entity` if the spawn should depend on those checks:
+`spawn_entity` does not run them. Pass a full id for `kind`. A type with no placement entry
+passes its vanilla rule; registered predicates and the hook still apply. At Peaceful difficulty
+a disallowed type such as a zombie returns `Ok(false)` before either callback, whatever `light`
+says.
+
+- `LightOverride::Real` reads the level's light.
+- `LightOverride::Level(n)` gives the predicate the same sky and block light at every position
+  it reads, including sky light used to decide whether it can see the sky. Values above
+  vanilla's `LightEngine.MAX_LEVEL` (15) are clamped to 15. This changes the light the checks
+  see rather than skipping the light checks.
+- `LightOverride::Any` tries 0 through 15 in order and stops at the first passing result after
+  the hook. This is what Apothic Spawners' “Ignore Light” uses.
+
+The override affects the predicate and thus `default_result`; the hook's `level` handle still
+reads the real level, including its light and sky visibility. The predicate and hook share one
+copy of the level random across all attempts. Each attempt draws after the one before it, but
+nothing is written back to the live stream, so calls at an unchanged state draw the same rolls.
+
+An unloaded position or unknown id returns `Ok(false)`. A stale handle returns `Err(Stale)`.
+The query returns `Err(Unavailable)` on a client, for a level not in place, inside another
+`check_spawn_rules` on the same thread, or while an engine pass holds the level random out of
+the level (for example, in a listener called by a spawner tick).
+
+```rust,ignore
+// Does the zombie's placement check pass at any light level?
+let ok = level.check_spawn_rules(host, "minecraft:zombie", pos, mod_api::SpawnReason::Spawner, mod_api::LightOverride::Any);
+```
 
 ## Raid handles
 

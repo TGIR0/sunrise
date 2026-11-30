@@ -41,7 +41,7 @@ fn a_draw_made_during_loot_kill_stays_in_the_level_random() {
             game.ui.registries.permission = 4;
             game.server.next_entity = 1000;
             zombie(game, Damage::mob(0, [0.0; 3]));
-            game.mobs.last_mut().unwrap().health = 20.0;
+            game.entities.mobs.last_mut().unwrap().health = 20.0;
             game.world.random.set_seed(7);
             let source = game.player_source();
             game.server.command_source = Some(
@@ -91,13 +91,14 @@ fn a_kills_loot_uses_the_level_a_mod_answers() {
                 attacker: Some(Who::Player),
                 from: Some([0.0; 3]),
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             let mut victim = zombie(game, by_player);
             victim.ai.last_hurt_by_player = 100;
             game.server
                 .last_hurt_by_player
-                .insert(victim.id, PlayerCredit(127));
+                .insert(victim.core.id, PlayerCredit(127));
             game.mob_die(&victim);
             let looted = |level| {
                 heard(
@@ -127,7 +128,7 @@ fn a_kills_loot_uses_the_level_a_mod_answers() {
             victim.ai.last_hurt_by_player = 100;
             game.server
                 .last_hurt_by_player
-                .insert(victim.id, PlayerCredit(127));
+                .insert(victim.core.id, PlayerCredit(127));
             game.as_guest(5, |g| g.mob_die(&victim)).unwrap();
             assert_eq!(*seen.lock().unwrap(), [looted(2), looted(2)]);
 
@@ -136,8 +137,8 @@ fn a_kills_loot_uses_the_level_a_mod_answers() {
             seen.lock().unwrap().clear();
             let skeleton = zombie(game, Damage::mob(0, [0.0; 3]));
             // Keep the admitted row's residency and attachment lifetime.
-            game.mobs.last_mut().unwrap().health = 20.0;
-            let victim = zombie(game, Damage::mob(skeleton.id, [0.0; 3]));
+            game.entities.mobs.last_mut().unwrap().health = 20.0;
+            let victim = zombie(game, Damage::mob(skeleton.core.id, [0.0; 3]));
             game.mob_die(&victim);
             assert_eq!(
                 *seen.lock().unwrap(),
@@ -167,7 +168,7 @@ fn loot_kill_asks_with_a_non_living_source_and_with_none() {
             game.ui.registries.permission = 4;
             game.server.next_entity = 1000;
             zombie(game, Damage::mob(0, [0.0; 3]));
-            game.mobs.last_mut().unwrap().health = 20.0;
+            game.entities.mobs.last_mut().unwrap().health = 20.0;
             let kill = "loot spawn 0 64 0 kill @e[type=minecraft:zombie,limit=1]";
 
             let source = game.player_source();
@@ -193,7 +194,7 @@ fn loot_kill_asks_with_a_non_living_source_and_with_none() {
                 .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
             let stick = sunrise_items::items::ItemStack::new("minecraft:stick", 1);
             game.spawn_item(stick, [0.5, 64.0, 0.5], [0.0; 3], 0);
-            let item = game.dropped.iter().last().unwrap().id;
+            let item = game.entities.dropped.iter().last().unwrap().core.id;
             let item = sunrise_gameplay_common::game::commands_common::Target::Item(item);
             game.server.command_source = Some(
                 sunrise_gameplay::game::server_side::commands::execute::Source {
@@ -232,7 +233,7 @@ fn loot_kill_asks_with_the_commands_source_as_the_attacker() {
             game.server.lan.as_mut().unwrap().hub.guests.push(guest(5));
             game.server.next_entity = 1000;
             let victim = zombie(game, Damage::mob(0, [0.0; 3]));
-            game.mobs.last_mut().unwrap().health = 20.0;
+            game.entities.mobs.last_mut().unwrap().health = 20.0;
             let looted = |level| {
                 heard(
                     "minecraft:zombie",
@@ -252,9 +253,10 @@ fn loot_kill_asks_with_the_commands_source_as_the_attacker() {
             .unwrap();
             assert_eq!(*seen.lock().unwrap(), [looted(2), looted(2)]);
             assert!(
-                game.mobs
+                game.entities
+                    .mobs
                     .iter()
-                    .any(|m| m.id == victim.id && m.health > 0.0)
+                    .any(|m| m.core.id == victim.core.id && m.health > 0.0)
             );
             assert!(dropped(game, "minecraft:rotten_flesh") > 2);
             let rare = [
@@ -281,7 +283,7 @@ fn the_hosts_kill_hands_the_host_as_the_attacker() {
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
             game.load_server_loot();
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
             game.player.as_mut().unwrap().entity_id = 9000;
             // The host's own turn: the uuid is acting, no guest connection.
             sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 9000, 99);
@@ -292,13 +294,14 @@ fn the_hosts_kill_hands_the_host_as_the_attacker() {
                 attacker: Some(Who::Player),
                 from: Some([0.0; 3]),
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             let mut victim = zombie(game, by_player);
             victim.ai.last_hurt_by_player = 100;
             game.server
                 .last_hurt_by_player
-                .insert(victim.id, PlayerCredit(99));
+                .insert(victim.core.id, PlayerCredit(99));
             game.mob_die(&victim);
             let looted = || {
                 heard(
@@ -329,6 +332,6 @@ pub(crate) fn zombie(game: &mut sunrise_gameplay::game::ServerGame<'_>, damage: 
     );
     mob.health = 0.0;
     mob.last_damage = Some((damage, 0));
-    game.mobs.push(mob.clone());
+    game.entities.mobs.push(mob.clone());
     mob
 }

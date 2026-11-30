@@ -116,7 +116,7 @@ impl crate::game::ClientGame<'_> {
                 .save(&sunrise_gameplay_common::game::options_path());
         }
         if self.client.screen == super::Screen::Playing
-            && ([
+            && [
                 Action::Forward,
                 Action::Left,
                 Action::Back,
@@ -125,9 +125,6 @@ impl crate::game::ClientGame<'_> {
             ]
             .into_iter()
             .any(|action| self.held_mapping(action))
-                || self
-                    .input_move()
-                    .is_some_and(|[left, forward]| left.abs() > 0.3 || forward.abs() > 0.3))
         {
             self.client.tutorial.input();
         }
@@ -374,12 +371,13 @@ impl HintToast {
         (sound, finished)
     }
 
+    /// The hint at `y`; the rectangle drawn, `[x, y, width, height]`.
     pub(in crate::game::client_side) fn draw(
         &self,
         atlas: &HudAtlas,
         batch: &mut HudBatch,
         y: f32,
-    ) {
+    ) -> [f32; 4] {
         let height = (10 + 11 * self.lines.len().max(2)) as f32;
         let x = batch.width - 160.0 * self.slide.portion;
         sunrise_client::ui::nine_slice(
@@ -440,9 +438,58 @@ impl HintToast {
                 color,
             );
         }
+        [x, y, 160.0, height]
     }
+}
+
+/// `MovementTutorialStepInstance.onInput(ClientInput)`: whether post-`MovementInputUpdate`
+/// movement `keyPresses` satisfy the movement tutorial step.
+pub(in crate::game::client_side) fn movement_keys_advance_tutorial(
+    keys: &sunrise_sim::sprint::Keys,
+) -> bool {
+    keys.forward || keys.backward || keys.left || keys.right || keys.jump
 }
 
 use sunrise_gameplay_common::game::integrated_common::IntegratedCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::pick_ray::PickRayGameExt1 as _;
+
+#[cfg(test)]
+mod tutorial_input_tests {
+    use super::movement_keys_advance_tutorial;
+    use sunrise_sim::sprint::Keys;
+
+    #[test]
+    fn movement_tutorial_accepts_post_hook_key_presses_only() {
+        assert!(!movement_keys_advance_tutorial(&Keys::default()));
+        assert!(!movement_keys_advance_tutorial(&Keys {
+            shift: true,
+            sprint: true,
+            ..Keys::default()
+        }));
+        for keys in [
+            Keys {
+                forward: true,
+                ..Keys::default()
+            },
+            Keys {
+                backward: true,
+                ..Keys::default()
+            },
+            Keys {
+                left: true,
+                ..Keys::default()
+            },
+            Keys {
+                right: true,
+                ..Keys::default()
+            },
+            Keys {
+                jump: true,
+                ..Keys::default()
+            },
+        ] {
+            assert!(movement_keys_advance_tutorial(&keys));
+        }
+    }
+}

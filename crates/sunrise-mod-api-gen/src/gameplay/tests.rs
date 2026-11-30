@@ -30,10 +30,12 @@ pub trait FixtureServerHost {
     #[service] fn service(&self) -> &dyn FixtureService;
     fn slot(&self, slot: u32) -> Result<Option<ItemStack>, SlotError>;
 }
+#[doc(hidden)]
 pub trait FixtureBackendMut {
     fn update(&mut self, value: u32) -> u32;
     fn consume(&mut self, value: ItemStack) -> u32;
 }
+#[doc(hidden)]
 pub trait FixtureClientBackend { fn desktop(&self) -> Option<u32>; }
 "#,
     );
@@ -41,6 +43,7 @@ pub trait FixtureClientBackend { fn desktop(&self) -> Option<u32>; }
         root,
         &format!("{host}tables.rs"),
         r#"
+#[doc(hidden)]
 #[table_backend("crate::game::BlockTables")]
 pub trait TablesBackend { fn table(&self) -> u32; }
 "#,

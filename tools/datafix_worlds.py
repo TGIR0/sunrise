@@ -11,6 +11,7 @@ so that player data exists. The saved world is kept in datafix/worlds/VERSION in
   datafix_worlds.py [--force] [VERSION...]      (default: every version below)
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -70,6 +71,7 @@ BOT = 'Upgrader'
 # Versions whose default world also gets every block state the server can save, on a grid beside the scene.
 STATE_GRID = {'1.13.2'}
 UUID_BASE = 0x6000
+SAVE_TIMEOUT = 600   # a cold save-all flush of the forceloaded scene can outlast the 60 s command wait (#4268)
 # The clientbound configuration packet id of select_known_packs, by protocol: 14 from 1.20.5 (766) to 26.2 (776); 26.3 (777)
 # puts post_effects before it, which makes it 15 (crates/sunrise-protocol/src/ids.rs). The older ids are those of the
 # per-version packet tables removed in 9dd33d4e1b2 (crates/sunrise-protocol/src/adapter/v*.rs, from the packets reports).
@@ -210,19 +212,33 @@ class Server:
             props['initial-enabled-packs'] = ','.join(['vanilla', *packs])
         props.update(props_override or {})
         (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()))
+        self._pump_thread = None   # set once it runs: stop() closes stdout only after the reader is gone
         self.process = subprocess.Popen([java, '-Xmx2G', '-jar', str(jar), 'nogui'], cwd=directory,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.lines = []
-        self.queue = queue.Queue()
-        self.counter = 0
-        threading.Thread(target=self._pump, daemon=True).start()
-        self.wait('Done (', 600)
+        try:
+            self.lines = []
+            self.queue = queue.Queue()
+            self.counter = 0
+            pump = threading.Thread(target=self._pump, daemon=True)
+            pump.start()
+            self._pump_thread = pump
+            self.wait('Done (', 600)
+        except BaseException:
+            # The caller never gets this Server, so nothing else would stop Java and free its port and world folder.
+            with contextlib.suppress(Exception):   # a failed stop must not replace the startup error
+                self.stop(save=False)
+            raise
 
     def _pump(self):
-        for line in self.process.stdout:
-            line = line.rstrip('\n')
-            self.lines.append(line)
-            self.queue.put(line)
+        try:
+            for line in self.process.stdout:
+                line = line.rstrip('\n')
+                self.lines.append(line)
+                self.queue.put(line)
+        finally:
+            if self.process.stdout is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    self.process.stdout.close()
 
     def wait(self, pattern, timeout=60):
         end = time.time() + timeout
@@ -255,10 +271,23 @@ class Server:
                 self.process.stdin.flush()
                 self.process.wait(120)
         finally:
-            if self.process.poll() is None:
-                self.process.kill()
-                self.process.wait()   # the world folder and port are reused only once the process is gone
-            self.process.stdin.close()
+            try:
+                if self.process.poll() is None:
+                    self.process.kill()
+                    self.process.wait()   # the world folder and port are reused only once the process is gone
+            finally:
+                if self.process.stdin is not None:
+                    with contextlib.suppress(OSError, ValueError):   # already closed, or a pipe broken by the exit
+                        self.process.stdin.close()
+                # A started pump owns closing stdout in its finally block once it hits EOF, even if it finishes after
+                # join() returns. If no pump started, stop() closes stdout once Java is gone.
+                if self.process.poll() is not None:
+                    pump = getattr(self, '_pump_thread', None)
+                    if pump is not None:
+                        pump.join(5)
+                    elif self.process.stdout is not None:
+                        with contextlib.suppress(OSError, ValueError):
+                            self.process.stdout.close()
 
 
 def failed(lines):
@@ -459,7 +488,7 @@ def build_scene(server, run, Bot, port, protocol, props, era, data_version, stat
     for command, wait in ([] if props else scene.world_commands(data_version)):
         run(command)
         time.sleep(wait)
-    run('save-all flush')
+    run('save-all flush', timeout=SAVE_TIMEOUT)
     time.sleep(2)
 
 
@@ -509,8 +538,8 @@ def build(name, force=False):
     bots = []   # every bot that joined, so that the finally below closes it whatever fails
     JoinedBot = tracked_bot(bots)
 
-    def run(command):
-        out = server.run(command)
+    def run(command, timeout=60):
+        out = server.run(command, timeout=timeout)
         bad = failed(out)
         if bad:
             problems.append((command[:160], bad[:2]))
