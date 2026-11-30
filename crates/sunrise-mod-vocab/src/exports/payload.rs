@@ -6,8 +6,10 @@ pub mod __private {
             DropCounters, PayloadReceiver, Payloads, check_payload_token, installed_payloads,
             payload_drop_counts,
         };
+        pub use crate::payload::bundled_payloads;
     }
 }
+pub use payload::{ConnectionType, PAYLOAD_BUNDLE_LIMIT, PayloadBundle};
 pub use payload::{
     HandlerThread, IPayloadContext, IPayloadHandler, PayloadAccepted, PayloadBytes,
     PayloadContextError, PayloadDeclaration, PayloadDirection, PayloadFrameStage, PayloadId,

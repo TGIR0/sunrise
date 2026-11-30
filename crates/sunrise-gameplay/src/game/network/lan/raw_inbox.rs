@@ -34,6 +34,7 @@ impl crate::game::ServerGame<'_> {
             collision: Some(self.common.collision),
             border: &self.common.border,
             streaming: Some(&self.server.streaming),
+            ticking: Some(self.server.chunk_ticking.tickets.levels()),
         };
         hub.drain_packets(&mut ctx)
     }
@@ -103,7 +104,9 @@ impl crate::game::ServerGame<'_> {
             } else {
                 other_entities.as_slice()
             };
-            events = self.resume_raw_inbox(&mut host.hub, active_entities, active_spawn);
+            events = sunrise_level::spans::time("lan_drain", || {
+                self.resume_raw_inbox(&mut host.hub, active_entities, active_spawn)
+            });
         }
     }
 }

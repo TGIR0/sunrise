@@ -17,8 +17,6 @@
 //! Vanilla's own display lists (`hud_layout`, `screen_draw`) never use the kit: they stay
 //! exactly vanilla's.
 pub mod fit;
-pub mod hint;
-pub mod icon;
 pub mod motion;
 pub mod plate;
 pub mod room;

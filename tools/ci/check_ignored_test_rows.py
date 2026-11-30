@@ -12,7 +12,7 @@ Every `#[ignore]`d test that no daily shard runs (rowless_problems) has a row of
 failure, `needs`, `manual`, ...; otherwise it would run nowhere unseen. In a shard's own targets a rowless
 `#[ignore]` is fine: the shard runs it with `--include-ignored`, and it must pass.
 
-A test that reaches `test_resources::prepared_root` (resolved by name through the helpers, aliases and re-exports
+A test that reaches `prepared_test_root::prepared_root` (resolved by name through the helpers, aliases and re-exports
 of its own target, see crates/sunrise-game-discovery/README.md) must be a daily test; with `--base COMMIT`, no
 function may newly reach the older readers of the prepared root (`SUNRISE_TEST_RESOURCES`, `SUNRISE_RESOURCES`,
 `SUNRISE_MESH_TEST_RESOURCES`, `SUNRISE_FISHING_RESOURCES`, `.local/sunrise-client`).
@@ -50,7 +50,7 @@ WINDOWS_WORKFLOW = ".github/workflows/windows-runtime-leases.yml"
 OWN_SDK_WORKFLOW = ".github/workflows/book-quickstart.yml"
 # Prepared test data: the one required way to get it, and what only a legacy reader spells. Resolved over the
 # tests' own sources by sunrise-game-discovery's `--references` (crates/sunrise-game-discovery/src/references.rs).
-BOUNDARY = "crates/sunrise-client/src/test_resources.rs::prepared_root"
+BOUNDARY = "crates/sunrise-core/src/prepared_test_root.rs::prepared_root"
 LEGACY_LITERALS = (
     "SUNRISE_TEST_RESOURCES",
     "SUNRISE_RESOURCES",
@@ -204,14 +204,16 @@ def target_kind(member, path):
     return "bin" if inside == "src/main.rs" else "lib"
 
 
-def ignored_functions(root=ROOT):
+def ignored_functions(root=ROOT, reachable=None):
     """(path, line, function name, packages, target kind, daily) of every unconditionally `#[ignore]`d test
-    function in the tracked sources of every workspace."""
+    in tracked workspace sources, restricted to `reachable` relative paths when supplied."""
     owners = source_packages()
     listing = subprocess.run(["git", "ls-files", "-z", "--", "*.rs"], cwd=root, capture_output=True, text=True,
                              check=True)
     found = []
     for path in filter(None, listing.stdout.split("\0")):
+        if reachable is not None and path not in reachable:
+            continue
         folder = max((member for member in owners if path.startswith(member + "/")), key=len, default=None)
         if folder is None:
             continue
@@ -267,7 +269,7 @@ def source_problems(rows, functions):
 
 
 def prepared_problems(tests, records):
-    """A test that reaches `test_resources::prepared_root` is a daily test, and no path to it may stay unresolved.
+    """A test that reaches `prepared_test_root::prepared_root` is a daily test, and no path to it may stay unresolved.
 
     `tests` are the inventory's; `records` the discovery tool's reference records. Matched by the complete
     identity (package, target, name), the one the daily rows select by."""
@@ -437,7 +439,8 @@ if __name__ == "__main__":
     problems = daily_problems(daily, ignored_shards.workspace_targets(),
                               [*ignored_shards.expand(ignored_shards.SHARDS), *ignored_shards.DAILY_ROWS_LEGS.values()])
     problems += windows_target_problems(daily)
-    ignored = ignored_functions()
+    reachable = set(ignored_inventory.discovery(ROOT, ("--files",)))
+    ignored = ignored_functions(reachable=reachable)
     functions = [(path, line, name, packages) for path, line, name, packages, _, daily in ignored if daily]
     problems += source_problems(daily, functions)
     problems += rowless_problems(rows, ignored)

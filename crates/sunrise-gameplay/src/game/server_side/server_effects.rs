@@ -197,10 +197,14 @@ impl ServerGame<'_> {
         pitch: f32,
         except_actor: bool,
     ) {
-        let mob = &self.common.mobs[index];
+        let mob = &self.common.entities.mobs[index];
         let (at, id, silent) = (
-            [mob.position.x, mob.position.y, mob.position.z],
-            mob.id,
+            [
+                mob.core.position.x,
+                mob.core.position.y,
+                mob.core.position.z,
+            ],
+            mob.core.id,
             mob.silent,
         );
         let except = except_actor.then(|| self.native_acting_entity());

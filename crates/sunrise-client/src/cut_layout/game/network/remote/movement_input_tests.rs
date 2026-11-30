@@ -35,7 +35,7 @@ impl Hooks for Native {
 }
 
 pub(crate) fn reset_player(game: &mut sunrise_client_gameplay::game::ClientGame<'_>, food: i32) {
-    let mut player = PlayerMotion::new(game.motion, Vec3::new(8.0, 64.0, 8.0)).unwrap();
+    let mut player = PlayerMotion::new(game.motion, Vec3::new(8.0, 64.0, 8.0));
     player.client_side = true;
     player.health.food.food = food;
     player.ground.on_ground = true;
@@ -229,7 +229,7 @@ fn the_sneak_key_counts_while_riding() {
                 Vec3::new(8.0, 64.0, 8.0),
                 0.0,
             );
-            game.boats.push(boat);
+            game.entities.boats.push(boat);
             game.riding = Some(5);
             game.client.remote.as_mut().unwrap().first_passenger = false;
             game.insert_device_key(KeyCode::ShiftLeft);

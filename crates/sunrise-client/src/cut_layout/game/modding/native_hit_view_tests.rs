@@ -234,7 +234,7 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
     mod_platform::testing::with_mods(mods, || {
         with_resident_game(|game| {
             let mark = mark.lock().unwrap().clone().expect("probe:mark registered");
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
             bind_local_player(game, 7, 7);
             game.set_game_mode(GameMode::Survival);
             let pig = summon_mob(game, "minecraft:pig", "{NoAI:1b}");
@@ -389,6 +389,7 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
                 attacker: Some(Who::Mob(zombie)),
                 from: Some([0.5, 70.0, 0.5]),
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(game.mob_hits_mob(cow, 2.0, source));
@@ -405,9 +406,10 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
 
             // A lent attacker that is removed is no causing entity.
             let set_removed = |game: &mut sunrise_gameplay::game::ServerGame<'_>, removed: bool| {
-                game.mobs
+                game.entities
+                    .mobs
                     .iter_mut()
-                    .find(|m| m.id == zombie)
+                    .find(|m| m.core.id == zombie)
                     .unwrap()
                     .removed = removed;
             };
@@ -417,6 +419,7 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
                 attacker: Some(Who::Mob(zombie)),
                 from: Some([0.5, 70.0, 0.5]),
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(game.mob_hits_mob(cow, 1.0, source));

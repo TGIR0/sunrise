@@ -39,9 +39,10 @@ pub(crate) mod tests {
             );
             game.spawn_phantoms();
             assert!(
-                game.mobs
+                game.entities
+                    .mobs
                     .iter()
-                    .all(|mob| (mob.position.x - 1000.0).abs() > 20.0)
+                    .all(|mob| (mob.core.position.x - 1000.0).abs() > 20.0)
             );
             let with_fake = game.world.random.next_int();
             game.world.random = sunrise_core::random::LevelRandom::for_level(

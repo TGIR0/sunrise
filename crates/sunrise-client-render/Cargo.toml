@@ -62,7 +62,6 @@ zune-jpeg = { version = "0.4", default-features = false, features = ["std"] }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["raw_value"] }
-sha1 = "0.10"
 sha2 = "0.10.9"
 smallvec = { version = "1", features = ["const_new"] }
 symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis"] }
@@ -95,7 +94,7 @@ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 # Sound output and input: sunrise-client's `audio` feature.
 audio = ["dep:cpal", "dep:alsa", "dep:libc", "dep:sunrise-audio-input"]
 # Helpers sunrise-client's tests build their fixtures with.
-test-support = ["sunrise-level/test-support"]
+test-support = ["sunrise-level/test-support", "sunrise-render-shaderpack/test-support"]
 
 [lints]
 workspace = true
@@ -110,6 +109,11 @@ name = "world_view_slots"
 path = "tests/world_view_slots.rs"
 
 [[test]]
+name = "audio_heap_sampling"
+path = "tests/audio_heap_sampling.rs"
+required-features = ["audio", "test-support"]
+
+[[test]]
 name = "standard_pack_gpu_entities"
 path = "tests/standard_pack_gpu_entities.rs"
 
@@ -118,6 +122,10 @@ name = "standard_pack_gpu_entities"
 path = "examples/standard_pack_gpu_entities.rs"
 
 [dev-dependencies]
+sunrise-render-shaderpack = { path = "../sunrise-render-shaderpack", features = ["test-support"] }
+sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
+# Its own `test-support` for the integration tests: the shared child-result check (`test_process`).
+sunrise-client-render = { path = ".", features = ["test-support"] }
 tempfile = "3"
 mod_platform = { package = "sunrise-mod-api", path = "../sunrise-mod-api", features = ["testing"] }
 sunrise-perf = { path = "../sunrise-perf" }
@@ -128,6 +136,7 @@ sunrise-game-data = { path = "../sunrise-game-data", features = ["test-effect-re
 sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["folder"] }
 naga = { version = "30.0.1", features = ["wgsl-in", "hlsl-out", "glsl-out", "msl-out", "spv-out"] }
 sunrise-level = { path = "../sunrise-level", features = ["test-support"] }
+sunrise-world = { path = "../sunrise-world", features = ["test-support"] }
 
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

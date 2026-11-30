@@ -50,9 +50,12 @@ impl crate::game::ClientGame<'_> {
         // The dragon's render and motion body is separate from its mob row.
         if kind != "minecraft:ender_dragon"
             && (kind == "minecraft:player" || self.common.res.mob_types().contains_key(kind))
-            && let Some(i) = self.common.mob_index.find_ref(&self.common.mobs, eid)
+            && let Some(i) = self
+                .common
+                .mob_index
+                .find_ref(&self.common.entities.mobs, eid)
         {
-            return Some(mob_tracking_body(&self.common.mobs[i]));
+            return Some(mob_tracking_body(&self.common.entities.mobs[i]));
         }
         if let Some(entity) = self.client.interactions.get(&id) {
             let Vec3 { x, y, z } = entity.position;
@@ -73,6 +76,7 @@ impl crate::game::ClientGame<'_> {
             "minecraft:ender_dragon" => {
                 let dragon = self
                     .common
+                    .entities
                     .dragon
                     .as_ref()
                     .filter(|dragon| dragon.id == eid)?;
@@ -82,11 +86,12 @@ impl crate::game::ClientGame<'_> {
             "minecraft:armor_stand" => {
                 let stand = self
                     .common
+                    .entities
                     .armor_stands
                     .iter()
-                    .find(|stand| stand.id == eid)?;
+                    .find(|stand| stand.core.id == eid)?;
                 (width, height) = sunrise_gameplay_common::game::entity::armor_stand_size(stand);
-                let Vec3 { x, y, z } = stand.position;
+                let Vec3 { x, y, z } = stand.core.position;
                 [x, y, z]
             }
             "minecraft:area_effect_cloud" => {
@@ -153,7 +158,7 @@ impl crate::game::ClientGame<'_> {
             return Some(display.position().to_array());
         }
         let eid = u32::try_from(id).ok()?;
-        if let Some(dragon) = self.common.dragon.as_ref() {
+        if let Some(dragon) = self.common.entities.dragon.as_ref() {
             if dragon.id == eid {
                 return Some([dragon.position.x, dragon.position.y, dragon.position.z]);
             }
@@ -164,43 +169,77 @@ impl crate::game::ClientGame<'_> {
                 return Some([p.x, p.y, p.z]);
             }
         }
-        if let Some(m) = self.common.mob_index.get_ref(&self.common.mobs, eid) {
-            return Some([m.position.x, m.position.y, m.position.z]);
+        if let Some(m) = self
+            .common
+            .mob_index
+            .get_ref(&self.common.entities.mobs, eid)
+        {
+            return Some([m.core.position.x, m.core.position.y, m.core.position.z]);
         }
-        if let Some(b) = self.common.boats.iter().find(|b| b.id == eid) {
-            return Some([b.position.x, b.position.y, b.position.z]);
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == eid) {
+            return Some([b.core.position.x, b.core.position.y, b.core.position.z]);
         }
-        if let Some(c) = self.common.carts.iter().find(|c| c.id == eid) {
-            return Some([c.position.x, c.position.y, c.position.z]);
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == eid) {
+            return Some([c.core.position.x, c.core.position.y, c.core.position.z]);
         }
-        if let Some(d) = self.common.dropped.iter().find(|d| d.id == eid) {
-            return Some([d.position.x, d.position.y, d.position.z]);
+        if let Some(d) = self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .find(|d| d.core.id == eid)
+        {
+            return Some([d.core.position.x, d.core.position.y, d.core.position.z]);
         }
-        if let Some(o) = self.common.orbs.iter().find(|o| o.id == eid) {
-            return Some([o.position.x, o.position.y, o.position.z]);
+        if let Some(o) = self.common.entities.orbs.iter().find(|o| o.core.id == eid) {
+            return Some([o.core.position.x, o.core.position.y, o.core.position.z]);
         }
         if let Some(p) = self
             .common
-            .creatures
+            .entities
             .projectiles
             .iter()
-            .find(|p| p.id == eid)
+            .find(|p| p.core.id == eid)
         {
-            return Some([p.position.x, p.position.y, p.position.z]);
+            return Some([p.core.position.x, p.core.position.y, p.core.position.z]);
         }
-        if let Some(t) = self.common.tridents.iter().find(|t| t.id == eid) {
-            return Some([t.position.x, t.position.y, t.position.z]);
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == eid)
+        {
+            return Some([t.core.position.x, t.core.position.y, t.core.position.z]);
         }
-        if let Some(r) = self.common.rockets.iter().find(|r| r.id == eid) {
-            return Some([r.position.x, r.position.y, r.position.z]);
+        if let Some(r) = self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .find(|r| r.core.id == eid)
+        {
+            return Some([r.core.position.x, r.core.position.y, r.core.position.z]);
         }
-        if let Some(a) = self.common.armor_stands.iter().find(|a| a.id == eid) {
-            return Some([a.position.x, a.position.y, a.position.z]);
+        if let Some(a) = self
+            .common
+            .entities
+            .armor_stands
+            .iter()
+            .find(|a| a.core.id == eid)
+        {
+            return Some([a.core.position.x, a.core.position.y, a.core.position.z]);
         }
-        if let Some(c) = self.common.cushions.iter().find(|c| c.id == eid) {
+        if let Some(c) = self.common.entities.cushions.iter().find(|c| c.id == eid) {
             return Some([c.position.x, c.position.y, c.position.z]);
         }
-        if let Some(f) = self.common.item_frames.iter().find(|f| f.id == eid) {
+        if let Some(f) = self
+            .common
+            .entities
+            .item_frames
+            .iter()
+            .find(|f| f.id == eid)
+        {
             let (lo, hi) = f.bounds();
             return Some([
                 (lo[0] + hi[0]) / 2.0,
@@ -208,7 +247,7 @@ impl crate::game::ClientGame<'_> {
                 (lo[2] + hi[2]) / 2.0,
             ]);
         }
-        if let Some(p) = self.common.paintings.iter().find(|p| p.id == eid) {
+        if let Some(p) = self.common.entities.paintings.iter().find(|p| p.id == eid) {
             let (lo, hi) = p.bounds();
             return Some([
                 (lo[0] + hi[0]) / 2.0,
@@ -216,25 +255,43 @@ impl crate::game::ClientGame<'_> {
                 (lo[2] + hi[2]) / 2.0,
             ]);
         }
-        if let Some(c) = self.common.crystals.iter().find(|c| c.id == eid) {
+        if let Some(c) = self.common.entities.crystals.iter().find(|c| c.id == eid) {
             return Some([c.position.x, c.position.y, c.position.z]);
         }
-        if let Some(t) = self.common.tnts.iter().find(|t| t.id == eid) {
-            return Some([t.position.x, t.position.y, t.position.z]);
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == eid) {
+            return Some([t.core.position.x, t.core.position.y, t.core.position.z]);
         }
-        if let Some(f) = self.common.falling.iter().find(|f| f.id == eid) {
-            return Some([f.position.x, f.position.y, f.position.z]);
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == eid)
+        {
+            return Some([f.core.position.x, f.core.position.y, f.core.position.z]);
         }
-        if let Some(c) = self.common.breath_clouds.iter().find(|c| c.id == eid) {
+        if let Some(c) = self
+            .common
+            .entities
+            .breath_clouds
+            .iter()
+            .find(|c| c.id == eid)
+        {
             return Some(c.at);
         }
-        if let Some(b) = self.common.bolts.iter().find(|b| b.id == eid) {
+        if let Some(b) = self.common.entities.bolts.iter().find(|b| b.id == eid) {
             return Some(b.at);
         }
-        if let Some(f) = self.common.fangs.list.iter().find(|f| f.id == eid) {
+        if let Some(f) = self.common.entities.fangs.list.iter().find(|f| f.id == eid) {
             return Some(f.pos);
         }
-        if let Some(s) = self.common.ominous_spawners.iter().find(|s| s.id == eid) {
+        if let Some(s) = self
+            .common
+            .entities
+            .ominous_spawners
+            .iter()
+            .find(|s| s.id == eid)
+        {
             return Some(s.position);
         }
         if let Some((_, _, _, p, _)) = self
@@ -282,8 +339,9 @@ impl crate::game::ClientGame<'_> {
         }
         if kind == "minecraft:experience_orb" {
             // Its value (ExperienceOrb.DATA_VALUE) follows in SetEntityData.
-            self.common.orbs.retain(|o| o.id != id as u32);
+            self.common.entities.orbs.retain(|o| o.core.id != id as u32);
             self.common
+                .entities
                 .orbs
                 .push(ExperienceOrb::new(id as u32, at, Vec3::ZERO, 1));
         }
@@ -299,9 +357,8 @@ impl crate::game::ClientGame<'_> {
             }
             (mob.yaw, mob.previous_yaw) = (yaw, yaw);
             (mob.head_pitch, mob.previous_head_pitch) = (pitch, pitch);
-            mob.persistent = true;
-            self.common.mobs.retain(|m| m.id != id as u32);
-            self.common.mobs.push(mob);
+            self.common.entities.mobs.retain(|m| m.core.id != id as u32);
+            self.common.entities.mobs.push(mob);
         }
         if let Some(r) = self.client.remote.as_mut() {
             // A new entity has a new interpolation handler (a mob's or an
@@ -312,7 +369,10 @@ impl crate::game::ClientGame<'_> {
                 .get(&id)
                 .is_some_and(|old| old.kind == "minecraft:item")
             {
-                self.common.dropped.retain(|item| item.id != id as u32);
+                self.common
+                    .entities
+                    .dropped
+                    .retain(|item| item.core.id != id as u32);
                 r.pending_items.remove(&id);
             }
             if kind == "minecraft:item" {
@@ -322,7 +382,6 @@ impl crate::game::ClientGame<'_> {
                         join: JoinSeq::next(),
                         position,
                         velocity: Vec3::ZERO,
-                        no_gravity: false,
                     },
                 );
             }
@@ -334,22 +393,7 @@ impl crate::game::ClientGame<'_> {
             };
             r.entities.insert(
                 id,
-                Tracked {
-                    kind: kind.to_owned(),
-                    position,
-                    previous: position,
-                    yaw: tracked_yaw,
-                    pitch: tracked_pitch,
-                    previous_yaw: tracked_yaw,
-                    previous_pitch: tracked_pitch,
-                    codec_base: position,
-                    on_fire: false,
-                    mod_fire_immune: false,
-                    silent: false,
-                    vehicle: None,
-                    tick_count: 0,
-                    size_answer: None,
-                },
+                Tracked::new(kind.to_owned(), position, tracked_yaw, tracked_pitch),
             );
         }
     }

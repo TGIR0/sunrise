@@ -346,13 +346,10 @@ pub(crate) mod interact_vibration_tests {
             crate::game::profile_resolver,
         )
         .unwrap();
-        game.player = Some(
-            sunrise_sim::motion::PlayerMotion::new(
-                game.motion,
-                sunrise_core::geometry::Vec3::new(10.5, 64.0, -3.25),
-            )
-            .unwrap(),
-        );
+        game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+            game.motion,
+            sunrise_core::geometry::Vec3::new(10.5, 64.0, -3.25),
+        ));
         game.reset_entity_residency();
         game.native_lifecycle
             .begin_open(Some(mod_api::Authority::IntegratedServer));
@@ -510,8 +507,7 @@ pub(crate) mod interact_vibration_tests {
                 let mut player = sunrise_sim::motion::PlayerMotion::new(
                     game.motion,
                     sunrise_core::geometry::Vec3::new(0.5, 65.0, 0.5),
-                )
-                .unwrap();
+                );
                 player.entity_id = 41;
                 player.health.food.food = 10;
                 game.player = Some(player);
@@ -616,7 +612,7 @@ pub(crate) mod interact_vibration_tests {
                 remote.logged_in = true;
                 remote.profile = REMOTE;
                 remote.entity_id = 55;
-                let mut player = PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 0.5)).unwrap();
+                let mut player = PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 0.5));
                 player.entity_id = 55;
                 player.health.food.food = 20;
                 player.health.food.saturation = 2.5;
@@ -697,10 +693,12 @@ pub(crate) mod interact_vibration_tests {
                 .stage_world_tables(&stack, false, &root)
                 .unwrap()
                 .tables;
-            let items = &mut std::sync::Arc::make_mut(
-                &mut game.server.world_tables.0.as_mut().unwrap().items,
-            )
-            .items;
+            let items = std::sync::Arc::make_mut(
+                &mut std::sync::Arc::make_mut(
+                    &mut game.server.world_tables.0.as_mut().unwrap().items,
+                )
+                .items,
+            );
             let mut info = items["minecraft:fishing_rod"].clone();
             info.id = std::sync::Arc::from("ruby:rod");
             info.template = Some(std::sync::Arc::from("minecraft:fishing_rod"));
@@ -710,10 +708,12 @@ pub(crate) mod interact_vibration_tests {
             );
             items.insert(info.id.clone(), info);
 
-            let items = &mut std::sync::Arc::make_mut(
-                &mut game.server.world_tables.0.as_mut().unwrap().items,
-            )
-            .items;
+            let items = std::sync::Arc::make_mut(
+                &mut std::sync::Arc::make_mut(
+                    &mut game.server.world_tables.0.as_mut().unwrap().items,
+                )
+                .items,
+            );
             let mut stick_info = items["minecraft:stick"].clone();
             stick_info.id = std::sync::Arc::from("ruby:stick");
             stick_info.template = Some(std::sync::Arc::from("minecraft:stick"));

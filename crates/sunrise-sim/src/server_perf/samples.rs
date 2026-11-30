@@ -82,6 +82,10 @@ mod linux {
             }
         }
 
+        pub fn rttime_wall_only(&self) -> bool {
+            self.0.rttime_wall_only()
+        }
+
         pub fn hz(options: &SamplerOptions) -> u32 {
             options.hz.unwrap_or(sampler::DEFAULT_HZ)
         }
@@ -140,8 +144,22 @@ mod other {
     pub enum Stopped {}
 
     impl Sampling {
-        pub fn start(_: &'static str, _: f64, _: f32, _: &SamplerOptions, _: bool) -> Option<Self> {
+        /// An unavailable backend leaves a sampler warning in the capture.
+        pub fn start(
+            thread: &'static str,
+            _: f64,
+            _: f32,
+            _: &SamplerOptions,
+            _: bool,
+        ) -> Option<Self> {
+            log::warn!(
+                "Sunrise: this platform has no stack sampler for the {thread} thread; capturing without samples"
+            );
             None
+        }
+
+        pub fn rttime_wall_only(&self) -> bool {
+            false
         }
 
         pub fn hz(_: &SamplerOptions) -> u32 {

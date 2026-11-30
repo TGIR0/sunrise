@@ -20,7 +20,7 @@ pub struct Requests {
 /// The slots and identities of one registry's keys. Cloning shares the tables until one side
 /// changes them, so a test process can hold equal tables of its many installations once.
 #[derive(Clone, Default, PartialEq)]
-pub struct Names(pub std::sync::Arc<Table>);
+pub struct Names(std::sync::Arc<Table>);
 
 /// The shared payload of [`Names`]: a registry's requested keys and their resolved slots.
 #[derive(Clone, Default, PartialEq)]

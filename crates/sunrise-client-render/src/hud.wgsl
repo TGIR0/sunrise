@@ -109,6 +109,28 @@ struct CitSlots {
     if t.a < 0.1 { discard; }
     return t;
 }
+// A non-negative IEEE half (`quad_tiled`'s extent halves) in the low 16 bits of `bits`, decoded
+// with integer and `exp2` arithmetic only: GLSL 330, which the OpenGL backend runs, has no
+// `unpackHalf2x16`.
+fn half_bits(bits: u32) -> f32 {
+    let exponent = (bits >> 10u) & 0x1Fu;
+    let mantissa = f32(bits & 0x3FFu);
+    if exponent == 0u {
+        return mantissa * exp2(-24.0);
+    }
+    return (1.0 + mantissa / 1024.0) * exp2(f32(exponent) - 15.0);
+}
+// Blend::Tiled (HudBatch::quad_tiled): `uv` is the place on a grid repeating the sprite whose
+// atlas origin is `glint_uv` and whose atlas extent is the two halves of `light`. Each pixel
+// samples the texel its centre's place falls on, at level 0 of the atlas (its only one) through
+// the atlas sampler, so the wrap's jump at a repeat's edge never picks a level.
+@fragment fn fs_tiled(in: Out) -> @location(0) vec4<f32> {
+    let extent = vec2(half_bits(in.light & 0xFFFFu), half_bits(in.light >> 16u));
+    let uv = in.glint_uv + fract(in.uv) * extent;
+    let c = textureSampleLevel(atlas, atlas_sampler, uv, 0.0) * in.color;
+    if c.a < 0.004 { discard; }
+    return c;
+}
 @fragment fn fs_crosshair(in: Out) -> @location(0) vec4<f32> {
     let c = textureSample(atlas, atlas_sampler, in.uv) * in.color;
     if c.a == 0.0 { discard; }

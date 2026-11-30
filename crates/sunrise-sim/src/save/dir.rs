@@ -21,6 +21,8 @@ pub struct SaveDir {
     pub tables: OnceLock<Arc<SaveTables>>,
     pub(super) professions:
         std::sync::RwLock<Option<Arc<crate::mobs::villager::ResolvedProfessions>>>,
+    pub(super) codec_context:
+        std::sync::RwLock<sunrise_mod_runtime::attachments::SharedCodecContext>,
     /// A server-owned world save, not a remote cache: chunk-disk hooks need its worker context.
     pub(super) server_owned: bool,
     /// The dimension's skylight and height, from its folder name.
@@ -66,22 +68,42 @@ impl SaveDir {
             })
     }
 
+    /// Install the server's read-only attachment codec context for save-time
+    /// snapshot encoding and chunk-disk callbacks.
+    pub fn install_codec_context(
+        &self,
+        codec: sunrise_mod_runtime::attachments::SharedCodecContext,
+    ) {
+        *self
+            .codec_context
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = codec;
+    }
+
+    pub(super) fn codec_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.codec_context
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Save this dimension's server-owned mod attachments; nothing while it has none and never had.
     pub fn save_attachments(
         &self,
         attachments: &sunrise_mod_runtime::attachments::Attachments,
     ) -> Result<()> {
         let path = self.attachments_path();
-        let data = match attachments.try_to_nbt() {
-            Ok(data) => data,
-            Err(error) => {
-                log::error!(
-                    "Sunrise: refusing level attachments save at {}: {error}",
-                    path.display()
+        let codec_ctx = self.codec_context();
+        let data =
+            attachments.to_nbt_for_save(codec_ctx.as_ref(), |owner, namespace, name, error| {
+                mod_api::__private::report_attachment_save_error(
+                    sunrise_mod_runtime::attachments::Holder::Level,
+                    owner,
+                    namespace,
+                    name,
+                    error,
                 );
-                return Err(error.into());
-            }
-        };
+            });
         // Emptied after a Horizon file was read: an empty file under Sunrise's name keeps it unread.
         if data.is_empty()
             && !path.exists()
@@ -204,6 +226,7 @@ impl SaveDir {
             outstanding: Default::default(),
             tables: OnceLock::new(),
             professions: Default::default(),
+            codec_context: Default::default(),
             server_owned: false,
             shape,
             datafix_context: OnceLock::new(),
@@ -697,6 +720,10 @@ impl SaveDir {
             .collect();
         self.queue(Folder::Region, records, false)
     }
+    /// Whether an earlier entity read for `(x, z)` failed, leaving the entity chunk pending.
+    pub fn is_entity_read_failed(&self, x: i32, z: i32) -> bool {
+        self.failed_entity_reads.lock().unwrap().contains(&(x, z))
+    }
     /// `EntityStorage.loadEntities`: read `entities/` separately from the terrain.
     /// An absent record is empty; a failed read leaves the entity chunk pending until the level closes.
     pub fn load_entities(&self, x: i32, z: i32) -> Result<Vec<Tag>> {
@@ -732,13 +759,14 @@ impl SaveDir {
             return result;
         }
         let tables = self.tables.get().map(|t| &**t);
+        let codec_ctx = self.codec_context();
         let records = chunks
             .iter()
             .filter_map(|c| {
                 let key = (c.x, c.z);
                 match compression_pool::catch_encoding_panic(|| {
                     let blending = self.calculated_blending(c.x, c.z);
-                    encode_saved(
+                    Ok(encode_saved(
                         c,
                         registry,
                         biomes,
@@ -746,8 +774,8 @@ impl SaveDir {
                         self.shape,
                         blending.as_deref(),
                         items,
-                    )
-                    .map_err(std::io::Error::other)
+                        codec_ctx.as_ref(),
+                    ))
                 }) {
                     Ok(tag) => Some((key, Some(tag))),
                     Err(error) => {
@@ -847,9 +875,16 @@ impl SaveDir {
     pub fn save_entities(&self, chunks: Vec<((i32, i32), Vec<Tag>)>) -> Result<()> {
         self.queue(Folder::Entities, self.entity_records(chunks, None), true)
     }
-    /// `save_entities` on the writer thread.
-    pub fn save_entities_later(&self, chunks: Vec<((i32, i32), Vec<Tag>)>) -> Result<()> {
-        self.queue(Folder::Entities, self.entity_records(chunks, None), false)
+    /// `save_entities` on the writer thread. Returns the entity chunk keys
+    /// actually queued (excluding any whose earlier read failed).
+    pub fn save_entities_later(
+        &self,
+        chunks: Vec<((i32, i32), Vec<Tag>)>,
+    ) -> Result<HashSet<(i32, i32)>> {
+        let records = self.entity_records(chunks, None);
+        let queued = records.iter().map(|(key, _)| *key).collect();
+        self.queue(Folder::Entities, records, false)?;
+        Ok(queued)
     }
     /// `PersistentEntitySectionManager.storeChunkSections`: never store a pending entity chunk.
     fn entity_records(

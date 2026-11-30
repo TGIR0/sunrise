@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 use sunrise_perf_format::v1::Trigger;
-use sunrise_sim::perf_types::{Join, StartOptions};
+use sunrise_sim::perf_types::{Join, StartOptions, Stopped};
 
 /// The folder `SUNRISE_PROFILE` names; captures go there instead of the game home's `reports/`.
 pub const ENV_DIR: &str = "SUNRISE_PROFILE";
@@ -36,6 +36,22 @@ pub fn shown_in(path: &Path, home: &Path) -> String {
 
 pub fn reply_text<T: serde::Serialize>(reply: &T) -> String {
     serde_json::to_string(reply).unwrap_or_default()
+}
+
+/// Includes sample loss in the game's stop reply when the saved file reports it.
+#[inline(always)]
+pub fn stopped_reply(stopped: Stopped, samples_missing: bool) -> String {
+    #[derive(serde::Serialize)]
+    struct Reply {
+        #[serde(flatten)]
+        stopped: Stopped,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        samples_missing: bool,
+    }
+    reply_text(&Reply {
+        stopped,
+        samples_missing,
+    })
 }
 
 /// How far the server thread has got with the side of a capture the window asked for.

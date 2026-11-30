@@ -28,7 +28,27 @@ impl Target {
     }
 }
 
+fn cpu_timer_allowed(soft: libc::rlim_t, hard: libc::rlim_t) -> bool {
+    soft != 0 && hard != 0
+}
+
+pub fn cpu_timers_allowed() -> io::Result<bool> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the limit out-pointer refers to writable storage of the required size.
+    if unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(cpu_timer_allowed(limit.rlim_cur, limit.rlim_max))
+}
+
 pub fn arm(target: &Target, hz: u32) -> io::Result<Timer> {
+    // Linux also checks RTTIME for ordinary threads when their CPU timers run.
+    if !cpu_timers_allowed()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     arm_clock(target, hz, None)
 }
 
@@ -104,9 +124,15 @@ thread_local! {
 pub(super) fn measure_cpu_hz() -> io::Result<f64> {
     install_handler()?;
     let target = Target::current().ok_or(io::ErrorKind::Unsupported)?;
-    CALIBRATION.with(|count| count.set(Some(0)));
-    let timer = arm(&target, 1000)?;
     let started = thread_cpu_ns();
+    CALIBRATION.with(|count| count.set(Some(0)));
+    let timer = match arm(&target, 1000) {
+        Ok(timer) => timer,
+        Err(err) => {
+            CALIBRATION.with(|count| count.set(None));
+            return Err(err);
+        }
+    };
     let mut value = 1u64;
     // CPU work, not a sleep/retry: measure deliveries over actual thread CPU time.
     while thread_cpu_ns() - started < 300_000_000 {
@@ -114,9 +140,9 @@ pub(super) fn measure_cpu_hz() -> io::Result<f64> {
             value = std::hint::black_box(value.wrapping_mul(6364136223846793005).wrapping_add(1));
         }
     }
-    let elapsed = thread_cpu_ns() - started;
     disarm(timer);
     let signals = CALIBRATION.with(|count| count.replace(None).unwrap());
+    let elapsed = thread_cpu_ns() - started;
     std::hint::black_box(value);
     if signals == 0 || elapsed == 0 {
         return Err(io::Error::other(
@@ -204,4 +230,18 @@ pub fn install_handler() -> io::Result<()> {
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub fn install_handler() -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpu_timer_allowed;
+
+    #[test]
+    fn cpu_timers_require_nonzero_rttime_limits() {
+        assert!(!cpu_timer_allowed(0, 200_000));
+        assert!(!cpu_timer_allowed(200_000, 0));
+        assert!(!cpu_timer_allowed(0, 0));
+        assert!(cpu_timer_allowed(200_000, 200_000));
+        assert!(cpu_timer_allowed(libc::RLIM_INFINITY, libc::RLIM_INFINITY));
+    }
 }

@@ -15,7 +15,7 @@ for every game. RSS is sampled from outside the process for every game too.
 
 A ported mod pack against the same mods on their own loader (docs/modpacks.md, "Measured"):
 
-    python3 tools/perf_bench.py --game sunrise --port-work WORK --label pack-sunrise
+    python3 tools/perf_bench.py --game sunrise --no-profile --port-work WORK --label pack-sunrise
     python3 tools/perf_bench.py --game neoforge --mod-jars JARS --deps DEPS --label pack-neoforge
 
 Games:

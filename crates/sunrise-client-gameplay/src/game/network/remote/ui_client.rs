@@ -23,7 +23,9 @@ impl crate::game::ClientGame<'_> {
                     super::super::screen_info::tr("connect.reconfiguring", &[]),
                 )
             });
-            self.draw_reconfiguring(batch, since);
+            sunrise_client::widgets::with_native_action(0, || {
+                self.draw_reconfiguring(batch, since);
+            });
             return true;
         }
         if r.joined || loading {
@@ -99,13 +101,15 @@ impl crate::game::ClientGame<'_> {
         });
         let atlas = &self.client.gui.atlas;
         let status = sunrise_game_data::text::Text::untrusted(r.status.as_str());
-        sunrise_client::level_loading::draw_connecting(
-            batch,
-            atlas,
-            &status,
-            self.client.cursor,
-            cancel,
-        );
+        sunrise_client::widgets::with_native_action(1, || {
+            sunrise_client::level_loading::draw_connecting(
+                batch,
+                atlas,
+                &status,
+                self.client.cursor,
+                cancel,
+            );
+        });
         true
     }
     /// `MultiPlayerGameMode.attack` runs `Player.attack` on this client too.
@@ -117,7 +121,7 @@ impl crate::game::ClientGame<'_> {
         // Java dispatches this through the target's RemotePlayer type. The
         // level_players map is profile bookkeeping and can lag the entity;
         // mobs must stay out because their hurtClient returns false.
-        if self.common.mobs[mob].kind.id != "minecraft:player" {
+        if self.common.entities.mobs[mob].kind.id != "minecraft:player" {
             return;
         }
         let (damage, strength) = self.remote_attack_damage();
@@ -129,10 +133,10 @@ impl crate::game::ClientGame<'_> {
         if damage * (0.2 + strength * strength * 0.8) > 0.0 && self.common.critical_attack(strength)
         {
             use sunrise_level::particle_options::{ParticleOptions, ParticleType};
-            let m = &self.common.mobs[mob];
+            let m = &self.common.entities.mobs[mob];
             self.client.particles.0.tracking_emitter(
                 ParticleOptions::simple(ParticleType::Crit),
-                TrackingTarget::Entity(m.id as i32),
+                TrackingTarget::Entity(m.core.id as i32),
                 mob_tracking_body(m),
                 None,
             );

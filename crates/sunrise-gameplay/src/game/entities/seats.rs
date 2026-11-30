@@ -7,6 +7,7 @@
 use super::Keys;
 use sunrise_core::geometry::Vec3;
 use sunrise_core::nbt::Tag;
+use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
 use sunrise_gameplay_common::game::seats_common::{Seat, could_accept_passenger};
 
 /// The box height of an entity Sunrise keeps as its compound, from its type's `EntityDimensions` (the
@@ -41,7 +42,13 @@ impl crate::game::ServerGame<'_> {
         if let Some(seat) = self.general_seat(id, false) {
             return Some(seat);
         }
-        if let Some(a) = self.common.armor_stands.iter().find(|a| a.id == id) {
+        if let Some(a) = self
+            .common
+            .entities
+            .armor_stands
+            .iter()
+            .find(|a| a.core.id == id)
+        {
             // ArmorStand: sized(0.5F, 1.975F), half that when small, nothing as a
             // marker; the passenger point is the float height widened to double.
             let (height, width) = if a.marker {
@@ -52,7 +59,7 @@ impl crate::game::ServerGame<'_> {
                 (f64::from(1.975_f32), 0.5)
             };
             return Some(Seat {
-                position: a.position,
+                position: a.core.position,
                 height,
                 width,
                 attachment: [0.0, height, 0.0],
@@ -75,18 +82,21 @@ impl crate::game::ServerGame<'_> {
 
     pub(in crate::game) fn general_seat(&self, id: u32, _previous: bool) -> Option<Seat> {
         let row = self.common.general_row(id)?;
-        Some(Seat::general(row.type_slot, row.position, row.rotation[0]))
+        Some(Seat::general(
+            row.type_slot,
+            row.core.position,
+            row.rotation[0],
+        ))
     }
 
-    /// Seats the player in place on such a vehicle (`ServerPlayer.startRiding`: at once, as a teleport).
+    /// Seats the player in place on such a vehicle; `start_riding` tells its client
+    /// (`ServerPlayer.startRiding`: at once, as a teleport).
     pub(in crate::game::server_side) fn board_seat(&mut self, id: u32, seat: Seat) {
         let at = seat.player_seat();
         if let Some(player) = self.common.player.as_mut() {
             player.position = at;
             player.velocity = Vec3::ZERO;
             player.fall_distance = 0.0;
-            player.teleported = true;
-            player.teleported_delta = [true; 3];
         }
         self.common.previous_position = at;
         self.start_riding(id);
@@ -123,7 +133,14 @@ impl crate::game::ServerGame<'_> {
             self.get_off_seat();
             return None;
         }
-        let at = seat.player_seat();
+        use sunrise_gameplay_common::game::native_hooks::rider_position::GameHooks as _;
+        let at = self
+            .common
+            .general_row(vehicle)
+            .and_then(|row| {
+                self.rider_position_override(row.type_slot, vehicle, self.own_entity_id() as u32)
+            })
+            .unwrap_or_else(|| seat.player_seat());
         if let Some(p) = self.common.player.as_mut() {
             self.common.previous_position = p.position;
             p.position = at;
@@ -145,7 +162,7 @@ impl crate::game::ServerGame<'_> {
                 continue;
             };
             for &j in js {
-                seat.position_mob(&mut self.common.mobs[j]);
+                seat.position_mob(&mut self.common.entities.mobs[j]);
             }
         }
     }

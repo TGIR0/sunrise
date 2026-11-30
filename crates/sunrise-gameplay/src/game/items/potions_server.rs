@@ -1,4 +1,4 @@
-use super::{commands::Target, dragon::FightPlayer, living_attributes::AttributeWrite};
+use super::dragon::FightPlayer;
 use crate::game::ServerGame;
 use mod_api::{ActiveEffect, EffectApplicable, EffectTickChange, EntityRef, LivingRef, PlayerFood};
 use sunrise_core::nbt::Tag;
@@ -17,11 +17,10 @@ use {
     sunrise_level::effects::EffectAction, sunrise_level::effects::EffectInstance,
     sunrise_level::effects::EffectTickHost, sunrise_level::effects::OmenTick,
     sunrise_level::effects::PlayerEffects, sunrise_level::effects::TickingEffect,
-    sunrise_level::effects::effect_modifiers, sunrise_level::particle_options::ParticleType,
-    sunrise_sim::mobs::Damage, sunrise_sim::mobs::DamageKind, sunrise_sim::mobs::Mob,
-    sunrise_sim::mobs::MobEffectAction, sunrise_sim::mobs::ModEffectTick,
-    sunrise_sim::mobs::NamedDamage, sunrise_sim::mobs::Who, sunrise_sim::projectiles::Projectile,
-    sunrise_sim::projectiles::ProjectileKind,
+    sunrise_level::particle_options::ParticleType, sunrise_sim::mobs::Damage,
+    sunrise_sim::mobs::DamageKind, sunrise_sim::mobs::Mob, sunrise_sim::mobs::MobEffectAction,
+    sunrise_sim::mobs::ModEffectTick, sunrise_sim::mobs::NamedDamage, sunrise_sim::mobs::Who,
+    sunrise_sim::projectiles::Projectile, sunrise_sim::projectiles::ProjectileKind,
 };
 
 impl crate::game::ServerGame<'_> {
@@ -51,9 +50,14 @@ impl crate::game::ServerGame<'_> {
                 at,
                 false,
                 sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
-            ) && let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id)
+            ) && let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
             {
-                m.velocity = velocity;
+                m.core.velocity = velocity;
             }
             self.server_play_sound("minecraft:entity.silverfish.hurt", at, 1.0, 1.0);
         }
@@ -63,7 +67,9 @@ impl crate::game::ServerGame<'_> {
     /// tick (`/tick freeze`) leaves the potions where they are
     /// (`TickRateManager.isEntityFrozen`); players' effects still run.
     pub(in crate::game) fn tick_effects(&mut self, running: bool) {
-        self.tick_mob_effects();
+        crate::rng_count::in_consumer(crate::rng_count::Consumer::PlayerEffects, || {
+            self.tick_mob_effects()
+        });
         if running {
             self.tick_thrown_potions();
             self.tick_potion_clouds();
@@ -321,8 +327,8 @@ impl crate::game::ServerGame<'_> {
         else {
             return false;
         };
-        let Some(kind) = self.common.mobs.iter().find_map(|m| {
-            (m.id == id && !m.removed && m.species() != sunrise_sim::mobs::Species::Wither)
+        let Some(kind) = self.common.entities.mobs.iter().find_map(|m| {
+            (m.core.id == id && !m.removed && m.species() != sunrise_sim::mobs::Species::Wither)
                 .then(|| m.kind.id.clone())
         }) else {
             return false;
@@ -343,9 +349,10 @@ impl crate::game::ServerGame<'_> {
         {
             let old = self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)
+                .find(|m| m.core.id == id && !m.removed)
                 .and_then(|m| {
                     m.extra
                         .effects
@@ -372,9 +379,14 @@ impl crate::game::ServerGame<'_> {
         };
         if new && changed {
             if let Some(sound) = sound_on_added(name)
-                && let Some(m) = self.common.mobs.iter().find(|m| m.id == id && !m.removed)
+                && let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed)
             {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 self.server_play_sound(sound, at, 1.0, 1.0);
             }
             if mod_api::__private::has_scoped_hook(mod_api::HookId::OnEffectAdded)
@@ -517,16 +529,8 @@ impl crate::game::ServerGame<'_> {
         amplifier: i32,
         refresh: bool,
     ) {
-        let modifiers = index
-            .and_then(sunrise_game_data::potions::effect_by_index)
-            .into_iter()
-            .flat_map(effect_modifiers);
-        for (attribute, id, amount, operation) in modifiers {
-            let amount = amount * f64::from(amplifier.wrapping_add(1));
-            // MobEffect.addAttributeModifiers replaces by id and stores permanently.
-            if let Some(write) = AttributeWrite::add(id, amount, operation, true, true) {
-                self.write_attribute(Target::Player, attribute, write);
-            }
+        if let Some(body) = self.common.player.as_mut() {
+            body.write_effect_modifiers(index, Some(amplifier));
         }
         if refresh {
             self.refresh_effect_attributes();
@@ -536,17 +540,9 @@ impl crate::game::ServerGame<'_> {
     /// `LivingEntity.onEffectsRemoved`: refresh even if there was no modifier
     /// to remove; other writes can still have attributes pending.
     pub(in crate::game) fn remove_player_effect_attributes(&mut self, effects: &[Option<usize>]) {
-        for index in effects {
-            for (attribute, id, _, _) in index
-                .and_then(sunrise_game_data::potions::effect_by_index)
-                .into_iter()
-                .flat_map(effect_modifiers)
-            {
-                self.write_attribute(
-                    Target::Player,
-                    attribute,
-                    AttributeWrite::Remove(id.to_owned()),
-                );
+        if let Some(body) = self.common.player.as_mut() {
+            for index in effects {
+                body.write_effect_modifiers(*index, None);
             }
         }
         self.refresh_effect_attributes();
@@ -565,179 +561,219 @@ impl crate::game::ServerGame<'_> {
         if self.common.potions.thrown.is_empty() {
             return;
         }
-        let thrown = std::mem::take(&mut self.common.potions.thrown);
-        let mut kept = Vec::with_capacity(thrown.len());
-        // ServerLevel.tick: only entities in entity-ticking chunks tick.
-        let ticking = self.entity_ticking_area();
-        let below_world = self.common.world.below_world_y();
-        for mut t in thrown {
-            if !ticking(t.position.x.floor() as i32, t.position.z.floor() as i32) {
+        let _ticking = self.with_lifted_thrown_potions(|game, thrown| {
+            let mut kept = Vec::with_capacity(thrown.len());
+            // ServerLevel.tick: only entities in entity-ticking chunks tick.
+            let ticking = game.entity_ticking_area();
+            let below_world = game.common.world.below_world_y();
+            for mut t in thrown {
+                if !ticking(t.position.x.floor() as i32, t.position.z.floor() as i32) {
+                    t.previous = t.position;
+                    kept.push(t);
+                    continue;
+                }
+                crate::game::record_turn!(
+                    game.common.dim,
+                    t.id,
+                    crate::game::state_transcript::thrown_potion_type(&t.stack.item),
+                    None
+                );
+                t.age += 1;
+                let owner = game.shooter_who(t.thrower, t.guest);
                 t.previous = t.position;
-                kept.push(t);
-                continue;
-            }
-            t.age += 1;
-            let owner = self.shooter_who(t.thrower, t.guest);
-            t.previous = t.position;
-            self.common.thrown_potion_motion(&mut t);
-            let from = t.position;
-            let to = from.add_vector(t.velocity);
-            let bounds_at = |p: Vec3| {
-                Aabb::new(
-                    p.add_vector(Vec3::new(-0.125, 0.0, -0.125)),
-                    p.add_vector(Vec3::new(0.125, 0.25, 0.125)),
-                )
-            };
-            let query = sunrise_gameplay_common::game::creatures::TargetQuery {
-                include_guests: true,
-                ..Default::default()
-            };
-            let (block_clip, entity_hit) = {
-                use sunrise_sim::projectiles::{NearestHit, ProjectileWorld, compute_margin};
-                let live = self.live_proj_world(query, &[]);
-                let block_clip = live.clip(from, to);
-                let entity_end = block_clip.map_or(to, |(at, ..)| at);
-                let search_area = bounds_at(from)
-                    .expand_towards(t.velocity)
-                    .inflate(Vec3::new(1.0, 1.0, 1.0));
-                let margin = compute_margin(t.age as i32);
-                let mut best = NearestHit::new();
-                self.visit_projectile_targets(query, &[], |c| {
-                    if !t.left_owner
-                        && let Some(o) = owner
-                        && self.in_same_vehicle_tree(o, c.who)
+                game.common.thrown_potion_motion(&mut t);
+                let from = t.position;
+                let to = from.add_vector(t.velocity);
+                let bounds_at = |p: Vec3| {
+                    Aabb::new(
+                        p.add_vector(Vec3::new(-0.125, 0.0, -0.125)),
+                        p.add_vector(Vec3::new(0.125, 0.25, 0.125)),
+                    )
+                };
+                let query = sunrise_gameplay_common::game::creatures::TargetQuery {
+                    include_guests: true,
+                    ..Default::default()
+                };
+                let (block_clip, entity_hit) = {
+                    use sunrise_sim::projectiles::{NearestHit, ProjectileWorld, compute_margin};
+                    let live = game.live_proj_world(query, &[]);
+                    let block_clip = live.clip(from, to);
+                    let entity_end = block_clip.map_or(to, |(at, ..)| at);
+                    let search_area = bounds_at(from)
+                        .expand_towards(t.velocity)
+                        .inflate(Vec3::new(1.0, 1.0, 1.0));
+                    let margin = compute_margin(t.age as i32);
+                    let mut best = NearestHit::new();
+                    game.visit_projectile_targets(query, &[], |c| {
+                        if !t.left_owner
+                            && let Some(o) = owner
+                            && game.in_same_vehicle_tree(o, c.who)
+                        {
+                            return;
+                        }
+                        best.consider(c, search_area, from, entity_end, margin);
+                    });
+                    (block_clip, best.finish())
+                };
+                let new_pos = entity_hit
+                    .map(|(_, at)| at)
+                    .or_else(|| block_clip.map(|(at, ..)| at))
+                    .unwrap_or(to);
+                t.position = new_pos;
+                game.entity_powder_snow_particles(
+                    t.previous,
+                    t.position,
+                    bounds_at(t.position),
+                    t.velocity,
+                    false,
+                );
+                // ThrowableProjectile.tick calls super.tick() (`checkLeftOwner`) after `setPos`.
+                if !t.left_owner {
+                    let swept = bounds_at(t.position)
+                        .expand_towards(t.velocity)
+                        .inflate(Vec3::new(1.0, 1.0, 1.0));
+                    t.left_owner =
+                        owner.is_none_or(|o| game.outside_owner_collision_range(o, swept));
+                }
+                if let Some((who, hit_at)) = entity_hit {
+                    // Projectile.hitTargetOrDeflectSelf: Breeze deflects without splashing.
+                    if let Who::Mob(id) = who
+                        && let Some(index) = game.common.entities.mobs.iter().position(|m| {
+                            m.core.id == id
+                                && m.alive()
+                                && m.species() == sunrise_sim::mobs::Species::Breeze
+                        })
                     {
-                        return;
+                        if t.last_deflected_by != Some(id) {
+                            let _ = t.random.next_float();
+                            t.velocity = t.velocity.scale(-0.5);
+                            t.last_deflected_by = Some(id);
+                            game.play_mob_bound_sound(
+                                index,
+                                "minecraft:entity.breeze.deflect",
+                                5,
+                                1.0,
+                                1.0,
+                                false,
+                            );
+                        }
+                        if t.age < 1200 && t.position.y >= below_world {
+                            kept.push(t);
+                        }
+                        continue;
                     }
-                    best.consider(c, search_area, from, entity_end, margin);
-                });
-                (block_clip, best.finish())
-            };
-            let new_pos = entity_hit
-                .map(|(_, at)| at)
-                .or_else(|| block_clip.map(|(at, ..)| at))
-                .unwrap_or(to);
-            t.position = new_pos;
-            self.entity_powder_snow_particles(
-                t.previous,
-                t.position,
-                bounds_at(t.position),
-                t.velocity,
-                false,
-            );
-            // ThrowableProjectile.tick calls super.tick() (`checkLeftOwner`) after `setPos`.
-            if !t.left_owner {
-                let swept = bounds_at(t.position)
-                    .expand_towards(t.velocity)
-                    .inflate(Vec3::new(1.0, 1.0, 1.0));
-                t.left_owner = owner.is_none_or(|o| self.outside_owner_collision_range(o, swept));
-            }
-            if let Some((who, hit_at)) = entity_hit {
-                // Projectile.hitTargetOrDeflectSelf: Breeze deflects without splashing.
-                if let Who::Mob(id) = who
-                    && let Some(index) = self.common.mobs.iter().position(|m| {
-                        m.id == id && m.alive() && m.species() == sunrise_sim::mobs::Species::Breeze
-                    })
-                {
-                    if t.last_deflected_by != Some(id) {
-                        let _ = t.random.next_float();
-                        t.velocity = t.velocity.scale(-0.5);
-                        t.last_deflected_by = Some(id);
-                        self.play_mob_bound_sound(
-                            index,
-                            "minecraft:entity.breeze.deflect",
-                            5,
-                            1.0,
-                            1.0,
-                            false,
-                        );
+                    if let Who::Mob(id) = who {
+                        game.redirect_projectile(id, owner, None, t.guest, None);
                     }
-                    if t.age < 1200 && t.position.y >= below_world {
-                        kept.push(t);
+                    let target_pos = match who {
+                        Who::Player => game.common.player.as_ref().map(|p| p.position),
+                        Who::Mob(id) => game
+                            .common
+                            .entities
+                            .mobs
+                            .iter()
+                            .find(|m| m.core.id == id)
+                            .map(|m| m.core.position)
+                            .or_else(|| {
+                                game.live_target_bounds(who).map(|b| {
+                                    let c = b.center();
+                                    Vec3::new(c.x, b.min_position().y, c.z)
+                                })
+                            }),
+                    };
+                    let thrower = t.owner.is_some().then_some(Who::Player);
+                    let silent = game.entity_silent(t.id);
+                    let item = t.stack.item.to_string();
+                    let potion_owner = PotionOwner {
+                        player: t.owner.is_some(),
+                        name: t.owner,
+                        attacker: None,
+                        guest: t.guest,
+                    };
+                    game.splash(
+                        &t.stack,
+                        hit_at,
+                        target_pos,
+                        None,
+                        t.age,
+                        t.id,
+                        &potion_owner,
+                        silent,
+                        t.velocity,
+                    );
+                    game.projectile_landed_event(t.id, thrower, [hit_at.x, hit_at.y, hit_at.z]);
+                    if item != "minecraft:experience_bottle" {
+                        game.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
                     }
                     continue;
                 }
-                if let Who::Mob(id) = who {
-                    self.redirect_projectile(id, owner, None, t.guest, None);
+                if let Some((hit_at, pos, face)) = block_clip {
+                    let dir = Direction::approximate_nearest(Vec3::new(
+                        f64::from(face[0]),
+                        f64::from(face[1]),
+                        f64::from(face[2]),
+                    ));
+                    let thrower = t.owner.is_some().then_some(Who::Player);
+                    let silent = game.entity_silent(t.id);
+                    let item = t.stack.item.to_string();
+                    let potion_owner = PotionOwner {
+                        player: t.owner.is_some(),
+                        name: t.owner,
+                        attacker: None,
+                        guest: t.guest,
+                    };
+                    game.splash(
+                        &t.stack,
+                        hit_at,
+                        None,
+                        Some((pos, dir)),
+                        t.age,
+                        t.id,
+                        &potion_owner,
+                        silent,
+                        t.velocity,
+                    );
+                    game.projectile_block_landed_event(t.id, thrower, pos);
+                    if item != "minecraft:experience_bottle" {
+                        game.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
+                    }
+                    crate::game::record_departure!(
+                        game.common.dim,
+                        t.id,
+                        crate::game::state_transcript::thrown_potion_type(&item),
+                        Some("discarded")
+                    );
+                    continue;
                 }
-                let target_pos = match who {
-                    Who::Player => self.common.player.as_ref().map(|p| p.position),
-                    Who::Mob(id) => self
-                        .common
-                        .mobs
-                        .iter()
-                        .find(|m| m.id == id)
-                        .map(|m| m.position)
-                        .or_else(|| {
-                            self.live_target_bounds(who).map(|b| {
-                                let c = b.center();
-                                Vec3::new(c.x, b.min_position().y, c.z)
-                            })
-                        }),
-                };
-                let thrower = t.owner.is_some().then_some(Who::Player);
-                let silent = self.entity_silent(t.id);
-                let item = t.stack.item.to_string();
-                let potion_owner = PotionOwner {
-                    player: t.owner.is_some(),
-                    name: t.owner,
-                    attacker: None,
-                    guest: t.guest,
-                };
-                self.splash(
-                    &t.stack,
-                    hit_at,
-                    target_pos,
-                    None,
-                    t.age,
-                    t.id,
-                    &potion_owner,
-                    silent,
-                    t.velocity,
-                );
-                self.projectile_landed_event(t.id, thrower, [hit_at.x, hit_at.y, hit_at.z]);
-                if item != "minecraft:experience_bottle" {
-                    self.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
+                if t.age < 1200 && t.position.y >= below_world {
+                    kept.push(t);
+                } else {
+                    crate::game::record_departure!(
+                        game.common.dim,
+                        t.id,
+                        crate::game::state_transcript::thrown_potion_type(&t.stack.item),
+                        Some("discarded")
+                    );
                 }
-                continue;
             }
-            if let Some((hit_at, pos, face)) = block_clip {
-                let dir = Direction::approximate_nearest(Vec3::new(
-                    f64::from(face[0]),
-                    f64::from(face[1]),
-                    f64::from(face[2]),
-                ));
-                let thrower = t.owner.is_some().then_some(Who::Player);
-                let silent = self.entity_silent(t.id);
-                let item = t.stack.item.to_string();
-                let potion_owner = PotionOwner {
-                    player: t.owner.is_some(),
-                    name: t.owner,
-                    attacker: None,
-                    guest: t.guest,
-                };
-                self.splash(
-                    &t.stack,
-                    hit_at,
-                    None,
-                    Some((pos, dir)),
-                    t.age,
-                    t.id,
-                    &potion_owner,
-                    silent,
-                    t.velocity,
-                );
-                self.projectile_block_landed_event(t.id, thrower, pos);
-                if item != "minecraft:experience_bottle" {
-                    self.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
-                }
-                continue;
-            }
-            if t.age < 1200 && t.position.y >= below_world {
-                kept.push(t);
-            }
-        }
+            (kept, ticking)
+        });
+    }
+    #[inline(always)]
+    fn with_lifted_thrown_potions<R>(
+        &mut self,
+        work: impl FnOnce(
+            &mut Self,
+            Vec<sunrise_gameplay_common::game::potions_common::ThrownPotion>,
+        ) -> (
+            Vec<sunrise_gameplay_common::game::potions_common::ThrownPotion>,
+            R,
+        ),
+    ) -> R {
+        let thrown = std::mem::take(&mut self.common.potions.thrown);
+        let (kept, result) = work(self, thrown);
         self.common.potions.thrown.splice(0..0, kept);
+        result
     }
     /// `AreaEffectCloud.readAdditionalSaveData`: loaded clouds join the same
     /// simulation as lingering potions, with their own timing and potion data.
@@ -756,7 +792,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(state) = transferred {
             self.adopt_transferred_entity_state(id, state);
         }
-        self.common.breath_clouds.push(cloud);
+        self.common.entities.breath_clouds.push(cloud);
         Some(id)
     }
     pub fn apply_effect_action(&mut self, action: EffectAction) {
@@ -765,7 +801,7 @@ impl crate::game::ServerGame<'_> {
                 if let Some(player) = self.common.player.as_ref() {
                     let mut cancel = false;
                     let reads = || crate::game::server_side::entity_server::hit_reads_of!(self);
-                    let healed = sunrise_sim::health::LivingLend::player(
+                    let healed = sunrise_sim::mobs::LivingLend::player(
                         player.entity_id,
                         &player.attributes,
                         &player.health.data,
@@ -936,7 +972,7 @@ impl crate::game::ServerGame<'_> {
         // `Projectile.getEffectSource`: owner when present, otherwise the projectile itself.
         let effect_source = self
             .potion_owner_entity(p.owner, None)
-            .or_else(|| self.entity(p.id));
+            .or_else(|| self.entity(p.core.id));
         match who {
             Who::Player => {
                 for (id, duration, amp) in effects {
@@ -955,22 +991,24 @@ impl crate::game::ServerGame<'_> {
             Who::Mob(id) => {
                 let Some(i) = self
                     .common
+                    .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == id && m.alive())
+                    .position(|m| m.core.id == id && m.alive())
                 else {
                     return;
                 };
                 let inverted = self.items().entity_type_tags.has_bit(
-                    self.common.mobs[i].kind.flags.entity_tag_slot,
+                    self.common.entities.mobs[i].kind.flags.entity_tag_slot,
                     sunrise_items::items::EntityTypeTags::INVERTED_HEALING_AND_HARM,
                 );
                 for (effect, duration, amp) in effects {
                     // A mod's `onEffectAdded` may have changed the mobs.
-                    let Some(index) = self.common.mob_index.find(&self.common.mobs, id) else {
+                    let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id)
+                    else {
                         return;
                     };
-                    let m = &mut self.common.mobs[index];
+                    let m = &mut self.common.entities.mobs[index];
                     match effect {
                         "instant_damage" | "instant_health" => {
                             // `LivingEntity.addEffect` refuses nothing here; the
@@ -1020,12 +1058,12 @@ impl crate::game::ServerGame<'_> {
         cloud: Option<u32>,
     ) {
         let source = Text::translate("entity.minecraft.area_effect_cloud", &[]);
-        let effect = [("instant_damage", 1, amplifier)];
+        let effect = [EffectInstance::new("instant_damage", 1, amplifier)];
         // DragonFireball.onHit and the flame phase: `setPotionDurationScale(0.25)`.
         self.cloud_affect(
             Victim::Mob(mob),
             &effect,
-            (&[], &[], 0.25),
+            0.25,
             at,
             &source,
             (None, None),
@@ -1038,20 +1076,29 @@ impl crate::game::ServerGame<'_> {
     pub fn cloud_affect(
         &mut self,
         victim: Victim,
-        effects: &[(&'static str, i32, i32)],
-        flags: (&[&'static str], &[&'static str], f32),
+        effects: &[EffectInstance],
+        duration_scale: f32,
         at: [f64; 3],
         source: &Text,
         owners: (Option<Who>, Option<u32>),
         cloud: Option<u32>,
     ) {
-        self.cloud_affect_from(victim, effects, flags, at, source, owners, cloud, None);
+        self.cloud_affect_from(
+            victim,
+            effects,
+            duration_scale,
+            at,
+            source,
+            owners,
+            cloud,
+            None,
+        );
     }
     pub(in crate::game::server_side) fn cloud_affect_from(
         &mut self,
         victim: Victim,
-        effects: &[(&'static str, i32, i32)],
-        (hidden, ambient, duration_scale): (&[&'static str], &[&'static str], f32),
+        effects: &[EffectInstance],
+        duration_scale: f32,
         at: [f64; 3],
         source: &Text,
         (owner, guest): (Option<Who>, Option<u32>),
@@ -1064,9 +1111,19 @@ impl crate::game::ServerGame<'_> {
             name: Some(source.clone()),
             ..Default::default()
         };
-        // MobEffectInstance.withScaledDuration: floor(duration * scale), at least 1; an infinite
-        // effect stays infinite.
-        let scaled = |duration| sunrise_level::effects::scaled_duration(duration, duration_scale);
+        // `MobEffectInstance.withScaledDuration` copies the details, not a
+        // suppressed effect chain or client blend state.
+        let scaled = |effect: &EffectInstance, id| EffectInstance {
+            id,
+            registry_index: effect.registry_index,
+            duration: sunrise_level::effects::scaled_duration(effect.duration, duration_scale),
+            amplifier: effect.amplifier,
+            ambient: effect.ambient,
+            visible: effect.visible,
+            show_icon: effect.show_icon,
+            hidden: None,
+            client_blend: (false, false),
+        };
         match victim {
             Victim::Player(who) => self.as_fight_player(who, |g| {
                 let mut attack = g.potion_attack(
@@ -1075,45 +1132,62 @@ impl crate::game::ServerGame<'_> {
                     cloud.map(|id| (id, DirectEntity::Other, "minecraft:area_effect_cloud")),
                 );
                 attack.position = Some(at);
-                for (id, duration, amp) in effects {
-                    let Some(e) = brewing::effect(id) else {
+                for effect in effects {
+                    let short = effect.id.strip_prefix("minecraft:").unwrap_or(effect.id);
+                    let Some(def) = effect
+                        .registry_index
+                        .and_then(sunrise_game_data::potions::effect_by_index)
+                    else {
                         continue;
                     };
-                    if e.instant {
-                        if let Some(a) = sunrise_level::effects::instant(id, *amp, 0.5) {
+                    if def.instant {
+                        if let Some(a) =
+                            sunrise_level::effects::instant(short, effect.amplifier, 0.5)
+                        {
                             g.with_attack(attack.clone(), |g| {
                                 g.apply_indirect_effect_action(a, &cloud_owner)
                             });
                         }
                     } else {
-                        let mut instance = EffectInstance::new(e.id, scaled(*duration), *amp);
-                        instance.visible = !hidden.contains(id);
-                        instance.ambient = ambient.contains(id);
-                        g.add_player_effect_from(instance, effect_source);
+                        // Player effects use the registry's short vanilla IDs.
+                        g.add_player_effect_from(scaled(effect, def.id), effect_source);
                     }
                 }
             }),
             Victim::Mob(mob) => {
-                let Some(i) = self.common.mobs.iter().position(|m| m.id == mob) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == mob)
+                else {
                     return;
                 };
                 // Undead invert healing and harming.
                 let inverted = self.items().entity_type_tags.has_bit(
-                    self.common.mobs[i].kind.flags.entity_tag_slot,
+                    self.common.entities.mobs[i].kind.flags.entity_tag_slot,
                     sunrise_items::items::EntityTypeTags::INVERTED_HEALING_AND_HARM,
                 );
-                for (id, duration, amp) in effects {
+                for effect in effects {
                     // A mod's effect hooks may have changed the mobs.
-                    let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) else {
+                    let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    else {
                         return;
                     };
-                    match *id {
+                    let short = effect.id.strip_prefix("minecraft:").unwrap_or(effect.id);
+                    match short {
                         "instant_damage" | "instant_health" => {
                             let amount = |base: i32| {
-                                (0.5 * f64::from(base.wrapping_shl(*amp as u32)) + 0.5) as i32
-                                    as f32
+                                (0.5 * f64::from(base.wrapping_shl(effect.amplifier as u32)) + 0.5)
+                                    as i32 as f32
                             };
-                            if (*id == "instant_damage") != inverted {
+                            if (short == "instant_damage") != inverted {
                                 // HealOrHarmMobEffect.applyInstantaneousEffect: indirectMagic(cloud, owner).
                                 let source = Damage::indirect_magic(
                                     "minecraft:area_effect_cloud",
@@ -1131,11 +1205,11 @@ impl crate::game::ServerGame<'_> {
                                     self.prepare_knockback_credit(mob as i32, owner, &attack);
                                 let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
                                 let Some(index) =
-                                    self.common.mob_index.find(&self.common.mobs, mob)
+                                    self.common.mob_index.find(&self.common.entities.mobs, mob)
                                 else {
                                     return;
                                 };
-                                self.common.mobs[index].damage_by(
+                                self.common.entities.mobs[index].damage_by(
                                     crate::game::server_side::entity_server::damage_level_of!(
                                         self,
                                         &attack,
@@ -1158,10 +1232,7 @@ impl crate::game::ServerGame<'_> {
                             }
                         }
                         _ => {
-                            let mut instance = EffectInstance::new(id, scaled(*duration), *amp);
-                            instance.ambient = ambient.contains(id);
-                            instance.visible = !hidden.contains(id);
-                            self.add_mob_effect(mob, instance, effect_source);
+                            self.add_mob_effect(mob, scaled(effect, effect.id), effect_source);
                         }
                     }
                 }
@@ -1230,11 +1301,12 @@ impl crate::game::ServerGame<'_> {
                 let near = bounds.inflate(Vec3::new(2.0, 2.0, 2.0));
                 let nearby = self
                     .common
+                    .entities
                     .mobs
                     .iter()
                     .filter(|m| {
                         m.species() == sunrise_sim::mobs::Species::Slime
-                            && Some(m.id) != bearer
+                            && Some(m.core.id) != bearer
                             && m.bounds().intersects(near)
                     })
                     .count()
@@ -1248,7 +1320,12 @@ impl crate::game::ServerGame<'_> {
                     [feet.x, feet.y + 0.5, feet.z],
                     false,
                     sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
-                ) && let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id)
+                ) && let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
                 {
                     sunrise_sim::mobs::cube::set_size(m, 2);
                 }
@@ -1467,16 +1544,9 @@ impl crate::game::ServerGame<'_> {
     /// `Creeper.spawnLingeringCloud`: an `AreaEffectCloud` of radius 2.5, wait time 10, duration 300,
     /// shrinking by `-radius / duration` a tick and by 0.5 for each entity it affects, applying
     /// the creeper's effects at 0.25 of their remaining duration.
-    pub fn spawn_creeper_cloud(
-        &mut self,
-        at: [f64; 3],
-        effects: Vec<(&'static str, i32, i32)>,
-        hidden: Vec<&'static str>,
-        ambient: Vec<&'static str>,
-        color: u32,
-    ) {
+    pub fn spawn_creeper_cloud(&mut self, at: [f64; 3], effects: Vec<EffectInstance>) {
         let id = self.take_entity_id();
-        self.common.breath_clouds.push(Breath {
+        self.common.entities.breath_clouds.push(Breath {
             attachment_lifetime: Default::default(),
             join: Default::default(),
             id,
@@ -1490,19 +1560,14 @@ impl crate::game::ServerGame<'_> {
             duration: 300,
             from_dragon: false,
             victims: Vec::new(),
-            potion: Some(PotionCloud {
-                settings: CloudSettings::lingering(),
-                effects,
-                hidden,
-                ambient,
-                radius_per_tick: -2.5 / 300.0,
-                color,
-                custom_particle: None,
-                victims: Vec::new(),
-                source: Text::translate("entity.minecraft.area_effect_cloud", &[]),
-                owner: None,
-                guest: None,
-            }),
+            potion: Some(PotionCloud::new(
+                brewing::PotionContents {
+                    custom_effects: effects,
+                    ..Default::default()
+                },
+                CloudSettings::lingering(),
+                -2.5 / 300.0,
+            )),
         });
     }
     /// `AbstractThrownPotion.onHit` with `ThrownSplashPotion.onHitAsPotion`, or
@@ -1565,15 +1630,15 @@ impl crate::game::ServerGame<'_> {
         });
         // `PotionContents.getColor`: an explicit `custom_color` wins over the
         // amplifier-weighted mix of the potion's and the stack's custom effects.
-        let color = brewing::contents_color(stack);
+        let contents = brewing::PotionContents::from_stack(stack);
+        let color = contents.color();
         self.server_level_event_at(if instant { 2007 } else { 2002 }, block, color as i32);
         if !silent {
             self.server_level_event_at(if instant { 1054 } else { 1053 }, block, 0);
         }
         // `PotionContents.hasEffects`: the potion's effects and the stack's
         // custom ones; without either `onHitAsPotion` is not called at all.
-        let effects = brewing::contents_effects(stack);
-        if effects.is_empty() {
+        if contents.effects().next().is_none() {
             return;
         }
         if lingering {
@@ -1582,7 +1647,20 @@ impl crate::game::ServerGame<'_> {
             // stack's `potion_contents` and `potion_duration_scale`.
             let at = mob.unwrap_or(at);
             let id = self.take_entity_id();
-            self.common.breath_clouds.push(Breath {
+            let mut cloud = PotionCloud::new(
+                contents,
+                CloudSettings {
+                    duration_scale: stack.potion_duration_scale(),
+                    ..CloudSettings::lingering()
+                },
+                -3.0 / 600.0,
+            );
+            if let Some(source) = &owner.name {
+                cloud.source = source.clone();
+            }
+            cloud.owner = owner.who();
+            cloud.guest = owner.guest;
+            self.common.entities.breath_clouds.push(Breath {
                 attachment_lifetime: Default::default(),
                 join: Default::default(),
                 id,
@@ -1596,27 +1674,20 @@ impl crate::game::ServerGame<'_> {
                 duration: 600,
                 from_dragon: false,
                 victims: Vec::new(),
-                potion: Some(PotionCloud {
-                    settings: CloudSettings {
-                        duration_scale: stack.potion_duration_scale(),
-                        ..CloudSettings::lingering()
-                    },
-                    effects,
-                    hidden: Vec::new(),
-                    ambient: Vec::new(),
-                    radius_per_tick: -3.0 / 600.0,
-                    color,
-                    custom_particle: None,
-                    victims: Vec::new(),
-                    source: owner.name.clone().unwrap_or_else(|| {
-                        Text::translate("entity.minecraft.area_effect_cloud", &[])
-                    }),
-                    owner: owner.who(),
-                    guest: owner.guest,
-                }),
+                potion: Some(cloud),
             });
             return;
         }
+        let effects = contents
+            .effects()
+            .map(|e| {
+                (
+                    e.id.strip_prefix("minecraft:").unwrap_or(e.id),
+                    e.duration,
+                    e.amplifier,
+                )
+            })
+            .collect::<Vec<_>>();
         let duration_scale = f64::from(stack.potion_duration_scale());
         // Every player in range (`ThrownSplashPotion.applySplash` over
         // `LivingEntity`s, the players among them).
@@ -1627,7 +1698,7 @@ impl crate::game::ServerGame<'_> {
         let undead = &self.items().entity_type_tags;
         let effect_source = self.potion_owner_entity(owner.who(), owner.guest);
         let mut hits = Vec::new();
-        for m in &self.common.mobs {
+        for m in &self.common.entities.mobs {
             if m.alive()
                 && let Some(d2) = splash_distance_sqr(at, age, m.bounds())
             {
@@ -1635,7 +1706,7 @@ impl crate::game::ServerGame<'_> {
                     m.kind.flags.entity_tag_slot,
                     sunrise_items::items::EntityTypeTags::INVERTED_HEALING_AND_HARM,
                 );
-                hits.push((m.id, 1.0 - d2.sqrt() / 4.0, inverted));
+                hits.push((m.core.id, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
         for (mob_id, intensity, inverted) in hits {
@@ -1659,13 +1730,14 @@ impl crate::game::ServerGame<'_> {
                 };
                 let Some(i) = self
                     .common
+                    .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == mob_id && !m.removed)
+                    .position(|m| m.core.id == mob_id && !m.removed)
                 else {
                     break;
                 };
-                let m = &mut self.common.mobs[i];
+                let m = &mut self.common.entities.mobs[i];
                 if harm && m.species() == sunrise_sim::mobs::Species::Enderman {
                     // `Enderman.hurtServer` for a thrown potion: only water hurts
                     // (`hurtWithCleanWater`), then `repeatedlyTryToTeleport`, which
@@ -1681,7 +1753,7 @@ impl crate::game::ServerGame<'_> {
                         owner.who(),
                         [at.x, at.y, at.z],
                     );
-                    let mob = m.id;
+                    let mob = m.core.id;
                     let mut attack = self.potion_attack(
                         owner.who(),
                         owner.guest,
@@ -1698,7 +1770,7 @@ impl crate::game::ServerGame<'_> {
                         self.server.combat.0.attack().enchantment_direct.clone();
                     let plan = self.prepare_knockback_credit(mob as i32, owner.who(), &attack);
                     let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-                    self.common.mobs[i].damage_by(
+                    self.common.entities.mobs[i].damage_by(
                         crate::game::server_side::entity_server::damage_level_of!(
                             self,
                             &attack,
@@ -1838,7 +1910,8 @@ impl crate::game::ServerGame<'_> {
             return true;
         }
         potion.victims.retain(|(_, until)| c.age < *until);
-        if potion.effects.is_empty() {
+        let effects: Vec<_> = potion.contents.effects().collect();
+        if effects.is_empty() {
             potion.victims.clear();
             return true;
         }
@@ -1851,21 +1924,31 @@ impl crate::game::ServerGame<'_> {
         for p in players.iter().filter(|p| p.bounds.intersects(area)) {
             inside.push((Victim::Player(p.who), p.position.x, p.position.z));
         }
-        let effects = potion.effects.clone();
         // Only mobs that at least one of the cloud's effects can affect are
         // taken (`allEffects.stream().anyMatch(entity::canBeAffected)`), so
         // the others neither become victims nor use up its radius.
         let candidates: Vec<(u32, String, f64, f64)> = self
             .common
+            .entities
             .mobs
             .iter()
             .filter(|m| m.alive() && m.bounds().intersects(area))
-            .map(|m| (m.id, m.kind.id.clone(), m.position.x, m.position.z))
+            .map(|m| {
+                (
+                    m.core.id,
+                    m.kind.id.clone(),
+                    m.core.position.x,
+                    m.core.position.z,
+                )
+            })
             .collect();
         for (mob_id, kind, x, z) in candidates {
-            let affected = effects
-                .iter()
-                .any(|(id, ..)| self.can_be_affected(Some(mob_id as i32), &kind, id));
+            let affected = effects.iter().any(|effect| {
+                let key = effect
+                    .registry_index
+                    .and_then(mod_api::__private::effect_key_by_index);
+                self.can_be_affected_resolved(Some(mob_id as i32), &kind, effect.id, key)
+            });
             if affected {
                 inside.push((Victim::Mob(mob_id), x, z));
             }
@@ -1892,11 +1975,7 @@ impl crate::game::ServerGame<'_> {
             self.cloud_affect_from(
                 victim,
                 &effects,
-                (
-                    &potion.hidden,
-                    &potion.ambient,
-                    potion.settings.duration_scale,
-                ),
+                potion.settings.duration_scale,
                 c.at,
                 &potion.source,
                 (potion.owner, potion.guest),
@@ -1922,7 +2001,13 @@ impl crate::game::ServerGame<'_> {
     /// The authoritative `AreaEffectCloud.serverTick` for lingering potions' clouds.
     /// The logical client draws particles from tracked cloud data.
     pub fn tick_potion_clouds(&mut self) {
-        if self.common.breath_clouds.iter().all(|c| c.potion.is_none()) {
+        if self
+            .common
+            .entities
+            .breath_clouds
+            .iter()
+            .all(|c| c.potion.is_none())
+        {
             return;
         }
         let players: Vec<FightPlayer> = self
@@ -1930,27 +2015,44 @@ impl crate::game::ServerGame<'_> {
             .into_iter()
             .filter(|p| p.alive)
             .collect();
-        let mut clouds = self.common.breath_clouds.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let ticking = self.entity_ticking_area();
-        let mut expired: Vec<u32> = Vec::new();
-        clouds.retain_mut(|c| {
-            let keep =
-                c.potion.is_none() || !ticking(c.at[0].floor() as i32, c.at[2].floor() as i32) || {
-                    self.cloud_fluid_step(c);
-                    // Entity.baseTick: `fireImmune()` clears the fire.
-                    c.fire_ticks = c.fire_ticks.min(0);
-                    self.tick_potion_cloud(c, &players)
-                };
-            if !keep {
-                expired.push(c.id);
-            }
-            keep
-        });
-        self.common
-            .breath_clouds
-            .restore(clouds, sunrise_sim::join_seq::RestoreOrder::SpawnsFirst);
+        let (expired, _ticking) = self.with_lifted_breath_clouds(
+            sunrise_sim::join_seq::RestoreOrder::SpawnsFirst,
+            |game, clouds| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let ticking = game.entity_ticking_area();
+                let mut expired: Vec<u32> = Vec::new();
+                #[cfg(feature = "state-digest")]
+                let dim = game.common.dim;
+                clouds.retain_mut(|c| {
+                    let keep = c.potion.is_none()
+                        || !ticking(c.at[0].floor() as i32, c.at[2].floor() as i32)
+                        || {
+                            crate::game::record_turn!(
+                                dim,
+                                c.id,
+                                "minecraft:area_effect_cloud",
+                                None
+                            );
+                            game.cloud_fluid_step(c);
+                            // Entity.baseTick: `fireImmune()` clears the fire.
+                            c.fire_ticks = c.fire_ticks.min(0);
+                            game.tick_potion_cloud(c, &players)
+                        };
+                    if !keep {
+                        crate::game::record_departure!(
+                            dim,
+                            c.id,
+                            "minecraft:area_effect_cloud",
+                            Some("discarded")
+                        );
+                        expired.push(c.id);
+                    }
+                    keep
+                });
+                (expired, ticking)
+            },
+        );
         // A cloud that expired on its own takes its `noPhysics` write with it.
         for id in expired {
             self.forget_entity(id);
@@ -2020,8 +2122,10 @@ impl crate::game::ServerGame<'_> {
                 // GameEvent.FLUID_PICKUP, fires PLAYER_INTERACTED_WITH_ENTITY on the
                 // cloud, and turns one bottle into dragon_breath.
                 if let Some(player) = self.common.player.as_ref()
-                    && let Some(cloud_at) =
-                        collect_dragon_breath(player.bounds(), &mut self.common.breath_clouds)
+                    && let Some(cloud_at) = collect_dragon_breath(
+                        player.bounds(),
+                        &mut self.common.entities.breath_clouds,
+                    )
                 {
                     let player_pos = [player.position.x, player.position.y, player.position.z];
                     self.server_play_sound(
@@ -2313,10 +2417,10 @@ impl sunrise_sim::mobs::ModEffectTicks for ServerGame<'_> {
                 actions: Vec::new(),
             };
         };
-        let holder = LivingRef::new(EntityRef::new(epoch, mob.id));
+        let holder = LivingRef::new(EntityRef::new(epoch, mob.core.id));
         let (keep, changes) = self.mod_effect_tick(
             Some(effect),
-            Some(mob.id as i32),
+            Some(mob.core.id as i32),
             tick_count,
             amplifier,
             holder,
@@ -2458,46 +2562,31 @@ pub fn thrown_projectile(stack: ItemStack, position: Vec3, by_player: bool) -> P
 /// `AreaEffectCloud.readAdditionalSaveData`: load the cloud's simulation state and decode
 /// its custom particle once. The entity id is the caller's (`load_potion_cloud`).
 pub(in crate::game) fn potion_cloud_from_nbt(tag: &Tag) -> Option<(Vec3, Breath)> {
-    use sunrise_sim::save::{float, number, text};
+    use sunrise_sim::save::{float, number};
     let at = sunrise_sim::entity_nbt::position(tag)?;
     let motion = sunrise_sim::entity_nbt::loaded_motion(tag);
     let int = |key, default| number(tag.get(key)).map_or(default, |v| v as i32);
     let real = |key, default| float(tag.get(key)).map_or(default, |v| v as f32);
-    let contents = tag.get("potion_contents");
-    let mut effects = contents
-        .and_then(|c| text(c.get("potion")))
-        .and_then(|id| brewing::potion(&id))
-        .map_or_else(Vec::new, |p| p.effects.to_vec());
-    let (mut hidden, mut ambient) = (Vec::new(), Vec::new());
-    if let Some(Tag::List(custom)) = contents.and_then(|c| c.get("custom_effects")) {
-        for effect in custom {
-            let Some(def) = text(effect.get("id")).and_then(|id| brewing::effect(&id)) else {
-                continue;
-            };
-            let duration = number(effect.get("duration")).unwrap_or(0) as i32;
-            let amp = number(effect.get("amplifier")).unwrap_or(0).clamp(0, 255) as i32;
-            effects.push((def.id, duration, amp));
-            if number(effect.get("show_particles")) == Some(0) {
-                hidden.push(def.id);
-            }
-            if number(effect.get("ambient")).unwrap_or(0) != 0 {
-                ambient.push(def.id);
-            }
-        }
-    }
-    let color = contents
-        .and_then(|c| number(c.get("custom_color")))
-        .map_or_else(
-            || {
-                sunrise_game_data::potions::effects_color(
-                    effects
-                        .iter()
-                        .filter(|(id, ..)| !hidden.contains(id))
-                        .map(|(id, _, amp)| (*id, *amp)),
-                )
-            },
-            |color| color as u32,
-        );
+    let mut cloud = PotionCloud::new(
+        tag.get("potion_contents")
+            .map_or_else(Default::default, brewing::PotionContents::from_nbt),
+        CloudSettings {
+            wait_time: int("WaitTime", 20),
+            reapplication_delay: int("ReapplicationDelay", 20),
+            radius_on_use: real("RadiusOnUse", 0.0),
+            duration_on_use: int("DurationOnUse", 0),
+            duration_scale: real("potion_duration_scale", 1.0),
+        },
+        real("RadiusPerTick", 0.0),
+    );
+    cloud.custom_particle = tag.get("custom_particle").and_then(|tag| {
+        let options = custom_particle_options(tag)?;
+        let vanilla_tag = options.typed_particle.is_none().then(|| tag.clone());
+        Some(CloudParticle {
+            options,
+            vanilla_tag,
+        })
+    });
     Some((
         at,
         Breath {
@@ -2514,140 +2603,9 @@ pub(in crate::game) fn potion_cloud_from_nbt(tag: &Tag) -> Option<(Vec3, Breath)
             duration: int("Duration", -1),
             from_dragon: false,
             victims: Vec::new(),
-            potion: Some(PotionCloud {
-                settings: CloudSettings {
-                    wait_time: int("WaitTime", 20),
-                    reapplication_delay: int("ReapplicationDelay", 20),
-                    radius_on_use: real("RadiusOnUse", 0.0),
-                    duration_on_use: int("DurationOnUse", 0),
-                    duration_scale: real("potion_duration_scale", 1.0),
-                },
-                effects,
-                hidden,
-                ambient,
-                radius_per_tick: real("RadiusPerTick", 0.0),
-                color,
-                custom_particle: tag.get("custom_particle").and_then(|tag| {
-                    let options = custom_particle_options(tag)?;
-                    let vanilla_tag = options.typed_particle.is_none().then(|| tag.clone());
-                    Some(CloudParticle {
-                        options,
-                        vanilla_tag,
-                    })
-                }),
-                victims: Vec::new(),
-                source: Text::translate("entity.minecraft.area_effect_cloud", &[]),
-                owner: None,
-                guest: None,
-            }),
+            potion: Some(cloud),
         },
     ))
-}
-
-/// `AreaEffectCloud.addAdditionalSaveData`: the lifetime, radius and use
-/// settings with the effects the cloud applies, as `custom_effects` with the
-/// colour they were drawn in. A cloud from a named potion is written effect by effect;
-/// its custom typed particle is encoded by its registered map codec.
-pub fn potion_cloud_to_nbt(c: &Breath, uuid: [i32; 4], raw: Option<&Tag>) -> Tag {
-    use sunrise_core::nbt::Compound;
-    let Some(potion) = &c.potion else {
-        return Tag::End;
-    };
-    let at = Vec3::new(c.at[0], c.at[1], c.at[2]);
-    let motion = Vec3::new(c.motion[0], c.motion[1], c.motion[2]);
-    // AreaEffectCloud never turns: the rotation it was loaded with.
-    let rotation = raw.map_or([0.0; 2], sunrise_sim::entity_nbt::loaded_rotation);
-    let mut tag = sunrise_sim::entity_nbt::entity_base_tag(
-        "minecraft:area_effect_cloud",
-        at,
-        motion,
-        rotation,
-        uuid,
-        raw,
-    );
-    let custom: Vec<Tag> = potion
-        .effects
-        .iter()
-        .map(|(id, duration, amplifier)| {
-            let mut effect = Compound::new();
-            effect.insert("id".into(), Tag::String(brewing::namespaced(id).into()));
-            effect.insert("duration".into(), Tag::Int(*duration));
-            effect.insert("amplifier".into(), Tag::Int(*amplifier));
-            if potion.hidden.contains(id) {
-                effect.insert("show_particles".into(), Tag::Byte(0));
-            }
-            if potion.ambient.contains(id) {
-                effect.insert("ambient".into(), Tag::Byte(1));
-            }
-            Tag::Compound(effect)
-        })
-        .collect();
-    let mut contents = Compound::new();
-    contents.insert("custom_effects".into(), Tag::List(custom));
-    contents.insert("custom_color".into(), Tag::Int(potion.color as i32));
-    let Tag::Compound(map) = &mut tag else {
-        return tag;
-    };
-    map.insert(
-        "fall_distance".into(),
-        Tag::Double(if c.fall_distance == 0.0 {
-            0
-        } else {
-            c.fall_distance.to_bits()
-        }),
-    );
-    map.insert("Fire".into(), Tag::Short(c.fire_ticks as i16));
-    map.insert("Age".into(), Tag::Int(c.age));
-    map.insert("Duration".into(), Tag::Int(c.duration));
-    map.insert("Radius".into(), Tag::Float(c.radius.to_bits()));
-    map.insert(
-        "RadiusPerTick".into(),
-        Tag::Float(potion.radius_per_tick.to_bits()),
-    );
-    // The base tag can carry the original NBT, even if its custom particle did not decode.
-    map.remove(&"custom_particle".into());
-    if let Some(particle) = &potion.custom_particle {
-        let saved = match &particle.options.typed_particle {
-            Some((value, _)) => match mod_api::__private::encode_particle_map(value) {
-                Ok(fields) => Some(Tag::Compound(fields)),
-                Err(error) => {
-                    log::warn!(
-                        "Cannot save cloud particle {:?}: {error}",
-                        particle.options.mod_particle
-                    );
-                    None
-                }
-            },
-            None => particle.vanilla_tag.clone(),
-        };
-        if let Some(saved) = saved {
-            map.insert("custom_particle".into(), saved);
-        }
-    }
-    map.insert("WaitTime".into(), Tag::Int(potion.settings.wait_time));
-    map.insert(
-        "ReapplicationDelay".into(),
-        Tag::Int(potion.settings.reapplication_delay),
-    );
-    map.insert(
-        "RadiusOnUse".into(),
-        Tag::Float(potion.settings.radius_on_use.to_bits()),
-    );
-    map.insert(
-        "DurationOnUse".into(),
-        Tag::Int(potion.settings.duration_on_use),
-    );
-    map.insert(
-        "potion_duration_scale".into(),
-        Tag::Float(potion.settings.duration_scale.to_bits()),
-    );
-    // Vanilla writes the key only while the contents differ from
-    // PotionContents.EMPTY: no effects and the default water colour.
-    if !(potion.effects.is_empty() && potion.color == sunrise_game_data::potions::BASE_POTION_COLOR)
-    {
-        map.insert("potion_contents".into(), Tag::Compound(contents));
-    }
-    tag
 }
 
 /// `BottleItem.use`: find a living `AreaEffectCloud` owned by an `EnderDragon`

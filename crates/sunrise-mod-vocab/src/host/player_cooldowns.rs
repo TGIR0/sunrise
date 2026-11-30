@@ -10,8 +10,10 @@ pub trait PlayerCooldownsBackend {
     /// Every group the player waits on and its ticks left, ordered by
     /// group.
     fn player_item_cooldowns(&self, player: PlayerRef) -> Option<Vec<ItemCooldown>>;
-    /// Side: server.
+    /// Side: both.
     /// `ItemCooldowns.isOnCooldown`: whether `group` still has time to run.
+    /// On a client, answers for the local player alone from its synced cooldowns;
+    /// None for any other player or a stale handle.
     fn player_has_item_cooldown(&self, player: PlayerRef, group: &str) -> Option<bool>;
     /// Side: server.
     /// `ItemCooldowns.getCooldownPercent(group, 0)`: what is left of the

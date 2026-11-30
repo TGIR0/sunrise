@@ -39,10 +39,10 @@ fn a_furnace_cart_is_capped_at_half_the_rule_speed_under_the_new_physics() {
                     Vec3::new(8.5, 80.0, 8.5)
                 };
                 let mut cart = Minecart::new(1, kind, at);
-                cart.velocity = Vec3::new(0.0, 0.0, 1.0);
+                cart.core.velocity = Vec3::new(0.0, 0.0, 1.0);
                 cart.first_tick = false;
                 game.tick_cart(&mut cart, [0.0; 2], 0, &mut CartIndex::default());
-                cart.velocity.horizontal_distance()
+                cart.core.velocity.horizontal_distance()
             };
         // On a rail, the first iteration's cap.
         let furnace = speed_after(game, CartKind::Furnace, true);
@@ -92,15 +92,15 @@ fn cart_index_finds_what_a_scan_finds() {
     for round in 0..3 {
         for i in 0..carts.len() {
             // Each cart moves up to two blocks before its push.
-            carts[i].position.x += next(4.0) - 2.0;
-            carts[i].position.z += next(4.0) - 2.0;
+            carts[i].core.position.x += next(4.0) - 2.0;
+            carts[i].core.position.z += next(4.0) - 2.0;
             check(&mut index, &carts, i, &mut near);
             index.moved(i, carts[i].bounds());
             if i == 100 && round == 1 {
                 carts.remove(50);
             }
             if i == 200 && round == 2 {
-                let at = carts[0].position;
+                let at = carts[0].core.position;
                 carts[150] = Minecart::new(999, CartKind::Rideable, at);
                 index.forget_carts();
             }
@@ -132,7 +132,7 @@ fn cart_index_finds_the_mobs_a_scan_finds() {
         for id in 0..200u32 {
             let at = Vec3::new(next(40.0), 64.0, next(40.0));
             let kind = kinds[id as usize % kinds.len()].clone();
-            game.mobs.push(Mob::new(id + 1, kind, at, 0.0));
+            game.entities.mobs.push(Mob::new(id + 1, kind, at, 0.0));
         }
         let carts: Vec<Minecart> = (0..60)
             .map(|id| {
@@ -148,30 +148,35 @@ fn cart_index_finds_the_mobs_a_scan_finds() {
         let mut check = |game: &sunrise_gameplay::game::ServerGame<'_>, what: &str| {
             for c in &carts {
                 let area = c.bounds().inflate(Vec3::new(0.2, 0.0, 0.2));
-                let scan: Vec<u32> = (0..game.mobs.len() as u32)
-                    .filter(|&j| area.intersects(game.mobs[j as usize].bounds()))
+                let scan: Vec<u32> = (0..game.entities.mobs.len() as u32)
+                    .filter(|&j| area.intersects(game.entities.mobs[j as usize].bounds()))
                     .collect();
-                let ridden = game.mobs.iter().any(|m| m.extra.mount == Some(c.id));
+                let ridden = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .any(|m| m.extra.mount == Some(c.core.id));
                 assert_eq!(
-                    game.has_seated_passengers(c.id),
+                    game.has_seated_passengers(c.core.id),
                     ridden,
                     "{what}: cart {}",
-                    c.id
+                    c.core.id
                 );
-                assert!(index.mobs_near(&game.mobs, area, &mut near));
-                near.retain(|&j| area.intersects(game.mobs[j as usize].bounds()));
-                assert_eq!(near, scan, "{what}: cart {}", c.id);
+                assert!(index.mobs_near(&game.entities.mobs, area, &mut near));
+                near.retain(|&j| area.intersects(game.entities.mobs[j as usize].bounds()));
+                assert_eq!(near, scan, "{what}: cart {}", c.core.id);
             }
         };
         game.vehicles_ticking(true);
         check(game, "as placed");
-        game.mobs[10].position = carts[3].position;
-        game.mobs[11].extra.mount = Some(carts[4].id);
+        game.entities.mobs[10].core.position = carts[3].core.position;
+        game.entities.mobs[11].extra.mount = Some(carts[4].core.id);
         check(game, "one moved, one boarded");
         let kind = kinds[0].clone();
-        game.mobs
-            .insert(0, Mob::new(500, kind, carts[5].position, 0.0));
-        game.mobs.retain(|m| m.id % 7 != 0);
+        game.entities
+            .mobs
+            .insert(0, Mob::new(500, kind, carts[5].core.position, 0.0));
+        game.entities.mobs.retain(|m| m.core.id % 7 != 0);
         check(game, "added and removed");
     });
 }
@@ -210,10 +215,10 @@ fn a_tnt_cart_detonates_only_when_a_collision_stops_a_moving_one() {
 }
 use sunrise_gameplay::game::server_side::minecarts_server::CartIndex;
 use sunrise_gameplay_common::game::minecarts::{
-    BlockStateId, CartKind, Minecart, SEAT, Species, Vec3, can_ride_cart, cart_is_destroyed,
-    cart_seat, container_keep, default_display_offset, display_offset, forget_unreadable_display,
-    offered_pickup, pickup_instead_of_push, push_along, shown_unless_air, takes_push_from_cart,
-    tnt_ignites_by_collision,
+    BlockStateId, CartKind, Minecart, Species, Vec3, can_ride_cart, cart_is_destroyed, cart_seat,
+    container_keep, default_display_offset, display_offset, forget_unreadable_display,
+    offered_pickup, pickup_instead_of_push, player_cart_seat, push_along, shown_unless_air,
+    takes_push_from_cart, tnt_ignites_by_collision,
 };
 
 /// Issue #8624: chest and hopper carts keep 0.995 of their speed when
@@ -304,10 +309,10 @@ fn data_merge_loads_into_a_live_cart() {
     let merged = sunrise_sim::data_cmd::merged(&old, &patch);
     cart.load(&merged).unwrap();
     assert_eq!(
-        (cart.id, cart.kind, cart.hurt_time),
+        (cart.core.id, cart.kind, cart.hurt_time),
         (7, CartKind::Chest, 5)
     );
-    assert_eq!(cart.position, Vec3::new(1.5, 70.0, 2.5));
+    assert_eq!(cart.core.position, Vec3::new(1.5, 70.0, 2.5));
     assert_eq!(display_offset(&cart), 3.0);
     let out = cart.to_nbt([0; 4], Some(&merged), &Default::default());
     assert_eq!(out.get("DisplayState"), patch.get("DisplayState"));
@@ -512,7 +517,8 @@ fn a_wither_never_rides_a_cart() {
 fn a_cart_seat_matches_the_player_offset() {
     let at = Vec3::new(1.0, 10.0, 2.0);
     assert!((cart_seat(at, PASSENGER_Y).y - 10.1875).abs() < 1e-12);
-    assert!((cart_seat(at, SEAT).y - (10.0 + SEAT)).abs() < 1e-12);
+    // (31.95 + 0.1875) - 0.6 as `positionRider` adds it; 31.95 + (0.1875 - 0.6) is 31.537499999999998.
+    assert_eq!(player_cart_seat(Vec3::new(1.0, 31.95, 2.0)).y, 31.5375);
     assert_eq!(cart_seat(at, 0.0).x, 1.0);
     assert_eq!(cart_seat(at, 0.0).z, 2.0);
 }

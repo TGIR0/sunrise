@@ -39,12 +39,9 @@ mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::new(0.0, 0.0, 0.0)),
             no_gravity: false,
-            id,
-            position: at,
             previous: at,
-            velocity: Vec3::new(0.0, 0.0, 0.0),
             value: 1,
             age: 0,
             ground: Default::default(),
@@ -75,7 +72,7 @@ mod tests {
                     guests.push(g);
                 }
                 for id in [900, 901, 902] {
-                    game.orbs.push(orb(id, [1.0, 64.0, 0.0]));
+                    game.entities.orbs.push(orb(id, [1.0, 64.0, 0.0]));
                 }
                 let followed = game.orb_followed();
                 let half = game.server.lan.as_ref().unwrap().hub.guests[0].eye_height() / 2.0;

@@ -1,11 +1,24 @@
 //! One storage-family dispatch for the server's residency journal.
 use super::commands::Target;
+#[cfg(any(test, feature = "state-digest"))]
+use super::resident_walk::{MembershipBody, MembershipSources, WalkError};
 use mod_api::DimensionKey;
+#[cfg(any(test, feature = "state-digest"))]
+use std::num::NonZeroU32;
 use sunrise_sim::join_seq::{
     Joined,
     residency::{
         Journal, Kind, Owner,
         table::{Location, SourceEntity},
+    },
+};
+
+#[cfg(any(test, feature = "state-digest"))]
+use sunrise_sim::join_seq::{
+    JoinSeq,
+    residency::{
+        Source,
+        table::{MembershipAddress, MembershipStorage},
     },
 };
 
@@ -37,37 +50,112 @@ macro_rules! assign_resident_ids {
 }
 pub(crate) use assign_resident_ids;
 
-// Projectiles, knots and general rows have distinct Game/Parked field paths;
-// keep binding and resolution on this one family list.
+macro_rules! assign_resident_core_id {
+    ($list:expr, $index:expr, $entity:ident, $next:expr, $lifetime:expr) => {{
+        let index = $index;
+        if $list[index].core.id == 0 {
+            let id = $list.update(index, |$entity| {
+                $crate::game::entity_server::assign_stored_id(
+                    $next,
+                    &mut $entity.core.id,
+                    $lifetime,
+                )
+            });
+            $list.id_assigned(index);
+            id
+        } else {
+            $list[index].core.id
+        }
+    }};
+}
+pub(crate) use assign_resident_core_id;
+
+macro_rules! assign_resident_core_ids {
+    ($list:expr, $entity:ident, $next:expr, $lifetime:expr) => {
+        for index in 0..$list.len() {
+            $crate::game::entity_residency::assign_resident_core_id!(
+                $list, index, $entity, $next, $lifetime
+            );
+        }
+    };
+}
+pub(crate) use assign_resident_core_ids;
+
 macro_rules! resident_owners {
-    ($then:ident, $this:ident, $($projectiles:ident).+, $($knots:ident).+, $($general:ident).+, $($others:tt).+) => {
+    ($then:ident, $this:ident, $($others:tt).+) => {
         $then! {
-            ($this, $($projectiles).+)
-            Mob => Mob: mobs,
-            Item => Item: dropped,
-            Orb => Orb: orbs,
-            Stand => Stand: armor_stands,
-            Frame => Frame: item_frames,
-            Painting => Painting: paintings,
-            Boat => Boat: boats,
-            Cart => Cart: carts,
+            ($this)
+            Mob => Mob: entities.mobs,
+            Item => Item: entities.dropped,
+            Orb => Orb: entities.orbs,
+            Stand => Stand: entities.armor_stands,
+            Frame => Frame: entities.item_frames,
+            Painting => Painting: entities.paintings,
+            Boat => Boat: entities.boats,
+            Cart => Cart: entities.carts,
             Other => Other: $($others).+,
-            Fangs => Fangs: fangs.list,
-            Crystal => Crystal: crystals,
-            Tnt => Tnt: tnts,
-            Cushion => Cushion: cushions,
-            Knot => Knot: $($knots).+,
-            Falling => Falling: falling,
-            Rocket => Rocket: rockets,
-            Trident => Trident: tridents,
-            Spawner => Spawner: ominous_spawners,
-            Cloud => Cloud: breath_clouds,
-            Bolt => Bolt: bolts,
-            General => General: $($general).+,
+            Fangs => Fangs: entities.fangs.list,
+            Crystal => Crystal: entities.crystals,
+            Tnt => Tnt: entities.tnts,
+            Cushion => Cushion: entities.cushions,
+            Knot => Knot: entities.knots,
+            Falling => Falling: entities.falling,
+            Rocket => Rocket: entities.rockets,
+            Trident => Trident: entities.tridents,
+            Spawner => Spawner: entities.ominous_spawners,
+            Cloud => Cloud: entities.breath_clouds,
+            Bolt => Bolt: entities.bolts,
+            General => General: entities.general.rows,
         }
     };
 }
 pub(crate) use resident_owners;
+
+macro_rules! resident_id {
+    (Mob, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Item, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Orb, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Stand, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Boat, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Cart, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Tnt, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Falling, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Rocket, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (General, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Projectile, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (Trident, $entity:expr) => {
+        $crate::game::entity_residency::resident_id!(@core, $entity)
+    };
+    (@core, $entity:expr) => {
+        $entity.core.id
+    };
+    ($kind:ident, $entity:expr) => {
+        $entity.id
+    };
+}
+pub(crate) use resident_id;
 
 macro_rules! resident_visible {
     (Mob, $entity:expr) => {
@@ -105,14 +193,14 @@ macro_rules! resident_lifetime_slot {
 pub(crate) use resident_lifetime_slot;
 
 macro_rules! define_resident_access {
-    (($this:ident, $($projectiles:ident).+) $($kind:ident => $target:ident: $($field:tt).+,)*) => {
+    (($this:ident) $($kind:ident => $target:ident: $($field:tt).+,)*) => {
         pub(in crate::game::server_side) fn bind_resident_owners(&mut $this, journal: &Journal, dimension: DimensionKey, track_saved_uuids: bool) {
             if track_saved_uuids {
                 $this.persist.uuids.bind(journal, dimension);
             }
             $(sunrise_gameplay_common::game::resident_state::bind_resident_list!($kind, $this$(.$field)+, journal, Owner { dimension, kind: Kind::$kind });)*
-            $this$(.$projectiles)+.bind_residency(journal, Owner { dimension, kind: Kind::Projectile }, |entity| (entity.id, entity.join_seq()));
-            $this.dragon.bind_residency_specialized(journal, Owner { dimension, kind: Kind::Dragon }, |entity| (entity.id, entity.join_seq()), sunrise_sim::join_seq::residency::Source::Ordinary, Some((Kind::DragonPart, 8, |dragon, offset| dragon.parts.get(usize::from(offset)).map(|part| part.3))), None);
+            $this.entities.projectiles.bind_residency(journal, Owner { dimension, kind: Kind::Projectile }, |entity| (entity.core.id, entity.join_seq()));
+            $this.entities.dragon.bind_residency_specialized(journal, Owner { dimension, kind: Kind::Dragon }, |entity| (entity.id, entity.join_seq()), sunrise_sim::join_seq::residency::Source::Ordinary, Some((Kind::DragonPart, 8, |dragon, offset| dragon.parts.get(usize::from(offset)).map(|part| part.3))), None);
         }
         pub(in crate::game::server_side) fn with_resident_owner_slot<R>(
             &mut $this,
@@ -122,19 +210,19 @@ macro_rules! define_resident_access {
             use $crate::game::entity_residency::SlotAccess;
             match at.owner.kind {
                 $(Kind::$kind => $crate::game::entity_residency::resident_lifetime_slot!($kind, $this$(.$field)+, at.join, visit),)*
-                Kind::Projectile => $crate::game::entity_residency::resident_lifetime_slot!(Projectile, $this$(.$projectiles)+, at.join, visit),
+                Kind::Projectile => $crate::game::entity_residency::resident_lifetime_slot!(Projectile, $this.entities.projectiles, at.join, visit),
                 Kind::Dragon => {
-                    $this.dragon.locate(at.join).map_or(SlotAccess::Missing, |_| {
+                    $this.entities.dragon.locate(at.join).map_or(SlotAccess::Missing, |_| {
                         use sunrise_mod_runtime::attachments::HasAttachmentLifetime;
-                        SlotAccess::Done(visit($this.dragon.as_mut().unwrap().attachment_lifetime()))
+                        SlotAccess::Done(visit($this.entities.dragon.as_mut().unwrap().attachment_lifetime()))
                     })
                 },
                 Kind::DragonPart => {
                     use sunrise_sim::join_seq::residency::Source;
                     use sunrise_mod_runtime::attachments::HasAttachmentLifetime;
                     let Source::DragonPart(offset) = at.source else { return SlotAccess::Missing; };
-                    if $this.dragon.locate(at.join).is_none() { return SlotAccess::Missing; }
-                    let Some(part) = $this.dragon.as_mut().and_then(|dragon| dragon.parts.get_mut(usize::from(offset))) else { return SlotAccess::Missing; };
+                    if $this.entities.dragon.locate(at.join).is_none() { return SlotAccess::Missing; }
+                    let Some(part) = $this.entities.dragon.as_mut().and_then(|dragon| dragon.parts.get_mut(usize::from(offset))) else { return SlotAccess::Missing; };
                     SlotAccess::Done(visit(part.attachment_lifetime()))
                 },
                 Kind::Player | Kind::Hook => SlotAccess::UnsupportedKind(at.owner.kind),
@@ -146,23 +234,23 @@ macro_rules! define_resident_access {
                     let index = $this$(.$field)+.locate(at.join)?;
                     let entity = &$this$(.$field)+[index];
                     let visible = $crate::game::entity_residency::resident_visible!($kind, entity);
-                    let id = entity.id;
+                    let id = $crate::game::entity_residency::resident_id!($kind, entity);
                     Some(SourceEntity { id, value: (Target::$target(id), visible) })
                 })*
                 Kind::Projectile => {
-                    let index = $this$(.$projectiles)+.locate(at.join)?;
-                    let id = $this$(.$projectiles)+[index].id;
+                    let index = $this.entities.projectiles.locate(at.join)?;
+                    let id = $this.entities.projectiles[index].core.id;
                     Some(SourceEntity { id, value: (Target::Projectile(id), true) })
                 }
                 Kind::Dragon => {
-                    $this.dragon.locate(at.join)?;
-                    let id = $this.dragon.as_ref()?.id;
+                    $this.entities.dragon.locate(at.join)?;
+                    let id = $this.entities.dragon.as_ref()?.id;
                     Some(SourceEntity { id, value: (Target::Dragon(id), true) })
                 }
                 Kind::DragonPart => {
                     let sunrise_sim::join_seq::residency::Source::DragonPart(offset) = at.source else { return None; };
-                    $this.dragon.locate(at.join)?;
-                    let dragon = $this.dragon.as_ref()?;
+                    $this.entities.dragon.locate(at.join)?;
+                    let dragon = $this.entities.dragon.as_ref()?;
                     if dragon.id == 0 { return None; }
                     dragon.parts.get(usize::from(offset))?;
                     let id = sunrise_gameplay_common::game::dragon_common::dragon_part_id(dragon.id, usize::from(offset));
@@ -176,7 +264,7 @@ macro_rules! define_resident_access {
         pub(in crate::game::server_side) fn locate_resident_owner(&$this, at: Location) -> Option<SourceEntity<(Target, bool)>> {
             let source = $this.locate_resident_attachment_owner(at).map(|mut source| {
                 if let Target::DragonPart(_) = source.value.0 {
-                    source.value.1 &= $this.dragon.as_ref().is_some_and(|dragon| !$this.persist.removals.contains(&Target::Dragon(dragon.id)));
+                    source.value.1 &= $this.entities.dragon.as_ref().is_some_and(|dragon| !$this.persist.removals.contains(&Target::Dragon(dragon.id)));
                 }
                 source
             });
@@ -193,12 +281,102 @@ macro_rules! define_resident_access {
 pub(crate) use define_resident_access;
 
 impl crate::game::ServerGame<'_> {
-    resident_owners!(
-        define_resident_access,
-        self,
-        creatures.projectiles,
-        resident_entities.knots,
-        resident_entities.general.rows,
-        server.others.0
-    );
+    resident_owners!(define_resident_access, self, server.others.0);
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+pub(in crate::game) struct LevelBody<'a> {
+    pub(in crate::game) address: MembershipAddress,
+    pub(in crate::game) body: MembershipBody<'a>,
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+impl<'a> LevelBody<'a> {
+    #[inline(always)]
+    fn new(owner: Owner, join: JoinSeq, id: u32, body: MembershipBody<'a>) -> Self {
+        Self {
+            address: MembershipAddress {
+                location: Location {
+                    owner,
+                    join,
+                    source: Source::Ordinary,
+                },
+                id: NonZeroU32::new(id),
+                storage: MembershipStorage::Bound,
+            },
+            body,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+macro_rules! define_level_sources {
+    (($sources:ident) $($kind:ident => $target:ident: $($field:tt).+,)*) => {
+        #[inline(always)]
+        pub(in crate::game) fn visit_level_bodies<'a>(
+            $sources: &MembershipSources<'a>,
+            dimension: DimensionKey,
+            mut visit: impl FnMut(LevelBody<'a>) -> Result<(), WalkError>,
+        ) -> Result<(), WalkError> {
+            $(for row in $sources$(.$field)+.iter() {
+                let owner = Owner { dimension, kind: Kind::$kind };
+                visit(LevelBody::new(owner, row.join_seq(), resident_id!($kind, row), MembershipBody::$kind(row)))?;
+            })*
+            if let Some(row) = $sources.entities.dragon.as_ref() {
+                let owner = Owner { dimension, kind: Kind::Dragon };
+                visit(LevelBody::new(owner, row.join_seq(), row.id, MembershipBody::Dragon(row)))?;
+            }
+            Ok(())
+        }
+
+        #[inline(always)]
+        pub(in crate::game) fn level_target(kind: Kind, id: u32) -> Target {
+            match kind {
+                $(Kind::$kind => Target::$target(id),)*
+                Kind::Dragon => Target::Dragon(id),
+                Kind::DragonPart => Target::DragonPart(id),
+                Kind::Player | Kind::Hook => unreachable!(),
+            }
+        }
+    };
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+macro_rules! with_projectile_source {
+    (($sources:ident) $($owners:tt)*) => {
+        define_level_sources! {
+            ($sources)
+            $($owners)*
+            Projectile => Projectile: entities.projectiles,
+        }
+    };
+}
+
+#[cfg(any(test, feature = "state-digest"))]
+resident_owners!(with_projectile_source, sources, others);
+
+#[cfg(any(test, feature = "state-digest"))]
+#[inline(always)]
+pub(in crate::game) fn locate_dragon_part(
+    sources: &MembershipSources<'_>,
+    at: Location,
+) -> Option<MembershipAddress> {
+    let Source::DragonPart(offset) = at.source else {
+        return None;
+    };
+    let dragon = &sources.entities.dragon;
+    dragon.locate(at.join)?;
+    let root = dragon.as_ref()?;
+    root.parts.get(usize::from(offset))?;
+    Some(MembershipAddress {
+        location: Location {
+            owner: at.owner,
+            join: root.join_seq(),
+            source: Source::DragonPart(offset),
+        },
+        id: NonZeroU32::new(root.id).and_then(|id| {
+            NonZeroU32::new(id.get().wrapping_add(1).wrapping_add(u32::from(offset)))
+        }),
+        storage: MembershipStorage::Bound,
+    })
 }

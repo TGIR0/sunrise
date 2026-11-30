@@ -47,7 +47,7 @@ fn terrain_fade_reaches_pack_pixels_through_real_instances() {
     );
     std::fs::create_dir_all(folder.0.join("shaders")).unwrap();
     // The initializer, varying and integer output are independent probe code. The program reads
-    // `mc_chunkFade` unguarded: Sunrise defines no `IRIS_FEATURE_*` (spec OQ-2).
+    // `mc_chunkFade` unguarded, so the same program runs whether the pack lists the flag or not.
     let vertex = "#version 330\nout vec4 observation;\n\
         float first = mc_chunkFade;\n\
         void main() {\n\
@@ -177,7 +177,8 @@ fn terrain_fade_reaches_pack_pixels_through_real_instances() {
         }
     }
     eprintln!("terrain fade pack-to-pixel cases executed: {count}");
-    assert_eq!(count, 98);
+    // 2 requests x (3 instanced programs + 3 flat + flat shadow with a geometry stage) x 6 cases.
+    assert_eq!(count, 84);
 }
 
 /// `sunriseTier`: the HDR tier the mesher marks a light source's faces with (`mesher::emitting`),

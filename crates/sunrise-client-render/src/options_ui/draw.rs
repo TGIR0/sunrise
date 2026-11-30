@@ -6,11 +6,10 @@ pub(super) enum FrameDraw {
     Error,
     Calibration(crate::hdr_calibration::Layout),
     Shell(Page),
-    RadialName,
     Mods,
     Packs,
     Standard(std::sync::Arc<OptionsLayout>),
-    Tooltip(Option<Vec<Text>>, Option<[f32; 4]>),
+    Tooltip(Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner)>),
     Draws(Vec<Draw>, Option<usize>),
     Complete,
 }
@@ -20,9 +19,6 @@ impl OptionsUi {
         if let Some(FrameDraw::Shell(page)) = self.frame_draw.take() {
             let hosted: &mut dyn shell::Hosted = match page {
                 page if Self::sunrise_tab(page).is_some() => &mut self.sunrise,
-                Page::ControllerRadial => &mut self.radial,
-                Page::ControllerRadialPick => &mut self.radial_pick,
-                page if Self::controller_page(page).is_some() => &mut self.controller,
                 page if Self::shader_page(page).is_some() => &mut self.shader,
                 Page::PackOptions => &mut self.pack_options,
                 _ => unreachable!("prepared shell page"),
@@ -38,6 +34,9 @@ impl OptionsUi {
         batch: &mut HudBatch,
         atlas: &HudAtlas,
     ) {
+        if crate::widgets::is_collecting_widgets() {
+            return;
+        }
         self.discard_draw();
         self.output = output;
         let (w, h) = (batch.width, batch.height);
@@ -55,22 +54,15 @@ impl OptionsUi {
         });
         let waiting = self.waiting();
         let in_world = self.in_world;
-        self.radial.screen.glyphs = self.pad_glyphs;
         let frame = if page == Page::HdrCalibration
             && let Some(calibration) = self.calibration.as_ref()
         {
             FrameDraw::Calibration(calibration.draw_background(batch, atlas))
-        } else if page == Page::ControllerRadialName && self.radial.screen.naming.is_some() {
-            ui::menu_background(batch, atlas, 0.0, 0.0, w.ceil(), h.ceil(), in_world);
-            FrameDraw::RadialName
         } else if let Some(shell) = self.shell_mut() {
             shell.draw_background(s, batch, atlas, in_world, waiting);
             self.size = (w, h);
             FrameDraw::Shell(page)
         } else if matches!(page, Page::Mods | Page::Packs) {
-            if page == Page::Packs {
-                self.watch_data_packs(atlas, (w, h));
-            }
             ui::menu_background(batch, atlas, 0.0, 0.0, w, h, in_world);
             match page {
                 Page::Mods => FrameDraw::Mods,
@@ -97,6 +89,73 @@ impl OptionsUi {
         atlas: &HudAtlas,
         cursor: (f32, f32),
     ) {
+        if crate::widgets::is_collecting_widgets() {
+            let (w, h) = (batch.width, batch.height);
+            let page = self.page();
+            let in_world = self.in_world;
+            if self.resource_error.is_some() {
+                self.draw_resource_error(batch, atlas, cursor);
+            } else if page == Page::HdrCalibration
+                && let Some(calibration) = self.calibration.as_ref()
+            {
+                let layout = calibration.draw_background(batch, atlas);
+                calibration.draw_contents(batch, atlas, cursor, layout);
+            } else if let Some(shell) = self.shell() {
+                shell.collect_widgets(s, batch, atlas, cursor);
+            } else if matches!(page, Page::Mods | Page::Packs) {
+                let (iw, ih) = (w as i32, h as i32);
+                let blink = self.pack_focus.elapsed().as_millis() as u64;
+                let m = crate::screen_draw::Measure(&atlas.font);
+                let mouse = (cursor.0.floor() as i32, cursor.1.floor() as i32);
+                let draws = if page == Page::Mods {
+                    if let Some(screen) = self
+                        .mods_screen
+                        .as_ref()
+                        .filter(|p| p.width == iw && p.height == ih)
+                    {
+                        screen.draw(&m, mouse, blink, crate::hud_overlays::now_ms())
+                    } else {
+                        let screen = crate::mods_screen::ModsScreen::new(iw, ih, in_world, &s.mods);
+                        screen.draw(&m, mouse, blink, crate::hud_overlays::now_ms())
+                    }
+                } else if let Some(screen) = self
+                    .pack_screen
+                    .as_ref()
+                    .filter(|p| p.width == iw && p.height == ih)
+                {
+                    screen.draw(&m, mouse, blink, crate::hud_overlays::now_ms())
+                } else {
+                    let title = if self.data_pack_dir.is_some() {
+                        "dataPack.title"
+                    } else {
+                        "resourcePack.title"
+                    };
+                    let mut screen = crate::pack_screen::PackScreen::new(
+                        &m,
+                        crate::text::Text::translate(title, &[]),
+                        iw,
+                        ih,
+                        in_world,
+                        self.pack_infos.clone(),
+                        &self.pack_selection,
+                    );
+                    if self.data_pack_dir.is_none() {
+                        screen.with_options = self
+                            .pack_configs
+                            .iter()
+                            .filter(|(_, c)| !c.entries().is_empty())
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                    }
+                    screen.draw(&m, mouse, blink, crate::hud_overlays::now_ms())
+                };
+                let _ = crate::screen_draw::paint(batch, atlas, &draws);
+            } else {
+                let layout = self.built_layout(s, w, h);
+                let _ = self.draw_standard_contents(s, batch, atlas, cursor, &layout);
+            }
+            return;
+        }
         let frame = self
             .frame_draw
             .take()
@@ -119,22 +178,13 @@ impl OptionsUi {
                     .draw_contents(batch, atlas, cursor);
                 FrameDraw::Complete
             }
-            FrameDraw::RadialName => {
-                self.radial
-                    .screen
-                    .naming
-                    .as_mut()
-                    .expect("name entry remains open")
-                    .draw_contents(batch, atlas, cursor);
-                FrameDraw::Complete
-            }
             kind @ (FrameDraw::Mods | FrameDraw::Packs) => {
                 let size = (batch.width, batch.height);
                 let blink = self.pack_focus.elapsed().as_millis() as u64;
                 let m = crate::screen_draw::Measure(&atlas.font);
                 let mouse = (cursor.0.floor() as i32, cursor.1.floor() as i32);
                 let draws = if matches!(kind, FrameDraw::Mods) {
-                    let screen = self.mods_page(s, size);
+                    let screen = self.mods_page(s, atlas, size);
                     let mut draws = screen.draw(&m, mouse, blink, crate::hud_overlays::now_ms());
                     screen.bind_icons(&mut draws, atlas, &mut batch.patches);
                     draws
@@ -156,23 +206,19 @@ impl OptionsUi {
     }
     /// Paint deferred overlays and consume this frame's continuation.
     pub fn draw_overlays(&mut self, batch: &mut HudBatch, atlas: &HudAtlas, cursor: (f32, f32)) {
+        if crate::widgets::is_collecting_widgets() {
+            return;
+        }
         match self
             .frame_draw
             .take()
             .expect("options contents before overlays")
         {
             FrameDraw::Complete => {}
-            FrameDraw::Tooltip(lines, rect) => {
-                if let Some(lines) = lines {
-                    match rect {
-                        Some(rect) if self.pad_driving => {
-                            ui::tooltip_under(batch, atlas, &lines, rect)
-                        }
-                        Some(rect) => ui::tooltip_menu(batch, atlas, &lines, cursor, rect),
-                        None => ui::tooltip(batch, atlas, &lines, cursor),
-                    }
-                }
+            FrameDraw::Tooltip(Some((lines, rect, positioner))) => {
+                ui::tooltip_widget_styled(batch, atlas, &lines, None, positioner, cursor, rect);
             }
+            FrameDraw::Tooltip(None) => {}
             FrameDraw::Draws(draws, tooltip) => {
                 crate::screen_draw::paint_tooltip(batch, atlas, &draws, tooltip)
             }
@@ -229,10 +275,9 @@ impl OptionsUi {
                 true,
             );
         }
-        ui::action_button(
+        ui::button(
             batch,
             atlas,
-            crate::widgets::Action::Done,
             w / 2.0 - 100.0,
             h - 28.0,
             200.0,
@@ -264,10 +309,7 @@ impl OptionsUi {
         if list {
             self.narrate_list(widgets, list_key, (top, bottom), w, cursor);
         }
-        let mut tooltip = None;
-        // The widget a keyboard-focused tooltip belongs to: `MenuTooltipPositioner`
-        // keeps it against that widget, not at the pointer.
-        let mut tooltip_rect: Option<[f32; 4]> = None;
+        let mut tooltip: Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner, bool)> = None;
         for (wd_idx, wd) in widgets.iter().enumerate() {
             if !visible(wd) {
                 continue;
@@ -280,14 +322,30 @@ impl OptionsUi {
             let pointer_over = ui::hovered(cursor, wd.x, wd.y, wd.w, wd.h)
                 && (!wd.list || cursor.1 >= top && cursor.1 < bottom);
             let hover = pointer_over || is_focused;
-            // The tooltip is the pointer's (`setTooltip`, drawn while hovered);
-            // a keyboard-focused widget keeps it against the widget
-            // (`MenuTooltipPositioner`). Focus a mouse click leaves behind
-            // does not: the description goes when the mouse leaves, like
-            // vanilla's.
-            let tip_hover = pointer_over || (is_focused && self.focus_from_keyboard);
-            if tip_hover && let Some(tip) = tooltip_text(s, wd) {
-                tooltip = Some(match &wd.kind {
+            let tip_overridden = match &wd.kind {
+                WKind::Button { label, .. } => {
+                    crate::widgets::active_tooltip_overridden(&crate::widgets::EngineWidgetKey {
+                        key: crate::widgets::stable_key_from_text(label),
+                        bucket: crate::widgets::WidgetBucket::Button,
+                        occurrence: 0,
+                    })
+                }
+                WKind::Slider { label, .. } => {
+                    crate::widgets::active_tooltip_overridden(&crate::widgets::EngineWidgetKey {
+                        key: crate::widgets::stable_key_from_text(label),
+                        bucket: crate::widgets::WidgetBucket::Slider,
+                        occurrence: 0,
+                    })
+                }
+                _ => false,
+            };
+            if let Some(positioner) =
+                ui::widget_tooltip_display(pointer_over, is_focused, self.focus_from_keyboard)
+                && !tip_overridden
+                && (is_focused || tooltip.as_ref().is_none_or(|t| !t.3))
+                && let Some(tip) = tooltip_text(s, wd)
+            {
+                let lines = match &wd.kind {
                     // The duplicate keybinds tooltip keeps its own lines.
                     WKind::Button {
                         act: Act::Key(_), ..
@@ -297,12 +355,11 @@ impl OptionsUi {
                         .map(|l| Text::literal(l.to_owned()))
                         .collect::<Vec<_>>(),
                     _ => atlas.font.split(&tip, 170.0),
-                });
-                tooltip_rect =
-                    (!pointer_over || self.pad_driving).then_some([wd.x, wd.y, wd.w, wd.h]);
+                };
+                tooltip = Some((lines, [wd.x, wd.y, wd.w, wd.h], positioner, is_focused));
             }
             match &wd.kind {
-                WKind::Button { label, active, act } => {
+                WKind::Button { label, active, .. } => {
                     ui::focused_button(
                         batch,
                         atlas,
@@ -311,7 +368,6 @@ impl OptionsUi {
                         *active,
                         pointer_over,
                         is_focused,
-                        matches!(act, Act::Done).then_some(crate::widgets::Action::Done),
                     );
                     crate::widgets::last_narratable(|n| {
                         narrate_widget(n, s, wd, hover, list_key, framebuffer);
@@ -434,7 +490,9 @@ impl OptionsUi {
                     true,
                 );
             }
-            self.language_search = search;
+            if !crate::widgets::is_collecting_widgets() {
+                self.language_search = search;
+            }
         }
         if matches!(self.page(), Page::Video | Page::Controls | Page::KeyBinds) {
             let mut search = self.settings_search.clone();
@@ -460,8 +518,10 @@ impl OptionsUi {
                     true,
                 );
             }
-            self.settings_search = search;
+            if !crate::widgets::is_collecting_widgets() {
+                self.settings_search = search;
+            }
         }
-        FrameDraw::Tooltip(tooltip, tooltip_rect)
+        FrameDraw::Tooltip(tooltip.map(|(lines, rect, pos, _)| (lines, rect, pos)))
     }
 }

@@ -35,7 +35,7 @@ pub(in crate::game) fn run_a_spectated_dying_living_entity_squeezes_the_fov_26_3
         let remote = game.client.remote.as_mut().unwrap();
         remote.logged_in = true;
         remote.entity_id = 7;
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         let creeper = game
             .client
             .remote
@@ -67,7 +67,12 @@ pub(in crate::game) fn run_a_spectated_dying_living_entity_squeezes_the_fov_26_3
                 panic!("bad witness row {row}");
             };
             let bits = |s: &str| u32::from_str_radix(s, 16).unwrap();
-            let mob = game.mobs.iter_mut().find(|m| m.id == 31).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 31)
+                .unwrap();
             (mob.health, mob.death_time) = match dead {
                 "none" => (20.0, 0),
                 n => (0.0, n.parse().unwrap()),

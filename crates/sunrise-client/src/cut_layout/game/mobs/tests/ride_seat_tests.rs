@@ -31,14 +31,14 @@ const SEATS: [(&str, f64, f64); 8] = [
 fn mob_at(game: &mut sunrise_gameplay::game::ServerGame<'_>, kind: &str, id: u32, at: [f64; 3]) {
     let kind = game.res.mob_types().get(kind).unwrap().clone();
     let m = sunrise_sim::mobs::Mob::new(id, kind, Vec3::new(at[0], at[1], at[2]), 0.0);
-    game.mobs.clear();
-    game.mobs.push(m);
+    game.entities.mobs.clear();
+    game.entities.mobs.push(m);
 }
 
 /// A rideable minecart with id `id` at `at`.
 fn cart_at(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, at: [f64; 3]) {
-    game.carts.clear();
-    game.carts.push(Minecart::new(
+    game.entities.carts.clear();
+    game.entities.carts.push(Minecart::new(
         id,
         CartKind::Rideable,
         Vec3::new(at[0], at[1], at[2]),
@@ -57,10 +57,10 @@ fn a_rider_sits_at_the_vehicle_types_own_passenger_attachment() {
             return;
         };
         let at = [1.5, 64.0, -2.5];
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(at[0], at[1], at[2]))
-                .expect("a player to ride"),
-        );
+        game.player = Some(PlayerMotion::new(
+            game.motion,
+            Vec3::new(at[0], at[1], at[2]),
+        ));
         for (kind, y, z) in SEATS {
             mob_at(&mut game, kind, 1, at);
             game.riding = Some(1);
@@ -97,12 +97,12 @@ fn a_mob_rides_a_minecart() {
         game.ride_mount(Target::Mob(1), Target::Cart(7))
             .expect("a minecart takes a mob as its passenger");
         assert_eq!(
-            game.mobs[0].extra.mount,
+            game.entities.mobs[0].extra.mount,
             Some(7),
             "the zombie rides the cart"
         );
         game.sync_riders();
-        let p = game.mobs[0].position;
+        let p = game.entities.mobs[0].core.position;
         let want = at[1] + 0.1875 - f64::from(0.7_f32);
         assert_eq!(
             p.y, want,
@@ -152,9 +152,7 @@ fn a_marker_takes_no_rider() {
             "vanilla's `ERROR_MOUNT_FAILED`"
         );
         assert_eq!(game.riding, None, "the player stays off the marker");
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).expect("a player to ride"),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
         game.ride_mount(Target::Player, Target::Other(10))
             .expect("a display takes a rider");
         assert_eq!(game.riding, Some(10));

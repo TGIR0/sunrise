@@ -9,13 +9,12 @@ autobins = false
 autoexamples = false
 autotests = false
 
-[build-dependencies]
-sunrise-mod-api-gen = { path = "../sunrise-mod-api-gen" }
-
 [dependencies]
 sunrise-hooks = { path = "../sunrise-hooks" }
 sunrise-mod-runtime = { path = "../sunrise-mod-runtime" }
 mod_api = { package = "sunrise-mod-vocab", path = "../sunrise-mod-vocab" }
+# The client-side lib-test fixtures shared with the `it` target. These are hidden behind `test-support`.
+tempfile = { version = "3", optional = true }
 sunrise-mod-api-macros = { path = "../sunrise-mod-api-macros" }
 sunrise-client-lib = { path = "../sunrise-client-lib", default-features = false, optional = true }
 sunrise-gameplay = { path = "../sunrise-gameplay" }
@@ -105,34 +104,56 @@ rustix = { version = "1", default-features = false, features = ["std", "time", "
 # Controllers' gilrs turns this on through nix on Linux: pinned like the shared features above.
 libc = { version = "0.2", features = ["extra_traits"], optional = true }
 
+[build-dependencies]
+sunrise-game-discovery = { path = "../sunrise-game-discovery" }
+
 [features]
-parity-fixtures = []
-default = ["client", "audio", "controllers", "sunrise-extras"]
+parity-fixtures = [
+    "test-support",
+    "mod_api/testing",
+    "sunrise-core/test-support",
+    "sunrise-gameplay/test-support",
+    "sunrise-gameplay-common/test-support",
+    "sunrise-game-data/test-language-publication",
+    "sunrise-client-render?/test-support",
+    "sunrise-client-lib/test-resource-cache",
+    "sunrise-client-lib/test-support",
+    "sunrise-threads/test-game-dir",
+]
+default = ["client", "audio", "sunrise-extras"]
 # Interactive client gameplay, UI, rendering hooks, and client-side modules.
 # Without it (`--no-default-features`, released as sunrise-engine; docs/server.md),
 # only dedicated-server and common gameplay code is compiled.
 client = ["dep:cap-fs-ext", "dep:cap-std", "dep:chrono", "dep:cipher", "dep:crypto-common", "dep:digest", "dep:flate2", "dep:fnv", "dep:fs4", "dep:glam", "dep:indexmap", "dep:libc", "dep:png", "dep:sha1", "dep:sha2", "dep:socket2", "dep:sunrise-client-gameplay", "dep:sunrise-client-input", "dep:sunrise-client-lib", "dep:sunrise-client-render", "dep:sunrise-narrator", "dep:ureq", "dep:winit", "dep:zip", "sunrise-client-gameplay/client"]
 # Scoped trait-mod installation for a mod's own tests.
 testing = []
-test-support = ["sunrise-client-gameplay?/test-support"]
+test-support = [
+    "sunrise-client-gameplay?/test-support",
+    "sunrise-gameplay/test-support",
+    "sunrise-gameplay-common/test-support",
+    "sunrise-level/test-support",
+    "dep:tempfile",
+]
 # Per-level-tick state digest for determinism checks (game/world/state_digest.rs).
 state-digest = ["sunrise-gameplay/state-digest"]
-# Sound output. Without it (and `controllers`) the program links neither libasound nor libudev on
+# Sound output. Without it the program links no libasound on
 # Linux: the server build (`--no-default-features`, released as sunrise-engine; docs/server.md).
 audio = ["client", "sunrise-client-gameplay/audio"]
-# Controllers: gilrs, and the DualSense's own output. Without it only `sunrise-ctl pad`'s virtual pad.
-controllers = ["client", "sunrise-client-gameplay/controllers"]
 # Sunrise's own extras over the vanilla game, for a fork that wants them out (docs/forking.md):
 # the Sunrise Settings and Mods pages and Play with Friends. Players always get
 # them; there is no switch. `grep -rn sunrise-extras crates/` lists
-# every place it gates. Without it (`--no-default-features --features audio,controllers`) the
-# client is best effort: CI builds only the default.
+# every place it gates. Without it the client is best effort: CI builds the default and the
+# vanilla game the parity harnesses test (`--no-default-features --features audio`, tools/lab.py VANILLA_GAME).
 sunrise-extras = ["client", "friends", "sunrise-client-gameplay/sunrise-extras"]
 # Play with Friends: sharing a world behind an invite code (game/friends.rs). Joining one is
 # sunrise-friends' `game` side, which sunrise-official registers (`sunrise_hooks::tunnel`).
 friends = ["sunrise-client-gameplay?/friends"]
 # Records the call sites of mob random draws (`mob_ai_probe` traces).
 rng-trace = ["sunrise-core/rng-trace", "sunrise-client-gameplay?/rng-trace", "sunrise-client-lib?/rng-trace"]
+# Counts draws from the level-wide random source per tick phase (`level_random.draws`).
+rng-count = ["sunrise-core/rng-count", "sunrise-gameplay/rng-count"]
+# Per-connection outgoing play packet capture (`SUNRISE_PACKET_CAPTURE=<dir>`).
+net-trace = ["sunrise-gameplay/net-trace"]
 # Rust's allocations go to the system heap instead of mimalloc, where heap profilers that replace
 # malloc (heaptrack, valgrind's massif) see them. Also the Windows and macOS prebuilt archives' allocator
 # (tools/prebuilt_game.py, #2394, #3877): there std's shared library keeps its own allocator. Otherwise mimalloc is faster.
@@ -153,8 +174,12 @@ path = "tests/it/main.rs"
 workspace = true
 
 [dev-dependencies]
+# The prepared-root boundary and its input lists, for unit tests.
+sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
 sunrise-gameplay-common = { path = "../sunrise-gameplay-common", features = ["test-support"] }
-# Forward test support only when the optional client gameplay dependency is active.
+# Resource fixtures temporarily publish process-wide palette state.
+sunrise-level = { path = "../sunrise-level", features = ["test-support"] }
+# The integration target uses the same client-side fixtures as the lib tests.
 sunrise-client = { path = ".", default-features = false, features = ["test-support"] }
 sunrise-gameplay = { path = "../sunrise-gameplay", features = ["test-support"] }
 sunrise-hooks = { path = "../sunrise-hooks", features = ["test-support"] }

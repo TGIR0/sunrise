@@ -337,6 +337,13 @@ pub struct PlayerSender {
     wire: Option<Arc<Counters>>,
     /// Registry negotiation belongs to this live connection, never a process-wide UUID cache.
     pub datapack_offer: Option<Arc<[u8]>>,
+    /// Synced data maps the client advertised during configuration
+    /// (`RegistryManager.ATTRIBUTE_KNOWN_DATA_MAPS`).
+    pub known_data_maps: Option<Arc<crate::data_map_net::KnownDataMaps>>,
+    /// The `SyncData::generation` whose tags were sent to this client during configuration,
+    /// so `begin_player_join` resends current tags before play-phase data maps if a `/reload`
+    /// committed between configuration and placement.
+    pub config_sync_generation: u64,
     /// The plugin channels the client announced, in configuration and play.
     pub announced: Arc<super::announced_channels::AnnouncedChannels>,
     /// Its `sunrise:levels` answer: its revision and the levels besides its own it can view.
@@ -419,6 +426,8 @@ impl PlayerSender {
             payload_transport: Transport::empty(),
             virtual_host: None,
             datapack_offer: None,
+            known_data_maps: None,
+            config_sync_generation: 0,
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
@@ -460,6 +469,8 @@ impl PlayerSender {
             ),
             wire: None,
             datapack_offer: None,
+            known_data_maps: None,
+            config_sync_generation: 0,
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
@@ -505,6 +516,8 @@ impl PlayerSender {
             payload_transport: Transport::empty(),
             virtual_host: None,
             datapack_offer: None,
+            known_data_maps: None,
+            config_sync_generation: 0,
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
@@ -583,20 +596,7 @@ impl PlayerSender {
         let bytes = self
             .framing
             .contents_owned(body)
-            .map_err(|e| match e.frame_limit() {
-                Some(d) => PayloadSendError::FrameTooLarge {
-                    id: id.clone(),
-                    stage: match d.stage {
-                        sunrise_protocol::frame::FrameSize::Encoded => PayloadFrameStage::Encoded,
-                        sunrise_protocol::frame::FrameSize::Uncompressed => {
-                            PayloadFrameStage::Uncompressed
-                        }
-                    },
-                    size: d.size as u64,
-                    limit: d.limit as u64,
-                },
-                None => PayloadSendError::EncodeFailed(e.to_string()),
-            })?;
+            .map_err(|e| frame_payload_error(id, e))?;
         // Bookkeeping for PreparedPayload and the transaction's deferred journal record,
         // including geometric journal growth (records are at most 256 bytes). This is
         // retained-memory accounting, not a packet count or application-body cap.
@@ -608,6 +608,55 @@ impl PlayerSender {
             sender: self.clone(),
             bytes: Some(bytes),
             cost,
+        })
+    }
+    /// Prepare a complete bundle (opening delimiter, `bodies`, closing delimiter) without
+    /// publishing it. Dropping the result cancels its reserved credit.
+    pub fn prepare_bundle(
+        &self,
+        delimiter: Vec<u8>,
+        bodies: Vec<(&PayloadId, Vec<u8>)>,
+    ) -> Result<PreparedBundle, PayloadSendError> {
+        let To::Pool(outbox, _) = &self.to else {
+            return Err(PayloadSendError::Disconnected);
+        };
+        if !outbox.alive() {
+            return Err(PayloadSendError::Disconnected);
+        }
+        let open = self
+            .framing
+            .contents_owned(delimiter)
+            .map_err(|e| PayloadSendError::EncodeFailed(e.to_string()))?;
+        let close = open.clone();
+        let mut packets = Vec::with_capacity(bodies.len() + 2);
+        let open_cost = io_pool::charge(open.capacity())
+            .checked_add(512)
+            .ok_or(PayloadSendError::Backpressure)?;
+        let mut total_cost = open_cost;
+        packets.push((open, open_cost));
+        for (id, body) in bodies {
+            let bytes = self
+                .framing
+                .contents_owned(body)
+                .map_err(|e| frame_payload_error(id, e))?;
+            let cost = io_pool::charge(bytes.capacity());
+            total_cost = total_cost
+                .checked_add(cost)
+                .ok_or(PayloadSendError::Backpressure)?;
+            packets.push((bytes, cost));
+        }
+        let close_cost = io_pool::charge(close.capacity());
+        total_cost = total_cost
+            .checked_add(close_cost)
+            .ok_or(PayloadSendError::Backpressure)?;
+        packets.push((close, close_cost));
+        if !self.reserve(total_cost) {
+            return Err(PayloadSendError::Backpressure);
+        }
+        Ok(PreparedBundle {
+            sender: self.clone(),
+            packets: Some(packets),
+            total_cost,
         })
     }
     pub fn send(&self, body: Vec<u8>) {
@@ -841,6 +890,57 @@ fn unshared(held: Vec<Body>) -> Out {
     Out::Packets(held.into_iter().map(Body::into_vec).collect())
 }
 
+fn frame_payload_error(id: &PayloadId, e: sunrise_protocol::Error) -> PayloadSendError {
+    match e.frame_limit() {
+        Some(d) => PayloadSendError::FrameTooLarge {
+            id: id.clone(),
+            stage: match d.stage {
+                sunrise_protocol::frame::FrameSize::Encoded => PayloadFrameStage::Encoded,
+                sunrise_protocol::frame::FrameSize::Uncompressed => PayloadFrameStage::Uncompressed,
+            },
+            size: d.size as u64,
+            limit: d.limit as u64,
+        },
+        None => PayloadSendError::EncodeFailed(e.to_string()),
+    }
+}
+
+/// A transaction-owned bundle of pre-encoded packets. Dropping it cancels its reservation.
+pub struct PreparedBundle {
+    sender: PlayerSender,
+    packets: Option<Vec<(Vec<u8>, usize)>>,
+    total_cost: usize,
+}
+impl PreparedBundle {
+    /// Publish all packets of this bundle atomically after the transaction commits.
+    pub fn publish(mut self) -> Result<(), PayloadSendError> {
+        self.sender.flush();
+        let packets = self.packets.take().expect("prepared bundle");
+        let To::Pool(outbox, _) = &self.sender.to else {
+            unreachable!()
+        };
+        if outbox.publish_many(packets) {
+            Ok(())
+        } else {
+            Err(PayloadSendError::Disconnected)
+        }
+    }
+}
+impl crate::raw_payloads::PreparedSend for PreparedBundle {
+    fn publish(self: Box<Self>) -> Result<(), PayloadSendError> {
+        (*self).publish()
+    }
+}
+impl Drop for PreparedBundle {
+    fn drop(&mut self) {
+        if self.packets.is_some() {
+            self.sender
+                .pending
+                .fetch_sub(self.total_cost, Ordering::Relaxed);
+        }
+    }
+}
+
 /// A transaction-owned packet. Dropping it cancels its retained-byte reservation.
 pub struct PreparedPayload {
     sender: PlayerSender,
@@ -905,6 +1005,15 @@ impl crate::raw_payloads::Admission for SenderAdmission {
     ) -> Result<Box<dyn crate::raw_payloads::PreparedSend>, PayloadSendError> {
         self.sender
             .prepare_payload(body, id)
+            .map(|prepared| Box::new(prepared) as Box<dyn crate::raw_payloads::PreparedSend>)
+    }
+    fn prepare_bundle(
+        self: Box<Self>,
+        delimiter: Vec<u8>,
+        bodies: Vec<(&PayloadId, Vec<u8>)>,
+    ) -> Result<Box<dyn crate::raw_payloads::PreparedSend>, PayloadSendError> {
+        self.sender
+            .prepare_bundle(delimiter, bodies)
             .map(|prepared| Box::new(prepared) as Box<dyn crate::raw_payloads::PreparedSend>)
     }
 }
@@ -1705,7 +1814,13 @@ fn login_and_configure(
                         if payload_transport.epoch().is_some() {
                             return Ok(());
                         }
-                        payload_transport.accept(payload_negotiation.accepted().unwrap_or_default())
+                        let kind = if payload_negotiation.peer_negotiated() {
+                            mod_api::ConnectionType::Sunrise
+                        } else {
+                            mod_api::ConnectionType::Other
+                        };
+                        payload_transport
+                            .accept_peer(payload_negotiation.accepted().unwrap_or_default(), kind)
                     });
                 if let Err(error) = admission {
                     return Err(payload_disconnect(c, error));
@@ -1754,19 +1869,32 @@ fn login_and_configure(
     if brand != "sunrise"
         && (shared.config.sunrise_clients_only || crate::content_identity::requires_sunrise())
     {
-        let text = if shared.config.sunrise_clients_only {
-            super::SUNRISE_CLIENTS_ONLY_REASON
+        // The clients-only text is translatable, so a Sunrise client reads it in its own
+        // language; its fallback is the readable English the console logs. The console resolves
+        // it in the server's language, as vanilla's `Component.getString` does.
+        let (reason, text) = if shared.config.sunrise_clients_only {
+            let text = shared.config.clients_only_reason.text();
+            let reason = super::data::component_nbt(&text.component());
+            let text = match &shared.config.log {
+                Some(log) => sunrise_protocol::text::plain(&reason, &log.lang),
+                None => text.plain(),
+            };
+            (reason, text)
         } else {
-            crate::content_identity::MISMATCH
+            (
+                sunrise_core::nbt::Tag::String(sunrise_core::nbt::JavaString::from(
+                    crate::content_identity::MISMATCH,
+                )),
+                crate::content_identity::MISMATCH.to_owned(),
+            )
         };
-        let reason = sunrise_core::nbt::Tag::String(sunrise_core::nbt::JavaString::from(text));
         let _ = send(c, cfg::Clientbound::Disconnect(cfg::Disconnect { reason }));
         if let Some(log) = &shared.config.log {
             let line =
                 format!("Disconnecting {name}: its client is \"{brand}\", not Sunrise ({text})");
             (log.write)("Server thread", "INFO", &line);
         }
-        lost(shared, &format!("{name} ({})", uuid_string(uuid)), text);
+        lost(shared, &format!("{name} ({})", uuid_string(uuid)), &text);
         return Ok(None);
     }
     if brand == "sunrise"
@@ -1841,10 +1969,77 @@ fn login_and_configure(
             return Ok(None);
         }
     }
-    for packet in sync.registry_packets(known_pack, &shared.config.levels) {
+    // Mod-declared sync(true) static custom registries (ConfigurationInitialization:38-41:
+    // skipped on in-process single-player memory connections; LAN guests still sync).
+    if let Some(data) = crate::custom_registry_net::server_payload(
+        &shared.custom_registries,
+        brand == "sunrise",
+        c.is_memory(),
+    )? {
+        for data in crate::custom_registry_net::chunks(&data)? {
+            send(
+                c,
+                cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                    channel: crate::custom_registry_net::CHANNEL.into(),
+                    data,
+                }),
+            )?;
+        }
+    }
+    // Synced registry data maps negotiation (`RegistryDataMapNegotiation.run:36-66`):
+    // require both directions of the configuration exchange and the play sync channel to be
+    // negotiated on the payload transport; otherwise refuse when mandatory maps exist or skip
+    // on optional-only servers so a peer never negotiates a required map without play delivery.
+    let has_data_map_negotiation = payload_transport.epoch().is_some_and(|epoch| {
+        let config = sunrise_protocol::payload_negotiation::Phase::Configuration;
+        let play = sunrise_protocol::payload_negotiation::Phase::Play;
+        epoch
+            .peer
+            .engine_sends(config, crate::data_map_net::KNOWN_CHANNEL)
+            && epoch
+                .peer
+                .engine_receives(config, crate::data_map_net::KNOWN_REPLY_CHANNEL)
+            && epoch
+                .peer
+                .engine_sends(play, crate::data_map_net::SYNC_CHANNEL)
+    });
+    if !has_data_map_negotiation {
+        if let Some(text) = crate::data_map_net::refuse_vanilla_reason(&shared.data_maps_known) {
+            let reason =
+                sunrise_core::nbt::Tag::String(sunrise_core::nbt::JavaString::from(text.as_str()));
+            let _ = send(c, cfg::Clientbound::Disconnect(cfg::Disconnect { reason }));
+            lost(shared, &format!("{name} ({})", uuid_string(uuid)), &text);
+            return Ok(None);
+        }
+    } else {
+        let data = crate::data_map_net::encode_known(shared.data_maps_known.entries())?;
+        send(
+            c,
+            cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                channel: crate::data_map_net::KNOWN_CHANNEL.into(),
+                data,
+            }),
+        )?;
+        if let Some(text) = await_data_maps_reply(
+            c,
+            &shared.data_maps_known,
+            &mut info,
+            &payload_transport,
+            &mut payload_negotiation,
+        )? {
+            let reason =
+                sunrise_core::nbt::Tag::String(sunrise_core::nbt::JavaString::from(text.as_str()));
+            let _ = send(c, cfg::Clientbound::Disconnect(cfg::Disconnect { reason }));
+            lost(shared, &format!("{name} ({})", uuid_string(uuid)), &text);
+            return Ok(None);
+        }
+    }
+    for packet in
+        sync.registry_packets_for_peer(known_pack, &shared.config.levels, brand == "sunrise")
+    {
         send(c, cfg::Clientbound::RegistryData(packet))?;
     }
-    send(c, cfg::Clientbound::UpdateTags(sync.tags.clone()))?;
+    send(c, cfg::Clientbound::UpdateTags(sync.tags_for_brand(&brand)))?;
     // addOptionalTasks: the code of conduct task comes first.
     if let Some(text) =
         super::code_of_conduct::pick(&shared.config.code_of_conducts, &info.language)
@@ -1970,6 +2165,45 @@ fn await_payload_answer(
     }
     Ok(())
 }
+/// Wait for a channel-capable peer's negotiated `sunrise:data_map_known_reply`, then verify
+/// the reply covers every server-mandatory map (`RegistryManager.handleKnownDataMapsReply`).
+/// Only commits `c.channels.known_data_maps` once the reply decodes and passes validation.
+fn await_data_maps_reply(
+    c: &mut ConfigIo<'_>,
+    server_known: &crate::data_map_net::LocalDataMaps,
+    info: &mut ClientInformation,
+    transport: &Transport,
+    negotiation: &mut sunrise_protocol::payload_negotiation::Negotiation,
+) -> Result<Option<String>, String> {
+    loop {
+        let (id, payload) = c.recv().map_err(|e| e.to_string())?;
+        match receive_configuration(c, id, &payload, transport, negotiation)? {
+            Some(cfg::Serverbound::FinishConfiguration(_)) => {
+                return Err("Unexpected configuration task".to_owned());
+            }
+            Some(cfg::Serverbound::ClientInformation(i)) => *info = i,
+            Some(cfg::Serverbound::CustomPayload(p))
+                if p.channel == crate::data_map_net::KNOWN_REPLY_CHANNEL =>
+            {
+                let reply = match crate::data_map_net::decode_known_reply(&p.data) {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        c.disconnect(sunrise_core::nbt::Tag::String(error.as_str().into()));
+                        return Err(error);
+                    }
+                };
+                if let Err(reason) =
+                    crate::data_map_net::validate_client_reply(server_known, &reply)
+                {
+                    return Ok(Some(reason));
+                }
+                c.channels.known_data_maps = Some(reply);
+                return Ok(None);
+            }
+            _ => {}
+        }
+    }
+}
 fn payload_disconnect(c: &mut ConfigIo<'_>, error: String) -> String {
     let reason = sunrise_core::nbt::Tag::String(error.as_str().into());
     c.disconnect(reason);
@@ -1997,7 +2231,7 @@ fn negotiate_payloads(
             reply(control)?;
         }
         if let Some(accepted) = negotiation.accepted() {
-            transport.accept(accepted)?;
+            transport.accept_peer(accepted, mod_api::ConnectionType::Sunrise)?;
         }
         return Ok(None);
     }
@@ -2314,12 +2548,25 @@ fn play(
         shared.release(parts.uuid);
         return;
     };
+    #[cfg(feature = "net-trace")]
+    let capture = match shared.open_capture(conn, &parts.name) {
+        super::CaptureAdmission::Disabled => None,
+        super::CaptureAdmission::Opened(clock, writer) => Some((clock, writer)),
+        super::CaptureAdmission::Sealed => {
+            shared.release(parts.uuid);
+            return;
+        }
+    };
     shared.entered_play();
     let pending = Arc::new(AtomicUsize::new(0));
     let outbox = match io_pool::Outbox::new(pending.clone(), !c.is_memory()) {
         Ok(outbox) => outbox,
         Err(e) => {
             log::warn!("[lan] {e}");
+            #[cfg(feature = "net-trace")]
+            if let Some((_, capture)) = capture {
+                capture.close(Some("outbox_failed"));
+            }
             shared.release(parts.uuid);
             return;
         }
@@ -2331,6 +2578,10 @@ fn play(
         .and_then(|connection| connection.droppable())
     {
         outbox.attach_droppable(queue.clone());
+    }
+    #[cfg(feature = "net-trace")]
+    if let Some((clock, capture)) = capture {
+        outbox.attach_capture(clock, capture);
     }
     let latency = Arc::new(AtomicI32::new(0));
     let watch = Arc::new(KeepAliveWatch {
@@ -2349,6 +2600,8 @@ fn play(
         payload_transport: parts.payload_transport.clone(),
         virtual_host: virtual_host.map(Arc::new),
         datapack_offer: parts.datapack_offer.map(Into::into),
+        known_data_maps: parts.channels.known_data_maps.map(Arc::new),
+        config_sync_generation: parts.sync.generation,
         announced: parts.channels.announced.clone().unwrap_or_default(),
         viewed_levels: parts.channels.viewed_levels.answer(),
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
@@ -2397,6 +2650,19 @@ fn play(
         .is_err()
     {
         session.left("server closed".to_owned());
+        #[cfg(feature = "net-trace")]
+        if let Some(capture) = outbox.take_capture() {
+            capture.close(None);
+        }
+        session.closed();
+        return;
+    }
+    #[cfg(feature = "net-trace")]
+    if shared.capture_sealed() {
+        session.left("server closed".to_owned());
+        if let Some(capture) = outbox.take_capture() {
+            capture.close(None);
+        }
         session.closed();
         return;
     }
@@ -4235,6 +4501,113 @@ mod tests {
             Verdict::Go
         ));
     }
+
+    #[cfg(feature = "net-trace")]
+    fn finish_local_configuration(c: &mut Connection) {
+        c.send(&login::Serverbound::LoginAcknowledged(sunrise_protocol::packets::Empty).encode())
+            .unwrap();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::SelectKnownPacks(p) => c
+                    .send(&cfg::Serverbound::SelectKnownPacks(p).encode())
+                    .unwrap(),
+                cfg::Clientbound::FinishConfiguration(_) => {
+                    c.send(
+                        &cfg::Serverbound::FinishConfiguration(sunrise_protocol::packets::Empty)
+                            .encode(),
+                    )
+                    .unwrap();
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[cfg(feature = "net-trace")]
+    #[test]
+    fn capture_seals_in_flight_login_drains_unpolled_join_and_refuses_nonempty_start() {
+        let nonempty = tempfile::tempdir().unwrap();
+        std::fs::write(nonempty.path().join("old.pkt"), b"stale\n").unwrap();
+        let config = || crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::loopback(0, "Capture".into(), 8)
+        };
+        let err = match crate::lan::Lan::start_in_capture_dir(
+            Arc::new(crate::lan::data::SyncData::empty()),
+            config(),
+            nonempty.path(),
+        ) {
+            Ok(_) => panic!("nonempty capture directory must fail Lan startup"),
+            Err(err) => err,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        // An in-flight login past try_admit that reaches play after seal is closed without
+        // entering play or escaping manifest accounting.
+        let dir_sealed = tempfile::tempdir().unwrap();
+        let lan = crate::lan::Lan::start_in_capture_dir(
+            Arc::new(crate::lan::data::SyncData::empty()),
+            config(),
+            dir_sealed.path(),
+        )
+        .unwrap();
+        let mut late = Connection::local(lan.connect_local().unwrap());
+        late.reader
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        login_profile(&mut late, "LateGuest");
+        lan.shared.seal_capture();
+        finish_local_configuration(&mut late);
+        let err = late
+            .recv()
+            .expect_err("sealed play gate must close late login");
+        assert!(
+            err.is_end_of_stream(),
+            "expected EOF on sealed late login, got: {err}"
+        );
+        assert!(lan.poll().is_empty(), "sealed login must not emit Joined");
+        drop(lan);
+        let manifest = std::fs::read_to_string(dir_sealed.path().join("manifest.tsv")).unwrap();
+        assert!(manifest.ends_with("# end\t0\tok\n"), "{manifest}");
+
+        // A connection that reached play but was not yet polled by gameplay before Lan::drop
+        // is closed cleanly and finalized in manifest.tsv instead of timing out as unclosed.
+        let dir_unpolled = tempfile::tempdir().unwrap();
+        let lan = crate::lan::Lan::start_in_capture_dir(
+            Arc::new(crate::lan::data::SyncData::empty()),
+            config(),
+            dir_unpolled.path(),
+        )
+        .unwrap();
+        let mut early = Connection::local(lan.connect_local().unwrap());
+        early
+            .reader
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        login_profile(&mut early, "EarlyGuest");
+        finish_local_configuration(&mut early);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lan.shared.events.stats().queued_items == 0 {
+            assert!(Instant::now() < deadline, "Joined was not queued");
+            std::thread::yield_now();
+        }
+        drop(lan);
+        let err = early
+            .recv()
+            .expect_err("Lan::drop must close unpolled guest");
+        assert!(
+            err.is_end_of_stream(),
+            "expected EOF on unpolled guest after Lan::drop, got: {err}"
+        );
+        let manifest = std::fs::read_to_string(dir_unpolled.path().join("manifest.tsv")).unwrap();
+        assert!(manifest.contains("EarlyGuest-1.pkt\tok\t0"), "{manifest}");
+        assert!(manifest.ends_with("# end\t1\tok\n"), "{manifest}");
+        let pkt = std::fs::read_to_string(dir_unpolled.path().join("EarlyGuest-1.pkt")).unwrap();
+        assert!(pkt.ends_with("# end\t0\tok\n"), "{pkt}");
+    }
 }
 
 #[cfg(test)]
@@ -4263,6 +4636,8 @@ mod outgoing_budget_tests {
             ),
             wire: None,
             datapack_offer: None,
+            known_data_maps: None,
+            config_sync_generation: 0,
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,

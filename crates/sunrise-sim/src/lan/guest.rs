@@ -348,7 +348,16 @@ pub struct Guest {
     /// The near chunks the mods were told this player watches
     /// (`lan::chunk_watch`); empty while no mod listens.
     pub watched: crate::fast_hash::FxHashSet<(i32, i32)>,
-    pub chunk_queue: Vec<(i32, i32)>,
+    /// `PlayerChunkSender.pendingChunks`: the tracked chunks that are ready and not sent yet, packed
+    /// (`ChunkPos.pack`), in a `LongOpenHashSet`'s order (the order equally near ones are sent in).
+    pub pending_chunks: crate::fastutil_order::LongOpenOrder,
+    /// Chunks that entered the view where the level could not be asked whether they were ready (an
+    /// arrival's view, moved before its level ticks), in the order they entered: the next poll asks
+    /// (`Hub::poll_ready`). Every other chunk joins `pending_chunks` when it enters the view ready,
+    /// or when it becomes ready while in view (`ChunkMap.onChunkReadyToSend`).
+    pub recheck_chunks: Vec<(i32, i32)>,
+    /// `ServerPlayer.getChunkTrackingView`: the centre and radius the player tracks chunks around.
+    pub tracked_view: Option<((i32, i32), i32)>,
     /// PlayerChunkSender: batches sent but not yet acknowledged, how many
     /// may be (1 until the client's first acknowledgement, then 10), the
     /// rate the client asks for and the chunks the next batch may hold.
@@ -368,9 +377,12 @@ pub struct Guest {
     /// `ServerPlayer.requestedDebugSubscriptions`: the `debug_subscription` registry ids the
     /// client asked for, kept whoever the player is (the permission check comes when they are read).
     pub debug_subscriptions: Vec<i32>,
-    /// The tick a mod last displaced the player and how many ticks in a row it has (a development
-    /// build warns at 20; a release build never reads it).
-    pub displaced_streak: (u64, u32),
+    /// `Entity.needsSync`: set by `EntityRef::push` so the next tracking tick sends
+    /// `ClientboundSetEntityMotionPacket` to players tracking this player (not to the player itself).
+    pub needs_sync: bool,
+    /// `Entity.syncVelocity` (vanilla `hurtMarked`): set by `EntityRef::sync_velocity` so the
+    /// next tracking tick sends `ClientboundSetEntityMotionPacket` to trackers and to this player.
+    pub sync_velocity: bool,
     /// Where a rejected report puts the player back: the feet as the server last accepted
     /// them, in the collider's frame, under the collider's transform now.
     pub carry_correction: Option<[f64; 3]>,
@@ -387,6 +399,10 @@ pub struct Guest {
     /// What the player's file says of the body (`Entity.load`: the fire
     /// and air ticks and the fall distance), for the first body it gets.
     pub loaded_body: Option<SavedBody>,
+    /// The player's own random as loading its saved data left it, when that load drew from it
+    /// before the player had a body (`Player.readAdditionalSaveData`'s `XpSeed` draw): its first
+    /// body takes this stream instead of seeding a fresh one.
+    pub loaded_random: Option<sunrise_core::random::EntityRandom>,
     /// The attribute list the player's last body hands to its next one
     /// (`ServerPlayer.restoreFrom`, `PlayerMotion::carried_attributes`),
     /// until that body exists: the scale a player has set stays through a
@@ -595,6 +611,75 @@ pub struct Guest {
     pub recipes_unlocked: Vec<String>,
 }
 
+/// The guest's body and hands for validation, borrowed from their current owner.
+/// The server lends these fields from the game during the guest's own turn.
+pub struct LiveGuestView<'a> {
+    pub uuid: u128,
+    pub position: [f64; 3],
+    pub eye_height: f64,
+    pub creative: bool,
+    pub spectator: bool,
+    pub motion: Option<&'a PlayerMotion>,
+    pub inventory: &'a [Option<ItemStack>],
+    pub selected: usize,
+    pub offhand: Option<&'a ItemStack>,
+}
+
+impl<'a> LiveGuestView<'a> {
+    /// Read a guest whose body and inventory are not on loan.
+    pub fn from_guest(guest: &'a Guest) -> Self {
+        let motion = guest.motion.as_deref();
+        Self {
+            uuid: guest.uuid,
+            position: guest.position,
+            eye_height: motion.map_or_else(
+                || guest.eye_height(),
+                |m| f64::from(m.dimensions.eye_height),
+            ),
+            creative: guest.creative(),
+            spectator: guest.spectator(),
+            motion,
+            inventory: &guest.inventory,
+            selected: guest.selected,
+            offhand: guest.offhand.as_ref(),
+        }
+    }
+
+    pub fn eye(&self) -> [f64; 3] {
+        let [x, y, z] = self.position;
+        [x, y + self.eye_height, z]
+    }
+
+    /// `Player.isWithinBlockInteractionRange(pos, buffer)` with the body's live attribute.
+    pub fn within_block_range(&self, pos: [i32; 3], buffer: f64) -> bool {
+        let range = self
+            .motion
+            .and_then(|m| m.attribute("minecraft:block_interaction_range").ok())
+            .unwrap_or(if self.creative { 5.0 } else { 4.5 });
+        within_block_range(self.eye(), range + buffer, pos)
+    }
+
+    /// The body's block reach, then a mod's `block_interaction_range` answer.
+    pub fn within_interaction_range(
+        &self,
+        context: &LoopContext,
+        pos: [i32; 3],
+        buffer: f64,
+    ) -> bool {
+        let mut within = self.within_block_range(pos, buffer);
+        native_block_interaction_range(context, self.uuid, block_pos(pos), buffer, &mut within);
+        within
+    }
+
+    pub fn main_hand(&self) -> Option<&'a ItemStack> {
+        self.inventory.get(self.selected).and_then(Option::as_ref)
+    }
+
+    pub fn off_hand(&self) -> Option<&'a ItemStack> {
+        self.offhand
+    }
+}
+
 impl Guest {
     /// The client's socket address, including the port.
     pub fn address(&self) -> SocketAddr {
@@ -604,6 +689,21 @@ impl Guest {
     /// The client's IP address as text, without the port.
     pub fn ip_address(&self) -> &str {
         &self.ip_address
+    }
+
+    /// `PlayerChunkSender.onChunkBatchReceivedByClient`: a batch acknowledged, with the chunks a
+    /// tick the client asks for from now on.
+    pub fn chunk_batch_received(&mut self, chunks_per_tick: f32) {
+        self.unacknowledged = self.unacknowledged.saturating_sub(1);
+        self.chunks_per_tick = if chunks_per_tick.is_nan() {
+            0.01
+        } else {
+            chunks_per_tick.clamp(0.01, 64.0)
+        };
+        if self.unacknowledged == 0 {
+            self.batch_quota = 1.0;
+        }
+        self.max_unacknowledged = 10;
     }
 
     /// Replaces the address and keeps its cached IP text in sync.
@@ -899,7 +999,9 @@ impl Guest {
             view_dirty: false,
             sent_chunks: Default::default(),
             watched: Default::default(),
-            chunk_queue: Vec::new(),
+            pending_chunks: Default::default(),
+            recheck_chunks: Vec::new(),
+            tracked_view: None,
             unacknowledged: 0,
             max_unacknowledged: 1,
             chunks_per_tick: 9.0,
@@ -908,13 +1010,15 @@ impl Guest {
             on_collider: None,
             carry_hint: None,
             debug_subscriptions: Vec::new(),
-            displaced_streak: (0, 0),
+            needs_sync: false,
+            sync_velocity: false,
             carry_correction: None,
             carry_commit: None,
             carry_rejects: 0,
             tracker: Tracker::default(),
             motion: None,
             loaded_body: None,
+            loaded_random: None,
             carried_attributes: None,
             carried_tick_count: None,
             carried_body_yaw: None,
@@ -1156,6 +1260,63 @@ impl Guest {
             self.send(p);
         }
     }
+    /// Construct a `ServerPlayer` body, before applying saved or copied state.
+    /// The seed belongs to the new entity; moving it does not start another stream.
+    pub fn build_motion(
+        &mut self,
+        resources: &crate::motion::MotionResources,
+        at: [f64; 3],
+    ) -> &mut PlayerMotion {
+        let [x, y, z] = at;
+        let position = Vec3::new(x, y, z);
+        let mut body = PlayerMotion::new(resources, position);
+        body.entity_id = self.entity_id;
+        body.random = sunrise_core::random::EntityRandom::own(crate::mobs::entity_random(
+            self.entity_id as u32,
+            position,
+        ));
+        self.motion.insert(Box::new(body)).as_mut()
+    }
+
+    /// Apply the decoded living and entity fields to the owned body. Import calls
+    /// this after merging its selected parts, without constructing another body.
+    pub fn apply_loaded_motion(&mut self, reload_attributes: bool) {
+        let spectator = self.spectator();
+        let Some(body) = self.motion.as_mut() else {
+            return;
+        };
+        if let Some(saved) = self.loaded_body.take() {
+            saved.apply(body);
+            if reload_attributes {
+                body.set_walking_speed_base(self.abilities.walking_speed);
+                body.apply_saved_attributes(
+                    self.saved.as_ref().and_then(|tag| tag.get("attributes")),
+                );
+            }
+        }
+        if let Some(absorption) = self.saved_absorption.take() {
+            body.internal_set_absorption(absorption);
+        }
+        body.set_loaded_health(self.health);
+        body.health.food.food = self.food;
+        body.health.food.saturation = self.saturation;
+        let [x, y, z] = self.position;
+        body.position = Vec3::new(x, y, z);
+        body.yaw = self.yaw;
+        body.pitch = self.pitch;
+        body.ground.on_ground = self.on_ground;
+        body.fall_flying = self.fall_flying;
+        body.spectator = spectator;
+        body.local_spectator = spectator;
+        body.may_fly = self.abilities.may_fly;
+        body.flying = self.abilities.flying;
+        body.flying_speed = self.abilities.flying_speed;
+        body.invulnerable = self.abilities.invulnerable || self.handover.is_some();
+        let mut status = self.effects.status();
+        status.protection = std::mem::take(&mut body.status.protection);
+        body.status = status;
+    }
+
     /// A new player at `at` (`ChunkMap.addEntity`; the tickets start there).
     pub fn place(&mut self, at: [f64; 3]) {
         (
@@ -1207,6 +1368,13 @@ impl Guest {
     }
     pub fn spectator(&self) -> bool {
         self.game_mode == SPECTATOR
+    }
+    /// Whether `EntityGetter.isUnobstructed` counts this player: not a spectator
+    /// (`EntitySelector.NO_SPECTATORS`) and not removed. A dead player stays in
+    /// the level, and blocks building, until `LivingEntity.tickDeath` removes it
+    /// at its twentieth death tick ([`Self::body_present`]).
+    pub fn blocks_building(&self) -> bool {
+        self.body_present() && !self.spectator()
     }
     /// Its client's `minecraft:brand` is Sunrise's: it reads the protocol's
     /// extensions, such as a native mod's particle (`Particle::sunrise_only`).
@@ -1267,19 +1435,6 @@ impl Guest {
         }
         Some(m)
     }
-    /// `ServerPlayer.restoreFrom(old, false)`'s `setHealth(getMaxHealth())`:
-    /// the health a player comes back from a death with, the max health of
-    /// the base values their next body takes over, before its equipment
-    /// modifies it (40 after `/attribute @s minecraft:max_health base set
-    /// 40`, not 20).
-    pub fn respawn_health(&self, resources: &crate::motion::MotionResources) -> f32 {
-        let Ok(mut body) = PlayerMotion::new(resources, Vec3::ZERO) else {
-            return 20.0;
-        };
-        let _ = body.apply_saved_attributes(self.carried_attributes.as_ref());
-        body.attribute("minecraft:max_health")
-            .map_or(20.0, |max| max as f32)
-    }
     /// `Entity.getBoundingBox`.
     pub fn bounds(&self) -> Aabb {
         let [x, y, z] = self.position;
@@ -1293,30 +1448,21 @@ impl Guest {
     pub fn eye_height(&self) -> f64 {
         f64::from(self.dimensions().eye_height)
     }
-    /// `Player.isWithinBlockInteractionRange(pos, buffer)` for the guest:
-    /// its block interaction range is 4.5, 5 in creative.
+    /// `Player.isWithinBlockInteractionRange(pos, buffer)` for the guest, using
+    /// its body's eye height and current `block_interaction_range` attribute.
     pub fn within_block_range(&self, pos: [i32; 3], buffer: f64) -> bool {
-        let range = if self.creative() { 5.0 } else { 4.5 };
-        within_block_range(self.eye(), range + buffer, pos)
+        LiveGuestView::from_guest(self).within_block_range(pos, buffer)
     }
-    /// [`Self::within_block_range`], then a mod's `block_interaction_range`: what a menu's
-    /// `stillValid` asks (`buffer` 4).
+    /// [`Self::within_block_range`], then a mod's `block_interaction_range` answer.
+    /// Menu validity and sign editing use a `buffer` of 4.0; block use and break
+    /// requests use 1.0.
     pub fn within_interaction_range(
         &self,
         context: &LoopContext,
         pos: [i32; 3],
         buffer: f64,
     ) -> bool {
-        let mut within = self.within_block_range(pos, buffer);
-        native_block_interaction_range(context, self.uuid, block_pos(pos), buffer, &mut within);
-        within
-    }
-    /// [`Self::may_reach_block`], then a mod's `block_interaction_range`: what a use or a
-    /// break request asks (`buffer` 1).
-    pub fn reaches_block(&mut self, context: &LoopContext, pos: [i32; 3]) -> bool {
-        let mut within = self.may_reach_block(pos);
-        native_block_interaction_range(context, self.uuid, block_pos(pos), 1.0, &mut within);
-        within
+        LiveGuestView::from_guest(self).within_interaction_range(context, pos, buffer)
     }
     /// Where the guest's eyes are: its feet raised by its pose's eye height.
     pub fn eye(&self) -> [f64; 3] {
@@ -1325,28 +1471,6 @@ impl Guest {
             self.position[1] + self.eye_height(),
             self.position[2],
         ]
-    }
-    /// `Player.isWithinBlockInteractionRange(pos, 1.0)`, which the server
-    /// checks a block action against (ServerPlayerGameMode.handleBlockBreakAction,
-    /// ServerGamePacketListenerImpl.handleUseItemOn): from the eyes of the
-    /// guest's body in its pose (crouching, swimming, gliding), with its
-    /// `block_interaction_range` (4.5, 5 in creative, more with `/attribute`).
-    pub fn may_reach_block(&mut self, pos: [i32; 3]) -> bool {
-        let eye = self
-            .motion
-            .as_ref()
-            .map_or_else(|| self.eye_height(), |m| f64::from(m.dimensions.eye_height));
-        let otherwise = if self.creative() { 5.0 } else { 4.5 };
-        let range = self
-            .motion
-            .as_mut()
-            .and_then(|m| m.attribute("minecraft:block_interaction_range").ok())
-            .unwrap_or(otherwise);
-        within_block_range(
-            [self.position[0], self.position[1] + eye, self.position[2]],
-            range + 1.0,
-            pos,
-        )
     }
     /// The inventory menu's 46 slots (ServerPlayer.inventoryMenu): 0 crafting
     /// result, 1..=4 crafting grid, 5..=8 armor, 9..=35 main, 36..=44 hotbar,
@@ -1367,6 +1491,13 @@ impl Guest {
     /// on clicks the client has predicted since.
     pub fn inventory_told(&mut self) {
         for slot in 9..45 {
+            self.menu_sent[slot] = self.menu_slot(slot);
+        }
+    }
+    /// The same for the armour and off hand, which a mod menu type with
+    /// `player_equipment` shows.
+    pub fn equipment_told(&mut self) {
+        for slot in [5, 6, 7, 8, 45] {
             self.menu_sent[slot] = self.menu_slot(slot);
         }
     }
@@ -1451,7 +1582,10 @@ pub fn within_block_range(eye: [f64; 3], range: f64, pos: [i32; 3]) -> bool {
     (0..3)
         .map(|k| {
             let lo = f64::from(pos[k]);
-            (lo - eye[k]).max(eye[k] - lo - 1.0).max(0.0).powi(2)
+            // Subtract the actual max face (`lo + 1`, exact for block coordinates).
+            // `eye - lo - 1` can round up across a power of two, turning a distance
+            // just under the boundary into exactly the range and rejecting the pick.
+            (lo - eye[k]).max(eye[k] - (lo + 1.0)).max(0.0).powi(2)
         })
         .sum::<f64>()
         < range * range
@@ -1534,6 +1668,23 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_player_blocks_building_until_its_body_is_removed() {
+        let mut g = guest_at([0.5, 64.0, 0.5]);
+        assert!(g.blocks_building());
+        g.health = 0.0;
+        g.dead = true;
+        for tick in 1..20 {
+            assert!(!g.tick_death(), "tick {tick}");
+            assert!(g.blocks_building(), "tick {tick}");
+        }
+        assert!(g.tick_death());
+        assert!(!g.blocks_building());
+        g.health = 20.0;
+        g.change_game_mode(SPECTATOR);
+        assert!(!g.blocks_building());
+    }
+
+    #[test]
     fn a_dead_player_leaves_its_vehicle_when_its_body_is_removed() {
         let mut g = guest_at([0.5, -120.0, 0.5]);
         g.vehicle = Some(7);
@@ -1553,20 +1704,27 @@ mod tests {
     #[test]
     fn a_block_action_must_be_within_reach() {
         let mut g = guest_at([0.5, 64.0, 0.5]);
+        assert!(g.motion.is_none());
+        assert!(g.within_block_range([4, 65, 0], 0.0));
+        assert!(!g.within_block_range([5, 65, 0], 0.0)); // Exactly 4.5 blocks.
         // Survival (4.5 + 1 from the eyes): five blocks off horizontally,
         // not one further.
-        assert!(g.may_reach_block([5, 64, 0]));
-        assert!(!g.may_reach_block([6, 64, 0]));
+        assert!(g.within_block_range([5, 64, 0], 1.0));
+        assert!(!g.within_block_range([6, 64, 0], 1.0));
         // Creative's 5.0 reaches one block further.
         g.game_mode = CREATIVE;
-        assert!(g.may_reach_block([6, 64, 0]));
-        assert!(!g.may_reach_block([7, 64, 0]));
+        assert!(g.within_block_range([5, 65, 0], 0.0));
+        g.position[0] = 0.0;
+        assert!(!g.within_block_range([5, 65, 0], 0.0)); // Exactly 5 blocks.
+        g.position[0] = 0.5;
+        assert!(g.within_block_range([6, 64, 0], 1.0));
+        assert!(!g.within_block_range([7, 64, 0], 1.0));
         // With no body yet the sneak flag gives the eye height: a block at
         // the edge above is gone once crouched.
         g.game_mode = SURVIVAL;
-        assert!(g.may_reach_block([0, 71, 0]));
+        assert!(g.within_block_range([0, 71, 0], 1.0));
         g.sneaking = true;
-        assert!(!g.may_reach_block([0, 71, 0]));
+        assert!(!g.within_block_range([0, 71, 0], 1.0));
     }
 
     /// A shulker box's `minecraft:container` crosses to a guest, so its
@@ -1633,6 +1791,56 @@ mod tests {
         m.refresh_attributes().unwrap();
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn buffered_block_reach_reads_the_live_body() {
+        use sunrise_world::attributes::{Modifier, Operation};
+
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "attributes.json",
+            "block-behaviours.json",
+            "block-tags.json",
+            "damage-catalog.json",
+            "facts.json",
+            "gameplay-facts.json",
+            "landing-definitions.json",
+            "movement-properties.nbt",
+            "player-float-ids.json",
+            "sunrise-resources.json",
+        ]]);
+        let assets = crate::assets::Assets::load(&root).unwrap();
+        let motion_tables = crate::motion::MotionResources::load(&root, &assets).unwrap();
+        let mut g = guest_at([0.0, 64.0, 0.5]);
+        let mut body = PlayerMotion::new(&motion_tables, Vec3::new(0.0, 64.0, 0.5));
+        let attribute = "minecraft:block_interaction_range";
+        assert!(g.within_block_range([6, 65, 0], 4.0));
+        assert!(!g.within_block_range([12, 65, 0], 4.0));
+
+        set_base(&mut body, attribute, 1.0);
+        g.motion = Some(Box::new(body));
+        assert!(!g.within_block_range([6, 65, 0], 4.0));
+
+        let body = g.motion.as_deref_mut().unwrap();
+        let key = body.attributes.key(attribute).unwrap();
+        let handle = body.attributes.get_instance(Some(key)).unwrap().unwrap();
+        let bonus = Modifier::new("test:bonus", 11.0, Operation::AddValue).unwrap();
+        body.attributes
+            .edit(&handle, |a, observer| a.add_permanent(bonus, observer))
+            .unwrap();
+        // The dirty modifier counts on the next reach check, before a tick.
+        assert!(g.within_block_range([12, 65, 0], 4.0));
+
+        // An announced glide does not change reach until the body changes pose.
+        g.fall_flying = true;
+        assert!(g.within_block_range([0, 81, 0], 4.0));
+        g.motion
+            .as_deref_mut()
+            .unwrap()
+            .set_pose(Pose::FallFlying)
+            .unwrap();
+        assert!(!g.within_block_range([0, 81, 0], 4.0));
+    }
+
     fn assert_dims(got: Dimensions, want: (f32, f32, f32), what: &str) {
         let close = |a: f32, b: f32| (a - b).abs() <= 1e-5 * b.abs().max(1.0);
         assert!(
@@ -1660,7 +1868,7 @@ mod tests {
             (2048.0, 0.0, 1024.0),
         ] {
             let mut g = guest_at([0.5, 64.0, 0.5]);
-            let mut m = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5)).unwrap();
+            let mut m = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5));
             set_base(&mut m, "minecraft:max_health", base);
             let key = m.attributes.key("minecraft:max_health").unwrap();
             let handle = m.attributes.get_instance(Some(key)).unwrap().unwrap();
@@ -1669,12 +1877,11 @@ mod tests {
                 .edit(&handle, |a, o| a.add_permanent(bonus, o))
                 .unwrap();
             g.motion = Some(Box::new(m));
-            assert!(g.new_body(false).is_some());
-            assert_eq!(g.respawn_health(&resources), want, "base {base}");
+            let old = g.motion.take().unwrap();
+            let body = g.build_motion(&resources, [0.5, 64.0, 0.5]);
+            body.apply_saved_attributes(Some(&old.carried_attributes(false)));
+            assert_eq!(body.max_health(), want, "base {base}");
         }
-        // No body to take anything from: the default.
-        let g = guest_at([0.5, 64.0, 0.5]);
-        assert_eq!(g.respawn_health(&resources), 20.0);
     }
 
     /// #3684: a glide the client announced (`START_FALL_FLYING`) is the
@@ -1688,7 +1895,7 @@ mod tests {
         };
         for (scale, side) in [(0.1_f64, 0.06_f32), (2.0, 1.2)] {
             let mut g = guest_at([0.5, 64.0, 0.5]);
-            let mut m = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5)).unwrap();
+            let mut m = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5));
             set_base(&mut m, "minecraft:scale", scale);
             m.set_pose(Pose::Standing).unwrap();
             g.motion = Some(Box::new(m));

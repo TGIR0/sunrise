@@ -244,9 +244,9 @@ fn another_guest_and_online_players_are_visible_during_a_turn() {
     });
 }
 
-/// `entity_move_by` moves a guest the server holds, acting or not, through its own body and the
-/// hub's copy together, tells its client, and refuses what it cannot move without changing
-/// anything.
+/// `entity_move_by` moves a guest the server holds in place (acting or not) through its own
+/// body and the hub's copy together without sending a teleport packet, and refuses non-finite
+/// deltas or moves the collision query cannot answer without changing anything.
 #[test]
 #[ignore = "daily"]
 fn move_by_moves_a_player_and_refuses_what_it_cannot() {
@@ -267,13 +267,16 @@ fn move_by_moves_a_player_and_refuses_what_it_cannot() {
         let hub = &game.server.lan.as_ref().unwrap().hub;
         let guest = hub.guest(13).unwrap();
         assert_eq!(guest.position, now, "the hub's copy follows the body");
-        assert!(guest.awaiting_teleport.is_some(), "the client is told");
+        assert!(
+            guest.awaiting_teleport.is_none(),
+            "in-place move_by sends no teleport packet"
+        );
         // The acting player is moved in its turn, and another during it.
         game.as_guest(12, |game| {
             let own = a.entity().position(game).unwrap();
             assert_eq!(
                 game.entity_move_by(a.entity(), [0.0, 0.0, -2.0], MoveCause::SelfMovement),
-                Some([0.0, 0.0, -2.0])
+                Ok([0.0, 0.0, -2.0])
             );
             assert_eq!(
                 a.entity().position(game),
@@ -281,24 +284,55 @@ fn move_by_moves_a_player_and_refuses_what_it_cannot() {
             );
             assert!(
                 game.entity_move_by(b.entity(), [1.0, 0.0, 0.0], MoveCause::SelfMovement)
-                    .is_some()
+                    .is_ok()
             );
         })
         .unwrap();
-        // Nothing moves for a value that is not finite or a target outside the world.
-        let held = b.entity().position(game);
-        for delta in [
-            [f64::NAN, 0.0, 0.0],
-            [0.0, f64::INFINITY, 0.0],
-            [4.0e7, 0.0, 0.0],
+        assert!(
+            game.server
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(12)
+                .unwrap()
+                .awaiting_teleport
+                .is_none(),
+            "ending the turn after an in-place move sends no teleport packet"
+        );
+        // Nothing moves for a non-finite delta or a sweep exceeding vanilla `Cursor3D`'s
+        // 32-bit int cell count (`BlockCollisions` walks `aabb.expandTowards(movement)` before
+        // `VoxelShape` collision against the border).
+        let held = b.entity().position(game).unwrap();
+        for (delta, expected) in [
+            ([f64::NAN, 0.0, 0.0], mod_api::MoveWriteError::NotFinite),
+            (
+                [0.0, f64::INFINITY, 0.0],
+                mod_api::MoveWriteError::NotFinite,
+            ),
+            ([1.0e9, 0.0, 0.0], mod_api::MoveWriteError::Unavailable),
         ] {
             assert_eq!(
                 game.entity_move_by(b.entity(), delta, MoveCause::SelfMovement),
-                None,
+                Err(expected),
                 "{delta:?}"
             );
         }
-        assert_eq!(b.entity().position(game), held);
+        assert_eq!(b.entity().position(game), Some(held));
+        // Vanilla `Entity.collectAllColliders` adds `WorldBorder.getCollisionShape()` when
+        // `isInsideCloseToBorder` holds: moving across the default border (+29_999_984) stops
+        // at `29_999_984.0 - f64::from(0.6_f32) / 2.0`.
+        let border_stop = 29_999_984.0 - f64::from(0.6_f32) / 2.0;
+        let moved = game
+            .entity_move_by(b.entity(), [4.0e7, 0.0, 0.0], MoveCause::SelfMovement)
+            .unwrap();
+        assert_eq!(moved[0].to_bits(), (border_stop - held[0]).to_bits());
+        assert_eq!(moved[1].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(moved[2].to_bits(), 0.0_f64.to_bits());
+        let stopped = b.entity().position(game).unwrap();
+        assert_eq!(stopped[0].to_bits(), border_stop.to_bits());
+        assert_eq!(stopped[1].to_bits(), held[1].to_bits());
+        assert_eq!(stopped[2].to_bits(), held[2].to_bits());
     });
 }
 
@@ -327,7 +361,7 @@ fn a_players_move_by_is_heard_once_and_a_cancel_moves_nothing() {
             let b = NativeServerGameExt1::player(game, 13).unwrap();
             let before = b.entity().position(game);
             let moved = game.entity_move_by(b.entity(), [1.0, 0.0, 0.0], MoveCause::Piston);
-            assert_eq!(moved, Some([0.0; 3]));
+            assert_eq!(moved, Ok([0.0; 3]));
             assert_eq!(b.entity().position(game), before);
             assert!(
                 game.server
@@ -366,7 +400,8 @@ fn a_players_move_by_stops_at_a_boat() {
             .unwrap();
         game.server.next_entity += 1;
         let id = game.server.next_entity;
-        game.boats
+        game.entities
+            .boats
             .push(sunrise_gameplay_common::game::boats_common::Boat::new(
                 id,
                 "oak".into(),
@@ -452,7 +487,9 @@ fn a_players_move_by_falls_through_a_happy_ghast_that_is_not_held_still() {
             .get("minecraft:happy_ghast")
             .unwrap()
             .clone();
-        game.mobs.push(Mob::new(id, kind, Vec3::new(x, y, z), 0.0));
+        game.entities
+            .mobs
+            .push(Mob::new(id, kind, Vec3::new(x, y, z), 0.0));
         let up = game
             .entity_move_by(b.entity(), [0.0, 6.0, 0.0], MoveCause::SelfMovement)
             .unwrap();
@@ -510,8 +547,8 @@ fn another_guests_menu_and_push_work_during_a_turn() {
             assert!(game.entity_set_rotation(b.entity(), 90.0, 10.0));
             assert!(game.entity_set_head_yaw(b.entity(), 45.0));
             assert_eq!(game.entity_head_yaw(b.entity()), Some(45.0));
-            assert!(game.entity_push(b.entity(), [0.25, 0.5, -0.25]));
-            assert!(game.entity_push(a.entity(), [0.5, 0.0, 0.0]));
+            assert_eq!(game.entity_push(b.entity(), [0.25, 0.5, -0.25]), Ok(()));
+            assert_eq!(game.entity_push(a.entity(), [0.5, 0.0, 0.0]), Ok(()));
             game.as_guest(13, |game| {
                 assert_eq!(
                     game.player.as_ref().unwrap().velocity,
@@ -523,7 +560,10 @@ fn another_guests_menu_and_push_work_during_a_turn() {
                     Some(b_menu)
                 );
                 assert_eq!(b_menu.slot_count(game), Some(46));
-                assert!(!game.entity_push(a.entity(), [1.0, 0.0, 0.0]));
+                assert_eq!(
+                    game.entity_push(a.entity(), [1.0, 0.0, 0.0]),
+                    Err(mod_api::MoveWriteError::Stale)
+                );
             })
             .unwrap();
             assert_eq!(
@@ -610,15 +650,21 @@ fn velocity_writes_send_only_the_owning_player_the_replacement_motion() {
         let b = NativeServerGameExt1::player(game, 13).unwrap().entity();
         let stale = mod_api::EntityRef::new(mod_api::WorldEpoch::new(a.epoch().get() + 1), a.id());
         game.as_guest(12, |game| {
-            assert!(!a.set_velocity(game, [0.0, f64::INFINITY, 0.0]));
-            assert!(!stale.set_velocity(game, [0.0; 3]));
+            assert_eq!(
+                a.set_delta_movement(game, [0.0, f64::INFINITY, 0.0]),
+                Err(mod_api::MoveWriteError::NotFinite)
+            );
+            assert_eq!(
+                stale.set_delta_movement(game, [0.0; 3]),
+                Err(mod_api::MoveWriteError::Stale)
+            );
             assert_eq!(
                 game.player.as_ref().unwrap().velocity,
                 Vec3::new(4.0, 8.0, 16.0)
             );
-            assert!(a.set_velocity(game, [1.0, 0.0, -1.0]));
-            assert!(a.push(game, [0.0, 1.0, 0.0]));
-            assert!(b.set_velocity(game, [-2.0, 0.0, 2.0]));
+            assert_eq!(a.set_delta_movement(game, [1.0, 0.0, -1.0]), Ok(()));
+            assert_eq!(a.push(game, [0.0, 1.0, 0.0]), Ok(()));
+            assert_eq!(b.set_delta_movement(game, [-2.0, 0.0, 2.0]), Ok(()));
             assert_eq!(
                 game.player.as_ref().unwrap().velocity,
                 Vec3::new(1.0, 1.0, -1.0)
@@ -628,7 +674,10 @@ fn velocity_writes_send_only_the_owning_player_the_replacement_motion() {
                     game.player.as_ref().unwrap().velocity,
                     Vec3::new(-2.0, 0.0, 2.0)
                 );
-                assert!(!a.set_velocity(game, [0.0; 3]));
+                assert_eq!(
+                    a.set_delta_movement(game, [0.0; 3]),
+                    Err(mod_api::MoveWriteError::Stale)
+                );
             })
             .unwrap();
             assert_eq!(
@@ -637,6 +686,13 @@ fn velocity_writes_send_only_the_owning_player_the_replacement_motion() {
             );
         })
         .unwrap();
+        // `set_delta_movement` and `push` send nothing directly to the owning player;
+        // `push` sets `needs_sync` on the guest row for trackers only.
+        assert!(take_motion(&a_packets).is_empty());
+        assert!(take_motion(&b_packets).is_empty());
+        assert!(game.command_guest(12).unwrap().needs_sync);
+        assert!(!game.command_guest(12).unwrap().sync_velocity);
+        assert!(!game.command_guest(13).unwrap().needs_sync);
         // The player's own level can be parked while the mod runs in another one.
         game.enter_level(sunrise_gameplay_common::game::Dim::Nether)
             .unwrap();
@@ -686,19 +742,12 @@ fn velocity_writes_send_only_the_owning_player_the_replacement_motion() {
             level.next_long()
         );
 
-        assert_eq!(
-            take_motion(&a_packets),
-            [(12, [1.0, 0.0, -1.0]), (12, [1.0, 1.0, -1.0])]
-        );
-        // The zero-direction push sends B a third motion packet; its encoding rounds the
-        // random direction, so only the owner is compared.
+        assert!(take_motion(&a_packets).is_empty());
+        // Only living.knockback sends B motion directly (twice: directional and zero-direction).
         let b_motion = take_motion(&b_packets);
-        assert_eq!(b_motion.len(), 3);
-        assert_eq!(
-            b_motion[..2],
-            [(13, [-2.0, 0.0, 2.0]), (13, [-1.0, 0.0, 0.0])]
-        );
-        assert_eq!(b_motion[2].0, 13);
+        assert_eq!(b_motion.len(), 2);
+        assert_eq!(b_motion[0], (13, [-1.0, 0.0, 0.0]));
+        assert_eq!(b_motion[1].0, 13);
     });
 }
 
@@ -993,11 +1042,11 @@ fn another_guests_live_merchant_session_is_visible_during_a_turn() {
         let mut live = offer("minecraft:coal", "minecraft:diamond");
         // Opening the screen recomputes the special price for this guest.
         live.special_price_diff = 0;
-        game.mobs[0].extra.trade = Some(Box::new(Trader {
+        game.entities.mobs[0].extra.trade = Some(Box::new(Trader {
             offers: vec![old],
             ..Trader::default()
         }));
-        game.mobs[0].extra.flag2 = true;
+        game.entities.mobs[0].extra.flag2 = true;
         let mut session = Session::new(vec![live.clone()], true);
         session.xp = 17;
         session.level = 2;
@@ -1040,7 +1089,8 @@ fn another_guest_follows_a_vehicle_teleported_during_a_turn() {
             .update_guest(13, |guest| guest.vehicle = Some(42))
             .unwrap();
         let horse = game.res.mob_types().get("minecraft:horse").unwrap().clone();
-        game.mobs
+        game.entities
+            .mobs
             .push(Mob::new(42, horse, Vec3::new(3.0, 64.0, 5.0), 0.0));
         // Boarding publishes the seat back to the hub after positioning the body.
         game.guest_boarded(13, None);
@@ -1078,7 +1128,8 @@ fn a_mounted_guests_turn_publishes_its_teleport_without_dismounting() {
 
     with_guests(|game| {
         let horse = game.res.mob_types().get("minecraft:horse").unwrap().clone();
-        game.mobs
+        game.entities
+            .mobs
             .push(Mob::new(42, horse, Vec3::new(3.0, 64.0, 5.0), 0.0));
         // Ordinary seating sends no teleport. A passenger transition does,
         // even to the same position; both carry the transition's relative axes.
@@ -1151,6 +1202,8 @@ fn a_mounted_guests_turn_publishes_its_teleport_without_dismounting() {
 #[test]
 #[ignore = "daily"]
 fn server_services_preserve_identity_and_message_delivery() {
+    // Local test binaries live outside `deps`, where the initializer does not run.
+    mod_platform::__private::test_platform::install();
     use mod_api::{ServerHost, Text};
     use sunrise_protocol::packets::play::Clientbound as C;
     use sunrise_sim::lan::announced_channels::REGISTER;
@@ -1159,6 +1212,7 @@ fn server_services_preserve_identity_and_message_delivery() {
         guests.update(0, |g| {
             g.permission = 3;
             g.game_mode = 1;
+            g.abilities.update_for_mode(1);
             g.set_address("192.0.2.12:25565".parse().unwrap());
             g.brand = "test client".into();
             assert!(
@@ -1303,7 +1357,7 @@ fn canonical_permissions_preserve_owner_and_fake_player_reads() {
         let _serving =
             sunrise_gameplay::game::server_side::integrated::tests::install_serving(game, false);
         game.level.player_uuid = Some([0, 0, 0, 99]);
-        let mut body = PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0)).unwrap();
+        let mut body = PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0));
         body.entity_id = 99;
         game.player = Some(body);
         game.set_mode(sunrise_command::args::GameMode::Creative);
@@ -1574,13 +1628,17 @@ fn a_vetoed_drop_gives_the_stack_back() {
         with_guests(|game| {
             let player = NativeServerGameExt1::player(game, 13).unwrap();
             let stone = ItemStack::new("minecraft:stone", 3);
-            let before = game.dropped.len();
+            let before = game.entities.dropped.len();
             assert_eq!(
                 player.drop_stack(game, stone.try_into_api().unwrap(), true),
                 Ok(Some(stone.try_into_api().unwrap())),
                 "a vetoed toss comes back whole"
             );
-            assert_eq!(game.dropped.len(), before, "and makes no item entity");
+            assert_eq!(
+                game.entities.dropped.len(),
+                before,
+                "and makes no item entity"
+            );
             let empty = ItemStack::new("minecraft:stone", 0);
             assert_eq!(
                 game.player_drop_stack(player, empty.clone(), false),

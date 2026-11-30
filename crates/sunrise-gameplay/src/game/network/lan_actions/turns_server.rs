@@ -161,12 +161,9 @@ impl crate::game::ServerGame<'_> {
                 .unwrap_or(0) as i32
         });
         if fresh {
-            let initialized = host.hub.guests.update(i, |guest| {
+            host.hub.guests.update(i, |guest| {
                 super::guest_body::initialize(self.common.motion, guest)
             });
-            if !initialized {
-                return Err(TurnRefused::Gone);
-            }
         }
         // Refusal must leave canonical records and loan state untouched.
         let Some(mut motion) = host.hub.guests.update(i, |g| g.motion.take()) else {
@@ -238,7 +235,7 @@ impl crate::game::ServerGame<'_> {
         // setter just for taking the body on loan: a pending max-health
         // change has not reached LivingEntity.onAttributeUpdated yet.
         if motion.health.health().to_bits() != g.health.to_bits() {
-            let _ = motion.set_health(g.health, false);
+            motion.set_loaded_health(g.health);
         }
         motion.health.food.food = g.food;
         motion.health.food.saturation = g.saturation;
@@ -402,8 +399,7 @@ impl crate::game::ServerGame<'_> {
             self.common.level.player_fall_particles.take(),
         );
         let g = &host.hub.guests[i];
-        self.common.hook.begin_loan();
-        std::mem::swap(&mut self.common.hook, &mut play.hook);
+        self.common.hook.swap_in_loan(&mut play.hook);
         let adv_loaded = std::mem::replace(&mut self.common.adv.loaded, true);
         let last_inventory =
             std::mem::replace(&mut self.common.adv.last_inventory, play.last_inventory);
@@ -653,6 +649,26 @@ impl crate::game::ServerGame<'_> {
         let new_mode = self.common.mode_id();
         let turn_previous = std::mem::replace(&mut self.common.previous_mode, outer_previous);
         let turn_abilities = std::mem::replace(&mut self.server.acting_abilities, outer_abilities);
+        // ServerPlayer.removeVehicle: the player who got out hears who still rides the vehicle,
+        // in their order (`ClientboundSetPassengersPacket(oldVehicle)`), not an empty list.
+        let still_aboard: Vec<i32> = self
+            .server
+            .lan
+            .as_ref()
+            .and_then(|h| {
+                let g = &h.hub.guests[i];
+                g.vehicle
+                    .filter(|_| guest_vehicle.is_none())
+                    .map(|v| (v, g.entity_id as u32))
+            })
+            .map(|(v, me)| {
+                self.seated_passengers(v)
+                    .into_iter()
+                    .filter(|&(_, id, _)| id != me)
+                    .map(|(_, id, _)| id as i32)
+                    .collect()
+            })
+            .unwrap_or_default();
         let Some(host) = self.server.lan.as_mut() else {
             unreachable!("LanHost dropped inside a guest turn; closes are deferred");
         };
@@ -774,12 +790,13 @@ impl crate::game::ServerGame<'_> {
                 // The pearl and the bed took the rider out of its vehicle at their
                 // source (`stop_riding`), so `left_vehicle` already says so.
                 // ServerPlayer.dismountTo: the client hears it is out of the
-                // vehicle before the teleport beside it. A rider sits where its
-                // vehicle puts it (lan_vehicles.rs), with no teleport.
+                // vehicle before the teleport beside it, with the riders still
+                // aboard. A rider sits where its vehicle puts it (lan_vehicles.rs),
+                // with no teleport.
                 if let Some(vehicle) = left_vehicle {
                     g.send(&C::SetPassengers(play::SetPassengers {
                         vehicle: vehicle as i32,
-                        passengers: Vec::new(),
+                        passengers: still_aboard.clone(),
                     }));
                 }
                 if g.vehicle.is_none() && (moved > 0.0001 || turned || teleported) {
@@ -1020,6 +1037,19 @@ impl crate::game::ServerGame<'_> {
     pub fn as_guest<R>(&mut self, conn: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let gi = self.guest_index(conn)?;
         self.as_guest_at(gi, conn, f).ok()
+    }
+
+    /// `as_guest`, except that a guest whose turn this already is runs `f` where it stands:
+    /// the pickups a mod asks for in a guest's own turn reach the same code the pass uses.
+    pub(in crate::game) fn as_guest_here<R>(
+        &mut self,
+        conn: u32,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        if self.server.lan_acting == Some(conn) {
+            return Some(f(self));
+        }
+        self.as_guest(conn, f)
     }
 
     /// `as_guest` for the guest at `gi` in the hub's list, which a caller that already found it

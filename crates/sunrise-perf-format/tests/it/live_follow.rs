@@ -102,6 +102,7 @@ fn synthetic_fields() -> Vec<Field> {
                 wall_ms: 250.0 + rng.below(500) as f32,
                 top: (0..8)
                     .map(|d| SpanCost {
+                        cpu_unmeasured: false,
                         name: d,
                         wall_ms: 10.0,
                         cpu_ms: 9.0,

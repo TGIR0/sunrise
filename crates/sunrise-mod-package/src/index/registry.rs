@@ -1,6 +1,6 @@
 //! The registry repository (`sunrise-org/sunrise-mods`, docs/modding/src/reference/registry-index.md):
-//! one `mods/<id>.toml` per project, written by the submission form or by
-//! hand and reviewed in a pull request, plus `revoked.toml`. Its CI turns
+//! one `mods/<id>.toml` per project, written by hand
+//! and reviewed in a pull request, plus `revoked.toml`. Its CI turns
 //! them into `index.json` with [`build`], reading every listed file, and
 //! checks a pull request's changes with [`review`].
 //!
@@ -256,7 +256,9 @@ impl Entry {
         if !valid_id(id) {
             errors.push(format!("{id:?} is not [a-z0-9_]{{1,64}}"));
         }
-        if crate::manifest::RESERVED_IDS.contains(&id.as_str()) {
+        if crate::manifest::RESERVED_IDS.contains(&id.as_str())
+            || id.starts_with(crate::manifest::BUILTIN_PREFIX)
+        {
             errors.push(format!("{id:?} is reserved: pick another id"));
         }
         if let Err(e) = open(&self.kind) {
@@ -725,7 +727,10 @@ fn project_with_cache(
     let nightly_only = no_versions && entry.nightly.is_some();
     let mut errors = entry.check_page(nightly_only);
     let id = &entry.id;
-    if !valid_id(id) || crate::manifest::RESERVED_IDS.contains(&id.as_str()) {
+    if !valid_id(id)
+        || crate::manifest::RESERVED_IDS.contains(&id.as_str())
+        || id.starts_with(crate::manifest::BUILTIN_PREFIX)
+    {
         return Err(errors);
     }
     let icon = entry
@@ -1070,7 +1075,7 @@ pub fn page(entry: &Entry, text: &str) -> Result<Page, String> {
 }
 
 impl Entry {
-    /// The entry as `mods/<id>.toml` holds it (the submission form writes it).
+    /// The entry as `mods/<id>.toml` holds it.
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| e.to_string())
     }

@@ -184,6 +184,11 @@ fn phases(
     } else {
         format!("{unit} phases")
     };
+    let cpu_width = if ordered.iter().any(|(row, _)| row.cpu_ms.is_none()) {
+        14
+    } else {
+        8
+    };
     let mut lines = vec![Line::heading(match base {
         Some(_) => format!(
             "{:<w$}{:>8}{:>8}  verdict",
@@ -193,7 +198,7 @@ fn phases(
             w = width + 2
         ),
         None => format!(
-            "{:<w$}{:>8}{:>8}{:>8}{:>8}",
+            "{:<w$}{:>8}{:>8}{:>cpu_width$}{:>cpu_width$}",
             what,
             format!("ms/{unit}"),
             share,
@@ -204,7 +209,7 @@ fn phases(
     })];
     for (row, depth) in ordered {
         let wall = table.per_unit(row.wall_ms);
-        let cpu = table.per_unit(row.cpu_ms);
+        let cpu = row.cpu_ms.map(|value| table.per_unit(value));
         let id = ids::span(&row.name);
         let label = format!("{}{}", "  ".repeat(depth), row.name);
         let text = if let Some(d) = base {
@@ -216,9 +221,13 @@ fn phases(
             format!("  {label:<width$}{wall:>8.1}{delta:>8}  {verdict:<8}  [{id}]")
         } else {
             let pct = mean.map_or_else(|| "-".to_string(), |m| format!("{:.1}", wall / m * 100.0));
+            let measured = |value: Option<f64>| {
+                value.map_or_else(|| "not measured".to_owned(), |ms| format!("{ms:.1}"))
+            };
+            let waited = measured(cpu.map(|cpu| (wall - cpu).max(0.0)));
+            let cpu = measured(cpu);
             format!(
-                "  {label:<width$}{wall:>8.1}{pct:>8}{cpu:>8.1}{:>8.1}   [{id}]",
-                (wall - cpu).max(0.0)
+                "  {label:<width$}{wall:>8.1}{pct:>8}{cpu:>cpu_width$}{waited:>cpu_width$}   [{id}]"
             )
         };
         lines.push(Line::ranked(text, row.wall_ms));
@@ -262,9 +271,14 @@ fn between_ticks(view: &View, options: &SummaryOptions) -> Vec<Line> {
             phase.wall_ms / ticks as f64
         )
     };
+    let cpu = if phase.cpu_unmeasured {
+        "CPU not measured".to_owned()
+    } else {
+        format!("{:.1} ms CPU", phase.cpu_ms)
+    };
     vec![Line::body(format!(
-        "between ticks  chunk streaming {:.1} ms wall · {:.1} ms CPU{per_tick} (outside MSPT)",
-        phase.wall_ms, phase.cpu_ms,
+        "between ticks  chunk streaming {:.1} ms wall · {cpu}{per_tick} (outside MSPT)",
+        phase.wall_ms,
     ))]
 }
 

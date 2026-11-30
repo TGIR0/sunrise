@@ -167,7 +167,7 @@ pub(crate) fn apples(room: u32) -> Option<ItemStack> {
 }
 
 pub(crate) fn clear_ground(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
-    while !game.dropped.is_empty() {
+    while !game.entities.dropped.is_empty() {
         game.remove_dropped(0);
     }
 }
@@ -203,9 +203,10 @@ pub(crate) fn spawn(
 }
 
 pub(crate) fn ground(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> Option<u32> {
-    game.dropped
+    game.entities
+        .dropped
         .iter()
-        .find(|item| item.id == id)
+        .find(|item| item.core.id == id)
         .map(|item| item.stack.count)
 }
 
@@ -398,13 +399,17 @@ fn ground_state(
     game: &sunrise_gameplay::game::ServerGame<'_>,
     id: u32,
 ) -> Option<(String, u32, i32)> {
-    game.dropped.iter().find(|item| item.id == id).map(|item| {
-        (
-            item.stack.item.to_string(),
-            item.stack.count,
-            item.pickup_delay,
-        )
-    })
+    game.entities
+        .dropped
+        .iter()
+        .find(|item| item.core.id == id)
+        .map(|item| {
+            (
+                item.stack.item.to_string(),
+                item.stack.count,
+                item.pickup_delay,
+            )
+        })
 }
 
 /// Both the host-player and guest pickup paths share one NeoForge
@@ -422,13 +427,10 @@ fn pre_pickup_edits_and_removals_match_on_host_and_guest() {
             game.ui.dispatcher = sunrise_gameplay_common::game::chat_common::SessionDispatcher(
                 Arc::new(sunrise_command::vanilla::build_for(false, true)),
             );
-            game.player = Some(
-                sunrise_sim::motion::PlayerMotion::new(
-                    game.motion,
-                    sunrise_core::geometry::Vec3::new(1.5, 64.0, 1.5),
-                )
-                .unwrap(),
-            );
+            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                sunrise_core::geometry::Vec3::new(1.5, 64.0, 1.5),
+            ));
             game.level.player_uuid = Some(sunrise_sim::lan::playerdata::uuid_ints(7));
             game.server.lan_acting_uuid = Some(7);
             game.server.lan_acting_name = Some("pickup_post".into());

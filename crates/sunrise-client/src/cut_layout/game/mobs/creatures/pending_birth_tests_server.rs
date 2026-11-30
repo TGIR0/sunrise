@@ -56,7 +56,7 @@ fn baby_slot_replacement_does_not_publish_on_engine_unwind() {
             assert!(observed.load(Ordering::Relaxed));
             assert_eq!(game.persist.uuids.len(), uuids, "the baby's UUID is gone");
             assert_eq!(game.entity_attachments.len(), attachments);
-            assert_eq!(game.mobs.len(), 2, "only the parents joined");
+            assert_eq!(game.entities.mobs.len(), 2, "only the parents joined");
         },
     );
 }
@@ -75,12 +75,12 @@ fn panicking_spawn_listeners_lose_cancellation_but_keep_direct_child_edits() {
             let mut dying = cube(game, "minecraft:slime", 4, SEED);
             game.split_cube_children(&mut dying);
             assert_eq!(
-                game.common.mobs.len(),
+                game.common.entities.mobs.len(),
                 2,
                 "the cancellation was not applied"
             );
-            assert_eq!(game.common.mobs[0].yaw, 1.0);
-            assert_eq!(game.common.mobs[1].yaw, YAWS[2]);
+            assert_eq!(game.common.entities.mobs[0].yaw, 1.0);
+            assert_eq!(game.common.entities.mobs[1].yaw, YAWS[2]);
         },
     );
     with_baby(
@@ -132,9 +132,9 @@ fn breeding_spawns_after_parent_host_edit_and_cancel_resets_both_parents() {
             let baby = find(game, child.expect("parent host edit must not abort birth"));
             assert_eq!(baby.kind.id, "minecraft:cow");
             assert_eq!(baby.extra.age, -24000);
-            assert_eq!(find(game, parent).position.x, 2.0);
+            assert_eq!(find(game, parent).core.position.x, 2.0);
             // Post-event snap tracks the live parent after listener teleport and zeroes yaw/pitch.
-            assert_eq!(baby.position, Vec3::new(2.0, 64.0, 0.0));
+            assert_eq!(baby.core.position, Vec3::new(2.0, 64.0, 0.0));
             assert_eq!(baby.yaw, 0.0);
             assert_eq!(baby.head_pitch, 0.0);
             for id in [parent, partner] {
@@ -160,7 +160,7 @@ fn breeding_spawns_after_parent_host_edit_and_cancel_resets_both_parents() {
             let (parent, partner, child) = breed_pair(game, "minecraft:cow");
             assert_eq!(child, None);
             assert!(
-                game.common.mobs.iter().all(|m| m.extra.age >= 0),
+                game.common.entities.mobs.iter().all(|m| m.extra.age >= 0),
                 "no baby joined"
             );
             for id in [parent, partner] {
@@ -184,7 +184,7 @@ fn cancelled_split_spawns_nothing_but_keeps_the_construction_draws() {
             let next_id = game.server.next_entity;
             game.split_cube_children(&mut dying);
             assert!(
-                game.common.mobs.is_empty(),
+                game.common.entities.mobs.is_empty(),
                 "a cancelled split spawns no child"
             );
             assert_eq!(
@@ -297,22 +297,22 @@ fn edit_remove_push_commits_a_c_d_once() {
             // [A, C, D]: A with yaw 90, C the vanilla third child, D pushed.
             assert_eq!(kids.len(), 3);
             assert_eq!(kids[0].yaw, 90.0);
-            assert_eq!(kids[0].id, first);
+            assert_eq!(kids[0].core.id, first);
             assert_eq!(
-                kids[1].position.x.to_bits(),
+                kids[1].core.position.x.to_bits(),
                 (AT[0] - SPLIT_DISPLACEMENT).to_bits()
             );
-            assert_eq!(kids[1].position.y.to_bits(), (AT[1] + 0.5).to_bits());
+            assert_eq!(kids[1].core.position.y.to_bits(), (AT[1] + 0.5).to_bits());
             assert_eq!(
-                kids[1].position.z.to_bits(),
+                kids[1].core.position.z.to_bits(),
                 (AT[2] + SPLIT_DISPLACEMENT).to_bits()
             );
             assert_eq!(kids[1].yaw, YAWS[2]);
-            assert_eq!(kids[1].id, first + 2);
-            assert_eq!(kids[2].position.x, 3.0);
-            assert_eq!(kids[2].position.y, 70.0);
+            assert_eq!(kids[1].core.id, first + 2);
+            assert_eq!(kids[2].core.position.x, 3.0);
+            assert_eq!(kids[2].core.position.y, 70.0);
             assert_eq!(kids[2].yaw, 12.0);
-            assert_eq!(kids[2].id, first + 3);
+            assert_eq!(kids[2].core.id, first + 3);
             assert_eq!(kids[2].extra.size, 2);
         },
     );

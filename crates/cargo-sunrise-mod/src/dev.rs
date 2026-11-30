@@ -1,8 +1,8 @@
-//! `build` and `run` for a native mod, with no launcher: the pinned SDK's compiled slices fetched
-//! and verified into a per-user cache, the Rust the SDK names, then the same compile the launcher's
-//! `native-build` runs (`sunrise_native_build::contract::run`, docs/modding/src/reference/sdk/08-native-build.md),
-//! and for `run` the result staged beside the SDK's game executable and started.
-use crate::sdk_fetch::{self, Base, CacheStamp};
+//! `build` and `run` for a native mod: fetch and verify the pinned SDK's compiled slices into a
+//! per-user cache, use the Rust the SDK names, and compile with the native builder
+//! (docs/modding/src/reference/sdk/08-native-build.md). `run` stages the result beside the SDK's
+//! game executable and starts it.
+use crate::sdk_fetch::{self, Base, CacheStamp, VerifiedSurface};
 use std::collections::BTreeMap;
 use std::fs;
 use sunrise_mod_package::Package;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use sunrise_mod_package::sdk::{self, Index};
 use sunrise_native_build::{
-    Bundle,
+    BuildDiagnostics, Bundle, Timings,
     api::Project,
     contract,
     library_record::Library,
@@ -192,15 +192,11 @@ pub(crate) struct NativeSdk {
     pub rust: Unpacked,
     base: Base,
     dir: PathBuf,
-    metadata: PathBuf,
+    surface: VerifiedSurface,
     stamp: CacheStamp,
 }
 
 impl NativeSdk {
-    pub(super) fn surface(&self) -> PathBuf {
-        self.metadata.join(sdk_fetch::SURFACE)
-    }
-
     fn slices(&self, side: sdk::Side, route: Route) -> Result<prebuilt::Package, String> {
         sdk_fetch::fetch_slices(
             &self.base,
@@ -218,6 +214,7 @@ impl NativeSdk {
         bundles: &[Bundle],
         plan: &contract::Plan,
         events: &mut Events,
+        diagnostics: BuildDiagnostics,
     ) -> Result<(), String> {
         let mut needs_tool = false;
         for bundle in bundles {
@@ -227,11 +224,18 @@ impl NativeSdk {
             }
         }
         if needs_tool {
+            if diagnostics.stderr == sunrise_native_build::CompilerStderr::Mirror {
+                return Err(format!(
+                    "SDK build {} compiles this mod's lower-crate copies with its own pinned tool, \
+                     which cannot show compiler output while it runs; use a newer SDK build or drop --verbose.",
+                    self.index.build.commit
+                ));
+            }
             let (_temporary, tool) =
                 sdk_fetch::fetch_tool(&self.base, &self.index, &self.rust.target, &self.dir)?;
-            events.run_tool(&tool, plan)
+            events.run_tool(&tool, plan, diagnostics)
         } else {
-            contract::run(plan, &mut std::io::empty(), events)
+            contract::run(plan, &mut std::io::empty(), events, diagnostics)
         }
     }
 }
@@ -246,11 +250,10 @@ fn native_sdk_from(
 ) -> Result<NativeSdk, String> {
     let stamp = CacheStamp::new(build, keys);
     let dir = sdk_fetch::cache_root(cache, build, &stamp);
-    let (index, metadata) = {
+    let metadata = dir.join(sdk_fetch::METADATA_DIR);
+    let (index, surface) = {
         let _lock = sdk_fetch::cache_lock(&dir, &["metadata", stamp.as_str()])?;
-        let metadata = dir.join(sdk_fetch::METADATA_DIR);
-        let index = sdk_fetch::fetch_index(&base, keys, build, &metadata, false)?;
-        (index, metadata)
+        sdk_fetch::fetch_metadata(&base, keys, build, &metadata)?
     };
     let rust = rust(&index.toolchain.rust, target, cache.join("cargo-home"))?;
     Ok(NativeSdk {
@@ -258,7 +261,7 @@ fn native_sdk_from(
         rust,
         base,
         dir,
-        metadata,
+        surface,
         stamp,
     })
 }
@@ -309,6 +312,7 @@ pub(crate) struct Built {
     binary: PathBuf,
     crate_name: String,
     libraries: Vec<PathBuf>,
+    packages: Vec<contract::PackageFile>,
     records: Vec<Library>,
     /// Revision for the package manifest: checked for mixins, inherited when they are unused.
     pub(crate) mixins: String,
@@ -325,16 +329,22 @@ struct Events {
 
 impl Events {
     /// Run the verified SDK tool using the native-build contract. The plan already answers consent.
-    fn run_tool(&mut self, tool: &Path, plan: &contract::Plan) -> Result<(), String> {
+    fn run_tool(
+        &mut self,
+        tool: &Path,
+        plan: &contract::Plan,
+        diagnostics: BuildDiagnostics,
+    ) -> Result<(), String> {
         let mut input = serde_json::to_vec(plan).map_err(|e| e.to_string())?;
         input.push(b'\n');
         let describe = |error: std::io::Error| format!("{}: {error}", tool.display());
-        let mut child = Command::new(tool)
+        let mut command = Command::new(tool);
+        command
             .arg("native-build")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(describe)?;
+            .stdout(Stdio::piped());
+        diagnostics.configure(&mut command);
+        let mut child = command.spawn().map_err(describe)?;
         let sent = child.stdin.take().expect("piped stdin").write_all(&input);
         let received = std::io::copy(&mut child.stdout.take().expect("piped stdout"), self);
         let status = child.wait().map_err(describe)?;
@@ -375,6 +385,7 @@ struct Prepared {
     plan: contract::Plan,
     sdk: NativeSdk,
     staged: Vec<Bundle>,
+    route: Route,
     id: String,
     crate_name: String,
     mixins: String,
@@ -442,7 +453,9 @@ fn prepare(
     let registry = matches!(Route::of(std::slice::from_ref(cargo)), Route::Registry);
     let side = sunrise_native_build::prebuilt::side(target.into());
     let cache = cache_dir()?;
-    let dependencies = libraries::Libraries::read(
+    let sdk_builtin_root = project.join(".sunrise/sdk/api/builtin");
+    let sdk_builtins = libraries::discover_sdk_builtins(&[sdk_builtin_root.as_path()]);
+    let dependencies = libraries::Libraries::read_with_sdk_builtins(
         &bundle.manifest,
         with,
         match target {
@@ -450,6 +463,7 @@ fn prepare(
             contract::TargetName::Server => sunrise_mod_package::manifest::Side::Server,
         },
         &cache,
+        sdk_builtins,
     )?;
     let work = work_dir(&cache, &id, project);
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -526,7 +540,8 @@ fn prepare(
         .map(sunrise_native_build::api::Project::read)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    let slices = sdk.slices(side, Route::of(&projects))?;
+    let route = Route::of(&projects);
+    let slices = sdk.slices(side, route)?;
     let rust = sdk.rust.clone();
     // A stable source path keeps the native builder's Cargo stage and fingerprints reusable.
     let mods = work.join("input");
@@ -550,6 +565,7 @@ fn prepare(
         },
         sdk,
         staged,
+        route,
         id,
         crate_name,
         mixins,
@@ -567,7 +583,8 @@ pub(crate) fn check(cargo: &Project<'_>, package: &Package, with: &[&Path]) -> R
         contract::TargetName::Client,
         false,
     )?;
-    contract::check_rust(&prepared.plan).map_err(|error| prepared.failed(error))
+    contract::check_rust(&prepared.plan, BuildDiagnostics::default().with_env())
+        .map_err(|error| prepared.failed(error))
 }
 
 /// Compiles the project and its libraries against the project's pinned SDK.
@@ -578,6 +595,7 @@ pub(crate) fn build(
     update_lock: bool,
     target: contract::TargetName,
     release_check: bool,
+    diagnostics: BuildDiagnostics,
 ) -> Result<Built, String> {
     let prepared = prepare(cargo, package, with, update_lock, target, release_check)?;
     let id = &prepared.id;
@@ -585,11 +603,17 @@ pub(crate) fn build(
     let mut events = Events::default();
     prepared
         .sdk
-        .compile(&prepared.staged, &prepared.plan, &mut events)
+        .compile(
+            &prepared.staged,
+            &prepared.plan,
+            &mut events,
+            diagnostics.with_env(),
+        )
         .map_err(failed)?;
     let Some(contract::Event::Built {
         binary,
         libraries,
+        packages,
         records,
         ..
     }) = events.built
@@ -612,6 +636,23 @@ pub(crate) fn build(
                 record.file
             ))
         })?;
+    if diagnostics.timings == Timings::Html {
+        if prepared.route == Route::Registry {
+            // A successful timed Cargo build writes under the target directory that returned
+            // this mod's library (`target/<triple>/release/<library>`), including for a pinned tool.
+            let report = library
+                .ancestors()
+                .nth(3)
+                .map(|target| target.join("cargo-timings/cargo-timing.html"))
+                .filter(|report| report.is_file());
+            match report {
+                Some(report) => eprintln!("Cargo timings: {}", report.display()),
+                None => eprintln!("Cargo did not leave a timings report; see the build log."),
+            }
+        } else {
+            eprintln!("No Cargo timings: this build route did not run Cargo.");
+        }
+    }
     println!(
         "Built {}\nBuild log: {}",
         library.display(),
@@ -621,6 +662,7 @@ pub(crate) fn build(
         binary,
         crate_name: prepared.crate_name.clone(),
         libraries,
+        packages,
         records,
         mixins: prepared.mixins.clone(),
         prepared,
@@ -680,7 +722,15 @@ pub(crate) fn run(
     )?;
     let bundle = project_bundle(project, mod_package)?;
     let cargo = Project::read(&bundle).map_err(|e| e.to_string())?;
-    let built = build(&cargo, mod_package, with, false, target, false)?;
+    let built = build(
+        &cargo,
+        mod_package,
+        with,
+        false,
+        target,
+        false,
+        BuildDiagnostics::default(),
+    )?;
     let mut staged = fs::read_dir(&built.prepared.plan.mods)
         .map_err(|e| e.to_string())?
         .map(|entry| {
@@ -717,6 +767,13 @@ pub(crate) fn run(
             .ok_or("the build named no game program")?,
     );
     copy(&built.binary, &executable)?;
+    for pkg in &built.packages {
+        let dest = app.join(&pkg.relative);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        copy(&pkg.source, &dest)?;
+    }
     for library in &built.libraries {
         copy(
             library,

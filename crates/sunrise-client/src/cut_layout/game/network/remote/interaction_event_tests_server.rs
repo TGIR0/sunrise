@@ -491,7 +491,7 @@ fn air_event_skips_the_item_and_consuming_results_end_the_click() {
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            game.mobs.push(sunrise_sim::mobs::Mob::new(
+            game.entities.mobs.push(sunrise_sim::mobs::Mob::new(
                 42,
                 kind,
                 Vec3::new(0.5, 64.0, 5.5),
@@ -1303,7 +1303,11 @@ fn resource_gated_unknown_held_item_forced_use_predicts_pass_without_a_swing() {
         let stack = ItemStack::new("minecraft:pig_spawn_egg", 2);
         assert!(mod_api::__private::item_key(&stack.item).is_some());
         let mut items = game.items().clone();
-        assert!(items.items.remove(&stack.item).is_some());
+        assert!(
+            Arc::make_mut(&mut items.items)
+                .remove(&stack.item)
+                .is_some()
+        );
         game.server_items = Some(Arc::new(items));
         assert!(game.items().get(&stack.item).is_none());
         let common = game.common_mut();

@@ -1,19 +1,16 @@
 //! Placement-state reads, placement writes and the `Block.setPlacedBy` step.
 use mod_api::{
-    BlockFace, BlockKey, BlockUpdateFlags, HookId, LevelRef, LevelWriteError, PlacementStateError,
-    PlayerRef, PlayerWorldRefusal as Refusal,
+    BlockFace, BlockUpdateFlags, HookId, LevelRef, LevelWriteError, PlayerRef,
+    PlayerWorldRefusal as Refusal,
 };
-use sunrise_core::{geometry::Vec3, position::BlockPos};
+use sunrise_core::position::BlockPos;
 use sunrise_gameplay_common::game::{
     api_values::block_state::block_listens, native_server::PlayerRead,
     native_world_read_common::block_face_direction,
 };
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
-use sunrise_world::{
-    level::{PlacementContext, classes::Class},
-    registry::BlockStateId,
-};
+use sunrise_world::{level::classes::Class, registry::BlockStateId};
 
 /// A placement's write flags: neighbours and clients told, shapes updated unless known.
 fn placement_flags(update_neighbour_shapes: bool) -> BlockUpdateFlags {
@@ -203,59 +200,6 @@ impl crate::game::ServerGame<'_> {
         }
         self.set_placed_by(pos, None, stack)
             .map_err(|_| Refusal::PlacementChanged)
-    }
-    pub(in crate::game) fn level_state_for_placement(
-        &mut self,
-        level: LevelRef,
-        block: BlockKey,
-        context: &mod_api::PlacementContext,
-    ) -> Result<Option<BlockStateId>, PlacementStateError> {
-        let world = self.native_level_world_result(level)?;
-        if level.dimension() != self.common.dim.key() {
-            return Err(PlacementStateError::Unavailable);
-        }
-        let BlockPos { x, y, z } = context.pos;
-        let Some(source) =
-            sunrise_gameplay_common::game::api_values::placement_source_into_engine(context.source)
-        else {
-            return Ok(None);
-        };
-        if !context.hit.iter().all(|n| n.is_finite())
-            || !(-30_000_000..30_000_000).contains(&x)
-            || !(-30_000_000..30_000_000).contains(&z)
-            || !world.is_loaded_at(x, y, z)
-        {
-            return Ok(None);
-        }
-        let Some(block) = sunrise_gameplay_common::game::api_values::behavior_block(
-            block,
-            self.common.res.behaviours(),
-        ) else {
-            return Ok(None);
-        };
-        let item = match context.item {
-            Some(key) => {
-                let Some(item) = mod_api::__private::item_key_id(key) else {
-                    return Ok(None);
-                };
-                item
-            }
-            None => "",
-        };
-        self.preview_state_for_placement(
-            block,
-            &PlacementContext {
-                pos: context.pos,
-                hit_pos: context.hit_pos,
-                face: context.face,
-                hit: Vec3::new(context.hit[0], context.hit[1], context.hit[2]),
-                inside: context.inside,
-                source,
-                item: item.to_owned(),
-                replace_clicked: context.replace_clicked,
-            },
-        )
-        .map_err(sunrise_gameplay_common::game::api_values::placement_refusal_into_api)
     }
 
     /// A chosen state written as a placement writes it, then `Block.setPlacedBy`, with no

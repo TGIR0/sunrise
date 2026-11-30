@@ -46,6 +46,42 @@ pub struct OpenNativeScreen {
     pub detached: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl OpenNativeScreen {
+    /// A shown screen of mod menu `name` for the open window `window` of `generation`, keyed to
+    /// `key`, with one slot at `(8, 18)`.
+    pub fn shown_for_test(name: &str, window: i32, generation: u64, key: Pos) -> Self {
+        Self {
+            menu: OpenNativeMenu {
+                key,
+                window,
+                generation,
+                name: name.into(),
+                title: None,
+                block: None,
+                pos: None,
+                mod_type: None,
+                data: Vec::new(),
+            },
+            slot_moves: Default::default(),
+            layout_revision: 0,
+            screen: mod_api::__private::OwnedMenuScreen::new(
+                "sub_screen_test",
+                0,
+                mod_api::MenuScreen::new(mod_api::MenuScreenLayout {
+                    slots: vec![Some(mod_api::ScreenSlot {
+                        position: [8.0, 18.0],
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                }),
+            ),
+            shown: true,
+            detached: false,
+        }
+    }
+}
+
 /// The menu the screen presents: where its slots are stored, the opener,
 /// and the window's live data.
 pub struct OpenNativeMenu {
@@ -204,10 +240,17 @@ impl OpenNativeScreen {
             .map_or(36, sunrise_level::containers::ModMenuType::player_slots)
     }
 
+    /// The armour and off-hand slots after the inventory (`player_equipment`): 5 or none.
+    fn equipment_slots(&self) -> usize {
+        self.menu
+            .mod_type
+            .map_or(0, sunrise_level::containers::ModMenuType::equipment_slots)
+    }
+
     /// Where the screen declared menu slot `slot` (container slots, then the
-    /// player's main inventory and hotbar, as `AbstractContainerMenu.slots`
-    /// holds them): Some(None) for a container slot declared inactive, None
-    /// for no such slot.
+    /// player's main inventory and hotbar, then its armour from head to feet and
+    /// off hand, as `AbstractContainerMenu.slots` holds them): Some(None) for a
+    /// container slot declared inactive, None for no such slot.
     pub fn declared_slot(&self, slot: usize) -> Option<Option<[f32; 2]>> {
         let layout = self.layout();
         if let Some(declared) = layout.slots.get(slot) {
@@ -215,7 +258,11 @@ impl OpenNativeScreen {
         }
         let player = slot - layout.slots.len();
         if player >= self.player_slots() {
-            return None;
+            return match player - self.player_slots() {
+                n if n >= self.equipment_slots() => None,
+                n @ 0..4 => Some(Some([layout.armor_x, layout.armor_y + n as f32 * 18.0])),
+                _ => Some(Some([layout.offhand_x, layout.offhand_y])),
+            };
         }
         let (column, row_y) = if player < MAIN_INVENTORY_SLOTS {
             (player % 9, layout.inventory_y + (player / 9) as f32 * 18.0)
@@ -247,6 +294,23 @@ impl OpenNativeScreen {
             .position(menu_slot, self.declared_slot(menu_slot)?)
     }
 
+    /// Menu slot of the screen's equipment slot `slot` (500 to 503 the armour from head to
+    /// feet, 504 the off hand), None when the menu shows no equipment.
+    fn equipment_menu_slot(&self, slot: usize) -> Option<usize> {
+        let n = slot
+            .checked_sub(500)
+            .filter(|&n| n < self.equipment_slots())?;
+        Some(self.layout().slots.len() + self.player_slots() + n)
+    }
+
+    /// Where this frame puts equipment slot `slot` (500..505), as
+    /// [`Self::player_slot_position`] does an inventory slot.
+    pub fn equipment_slot_position(&self, slot: usize) -> Option<[f32; 2]> {
+        let menu_slot = self.equipment_menu_slot(slot)?;
+        self.slot_moves
+            .position(menu_slot, self.declared_slot(menu_slot)?)
+    }
+
     pub(in crate::game) fn visible_container_slots(&self) -> impl Iterator<Item = usize> + '_ {
         let base = self.container_slot_base();
         self.layout()
@@ -264,6 +328,10 @@ impl OpenNativeScreen {
         (0..self.player_slots())
             .filter(move |&slot| self.player_slot_position(slot).is_some())
             .chain(self.visible_container_slots())
+            .chain(
+                (500..500 + self.equipment_slots())
+                    .filter(move |&slot| self.equipment_slot_position(slot).is_some()),
+            )
     }
 }
 

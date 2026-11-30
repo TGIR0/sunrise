@@ -87,7 +87,6 @@ fn player_pearl_keeps_acting_context_cancellation_and_mutable_damage() {
     run_player_pearl_keeps_acting_context_cancellation_and_mutable_damage();
 }
 
-#[allow(unused_imports)]
 pub(crate) use crate::game::server_side::creatures_server::mob_pearl_hook_tests::run_player_pearl_keeps_acting_context_cancellation_and_mutable_damage;
 
 #[test]
@@ -110,7 +109,7 @@ pub(crate) fn run_mob_pearls_use_the_hook_and_recheck_listener_writes_without_pl
         }),
     )]
     .into();
-    mod_platform::testing::with_mods(mods, || {
+    mod_api::testing::engine_platform::with_mods(mods, || {
         with_resident_game(|game| {
             game.options.dedicated = Some(Vec::new());
             for action in 0..4 {
@@ -122,22 +121,22 @@ pub(crate) fn run_mob_pearls_use_the_hook_and_recheck_listener_writes_without_pl
                 mob.head_pitch = -12.0;
                 mob.previous_yaw = -10.0;
                 mob.previous_head_pitch = 20.0;
-                mob.velocity = Vec3::new(0.5, -0.25, 0.75);
+                mob.core.velocity = Vec3::new(0.5, -0.25, 0.75);
                 mob.fall_distance = 9.0;
                 let health = mob.health;
-                game.mobs.push(mob);
+                game.entities.mobs.push(mob);
                 let mut pearl = Projectile::new(
                     ProjectileKind::EnderPearl,
                     Vec3::new(6.0, 75.0, 6.0),
                     Some(Who::Mob(id)),
                 );
-                pearl.id = 100 + id;
+                pearl.core.id = 100 + id;
                 let mut expected_random = game.world.random.clone();
                 game.projectile_hit(
                     &pearl,
                     Hit::Block {
                         pos: [6, 75, 6],
-                        at: pearl.position,
+                        at: pearl.core.position,
                         face: [0; 3],
                     },
                 )
@@ -147,27 +146,37 @@ pub(crate) fn run_mob_pearls_use_the_hook_and_recheck_listener_writes_without_pl
                     expected_random.next_long(),
                     "mob pearl handling makes no player endermite draw"
                 );
-                let mob = game.mobs.iter().find(|m| m.id == id && !m.removed);
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed);
                 match action {
                     0 => {
                         let m = mob.unwrap();
-                        assert_eq!(m.position, from);
+                        assert_eq!(m.core.position, from);
                         assert_eq!(m.fall_distance, 9.0);
                     }
                     1 => {
                         let m = mob.unwrap();
-                        assert_eq!(m.position, Vec3::new(12.0, 80.0, -4.0));
-                        assert_eq!(m.velocity, Vec3::ZERO);
+                        assert_eq!(m.core.position, Vec3::new(12.0, 80.0, -4.0));
+                        assert_eq!(m.core.velocity, Vec3::ZERO);
                         assert_eq!(m.fall_distance, 0.0);
                         assert_eq!((m.yaw, m.head_pitch), (37.0, -12.0));
                         assert_eq!((m.previous_yaw, m.previous_head_pitch), (37.0, -12.0));
                         assert_eq!(m.health, health);
                     }
-                    2 => assert_eq!(mob.unwrap().position, Vec3::new(3.0, 70.0, 3.0)),
+                    2 => assert_eq!(mob.unwrap().core.position, Vec3::new(3.0, 70.0, 3.0)),
                     3 => assert!(mob.is_none()),
                     _ => unreachable!(),
                 }
-                assert!(!game.mobs.iter().any(|m| m.species() == Species::Endermite));
+                assert!(
+                    !game
+                        .entities
+                        .mobs
+                        .iter()
+                        .any(|m| m.species() == Species::Endermite)
+                );
                 assert_eq!(
                     *command_teleports.lock().unwrap(),
                     if action < 2 { vec![] } else { vec![42] },

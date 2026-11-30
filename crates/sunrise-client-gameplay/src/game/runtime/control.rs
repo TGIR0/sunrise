@@ -22,7 +22,7 @@ pub(in crate::game) const PROTOCOL: &str = "0.1.0";
 /// The command groups the game serves, as `help` chains them: what `hello` reports as its features.
 pub(in crate::game) const FEATURES: &[&str] = &[
     "game", "station", "blocks", "lan", "friends", "render", "sculk", "agent", "ui", "options",
-    "events", "saves", "pad",
+    "events", "saves",
 ];
 
 /// `hello`: the protocol the socket speaks, the game's release and the command groups it serves.
@@ -60,7 +60,7 @@ pub(in crate::game) const HELP: &[&str] = &[
     "chat TEXT                      send a chat line or /command as if typed",
     "type TEXT                      type into the open chat box (key enter tap sends)",
     "chat-log [N]                   the newest N chat messages (default 10)",
-    "options [PAGE]                 open the options (video sound controls keybinds mouse chat accessibility language font packs mods graphics graphics-advanced graphics-hdr video-vanilla)",
+    "options [PAGE]                 open the options (video sound controls keybinds mouse chat accessibility language font packs mods shader-packs extras sunrise agent)",
     "stats [reset] [raw]            frame-time summary since the last reset (raw: every frame time too)",
     "profile [client|server] start|stop|status|mark NAME  capture the performance of the window and, in single player, its server thread to reports/ (sunrise-ctl profile --help)",
     "narration                      the narrator's status and the last messages it was asked to say",
@@ -563,7 +563,6 @@ impl crate::game::ClientGame<'_> {
                 .chain(super::options::CONTROL_HELP)
                 .chain(super::events::HELP)
                 .chain(super::saves_control::HELP)
-                .chain(super::pad::HELP)
                 .chain(super::input_trace::HELP)
                 .chain(super::repro::HELP)
                 .collect::<Vec<_>>() }))),
@@ -796,13 +795,12 @@ impl crate::game::ClientGame<'_> {
                 }
                 ok()
             }
-            // The real event, so focus loss reaches all that a window's does (the radial menu
-            // cancels, held keys go).
-            "pad" if words.get(1) == Some(&"focus") => {
-                let focused = match arg(2)? {
+            // Deliver a real window focus event so focus loss/gain reaches every listener.
+            "window-focus" => {
+                let focused = match arg(1)? {
                     "true" => true,
                     "false" => false,
-                    _ => return Err("pad focus true|false".into()),
+                    _ => return Err("window-focus true|false".into()),
                 };
                 let id = self
                     .client
@@ -818,7 +816,6 @@ impl crate::game::ClientGame<'_> {
                 );
                 ok()
             }
-            "pad" => Ok(Some(self.pad_command(&words)?)),
             "key" => {
                 let key = key_code(arg(1)?).ok_or_else(|| format!("unknown key {}", words[1]))?;
                 let action = arg(2)?;
@@ -827,11 +824,6 @@ impl crate::game::ClientGame<'_> {
                         "key action must be down, up, tap or repeat, not {action}"
                     )
                     .into());
-                }
-                if action != "up" {
-                    self.input_keyboard_used();
-                    // As a window's key press: the radial menu closes, and the key goes on.
-                    self.pad_radial_cancel();
                 }
                 if self.observed_screen_view().is_none()
                     && !self.title_input_active()
@@ -962,28 +954,33 @@ impl crate::game::ClientGame<'_> {
                     )
                     .into());
                 }
-                // As a window's click: the radial menu closes, and the click goes on.
-                if arg(2)? != "up" {
-                    self.pad_radial_cancel();
-                }
                 let action = arg(2)?;
-                if matches!(action, "down" | "click") {
-                    self.mod_mappings_button(button, true);
-                }
-                if matches!(action, "up" | "click") {
-                    self.mod_mappings_button(button, false);
-                }
                 let input = sunrise_client::keybinds::mouse_name(button);
+                let glfw_btn = crate::game::client_side::key_codes::glfw_button(button);
+                let glfw_mods =
+                    crate::game::client_side::key_codes::glfw_modifiers(self.client.modifiers);
+                let mut dispatch_mouse = |pressed: bool| -> Result<()> {
+                    let mut canceled = false;
+                    self.native_mouse_button_pre(glfw_btn, pressed, glfw_mods, &mut canceled);
+                    if !pressed {
+                        self.mod_mappings_button(button, false);
+                    }
+                    if canceled {
+                        return Ok(());
+                    }
+                    if pressed {
+                        self.mod_mappings_button(button, true);
+                    }
+                    self.mapped_mouse_event_from(button, &input, pressed, Source::Agent)?;
+                    self.native_mouse_button_post(glfw_btn, pressed, glfw_mods);
+                    Ok(())
+                };
                 match action {
-                    "down" => {
-                        self.mapped_mouse_event_from(button, &input, true, Source::Agent)?;
-                    }
-                    "up" => {
-                        self.mapped_mouse_event_from(button, &input, false, Source::Agent)?;
-                    }
+                    "down" => dispatch_mouse(true)?,
+                    "up" => dispatch_mouse(false)?,
                     "click" => {
-                        self.mapped_mouse_event_from(button, &input, true, Source::Agent)?;
-                        self.mapped_mouse_event_from(button, &input, false, Source::Agent)?;
+                        dispatch_mouse(true)?;
+                        dispatch_mouse(false)?;
                     }
                     other => {
                         return Err(
@@ -1002,7 +999,7 @@ impl crate::game::ClientGame<'_> {
                 let yaw = arg(1)?.parse::<f32>()?;
                 let pitch = arg(2)?.parse::<f32>()?;
                 // Degrees, as `Entity.turn` degrees.
-                self.turn_player(f64::from(yaw / 0.15), f64::from(pitch / 0.15));
+                self.apply_player_turn(f64::from(yaw / 0.15), f64::from(pitch / 0.15));
                 ok()
             }
             "tp" => {
@@ -1073,7 +1070,7 @@ impl crate::game::ClientGame<'_> {
                 if !(2..=max).contains(&n) {
                     return Err(format!("render distance must be 2..{max}").into());
                 }
-                self.client.settings.render_distance = n;
+                self.client.settings.set_render_distance(n);
                 self.apply_settings();
                 ok()
             }
@@ -1177,7 +1174,22 @@ impl crate::game::ClientGame<'_> {
                 if self.client.remote.is_some() {
                     // As typed into the chat screen: history, then the client chat event.
                     self.handle_chat_input(text);
-                    return ok();
+                    return Ok(Some(json!({
+                        "ok": true,
+                        "chat": self
+                            .remote_chat(5)
+                            .unwrap_or_else(|| self.client.chat_ui.chat.recent_lines(5)),
+                    })));
+                }
+                // Client commands (NeoForge `ClientCommandHandler`) run on title and options
+                // screens too, before any world opens.
+                if let Some(command) = text.strip_prefix('/')
+                    && self.run_client_native_command(command).is_some()
+                {
+                    return Ok(Some(json!({
+                        "ok": true,
+                        "chat": self.client.chat_ui.chat.recent_lines(5),
+                    })));
                 }
                 self.require_world()?;
                 // As if typed: a client mod's command runs before the line
@@ -1251,16 +1263,10 @@ impl crate::game::ClientGame<'_> {
                 use sunrise_client::options_ui::Page;
                 let page = match words.get(1).copied().unwrap_or("main") {
                     "main" => Page::Main,
-                    // `video` keeps its published target, Sunrise's graphics screen (as `graphics`);
-                    // `video-vanilla` is vanilla's Video Settings, which Video Settings... opens.
-                    "video" => Page::Graphics,
-                    "video-vanilla" => Page::Video,
+                    "video" => Page::Video,
                     "sound" => Page::Sound,
                     "controls" => Page::Controls,
                     "keybinds" => Page::KeyBinds,
-                    "controller" => Page::Controller,
-                    "controller-binds" => Page::PadBinds,
-                    "controller-radial" => Page::ControllerRadial,
                     "mouse" => Page::Mouse,
                     "chat" => Page::Chat,
                     "accessibility" => Page::Accessibility,
@@ -1269,9 +1275,6 @@ impl crate::game::ClientGame<'_> {
                     "packs" => Page::Packs,
                     "mods" => Page::Mods,
                     "shader-packs" => Page::ShaderPacks,
-                    "graphics" => Page::Graphics,
-                    "graphics-advanced" => Page::GraphicsAdvanced,
-                    "graphics-hdr" => Page::GraphicsHdr,
                     "extras" => Page::Extras,
                     "credits" => Page::Credits,
                     "sunrise" => Page::Sunrise,
@@ -1690,16 +1693,16 @@ impl crate::game::ClientGame<'_> {
             "day_time": self.world.day_time,
             "music": self.client.music.current(&self.client.audio.0.engine),
             "sounds": self.client.audio.0.census(),
-            "tridents": self.tridents.len(),
-            "rockets": self.rockets.len(),
+            "tridents": self.entities.tridents.len(),
+            "rockets": self.entities.rockets.len(),
             // A client of a server (single player's server thread) knows the
             // carts it was sent.
-            "carts": self.remote_carts().unwrap_or_else(|| self.carts.iter().map(|c| serde_json::json!({"kind": c.kind.id(), "position": [c.position.x, c.position.y, c.position.z], "velocity": [c.velocity.x, c.velocity.y, c.velocity.z]})).collect::<Vec<_>>()),
+            "carts": self.remote_carts().unwrap_or_else(|| self.entities.carts.iter().map(|c| serde_json::json!({"kind": c.kind.id(), "position": [c.core.position.x, c.core.position.y, c.core.position.z], "velocity": [c.core.velocity.x, c.core.velocity.y, c.core.velocity.z]})).collect::<Vec<_>>()),
             "riding": self.riding,
             "using": self.using,
             "render_distance": self.client.streaming.radius,
             "chunks": self.world.chunks.len(),
-            "mobs": self.mobs.len(),
+            "mobs": self.entities.mobs.len(),
             "block_entities": self.world.block_entities.len(),
             "pending_chunks": self.client.streaming.pending() + self.client.pending_uploads.0.len() + self.remote_backlog(),
             "generated_chunks": self.client.streaming.generated_total,
@@ -1732,7 +1735,7 @@ impl crate::game::ClientGame<'_> {
                 (
                     self.common.hook_status(),
                     json!({
-                        "dragon": self.dragon.as_ref().map(|d| json!({
+                        "dragon": self.entities.dragon.as_ref().map(|d| json!({
                             "id": d.id,
                             "position": [d.position.x, d.position.y, d.position.z],
                             "health": d.health,
@@ -1741,12 +1744,12 @@ impl crate::game::ClientGame<'_> {
                             "strafing": Value::Null,
                         })),
                         "players": 0,
-                        "crystals": self.crystals.len(),
-                        "crystal_list": self.crystals.iter().map(|c| json!({
+                        "crystals": self.entities.crystals.len(),
+                        "crystal_list": self.entities.crystals.iter().map(|c| json!({
                             "id": c.id,
                             "position": [c.position.x, c.position.y, c.position.z],
                         })).collect::<Vec<_>>(),
-                        "alive_crystals": self.crystals.len(),
+                        "alive_crystals": self.entities.crystals.len(),
                         "killed": false,
                         "exit_portal": Value::Null,
                         "respawn": Value::Null,
@@ -1765,7 +1768,7 @@ impl crate::game::ClientGame<'_> {
         status["stopped_sounds"] = json!(self.client.audio.0.stopped);
         // Boats, minecarts, armor stands, item frames and paintings.
         status["objects"] = json!(self.objects_status());
-        status["lightning"] = json!({"bolts": self.bolts.len(), "struck": self.client.lightning_seen[0],
+        status["lightning"] = json!({"bolts": self.entities.bolts.len(), "struck": self.client.lightning_seen[0],
             "flashes": self.client.lightning_seen[1], "flash": self.flash});
         // Primed TNT, falling blocks, projectiles, tridents and end crystals.
         status["projectiles"] = json!(self.client_projectiles_status());

@@ -19,20 +19,6 @@ pub(in crate::game) type Pos = (i32, i32, i32);
 /// `Screen.extractRenderState`'s grey for the labels: `-6250336`.
 pub(in crate::game) const LABEL: u32 = 0xFFA0_A0A0;
 
-/// The job of an edit screen's footer button `id`, given the ids of its Done and Cancel.
-pub(in crate::game) fn footer_action(
-    id: u8,
-    done: u8,
-    cancel: u8,
-) -> Option<sunrise_client::widgets::Action> {
-    use sunrise_client::widgets::Action;
-    match id {
-        _ if id == done => Some(Action::Done),
-        _ if id == cancel => Some(Action::Cancel),
-        _ => None,
-    }
-}
-
 /// A widget of an edit screen at GUI pixels.
 pub(in crate::game) enum Item {
     Label {
@@ -59,8 +45,6 @@ pub(in crate::game) enum Item {
         w: f32,
         label: Text,
         active: bool,
-        /// Its job on the screen, for the controller.
-        action: Option<sunrise_client::widgets::Action>,
     },
     /// A multi-line message (`FittingMultiLineTextWidget`), wrapped to `w`
     /// and cut to what fits `h`.
@@ -181,23 +165,23 @@ fn edit_tooltip(
     focus: Option<usize>,
     keyboard: bool,
     virtual_pointer: bool,
-) -> Option<(Vec<Text>, [f32; 4], bool)> {
+) -> Option<(Vec<Text>, [f32; 4], ui::WidgetTooltipPositioner)> {
     let mut hovered = None;
     for item in items {
         if let Item::Edit { index, x, y, w } = item {
             let hover = !virtual_pointer && ui::hovered(cursor, *x, *y, *w, 20.0);
-            let focused = keyboard && focus == Some(*index);
-            if (hover || focused)
+            let is_focused = focus == Some(*index);
+            if let Some(positioner) = ui::widget_tooltip_display(hover, is_focused, keyboard)
                 && let Some(tip) = editor.edit_tooltip(*index)
             {
                 // `Tooltip.splitTooltip` uses 170 GUI pixels, including translated text.
                 let tooltip = (
                     atlas.font.split(&tip, 170.0),
                     [*x, *y, *w, 20.0],
-                    focused && !hover,
+                    positioner,
                 );
                 // `GuiGraphicsExtractor.setTooltipForNextFrame`: the focused widget wins.
-                if focused {
+                if is_focused && keyboard {
                     return Some(tooltip);
                 }
                 hovered = Some(tooltip);
@@ -253,10 +237,107 @@ impl crate::game::ClientGame<'_> {
         }
     }
 
-    pub(in crate::game::client_side) fn close_block_editor(&mut self) {
+    pub fn close_block_editor(&mut self) {
         self.client.block_editor.0 = None;
         self.set_screen(Screen::Playing);
         self.capture(true);
+    }
+
+    /// Test-only helper: open a `Screen::BlockEditor` whose layout has two buttons with identical
+    /// original bounds (`id = 1` "Alpha", `id = 2` "Beta") and a slider (`id = 3` "Gain"), logging
+    /// every native `press(id)` and `slide(id)` invocation for selected-child dispatch tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_test_coincident_block_editor(
+        &mut self,
+        pos: Pos,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        struct CoincidentEditor {
+            log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+            slider: f32,
+            second_slider: f32,
+        }
+        impl Editor for CoincidentEditor {
+            fn edits(&mut self) -> &mut [EditBox] {
+                &mut []
+            }
+            fn items(&self, _entity: &BlockEntity, _w: f32, _h: f32) -> Vec<Item> {
+                vec![
+                    Item::Button {
+                        id: 1,
+                        x: 100.0,
+                        y: 100.0,
+                        w: 80.0,
+                        label: Text::literal("Alpha"),
+                        active: true,
+                    },
+                    Item::Button {
+                        id: 2,
+                        x: 100.0,
+                        y: 100.0,
+                        w: 80.0,
+                        label: Text::literal("Beta"),
+                        active: true,
+                    },
+                    Item::Slider {
+                        id: 3,
+                        x: 100.0,
+                        y: 140.0,
+                        w: 100.0,
+                        label: Text::literal("Gain"),
+                        value: self.slider,
+                    },
+                    Item::Slider {
+                        id: 4,
+                        x: 100.0,
+                        y: 164.0,
+                        w: 100.0,
+                        label: Text::literal("Mix"),
+                        value: self.second_slider,
+                    },
+                ]
+            }
+            fn press(
+                &mut self,
+                _entity: &mut BlockEntity,
+                _pos: Pos,
+                id: u8,
+                _shift: bool,
+                _alt: bool,
+            ) -> Outcome {
+                self.log.lock().unwrap().push(format!("button:{id}"));
+                Outcome::Stay
+            }
+            fn slide(&mut self, id: u8, value: f32) {
+                if id == 4 {
+                    self.second_slider = value;
+                } else {
+                    self.slider = value;
+                }
+                self.log.lock().unwrap().push(format!("slider:{id}"));
+            }
+            fn done(&mut self, _entity: &mut BlockEntity, _pos: Pos) -> Outcome {
+                Outcome::Stay
+            }
+            fn cancel(&mut self, _entity: &mut BlockEntity) {}
+        }
+        use sunrise_level::structure_block::{StructureBlock, StructureMode};
+
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        self.common
+            .world
+            .block_entities
+            .get_or_insert_with(pos, || {
+                BlockEntity::StructureBlock(Box::new(StructureBlock::new(StructureMode::Load)))
+            });
+        self.open_block_editor(
+            pos,
+            Box::new(CoincidentEditor {
+                log: std::sync::Arc::clone(&log),
+                slider: 0.25,
+                second_slider: 0.5,
+            }),
+        );
+        log
     }
 
     /// Run `f` on the open screen with its block entity; the screen closes
@@ -333,20 +414,18 @@ impl crate::game::ClientGame<'_> {
         // widgets before the screen draws its own.
         for item in &items {
             if let Item::Button {
+                id,
                 x,
                 y,
                 w: bw,
                 label,
                 active,
-                action,
-                ..
             } = item
             {
                 let hover = ui::hovered(cursor, *x, *y, *bw, 20.0);
-                if let Some(action) = *action {
-                    sunrise_client::widgets::declare_action(action, [*x, *y, *bw, 20.0], *active);
-                }
-                ui::button(batch, atlas, *x, *y, *bw, 20.0, label, *active, hover);
+                sunrise_client::widgets::with_native_action(u64::from(*id), || {
+                    ui::button(batch, atlas, *x, *y, *bw, 20.0, label, *active, hover);
+                });
             }
         }
         for item in &items {
@@ -373,7 +452,12 @@ impl crate::game::ClientGame<'_> {
                 Item::Edit { index, x, y, w: ew } => {
                     if let Some(edit) = screen.editor.edits().get_mut(*index) {
                         (edit.x, edit.y, edit.width, edit.height) = (*x, *y, *ew, 20.0);
-                        edit.draw(batch, atlas, None);
+                        sunrise_client::widgets::with_native_action(
+                            (2 << 32) | (*index as u64),
+                            || {
+                                edit.draw(batch, atlas, None);
+                            },
+                        );
                     }
                 }
                 Item::Button { .. } => {}
@@ -399,9 +483,11 @@ impl crate::game::ClientGame<'_> {
                 } => {
                     let hover = ui::hovered(cursor, *x, *y, *sw, 20.0);
                     let dragging = screen.dragging.is_some_and(|(d, _, _)| d == *id);
-                    ui::slider(
-                        batch, atlas, *x, *y, *sw, label, *value, hover, true, dragging,
-                    );
+                    sunrise_client::widgets::with_native_action((1 << 32) | u64::from(*id), || {
+                        ui::slider(
+                            batch, atlas, *x, *y, *sw, label, *value, hover, true, dragging,
+                        );
+                    });
                 }
             }
         }
@@ -409,14 +495,14 @@ impl crate::game::ClientGame<'_> {
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Foreground);
         let screen = self.client.block_editor.0.as_ref().unwrap();
         // The focus navigator's pointer is hidden, not an actual mouse hover.
-        let navigation_focus = self.pad_focus_rect();
+        let navigation_focus = self.screen_focus_rect();
         let focus = navigation_focus.map_or(screen.focus, |rect| {
             items.iter().find_map(|item| match item {
                 Item::Edit { index, x, y, w } if [*x, *y, *w, 20.0] == rect => Some(*index),
                 _ => None,
             })
         });
-        if let Some((lines, rect, focused)) = edit_tooltip(
+        if let Some((lines, rect, positioner)) = edit_tooltip(
             atlas,
             screen.editor.as_ref(),
             &items,
@@ -425,11 +511,7 @@ impl crate::game::ClientGame<'_> {
             self.client.narration.input_type().is_keyboard(),
             navigation_focus.is_some(),
         ) {
-            if focused {
-                ui::tooltip_focused(batch, atlas, &lines, rect);
-            } else {
-                ui::tooltip_menu(batch, atlas, &lines, cursor, rect);
-            }
+            ui::tooltip_widget_styled(batch, atlas, &lines, None, positioner, cursor, rect);
         }
     }
 
@@ -498,6 +580,114 @@ impl crate::game::ClientGame<'_> {
             }
         }
         false
+    }
+
+    /// Directly activate the selected BlockEditor child by its bound native action tag without
+    /// coordinate re-hit-testing. Remapped coordinates are used only to interpret slider/edit value.
+    /// `capture_drag` is true only for a live primary-button pointer press, so a programmatic
+    /// `press(id)` never retargets an in-flight physical slider drag.
+    pub(in crate::game) fn block_editor_press_child(
+        &mut self,
+        tag: u64,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+        capture_drag: bool,
+    ) -> bool {
+        let kind = tag >> 32;
+        let payload = (tag & 0xFFFF_FFFF) as usize;
+        let shift = self.has_shift_down();
+        let alt = self.client.keys.raw(&KeyCode::AltLeft);
+        match kind {
+            0 => {
+                let id = payload as u8;
+                self.play_audio_button_click();
+                if let Some(outcome) = self.with_block_editor(|s, e| {
+                    let pos = s.pos;
+                    s.editor.press(e, pos, id, shift, alt)
+                }) {
+                    self.block_editor_outcome(outcome);
+                    true
+                } else {
+                    false
+                }
+            }
+            1 => {
+                let id = payload as u8;
+                let (x, w) = (original_rect[0], original_rect[2]);
+                let value = ui::slider_value(x, w, mapped_cursor.0) as f32;
+                let Some(mut screen) = self.client.block_editor.0.take() else {
+                    return false;
+                };
+                if capture_drag {
+                    screen.dragging = Some((id, x, w));
+                }
+                screen.editor.slide(id, value);
+                self.client.block_editor.0 = Some(screen);
+                true
+            }
+            2 => {
+                let index = payload;
+                let Some(mut screen) = self.client.block_editor.0.take() else {
+                    return false;
+                };
+                let ok = if let Some(edit) = screen.editor.edits().get_mut(index) {
+                    screen.focus = Some(index);
+                    (edit.x, edit.width) = (original_rect[0], original_rect[2]);
+                    edit.click(&self.client.gui.atlas, mapped_cursor.0, false, false);
+                    true
+                } else {
+                    false
+                };
+                self.client.block_editor.0 = Some(screen);
+                ok
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::game) fn block_editor_drag_child(
+        &mut self,
+        tag: u64,
+        mapped_cursor: (f32, f32),
+    ) -> bool {
+        if (tag >> 32) != 1 {
+            return false;
+        }
+        let target_id = (tag & 0xFFFF_FFFF) as u8;
+        if let Some(screen) = self.client.block_editor.0.as_mut()
+            && let Some((id, sx, sw)) = screen.dragging
+            && id == target_id
+        {
+            screen
+                .editor
+                .slide(id, ui::slider_value(sx, sw, mapped_cursor.0) as f32);
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::game) fn block_editor_release_child(&mut self, tag: u64) -> bool {
+        if (tag >> 32) != 1 {
+            return false;
+        }
+        let target_id = (tag & 0xFFFF_FFFF) as u8;
+        self.client
+            .block_editor
+            .0
+            .as_mut()
+            .is_some_and(|screen| match screen.dragging {
+                Some((id, _, _)) if id == target_id => {
+                    screen.dragging = None;
+                    true
+                }
+                _ => false,
+            })
+    }
+
+    pub(in crate::game) fn block_editor_cancel_drag(&mut self) {
+        if let Some(screen) = self.client.block_editor.0.as_mut() {
+            screen.dragging = None;
+        }
     }
 
     /// The cursor moved with a slider held (`AbstractSliderButton.onDrag`).
@@ -800,9 +990,9 @@ mod tests {
                 virtual_pointer,
             )
         };
-        let (lines, rect, focused) = get((20.0, 165.0), None, false, false).unwrap();
+        let (lines, rect, positioner) = get((20.0, 165.0), None, false, false).unwrap();
         assert_eq!(rect, [7.0, 160.0, 98.0, 20.0]);
-        assert!(!focused);
+        assert_eq!(positioner, ui::WidgetTooltipPositioner::Menu);
         assert!(lines.len() > 1);
         assert!(
             lines
@@ -813,24 +1003,33 @@ mod tests {
             lines.iter().map(Text::plain).collect::<Vec<_>>().join(" "),
             "A long explanation of the selection priority that must wrap without losing any of its words."
         );
-        assert!(get((0.0, 0.0), Some(4), true, false).unwrap().2);
+        assert_eq!(
+            get((0.0, 0.0), Some(4), true, false).unwrap().2,
+            ui::WidgetTooltipPositioner::BelowOrAbove
+        );
         assert!(get((0.0, 0.0), Some(4), false, false).is_none());
         // A real hover uses the menu positioner, even when the field has keyboard focus.
-        assert!(!get((20.0, 165.0), Some(4), true, false).unwrap().2);
-        // Keyboard/controller navigation puts a hidden pointer in the field's center.
-        assert!(get((56.0, 170.0), Some(4), true, true).unwrap().2);
+        assert_eq!(
+            get((20.0, 165.0), Some(4), true, false).unwrap().2,
+            ui::WidgetTooltipPositioner::Menu
+        );
+        // Virtual pointer navigation can leave a hidden pointer inside the field's rect.
+        assert_eq!(
+            get((56.0, 170.0), Some(4), true, true).unwrap().2,
+            ui::WidgetTooltipPositioner::BelowOrAbove
+        );
         assert!(get((56.0, 170.0), None, true, true).is_none());
         assert!(get((20.0, 25.0), Some(0), true, false).is_none());
         assert!(get((105.0, 180.0), None, false, false).is_none());
         // A keyboard-focused field overrides a different field's real hover.
-        let (focused_lines, focused_rect, focused) =
+        let (focused_lines, focused_rect, focused_pos) =
             get((120.0, 165.0), Some(4), true, false).unwrap();
         assert_eq!(
             focused_lines.iter().map(Text::plain).collect::<Vec<_>>(),
             lines.iter().map(Text::plain).collect::<Vec<_>>()
         );
         assert_eq!(focused_rect, rect);
-        assert!(focused);
+        assert_eq!(focused_pos, ui::WidgetTooltipPositioner::BelowOrAbove);
     }
 
     #[test]

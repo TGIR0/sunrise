@@ -282,16 +282,16 @@ either.
 
 ### Adding a screen
 
-Draw the screen's Done, Back, Cancel or Apply with `ui::action_button` and the
-`widgets::Action` it performs, or call `widgets::declare_action` if the screen
-draws its own buttons. That is all: nothing else names the screen.
-
-Every control also needs a focus target, or the pad can't reach it. `ui::button` and its kin register
+Every control needs a focus target, or the pad can't reach it. `ui::button` and its kin register
 themselves, as does `settings_shell::foot_button`. `graphics_style::button` and `screen_draw::button` only
 paint, so anything drawn with them, or by hand, needs its own
 `widgets::record` or `widgets::target_as`. A focus screen with any target has no crosshair, so register all
 of it. The `every_screen_has_targets` case of `tools/pad_menu_e2e.py` fails on a focus screen that
 registers nothing, unless its allowlist names it.
+
+The controllers mod classifies each screen's Done, Back, Cancel, Apply, Options, and Exit buttons from
+the screen's registered controls (`ScreenHost::children`), so engine screens do not declare action roles
+separately.
 
 | Action | Pad button | With the button disabled |
 |---|---|---|

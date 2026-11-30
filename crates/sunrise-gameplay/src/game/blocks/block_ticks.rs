@@ -22,8 +22,8 @@ impl crate::game::ServerGame<'_> {
         // ServerChunkCache.tick: the tickets that time out.
         let world = &self.common.world;
         self.server
+            .chunk_ticking
             .tickets
-            .0
             .tick_portal(|ticket| portal_ticket_can_expire(world, ticket));
         self.sync_tick_chunks();
         self.start_ticking_chunks();
@@ -47,8 +47,8 @@ impl crate::game::ServerGame<'_> {
                     [p.position.x + w, p.position.y + h, p.position.z + w],
                 )
             })
-            .chain(self.common.carts.iter().map(|c| {
-                let p = c.position;
+            .chain(self.common.entities.carts.iter().map(|c| {
+                let p = c.core.position;
                 (
                     [p.x - 0.49, p.y, p.z - 0.49],
                     [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -69,7 +69,7 @@ impl crate::game::ServerGame<'_> {
         // the ones a thrown trident is in.
         for p in self
             .common
-            .creatures
+            .entities
             .projectiles
             .iter()
             .filter(|p| p.arrow.is_some())
@@ -77,14 +77,16 @@ impl crate::game::ServerGame<'_> {
             scratch
                 .inside
                 .extend(sunrise_sim::entities::arrows::blocks_inside(
-                    p.previous, p.position,
+                    p.previous,
+                    p.core.position,
                 ));
         }
-        for t in &self.common.tridents {
+        for t in &self.common.entities.tridents {
             scratch
                 .inside
                 .extend(sunrise_sim::entities::arrows::blocks_inside(
-                    t.position, t.position,
+                    t.core.position,
+                    t.core.position,
                 ));
         }
         // BigDripleafBlock.entityInside also asks whether the player stands on
@@ -250,36 +252,46 @@ impl crate::game::ServerGame<'_> {
                 });
             }
             sunrise_level::spans::time("random_ticks", || {
-                for (x, z) in scratch.ticking.drain(..).filter(|_| !debug) {
-                    // The last answer, asked from Y `from` at a world revision:
-                    // the next ticking section. It stands for a later Y up to
-                    // that section's until a block changes; the mask itself is
-                    // retained by tick_chunk_random_masked between callback asks.
-                    let mut last: Option<(u64, i32, Option<i32>)> = None;
+                let _rng =
+                    crate::rng_count::guard_consumer(crate::rng_count::Consumer::RandomBlockTicks);
+                let speed = level.game_rules().random_tick_speed;
+                if debug || speed <= 0 {
+                    scratch.ticking.clear();
+                    return;
+                }
+                let (min_y_limit, max_y_limit) = (level.min_y(), level.max_y());
+                for (x, z) in scratch.ticking.drain(..) {
                     let pos = sunrise_core::position::ChunkPos::new(x, z);
-                    b.tick_chunk_random_masked(level, ticks, pos, |level, from| {
-                        let revision = level.world.revision;
-                        let stands = last.as_ref().is_some_and(|(r, f, next_y)| {
-                            *r == revision && *f <= from && next_y.is_none_or(|y| from <= y)
-                        });
-                        if stands {
-                            return last.as_ref().and_then(|(_, _, next_y)| {
-                                next_y.map(|y| (y, RandomTickMaskUpdate::Keep))
-                            });
-                        }
-                        let next = level.world.chunks.get(&(x, z)).and_then(|chunk| {
-                            level.random_tick_sections.next_masked(
-                                (x, z),
+                    b.tick_chunk_precipitation(level, ticks, pos);
+                    let mut draws = sunrise_sim::random_tick_sections::ChunkDraws::new(
+                        (x, z),
+                        speed,
+                        min_y_limit,
+                        max_y_limit,
+                    );
+                    loop {
+                        // The chunk and its cached `RandomTickMask`s are borrowed only while
+                        // the next candidate is drawn, so the tick of the hit sees the level.
+                        let hit = level.world.chunks.get(&(x, z)).map(|chunk| {
+                            level.random_tick_sections.next_hit(
+                                &mut draws,
                                 chunk,
                                 level.facts,
                                 |id| b.random_tick_candidate(BlockStateId(id)),
-                                from,
+                                ticks,
                             )
                         });
-                        let next_y = next.as_ref().map(|(y, _)| *y);
-                        last = Some((revision, from, next_y));
-                        next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
-                    });
+                        match hit {
+                            Some(Some((p, state))) => b.random_tick_state(level, ticks, p, state),
+                            Some(None) => break,
+                            None => {
+                                while let Some(p) = draws.owed(ticks) {
+                                    b.random_tick(level, ticks, p);
+                                }
+                                break;
+                            }
+                        }
+                    }
                 }
             });
         });
@@ -311,17 +323,24 @@ impl crate::game::ServerGame<'_> {
     /// order is the same every run; vanilla's exact order is its fastutil
     /// table's slot order, which follows that table's whole history.
     pub fn random_tick_chunks(&self, out: &mut Vec<(i32, i32)>) {
-        let levels = self.server.tickets.0.levels();
-        let bounds = levels.random_tick_bounds();
+        let levels = self.server.chunk_ticking.tickets.levels();
         out.clear();
-        out.extend(self.common.world.chunks.keys().copied().filter(|&(x, z)| {
-            if let Some((min_x, min_z, max_x, max_z)) = bounds
-                && (x < min_x || x > max_x || z < min_z || z > max_z)
-            {
-                return false;
-            }
-            levels.random_ticking(x, z) && ticking_chunk(&self.common.world, x, z)
-        }));
+        if let Some(keys) = levels.random_tick_keys() {
+            out.extend(
+                keys.iter()
+                    .copied()
+                    .filter(|&(x, z)| ticking_chunk(&self.common.world, x, z)),
+            );
+            return;
+        }
+        out.extend(
+            self.common
+                .world
+                .chunks
+                .keys()
+                .copied()
+                .filter(|&(x, z)| ticking_chunk(&self.common.world, x, z)),
+        );
         out.sort_unstable();
     }
     /// Track which chunks are ticking (Ticks needs chunk load/unload).
@@ -339,7 +358,7 @@ impl crate::game::ServerGame<'_> {
             self.register_chunk_ticks(key);
         }
         for &key in self.server.tick_chunks.removed() {
-            self.server.random_tick_sections.0.remove(&key);
+            self.server.chunk_ticking.random_tick_sections.remove(&key);
             self.common.portal_sections.remove(&key);
             self.common
                 .block_ticks
@@ -375,6 +394,11 @@ impl crate::game::ServerGame<'_> {
     /// events) happen before the next tick runs, as they do inline in vanilla.
     pub fn tick_scheduled(&mut self) -> Result<()> {
         for fluids in [false, true] {
+            let _rng = crate::rng_count::guard_consumer(if fluids {
+                crate::rng_count::Consumer::ScheduledFluids
+            } else {
+                crate::rng_count::Consumer::ScheduledBlocks
+            });
             let mut laps = sunrise_level::spans::laps();
             let name = if fluids { "tb_fluids" } else { "tb_scheduled" };
             if !self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, fluids)) {

@@ -237,8 +237,8 @@ fn every_walk_family_of_the_entity_lists_fires_its_case() {
                 10.0,
                 0.0,
             );
-            trident.velocity = sunrise_core::geometry::Vec3::new(1.0, 0.0, 0.0);
-            game.tridents.push(trident);
+            trident.core.velocity = sunrise_core::geometry::Vec3::new(1.0, 0.0, 0.0);
+            game.entities.tridents.push(trident);
             // The general row: the declared type's own record, loaded as the
             // game loads one from a save.
             let record = sunrise_gameplay_common::game::general::GeneralEntityRecord {
@@ -321,7 +321,7 @@ fn every_walk_family_of_the_entity_lists_fires_its_case() {
             let _ = game.tick_armor_stands();
             let _ = game.tick_projectiles();
             game.tick_tridents();
-            game.server.tickets.0.update(None);
+            game.server.chunk_ticking.tickets.update(None);
             // Existing residents whose spawn packets were already announced
             // (as the ordered tick's own test sets it): the round's TNT and
             // falling blocks go in the first pass.
@@ -416,7 +416,7 @@ fn the_off_walk_movers_fire_too() {
             // The dragon: off the walk, moved by its own physics-less step.
             spawn_remote_dragon(game, 605, [5.0, 30.0, 5.0], 0.0);
             let off_walk: std::collections::HashSet<u32> = game.entity_ids_off_walk().collect();
-            let dragon_id = game.dragon.as_ref().unwrap().id;
+            let dragon_id = game.entities.dragon.as_ref().unwrap().id;
             assert!(
                 off_walk.contains(&dragon_id),
                 "the dragon is an off-walk mover"
@@ -439,13 +439,10 @@ fn the_off_walk_movers_fire_too() {
                 .as_ref()
                 .is_none_or(|p| p.position.y < 20.0 || p.position.y > 45.0)
             {
-                game.player = Some(
-                    PlayerMotion::new(
-                        game.motion,
-                        sunrise_core::geometry::Vec3::new(5.5, 30.0, 5.5),
-                    )
-                    .unwrap(),
-                );
+                game.player = Some(PlayerMotion::new(
+                    game.motion,
+                    sunrise_core::geometry::Vec3::new(5.5, 30.0, 5.5),
+                ));
             }
             game.player.as_mut().unwrap().velocity =
                 sunrise_core::geometry::Vec3::new(0.5, 0.0, 0.0);
@@ -510,7 +507,7 @@ fn spawn_remote_dragon(
     dragon.join = sunrise_sim::join_seq::JoinSeq::next();
     game.replace_resident_dragon(dragon);
     game.common.place_dragon_parts();
-    if let Some(dragon) = game.dragon.as_mut() {
+    if let Some(dragon) = game.entities.dragon.as_mut() {
         for part in &mut dragon.parts {
             part.1 = part.0;
         }
@@ -551,7 +548,7 @@ fn a_drowning_dolphins_goal_move_fires_too() {
             game.summon_with_nbt("minecraft:dolphin", [5.5, 10.5, 5.5], "{NoAI:0b}")
                 .unwrap_or_else(|e| panic!("summon dolphin: {e:?}"));
             // The air supply low enough that BreathAirGoal takes over.
-            game.mobs[0].air = 0;
+            game.entities.mobs[0].air = 0;
             log.lock().unwrap().clear();
             let _ = game.tick_creatures();
             let heard: Vec<MoveCause> = std::mem::take(&mut *log.lock().unwrap())
@@ -631,25 +628,19 @@ fn a_general_rows_collided_move_writes_its_flags_for_every_cause() {
                 };
                 game.load_listed("mymod:robot", None, None, record.to_tag())
                     .unwrap();
-                let row = game
-                    .resident_entities
-                    .general
-                    .rows
-                    .iter_mut()
-                    .last()
-                    .unwrap();
+                let row = game.entities.general.rows.iter_mut().last().unwrap();
                 row.no_physics = no_physics;
-                let id = row.id;
+                let id = row.core.id;
                 let moved = game
                     .entity_move_by(EntityRef::new(epoch, id), [0.0, -0.4, 0.0], cause)
                     .unwrap();
-                let row = game.resident_entities.general.row(id).unwrap();
+                let row = game.entities.general.row(id).unwrap();
                 assert!(!row.horizontal_collision, "{cause:?}");
-                assert_eq!(row.velocity.x, 0.3, "{cause:?}");
+                assert_eq!(row.core.velocity.x, 0.3, "{cause:?}");
                 if no_physics {
                     assert!((moved[1] + 0.4).abs() < 1.0e-9, "{cause:?}: {moved:?}");
                     assert!(!row.on_ground && !row.vertical_collision, "{cause:?}");
-                    assert_eq!(row.velocity.y, -0.4, "{cause:?}");
+                    assert_eq!(row.core.velocity.y, -0.4, "{cause:?}");
                 } else {
                     assert!((moved[1] + 0.3).abs() < 1.0e-9, "{cause:?}: {moved:?}");
                     assert!(row.on_ground, "{cause:?}");
@@ -657,7 +648,7 @@ fn a_general_rows_collided_move_writes_its_flags_for_every_cause() {
                         row.vertical_collision && row.vertical_collision_below,
                         "{cause:?}"
                     );
-                    assert_eq!(row.velocity.y, 0.0, "{cause:?}");
+                    assert_eq!(row.core.velocity.y, 0.0, "{cause:?}");
                     assert_eq!(row.fall_distance, 0.0, "{cause:?}");
                 }
             }
@@ -721,7 +712,7 @@ fn load_general_row(
         base: Default::default(),
         on_ground: false,
         fall_distance,
-        uuid: [4, 5, 6, game.resident_entities.general.rows.len() as i32],
+        uuid: [4, 5, 6, game.entities.general.rows.len() as i32],
         envelope: sunrise_gameplay_common::game::general::GeneralTypeEnvelope {
             type_key: "mymod:robot".to_owned(),
             payload_version: 3,
@@ -731,13 +722,7 @@ fn load_general_row(
     };
     game.load_listed("mymod:robot", None, None, record.to_tag())
         .unwrap();
-    game.resident_entities
-        .general
-        .rows
-        .iter()
-        .last()
-        .unwrap()
-        .id
+    game.entities.general.rows.iter().last().unwrap().core.id
 }
 
 /// `Entity.move`'s fall-reset ray: a general row that moves a block or more through a block of
@@ -765,7 +750,7 @@ fn a_general_row_moving_through_a_fall_resetting_block_forgets_its_fall() {
                 MoveCause::SelfMovement,
             )
             .unwrap();
-            let row = game.resident_entities.general.row(id).unwrap();
+            let row = game.entities.general.row(id).unwrap();
             assert_eq!(row.fall_distance, 2.0, "reset, then the 2 blocks it went");
             // The same two blocks of open air beside the column keep the fall and add to it.
             let id = load_general_row(game, [9.5, 16.5, 9.5], [0.0; 3], 5.0);
@@ -775,7 +760,7 @@ fn a_general_row_moving_through_a_fall_resetting_block_forgets_its_fall() {
                 MoveCause::SelfMovement,
             )
             .unwrap();
-            let row = game.resident_entities.general.row(id).unwrap();
+            let row = game.entities.general.row(id).unwrap();
             assert_eq!(row.fall_distance, 7.0);
             // Less than a block never casts the ray: the web is crossed, the fall stays.
             let id = load_general_row(game, [5.5, 15.9, 5.5], [0.0; 3], 5.0);
@@ -785,7 +770,7 @@ fn a_general_row_moving_through_a_fall_resetting_block_forgets_its_fall() {
                 MoveCause::SelfMovement,
             )
             .unwrap();
-            let row = game.resident_entities.general.row(id).unwrap();
+            let row = game.entities.general.row(id).unwrap();
             assert!(
                 (row.fall_distance - 5.9).abs() < 1.0e-6,
                 "{}",
@@ -812,7 +797,7 @@ fn a_general_row_landing_on_slime_bounces_and_on_stone_stops() {
                 MoveCause::SelfMovement,
             )
             .unwrap();
-            let row = game.resident_entities.general.row(id).unwrap();
+            let row = game.entities.general.row(id).unwrap();
             assert!(row.on_ground && row.vertical_collision_below);
             if bounces {
                 // (gravity - old.y) * drag * bounce, with no gravity, the fraction 0.75 of an
@@ -820,12 +805,12 @@ fn a_general_row_landing_on_slime_bounces_and_on_stone_stops() {
                 let drag = 1.0 + 0.75 * (f64::from(0.98_f32) - 1.0);
                 let expected = 0.4 * drag * f64::from(0.8_f32);
                 assert!(
-                    (row.velocity.y - expected).abs() < 1.0e-9,
+                    (row.core.velocity.y - expected).abs() < 1.0e-9,
                     "bounced at {}, wanted {expected}",
-                    row.velocity.y
+                    row.core.velocity.y
                 );
             } else {
-                assert_eq!(row.velocity.y, 0.0);
+                assert_eq!(row.core.velocity.y, 0.0);
             }
         });
     }
@@ -847,18 +832,18 @@ fn a_general_row_moving_over_soul_sand_is_slowed() {
                 MoveCause::SelfMovement,
             )
             .unwrap();
-            let row = game.resident_entities.general.row(id).unwrap();
+            let row = game.entities.general.row(id).unwrap();
             assert!(
-                (row.velocity.x - 0.3 * factor).abs() < 1.0e-6,
+                (row.core.velocity.x - 0.3 * factor).abs() < 1.0e-6,
                 "{floor}: {:?}",
-                row.velocity
+                row.core.velocity
             );
             assert!(
-                (row.velocity.z - 0.2 * factor).abs() < 1.0e-6,
+                (row.core.velocity.z - 0.2 * factor).abs() < 1.0e-6,
                 "{floor}: {:?}",
-                row.velocity
+                row.core.velocity
             );
-            assert_eq!(row.velocity.y, -0.05, "{floor}");
+            assert_eq!(row.core.velocity.y, -0.05, "{floor}");
         });
     }
 }

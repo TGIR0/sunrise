@@ -27,6 +27,7 @@ fn history(
     top: &[(&str, f32, f32, u32)],
 ) -> Field {
     Field::SlowHistory(SlowEvent {
+        cpu_unmeasured: false,
         side: CLIENT,
         t,
         unit: Unit::Frame as i32,
@@ -36,6 +37,7 @@ fn history(
         top: top
             .iter()
             .map(|&(name, wall_ms, cpu_ms, depth)| SpanCost {
+                cpu_unmeasured: false,
                 name: text(name),
                 wall_ms,
                 cpu_ms,
@@ -126,12 +128,12 @@ fn the_committed_pacing_fixture_lists_its_slow_frames_slowest_first_with_the_rin
     assert_eq!(
         frames,
         [
-            ("k:30", 300.0, 280.0),
-            ("k:340", 130.0, 18.0),
-            ("k:410", 62.5, 60.0),
-            ("k:120", 45.0, 12.0),
-            ("k:500", 21.0, 5.0),
-            ("k:520", 15.0, 5.0),
+            ("k:30", 300.0, Some(280.0)),
+            ("k:340", 130.0, Some(18.0)),
+            ("k:410", 62.5, Some(60.0)),
+            ("k:120", 45.0, Some(12.0)),
+            ("k:500", 21.0, Some(5.0)),
+            ("k:520", 15.0, Some(5.0)),
         ]
     );
     let before: Vec<_> = tick_rows(&reply).iter().map(|t| t.before_capture).collect();
@@ -141,5 +143,11 @@ fn the_committed_pacing_fixture_lists_its_slow_frames_slowest_first_with_the_rin
         .iter()
         .map(|s| (s.0.as_str(), s.1, s.2, s.3))
         .collect();
-    assert_eq!(spans, [("submit", 0, 110.0, 1.0), ("tick", 0, 12.0, 11.0)]);
+    assert_eq!(
+        spans,
+        [
+            ("submit", 0, 110.0, Some(1.0)),
+            ("tick", 0, 12.0, Some(11.0))
+        ]
+    );
 }

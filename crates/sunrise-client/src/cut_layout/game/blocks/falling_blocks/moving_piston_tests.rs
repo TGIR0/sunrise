@@ -54,7 +54,7 @@ pub(crate) fn run_a_falling_block_resting_in_a_moving_piston_cell_stays() {
     });
     with_game(|game| {
         prepare_entity_ticking_neighborhood(game, ChunkPos::new(0, 0));
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 1, 99);
         game.set_allow_commands(true);
         game.build_registries();
@@ -77,7 +77,7 @@ pub(crate) fn run_a_falling_block_resting_in_a_moving_piston_cell_stays() {
             let cmd = row["cmd"].as_str().expect("witness cmd");
             if cmd.starts_with("/summon minecraft:falling_block ") {
                 if let Some(prev) = current_id.take() {
-                    game.falling.retain(|f| f.id != prev);
+                    game.entities.falling.retain(|f| f.core.id != prev);
                 }
                 let (pos, nbt) = parse_summon(cmd);
                 let target = game
@@ -93,9 +93,10 @@ pub(crate) fn run_a_falling_block_resting_in_a_moving_piston_cell_stays() {
                 let id = current_id.expect("summon before probe");
                 if field == "Pos" {
                     let i = game
+                        .entities
                         .falling
                         .iter()
-                        .position(|f| f.id == id)
+                        .position(|f| f.core.id == id)
                         .expect("the block stays");
                     game.tick_one_falling(i, &[]).unwrap();
                 }
@@ -119,7 +120,11 @@ pub(crate) fn run_a_falling_block_resting_in_a_moving_piston_cell_stays() {
                 checked += 1;
             } else if cmd.starts_with("/execute if entity @e[type=minecraft:item,") {
                 let expected = row["results"][0][0].as_bool().expect("item check result");
-                assert_eq!(!game.dropped.is_empty(), expected, "record {index}: {cmd}");
+                assert_eq!(
+                    !game.entities.dropped.is_empty(),
+                    expected,
+                    "record {index}: {cmd}"
+                );
                 checked += 1;
             } else {
                 panic!("unexpected witness record {index}: {cmd}");

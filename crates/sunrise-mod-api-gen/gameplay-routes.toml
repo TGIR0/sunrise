@@ -74,6 +74,21 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_block_entity_read::NativeBlockEntityReadGameExt1<'_>"
 
+[host.client."BlockStatesBackend::block_state_correct_tool_for_drops"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_block_tables::SideBlockTables<'_>"
+
+[host.client."BlockStatesBackend::block_state_is_fire"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_block_tables::SideBlockTables<'_>"
+
+[host.client."BlockStatesBackend::block_state_is_suffocating"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_block_tables::SideBlockTables<'_>"
+
 [host.client."BlockStatesHost::block_item"]
 borrow = "shared"
 kind = "common"
@@ -224,6 +239,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_state_common::NativeEntityStateCommonGameExt1<'_>"
 
+[host.client."EntityFireFrostBackend::entity_ticks_frozen"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_state_common::NativeEntityStateCommonGameExt1<'_>"
+
 [host.client."EntityIdentityBackend::entity_is_multipart"]
 borrow = "shared"
 kind = "shared_trait"
@@ -254,6 +274,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
+[host.client."EntityPhysicsBackend::entity_delta_movement"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.client."EntityPhysicsBackend::entity_is_hanging"]
 borrow = "shared"
 kind = "shared_trait"
@@ -263,11 +288,6 @@ owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntit
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt4<'_>"
-
-[host.client."EntityPhysicsBackend::entity_velocity"]
-borrow = "shared"
-kind = "shared_trait"
-owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
 [host.client."EntityPositionBackend::entity_block_position"]
 borrow = "shared"
@@ -589,6 +609,11 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.client."KeysBackend::profession_key_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
 [host.client."KeysHost::block_key"]
 borrow = "shared"
 kind = "common"
@@ -654,6 +679,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
+[host.client."LevelBlocksBackend::level_appearance"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.client."LevelBlocksBackend::level_connection_group"]
 borrow = "shared"
 kind = "shared_trait"
@@ -698,6 +728,11 @@ owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntit
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_bots_common::NativeBotsCommonGameExt1<'_>"
+
+[host.client."LevelCollisionBackend::level_state_is_suffocating"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1<'_>"
 
 [host.client."LevelDatapacksBackend::level_datapack_read"]
 borrow = "shared"
@@ -981,8 +1016,8 @@ owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntit
 
 [host.client."ModStateHost::attachment_query"]
 borrow = "shared"
-kind = "common"
-owner = "::sunrise_gameplay_common::game::CommonGame"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::attachment_indexes::AttachmentIndexesGameExt<'_>"
 
 [host.client."ModStateHost::attachment_read_scope"]
 borrow = "shared"
@@ -1129,11 +1164,6 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_server::NativeServerGameExt1<'_>"
 
-[host.client."PlayersClientHost::push_player"]
-borrow = "mutable"
-kind = "common"
-owner = "::sunrise_gameplay_common::game::CommonGame"
-
 [host.client."PlayersHost::item_cooldown_group"]
 borrow = "shared"
 kind = "shared_trait"
@@ -1243,6 +1273,21 @@ owner = "::sunrise_gameplay_common::game::native_block_entity_read::NativeBlockE
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_block_entity_read::NativeBlockEntityReadGameExt1<'_>"
+
+[host.server."BlockStatesBackend::block_state_correct_tool_for_drops"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_block_tables::SideBlockTables<'_>"
+
+[host.server."BlockStatesBackend::block_state_is_fire"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_block_tables::SideBlockTables<'_>"
+
+[host.server."BlockStatesBackend::block_state_is_suffocating"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_block_tables::SideBlockTables<'_>"
 
 [host.server."BlockStatesHost::block_item"]
 borrow = "shared"
@@ -1399,6 +1444,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_state_common::NativeEntityStateCommonGameExt1<'_>"
 
+[host.server."EntityFireFrostBackend::entity_ticks_frozen"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_state_common::NativeEntityStateCommonGameExt1<'_>"
+
 [host.server."EntityIdentityBackend::entity_is_multipart"]
 borrow = "shared"
 kind = "shared_trait"
@@ -1429,6 +1479,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
+[host.server."EntityPhysicsBackend::entity_delta_movement"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.server."EntityPhysicsBackend::entity_is_hanging"]
 borrow = "shared"
 kind = "shared_trait"
@@ -1438,11 +1493,6 @@ owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntit
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt4<'_>"
-
-[host.server."EntityPhysicsBackend::entity_velocity"]
-borrow = "shared"
-kind = "shared_trait"
-owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
 [host.server."EntityPositionBackend::entity_block_position"]
 borrow = "shared"
@@ -1759,6 +1809,11 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.server."KeysBackend::profession_key_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
 [host.server."KeysHost::block_key"]
 borrow = "shared"
 kind = "common"
@@ -1824,6 +1879,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
+[host.server."LevelBlocksBackend::level_appearance"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.server."LevelBlocksBackend::level_connection_group"]
 borrow = "shared"
 kind = "shared_trait"
@@ -1868,6 +1928,11 @@ owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntit
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_bots_common::NativeBotsCommonGameExt1<'_>"
+
+[host.server."LevelCollisionBackend::level_state_is_suffocating"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1<'_>"
 
 [host.server."LevelDatapacksBackend::level_datapack_read"]
 borrow = "shared"
@@ -2146,8 +2211,8 @@ owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntit
 
 [host.server."ModStateHost::attachment_query"]
 borrow = "shared"
-kind = "common"
-owner = "::sunrise_gameplay_common::game::CommonGame"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::attachment_indexes::AttachmentIndexesGameExt<'_>"
 
 [host.server."ModStateHost::attachment_read_scope"]
 borrow = "shared"
@@ -2179,12 +2244,22 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.server."PayloadsBackendMut::player_send_bundled_payloads"]
+borrow = "mutable"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
+
 [host.server."PayloadsBackendMut::player_send_payload"]
 borrow = "mutable"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
 
 [host.server."PayloadsServerHost::players_send_payload"]
+borrow = "mutable"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
+
+[host.server."PayloadsServerHost::send_bundled_payloads"]
 borrow = "mutable"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::payload_transport::PayloadTransportGameExt1<'_>"
@@ -2814,12 +2889,32 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
 
+[host.client."KeysBackend::biome_view"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
+[host.client."KeysBackend::biome_view_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
+[host.client."KeysHost::biome"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
 [host.client."ScreensClientHost::open_context_menu"]
 borrow = "mutable"
 kind = "local"
 owner = "crate::game::ClientGame"
 
 [host.client."ScreensClientHost::close_context_menu"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ScreensClientHost::screen_widgets"]
 borrow = "mutable"
 kind = "local"
 owner = "crate::game::ClientGame"
@@ -2839,7 +2934,17 @@ borrow = "shared"
 kind = "local"
 owner = "crate::game::ClientGame"
 
+[host.client."MenusClientBackend::menu_quick_craft_slot_count"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
 [host.client."MenusClientBackendMut::menu_destroy_carried"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."MenusClientBackendMut::menu_cancel_quick_craft"]
 borrow = "mutable"
 kind = "local"
 owner = "crate::game::ClientGame"
@@ -2848,3 +2953,113 @@ owner = "crate::game::ClientGame"
 borrow = "shared"
 kind = "local"
 owner = "crate::game::ServerGame"
+
+[host.client."ClientInputClientHost::inject_key"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_char"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_pointer_move"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_pointer_button"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::inject_scroll"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::set_os_cursor_hidden"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientInputClientHost::last_input_type"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ScreensClientHost::is_input_captured"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ScreensClientHost::screen_focus"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ScreensClientHost::screen_targets"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."ClientViewClientHost::turn_player"]
+borrow = "mutable"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."RecipesClientHost::recipe_book"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.client."PlayerCooldownsBackend::player_has_item_cooldown"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."PlayerCooldownsBackend::player_has_item_cooldown"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."LevelWeatherBackend::level_is_raining_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."LevelWeatherBackend::level_is_raining_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."PlayerInteractionBackend::player_may_use_item_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."PlayerInteractionBackend::player_may_use_item_at"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."PlayerInteractionBackend::player_clone_item_stack"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ClientGame"
+
+[host.server."PlayerInteractionBackend::player_clone_item_stack"]
+borrow = "shared"
+kind = "local"
+owner = "crate::game::ServerGame"
+
+[host.client."LevelBlocksBackend::level_state_for_placement"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_level_signals::native_survive::NativeSurviveGameExt<'_>"
+
+[host.server."LevelBlocksBackend::level_state_for_placement"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_level_signals::native_survive::NativeSurviveGameExt<'_>"

@@ -59,6 +59,14 @@ pub(in crate::game) struct Overlay {
     /// (entry index, craftable)
     pub(in crate::game) entries: Vec<(usize, bool)>,
 }
+/// Common click context shared by coordinate and bound-child recipe book dispatch.
+#[derive(Clone, Copy)]
+pub(super) struct RecipeBookClick {
+    pub(super) right: bool,
+    pub(super) cursor: (f32, f32),
+    pub(super) rect: [f32; 4],
+    pub(super) physical: bool,
+}
 /// One recipe button: the collection's recipes shown in the current view.
 #[derive(Clone, Default)]
 pub(in crate::game) struct Button {
@@ -91,6 +99,9 @@ pub struct RecipeUi {
     pub(in crate::game) time: f32,
     pub(in crate::game) ghost: Vec<Ghost>,
     pub(in crate::game) overlay: Option<Overlay>,
+    /// Last-drawn hovered recipe entry (`(entry_index, craftable, alternatives)`),
+    /// recorded by `draw_book_panel` from `RecipeBookPage.extractRenderState`.
+    pub(in crate::game) drawn_hovered_entry: Option<(usize, bool, usize)>,
     /// A press landed in the search box, so a drag selects text in it.
     pub(in crate::game) search_drag: bool,
     pub(in crate::game) view: View,
@@ -876,9 +887,261 @@ impl crate::game::ClientGame<'_> {
 
     // ---- clicks ----
 
-    /// A click while a screen with a recipe book is open; true when the book
+    /// Directly activate a recipe book widget by its bound native action without
+    /// coordinate re-hit-testing. `physical` is true only for live pointer presses so
+    /// programmatic `press(id)` never retargets an in-flight search selection drag and addresses
+    /// its target directly, while physical clicks preserve vanilla `RecipeBookPage.mouseClicked`
+    /// overlay precedence.
+    pub(in crate::game) fn recipe_book_press_child(
+        &mut self,
+        action: crate::game::client_side::screen_widgets::RecipeBookAction,
+        right: bool,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+        physical: bool,
+    ) -> bool {
+        if self.native_screen_shown() {
+            return self.mod_book_press_child(
+                action,
+                right,
+                mapped_cursor,
+                original_rect,
+                physical,
+            );
+        }
+        let Some(book_type) = self.active_book() else {
+            return false;
+        };
+        let Some(batch) = self.batch_for_size() else {
+            return false;
+        };
+        self.ensure_book();
+        self.apply_recipe_book_action(
+            book_type,
+            &batch,
+            action,
+            RecipeBookClick {
+                right,
+                cursor: mapped_cursor,
+                rect: original_rect,
+                physical,
+            },
+        )
+    }
+
+    fn consume_recipe_book_overlay(
+        &mut self,
+        book_type: BookType,
+        batch: &HudBatch,
+        overlay_idx: Option<usize>,
+        right: bool,
+    ) -> bool {
+        let Some(overlay) = self.client.recipe_ui.0.overlay.take() else {
+            return false;
+        };
+        if !right
+            && let Some(idx) = overlay_idx
+            && let Some(&(entry, _)) = overlay.entries.get(idx)
+        {
+            let shift = self.shift_down();
+            if self.try_place(entry, shift) {
+                self.remember_click(entry);
+                self.close_narrow_book(book_type, batch);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn apply_recipe_book_action(
+        &mut self,
+        book_type: BookType,
+        batch: &HudBatch,
+        action: crate::game::client_side::screen_widgets::RecipeBookAction,
+        click: RecipeBookClick,
+    ) -> bool {
+        use crate::game::client_side::screen_widgets::RecipeBookAction;
+        let RecipeBookClick {
+            right,
+            cursor: mapped_cursor,
+            rect: original_rect,
+            physical,
+        } = click;
+        let capture_drag = physical && !right;
+        // Vanilla `RecipeBookPage.mouseClicked`: while the alternatives overlay is open, a real
+        // pointer click goes to the overlay first and consumes the click even when it misses the
+        // overlay entries (dismissing the overlay instead of activating an underlying book widget).
+        if physical
+            && self.book_open(book_type)
+            && !self.common.spectator()
+            && self.client.recipe_ui.0.overlay.is_some()
+        {
+            let idx = match action {
+                RecipeBookAction::OverlayRecipe(idx) => Some(idx),
+                _ => None,
+            };
+            let _ = self.consume_recipe_book_overlay(book_type, batch, idx, right);
+            return true;
+        }
+        if matches!(action, RecipeBookAction::Toggle) {
+            if right {
+                return false;
+            }
+            let open = !self.book_open(book_type);
+            self.common.level.recipe_book.open[book_type.index()] = open;
+            // The open book moves the menu beside it: the build follows now,
+            // so this click's hit tests use the new place.
+            self.build_screen();
+            self.send_book_settings(book_type);
+            if !open {
+                self.client.recipe_ui.0.overlay = None;
+            }
+            self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+            return true;
+        }
+        if !self.book_open(book_type) || self.common.spectator() {
+            return false;
+        }
+        self.refresh_book_view(book_type);
+        let (xo, yo) = self.book_origin(batch);
+        if right && !matches!(action, RecipeBookAction::Slot(_)) {
+            return false;
+        }
+        match action {
+            RecipeBookAction::Toggle
+            | RecipeBookAction::CategoryPageForward
+            | RecipeBookAction::CategoryPageBackward => false,
+            RecipeBookAction::Search => {
+                if let Some(search) = self.client.recipe_ui.0.search.as_mut() {
+                    search.x = original_rect[0];
+                    search.y = original_rect[1];
+                    if capture_drag {
+                        self.client.recipe_ui.0.search_drag = true;
+                    }
+                    search.focused = true;
+                    search.reset_blink();
+                    if mapped_cursor.0 >= search.x {
+                        let char_idx = search.index_at(&self.client.gui.atlas, mapped_cursor.0);
+                        search.set_cursor(char_idx, false);
+                    }
+                    return true;
+                }
+                false
+            }
+            RecipeBookAction::Filter => {
+                let filtering = !self.book_filtering(book_type);
+                self.common.level.recipe_book.filtering[book_type.index()] = filtering;
+                self.send_book_settings(book_type);
+                self.client.recipe_ui.0.page = 0;
+                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                true
+            }
+            RecipeBookAction::PageForward => {
+                let pages = self.client.recipe_ui.0.view.buttons.len().div_ceil(20);
+                if pages > 1 && self.client.recipe_ui.0.page + 1 < pages {
+                    self.client.recipe_ui.0.page += 1;
+                    self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                    true
+                } else {
+                    false
+                }
+            }
+            RecipeBookAction::PageBackward => {
+                let pages = self.client.recipe_ui.0.view.buttons.len().div_ceil(20);
+                if pages > 1 && self.client.recipe_ui.0.page > 0 {
+                    self.client.recipe_ui.0.page -= 1;
+                    self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                    true
+                } else {
+                    false
+                }
+            }
+            RecipeBookAction::Tab(tab_idx) => {
+                let Some(tab) = self.client.recipe_ui.0.view.tabs.get(tab_idx).copied() else {
+                    return false;
+                };
+                if self.client.recipe_ui.0.tab.unwrap_or(Tab::Search) != tab {
+                    self.client.recipe_ui.0.tab = Some(tab);
+                    self.client.recipe_ui.0.page = 0;
+                }
+                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
+                true
+            }
+            RecipeBookAction::Slot(slot_idx) => {
+                let first = self.client.recipe_ui.0.page * 20;
+                let Some(button) = self
+                    .client
+                    .recipe_ui
+                    .0
+                    .view
+                    .buttons
+                    .get(first + slot_idx)
+                    .cloned()
+                else {
+                    return false;
+                };
+                if right {
+                    if button.entries.len() > 1 {
+                        let (x, y) = Self::button_pos(xo, yo, slot_idx);
+                        self.open_overlay(&button, x, y, xo, yo);
+                    }
+                } else {
+                    let step = self.swap_index();
+                    let (entry, _) = button.entries[step % button.entries.len()];
+                    let shift = self.shift_down();
+                    if self.try_place(entry, shift) {
+                        self.remember_click(entry);
+                        self.close_narrow_book(book_type, batch);
+                    }
+                }
+                true
+            }
+            RecipeBookAction::OverlayRecipe(overlay_idx) => {
+                self.consume_recipe_book_overlay(book_type, batch, Some(overlay_idx), right)
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn recipe_book_overlay_open(&self) -> bool {
+        self.client.recipe_ui.0.overlay.is_some()
+    }
+
+    pub(in crate::game) fn recipe_book_drag_child(
+        &mut self,
+        action: crate::game::client_side::screen_widgets::RecipeBookAction,
+        mapped_cursor: (f32, f32),
+    ) -> bool {
+        if !matches!(
+            action,
+            crate::game::client_side::screen_widgets::RecipeBookAction::Search
+        ) || !self.client.recipe_ui.0.search_drag
+            || !(self.mod_book_open() || self.active_book().is_some_and(|b| self.book_open(b)))
+        {
+            return false;
+        }
+        if let Some(search) = self.client.recipe_ui.0.search.as_mut()
+            && search.focused
+        {
+            search.drag_to(&self.client.gui.atlas, mapped_cursor.0);
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::game) fn recipe_book_release_child(
+        &mut self,
+        action: crate::game::client_side::screen_widgets::RecipeBookAction,
+    ) -> bool {
+        matches!(
+            action,
+            crate::game::client_side::screen_widgets::RecipeBookAction::Search
+        ) && std::mem::take(&mut self.client.recipe_ui.0.search_drag)
+    }
+
     /// used it.
     pub(in crate::game::client_side) fn recipe_book_click(&mut self, right: bool) -> bool {
+        use crate::game::client_side::screen_widgets::RecipeBookAction;
         if self.native_screen_shown() {
             return self.mod_book_click(right);
         }
@@ -897,19 +1160,20 @@ impl crate::game::ClientGame<'_> {
         {
             self.client.recipe_ui.0.ghost.clear();
         }
+        let physical_click = |rect| RecipeBookClick {
+            right,
+            cursor,
+            rect,
+            physical: true,
+        };
         let (bx, by) = self.book_button_pos(book_type, ox, &batch);
         if inside(cursor, bx, by, 20.0, 18.0) {
-            let open = !self.book_open(book_type);
-            self.common.level.recipe_book.open[book_type.index()] = open;
-            // The open book moves the menu beside it: the build follows now,
-            // so this click's hit tests use the new place.
-            self.build_screen();
-            self.send_book_settings(book_type);
-            if !open {
-                self.client.recipe_ui.0.overlay = None;
-            }
-            self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-            return true;
+            return self.apply_recipe_book_action(
+                book_type,
+                &batch,
+                RecipeBookAction::Toggle,
+                physical_click([bx, by, 20.0, 18.0]),
+            );
         }
         if !self.book_open(book_type) {
             return false;
@@ -923,20 +1187,18 @@ impl crate::game::ClientGame<'_> {
         self.refresh_book_view(book_type);
         let (xo, yo) = self.book_origin(&batch);
         // The alternatives overlay captures the click first.
-        if let Some(overlay) = self.client.recipe_ui.0.overlay.take() {
+        if let Some(overlay) = &self.client.recipe_ui.0.overlay {
             let maxrow = if overlay.entries.len() <= 16 { 4 } else { 5 };
-            for (n, (entry, _)) in overlay.entries.iter().enumerate() {
-                let x = overlay.x + 4.0 + 25.0 * (n % maxrow) as f32;
-                let y = overlay.y + 5.0 + 25.0 * (n / maxrow) as f32;
-                if !right && inside(cursor, x, y, 24.0, 24.0) {
-                    let shift = self.shift_down();
-                    if self.try_place(*entry, shift) {
-                        self.remember_click(*entry);
-                        self.close_narrow_book(book_type, &batch);
-                    }
-                    return true;
-                }
-            }
+            let hit = (!right)
+                .then(|| {
+                    (0..overlay.entries.len()).find(|&n| {
+                        let x = overlay.x + 4.0 + 25.0 * (n % maxrow) as f32;
+                        let y = overlay.y + 5.0 + 25.0 * (n / maxrow) as f32;
+                        inside(cursor, x, y, 24.0, 24.0)
+                    })
+                })
+                .flatten();
+            let _ = self.consume_recipe_book_overlay(book_type, &batch, hit, right);
             return true;
         }
         let pages = self.client.recipe_ui.0.view.buttons.len().div_ceil(20);
@@ -945,41 +1207,44 @@ impl crate::game::ClientGame<'_> {
             if self.client.recipe_ui.0.page + 1 < pages
                 && inside(cursor, xo + 93.0, yo + 137.0, 12.0, 17.0)
             {
-                self.client.recipe_ui.0.page += 1;
-                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-                return true;
+                return self.apply_recipe_book_action(
+                    book_type,
+                    &batch,
+                    RecipeBookAction::PageForward,
+                    physical_click([xo + 93.0, yo + 137.0, 12.0, 17.0]),
+                );
             }
             if self.client.recipe_ui.0.page > 0 && inside(cursor, xo + 38.0, yo + 137.0, 12.0, 17.0)
             {
-                self.client.recipe_ui.0.page -= 1;
-                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-                return true;
+                return self.apply_recipe_book_action(
+                    book_type,
+                    &batch,
+                    RecipeBookAction::PageBackward,
+                    physical_click([xo + 38.0, yo + 137.0, 12.0, 17.0]),
+                );
             }
         }
         // Recipe buttons.
         let first = self.client.recipe_ui.0.page * 20;
-        for n in 0..20 {
-            let Some(button) = self.client.recipe_ui.0.view.buttons.get(first + n).cloned() else {
-                break;
-            };
+        let visible_slots = self
+            .client
+            .recipe_ui
+            .0
+            .view
+            .buttons
+            .len()
+            .saturating_sub(first)
+            .min(20);
+        for n in 0..visible_slots {
             let (x, y) = Self::button_pos(xo, yo, n);
-            if !inside(cursor, x, y, 25.0, 25.0) {
-                continue;
+            if inside(cursor, x, y, 25.0, 25.0) {
+                return self.apply_recipe_book_action(
+                    book_type,
+                    &batch,
+                    RecipeBookAction::Slot(n),
+                    physical_click([x, y, 25.0, 25.0]),
+                );
             }
-            if right {
-                if button.entries.len() > 1 {
-                    self.open_overlay(&button, x, y, xo, yo);
-                }
-            } else {
-                let step = self.swap_index();
-                let (entry, _) = button.entries[step % button.entries.len()];
-                let shift = self.shift_down();
-                if self.try_place(entry, shift) {
-                    self.remember_click(entry);
-                    self.close_narrow_book(book_type, &batch);
-                }
-            }
-            return true;
         }
         // Search box.
         if let Some(search) = self.client.recipe_ui.0.search.as_mut() {
@@ -988,46 +1253,37 @@ impl crate::game::ClientGame<'_> {
             // RecipeBookComponent's magnifierIconPlacement: from the book's
             // left edge plus eight to the search box's own left edge.
             let magnifier = inside(cursor, xo + 8.0, yo + 13.0, search.x - xo, 14.0);
-            if magnifier || inside(cursor, search.x, search.y, search.width, search.height) {
-                self.client.recipe_ui.0.search_drag = true;
-                search.focused = true;
-                search.reset_blink();
-                if !magnifier {
-                    let idx = search.index_at(&self.client.gui.atlas, cursor.0);
-                    search.set_cursor(idx, false);
-                }
-                return true;
+            let rect = [search.x, search.y, search.width, search.height];
+            if magnifier || inside(cursor, rect[0], rect[1], rect[2], rect[3]) {
+                return self.apply_recipe_book_action(
+                    book_type,
+                    &batch,
+                    RecipeBookAction::Search,
+                    physical_click(rect),
+                );
             }
             search.focused = false;
         }
         // The craftable filter.
         if inside(cursor, xo + 110.0, yo + 12.0, 26.0, 16.0) {
-            let filtering = !self.book_filtering(book_type);
-            self.common.level.recipe_book.filtering[book_type.index()] = filtering;
-            self.send_book_settings(book_type);
-            self.client.recipe_ui.0.page = 0;
-            self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-            return true;
+            return self.apply_recipe_book_action(
+                book_type,
+                &batch,
+                RecipeBookAction::Filter,
+                physical_click([xo + 110.0, yo + 12.0, 26.0, 16.0]),
+            );
         }
         // Tabs.
-        for (n, tab) in self
-            .client
-            .recipe_ui
-            .0
-            .view
-            .tabs
-            .clone()
-            .into_iter()
-            .enumerate()
-        {
+        let tab_count = self.client.recipe_ui.0.view.tabs.len();
+        for n in 0..tab_count {
             let (x, y) = self.tab_pos(xo, yo, n);
             if inside(cursor, x, y, 35.0, 27.0) {
-                if self.client.recipe_ui.0.tab.unwrap_or(Tab::Search) != tab {
-                    self.client.recipe_ui.0.tab = Some(tab);
-                    self.client.recipe_ui.0.page = 0;
-                }
-                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-                return true;
+                return self.apply_recipe_book_action(
+                    book_type,
+                    &batch,
+                    RecipeBookAction::Tab(n),
+                    physical_click([x, y, 35.0, 27.0]),
+                );
             }
         }
         narrow
@@ -1124,143 +1380,42 @@ impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn recipe_book_known(&self) -> usize {
         self.client.recipe_ui.0.client.displays().len()
     }
-    /// The next or previous page, as the arrows turn it: nothing past either end, or with a
-    /// pointer button held.
-    pub(in crate::game::client_side) fn pad_recipe_page(&mut self, next: bool) {
-        if self.client.pad.0.menu.held != [false; 2] {
-            return;
-        }
-        if self.native_screen_shown() {
-            if self.mod_book_open() && !self.common.spectator() {
-                self.client.recipe_ui.0.custom.turn_page(next);
-            }
-            return;
-        }
-        let pages = self.client.recipe_ui.0.view.buttons.len().div_ceil(20);
-        let page = self.client.recipe_ui.0.page;
-        let Some(to) = (if next {
-            (page + 1 < pages).then_some(page + 1)
-        } else {
-            page.checked_sub(1)
-        }) else {
-            return;
-        };
-        self.client.recipe_ui.0.page = to;
-        self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-    }
-    /// The crafting book's entry of the recipe button under the pointer, in its overlay if open.
-    pub(in crate::game::client_side) fn recipe_under_pointer(&self) -> Option<usize> {
-        let batch = self.batch_for_size()?;
+    /// `RecipeBookComponent.isVisible`, `RecipeBookPage.hoveredButton`, and
+    /// `RecipeButton.getCollection` / `getCurrentRecipe` for the typed client mod API.
+    /// `None` when the open screen has no vanilla recipe book.
+    pub(in crate::game) fn recipe_book(&self) -> Option<mod_api::RecipeBookView> {
+        use sunrise_gameplay_common::game::api_values::TryIntoApi;
         let book_type = self.active_book()?;
         if !self.book_open(book_type) || self.common.spectator() {
-            return None;
+            return Some(mod_api::RecipeBookView::new(false, None));
         }
-        let cursor = self.client.cursor;
-        if let Some(overlay) = &self.client.recipe_ui.0.overlay {
-            let maxrow = if overlay.entries.len() <= 16 { 4 } else { 5 };
-            return overlay.entries.iter().enumerate().find_map(|(n, e)| {
-                let x = overlay.x + 4.0 + 25.0 * (n % maxrow) as f32;
-                let y = overlay.y + 5.0 + 25.0 * (n / maxrow) as f32;
-                inside(cursor, x, y, 24.0, 24.0).then_some(e.0)
-            });
-        }
-        let (xo, yo) = self.book_origin(&batch);
-        let first = self.client.recipe_ui.0.page * 20;
-        (0..20).find_map(|n| {
-            let button = self.client.recipe_ui.0.view.buttons.get(first + n)?;
-            let (x, y) = Self::button_pos(xo, yo, n);
-            inside(cursor, x, y, 25.0, 25.0)
-                .then(|| button.entries[self.swap_index() % button.entries.len()].0)
-        })
-    }
-    /// The recipe button under the pointer has others to show (`gui.recipebook.moreRecipes`).
-    pub(in crate::game::client_side) fn recipe_has_alternatives_under_pointer(&self) -> bool {
-        let Some(batch) = self.batch_for_size() else {
-            return false;
-        };
-        if self.client.recipe_ui.0.overlay.is_some() {
-            return false;
-        }
-        let (xo, yo) = self.book_origin(&batch);
-        let first = self.client.recipe_ui.0.page * 20;
-        (0..20).any(|n| {
-            let (x, y) = Self::button_pos(xo, yo, n);
-            inside(self.client.cursor, x, y, 25.0, 25.0)
-                && self
+        let hovered = self.client.recipe_ui.0.drawn_hovered_entry.and_then(
+            |(entry_index, craftable, alternatives)| {
+                let entry = self
                     .client
                     .recipe_ui
                     .0
-                    .view
-                    .buttons
-                    .get(first + n)
-                    .is_some_and(|button| button.entries.len() > 1)
-        })
+                    .book
+                    .as_ref()?
+                    .entries
+                    .get(entry_index)?;
+                let results = entry
+                    .results()
+                    .iter()
+                    .filter_map(|stack| stack.try_into_api().ok())
+                    .collect();
+                Some(mod_api::RecipeEntry::new(
+                    entry.id.clone(),
+                    entry.display_id,
+                    craftable,
+                    alternatives,
+                    results,
+                ))
+            },
+        );
+        Some(mod_api::RecipeBookView::new(true, hovered))
     }
-    /// The pointer is on one of the book's own controls, a recipe or not.
-    pub(in crate::game::client_side) fn recipe_book_under_pointer(&self) -> bool {
-        self.recipe_book_targets().iter().any(|t| {
-            let [x, y, w, h] = t.rect;
-            inside(self.client.cursor, x, y, w, h)
-        })
-    }
-    /// Whether the crafting book's entry can be crafted from what the menu holds now.
-    pub(in crate::game::client_side) fn recipe_craftable(&mut self, entry_index: usize) -> bool {
-        let available = self.book_available(BookType::Crafting);
-        self.client.recipe_ui.0.book.as_ref().is_some_and(|book| {
-            book.entries
-                .get(entry_index)
-                .is_some_and(|entry| book.can_craft(entry, &available))
-        })
-    }
-    /// The crafting book's entry by what a rebuilt book keeps of it (`pad_craft::RecipeKey`).
-    pub(in crate::game::client_side) fn recipe_stable_key(
-        &self,
-        entry_index: usize,
-    ) -> Option<super::pad_craft::RecipeKey> {
-        let entry = self
-            .client
-            .recipe_ui
-            .0
-            .book
-            .as_ref()?
-            .entries
-            .get(entry_index)?;
-        Some(super::pad_craft::RecipeKey {
-            id: entry.id.clone(),
-            display: entry.display_id,
-        })
-    }
-    /// Where the crafting book holds the recipe now: none once the book has it no more.
-    pub(in crate::game::client_side) fn recipe_entry_index(
-        &self,
-        key: &super::pad_craft::RecipeKey,
-    ) -> Option<usize> {
-        self.client
-            .recipe_ui
-            .0
-            .book
-            .as_ref()?
-            .entries
-            .iter()
-            .position(|e| e.id == key.id && e.display_id == key.display)
-    }
-    /// What the crafting book's entry makes: none when the book has no such entry.
-    pub(in crate::game::client_side) fn recipe_results(&self, entry_index: usize) -> &[ItemStack] {
-        self.client
-            .recipe_ui
-            .0
-            .book
-            .as_ref()
-            .and_then(|book| book.entries.get(entry_index))
-            .map_or(&[], Entry::results)
-    }
-    /// Places one set of the crafting book's entry, as a click on its button places it.
-    pub(in crate::game::client_side) fn recipe_place_once(&mut self, entry_index: usize) {
-        self.client.recipe_ui.0.ghost.clear();
-        self.client.recipe_ui.0.overlay = None;
-        self.place_book_recipe(BookType::Crafting, entry_index, false);
-    }
-    /// The recipe book's buttons a controller can focus: the book button,
+    /// The recipe book's buttons keyboard/controller focus can reach: the book button,
     /// recipes, page arrows, the craftable filter and the tabs (GUI pixels;
     /// the search box registers itself as a field).
     pub(in crate::game::client_side) fn recipe_book_targets(
@@ -1861,8 +2016,6 @@ impl crate::game::ClientGame<'_> {
         }) {
             self.client.recipe_ui.0.ghost = map_ghost_slots(book_type, slots);
         }
-        // The server is missing an item the client counted: nothing was placed.
-        self.direct_craft_refused();
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1882,6 +2035,65 @@ impl crate::game::ClientGame<'_> {
 
     // ---- drawing ----
 
+    /// The recipe book's toggle `ImageButton` (`AbstractRecipeBookScreen`), shared by vanilla
+    /// and mod-menu books.
+    pub(in crate::game) fn draw_recipe_book_toggle(
+        &mut self,
+        batch: &mut HudBatch,
+        bx: f32,
+        by: f32,
+    ) {
+        let hover = inside(self.client.cursor, bx, by, 20.0, 18.0);
+        let rect = [bx, by, 20.0, 18.0];
+        let resolved = crate::game::client_side::screen_widgets::InventoryNativeAction::RecipeBook(
+            crate::game::client_side::screen_widgets::RecipeBookAction::Toggle,
+        )
+        .with_tag(|| {
+            sunrise_client::widgets::resolve_engine_widget(
+                sunrise_client::widgets::EngineWidgetInput {
+                    bucket: sunrise_client::widgets::WidgetBucket::Button,
+                    rect,
+                    label: None,
+                    explicit_key: Some("recipe_book/button"),
+                    active: true,
+                    hovered: hover,
+                    focused: false,
+                    tab_order_group: 0,
+                },
+            )
+        });
+        match resolved {
+            sunrise_client::widgets::ResolvedEngineWidget::Skip => {}
+            sunrise_client::widgets::ResolvedEngineWidget::Unchanged => {
+                batch.sprite(
+                    &self.client.gui.atlas,
+                    &sprite(if hover {
+                        "button_highlighted"
+                    } else {
+                        "button"
+                    }),
+                    bx,
+                    by,
+                );
+            }
+            sunrise_client::widgets::ResolvedEngineWidget::Draw(props) => {
+                let lit = props
+                    .override_render_highlighted_sprite
+                    .unwrap_or(props.active && props.hovered);
+                let tint = sunrise_client::widgets::white_abgr_alpha(props.alpha);
+                batch.sprite_scaled(
+                    &self.client.gui.atlas,
+                    &sprite(if lit { "button_highlighted" } else { "button" }),
+                    props.rect[0],
+                    props.rect[1],
+                    props.rect[2],
+                    props.rect[3],
+                    tint,
+                );
+            }
+        }
+    }
+
     /// The book button, ghost recipe and open book, returning its deferred tooltip.
     pub(in crate::game::client_side) fn draw_recipe_book(
         &mut self,
@@ -1898,19 +2110,8 @@ impl crate::game::ClientGame<'_> {
             self.client.recipe_ui.0.time += self.client.frame_ticks;
         }
         let (ox, _) = self.inventory_origin(batch);
-        let cursor = self.client.cursor;
         let (bx, by) = self.book_button_pos(book_type, ox, batch);
-        let hover = inside(cursor, bx, by, 20.0, 18.0);
-        batch.sprite(
-            &self.client.gui.atlas,
-            &sprite(if hover {
-                "button_highlighted"
-            } else {
-                "button"
-            }),
-            bx,
-            by,
-        );
+        self.draw_recipe_book_toggle(batch, bx, by);
         self.draw_ghost(batch, book_type);
         let tooltip = if self.book_open(book_type) {
             self.refresh_book_view(book_type);
@@ -2181,18 +2382,37 @@ impl crate::game::ClientGame<'_> {
             translate: &translate,
             text_width: &text_width,
         };
-        let calls = screen::draw(&layout);
+        let drawn = screen::draw_grouped(&layout);
+        // Record the last-drawn hovered recipe entry from `extractRenderState` (`draw_grouped`).
+        let swap = self.swap_index();
+        self.client.recipe_ui.0.drawn_hovered_entry = drawn.hovered_entry.and_then(|entry| {
+            let ui = &self.client.recipe_ui.0;
+            match entry {
+                screen::HoveredRecipeEntry::Overlay(idx) => ui
+                    .overlay
+                    .as_ref()?
+                    .entries
+                    .get(idx)
+                    .map(|&(entry_idx, craftable)| (entry_idx, craftable, 1)),
+                screen::HoveredRecipeEntry::Button(idx) => {
+                    let button = ui.view.buttons.get(first + idx)?;
+                    let &(entry_idx, craftable) =
+                        button.entries.get(swap % button.entries.len())?;
+                    Some((entry_idx, craftable, button.entries.len()))
+                }
+            }
+        });
         // The tabs as painted are the region `ScreenView::regions` reports (with a subscriber).
         if self.screen_view_listened() {
             self.client
                 .screen_state
                 .0
                 .drawn_book_tabs
-                .set(screen::sprite_bounds(&calls, |_, id| {
+                .set(screen::sprite_bounds(&drawn.calls, |_, id| {
                     screen::is_tab_sprite(id)
                 }));
         }
-        let tooltip = self.paint_book(batch, &calls);
+        let tooltip = self.paint_book_grouped(batch, &drawn);
         // The squeeze animations run down with the frames.
         let frame = self.client.frame_ticks;
         for e in &mut self.client.recipe_ui.0.tab_anim {
@@ -2205,6 +2425,194 @@ impl crate::game::ClientGame<'_> {
         self.client.recipe_ui.0.button_anim.retain(|e| e.1 > 0.0);
         tooltip
     }
+    /// Paints recipe book calls with `ScreenWidgets` collection and override resolution on every
+    /// `RecipeBookComponent` widget (`EditBox`, category tabs, craftable filter, recipe buttons,
+    /// page arrows, and overlay buttons).
+    pub(in crate::game) fn paint_book_grouped(
+        &mut self,
+        batch: &mut HudBatch,
+        drawn: &screen::DrawnBook,
+    ) -> Option<Vec<(sunrise_game_data::text::Text, u32)>> {
+        let collecting = sunrise_client::widgets::is_collecting_widgets();
+        let mut tooltip: Option<Vec<(sunrise_game_data::text::Text, u32)>> = None;
+        let mut cursor_call = 0usize;
+        let mut suppress_item_tooltip = false;
+        use crate::game::client_side::screen_widgets::{InventoryNativeAction, RecipeBookAction};
+        let mut tab_idx: usize = 0;
+        let mut slot_idx: usize = 0;
+        let mut overlay_idx: usize = 0;
+        for (widget_idx, widget) in drawn.widgets.iter().enumerate() {
+            if !collecting {
+                for call_idx in cursor_call..widget.range.start {
+                    if Some(call_idx) == drawn.item_tooltip_call && suppress_item_tooltip {
+                        continue;
+                    }
+                    self.paint_book_call(batch, &drawn.calls[call_idx], &mut tooltip);
+                }
+            }
+            cursor_call = widget.range.end;
+            let label = match &widget.message {
+                screen::BookWidgetMessage::None => None,
+                screen::BookWidgetMessage::Translate(key) => {
+                    Some(sunrise_game_data::text::Text::translate(key, &[]))
+                }
+                screen::BookWidgetMessage::OptionValue(key) => {
+                    Some(sunrise_game_data::text::Text::translate(
+                        "options.generic_value",
+                        &[
+                            sunrise_game_data::text::Text::literal(""),
+                            sunrise_game_data::text::Text::translate(key, &[]),
+                        ],
+                    ))
+                }
+            };
+            let native_action = match widget.explicit_key.as_str() {
+                "itemGroup.search" => Some(RecipeBookAction::Search),
+                "recipe_book/filter" => Some(RecipeBookAction::Filter),
+                "recipe_book/page_forward" => Some(RecipeBookAction::PageForward),
+                "recipe_book/page_backward" => Some(RecipeBookAction::PageBackward),
+                "recipe_book/category_page_forward" => Some(RecipeBookAction::CategoryPageForward),
+                "recipe_book/category_page_backward" => {
+                    Some(RecipeBookAction::CategoryPageBackward)
+                }
+                "recipe_book/slot" => {
+                    let action = RecipeBookAction::Slot(slot_idx);
+                    slot_idx += 1;
+                    Some(action)
+                }
+                "recipe_book/overlay_recipe" => {
+                    let action = RecipeBookAction::OverlayRecipe(overlay_idx);
+                    overlay_idx += 1;
+                    Some(action)
+                }
+                key if key.starts_with("recipe_book/tab:") => {
+                    let action = RecipeBookAction::Tab(tab_idx);
+                    tab_idx += 1;
+                    Some(action)
+                }
+                _ => None,
+            };
+            let native_tag =
+                native_action.and_then(|a| InventoryNativeAction::RecipeBook(a).encode());
+            let resolve = || {
+                sunrise_client::widgets::resolve_engine_widget(
+                    sunrise_client::widgets::EngineWidgetInput {
+                        bucket: widget.bucket,
+                        rect: widget.rect,
+                        label: label.as_ref(),
+                        explicit_key: Some(widget.explicit_key.as_str()),
+                        active: widget.active,
+                        hovered: widget.hovered,
+                        focused: widget.focused,
+                        tab_order_group: 0,
+                    },
+                )
+            };
+            let resolved = match native_tag {
+                Some(tag) => sunrise_client::widgets::with_native_action(tag, resolve),
+                None => resolve(),
+            };
+            match resolved {
+                sunrise_client::widgets::ResolvedEngineWidget::Skip => {
+                    if drawn.hovered_recipe_widget == Some(widget_idx) {
+                        suppress_item_tooltip = true;
+                    }
+                }
+                sunrise_client::widgets::ResolvedEngineWidget::Unchanged => {
+                    for d in &drawn.calls[widget.range.clone()] {
+                        self.paint_book_call(batch, d, &mut tooltip);
+                    }
+                }
+                sunrise_client::widgets::ResolvedEngineWidget::Draw(props) => {
+                    if drawn.hovered_recipe_widget == Some(widget_idx) && !props.hovered {
+                        suppress_item_tooltip = true;
+                    }
+                    let [ox, oy, ow, oh] = widget.rect;
+                    let [rx, ry, rw, rh] = props.rect;
+                    let (dx, dy) = (rx - ox, ry - oy);
+                    let resized = (rw - ow).abs() > 0.5 || (rh - oh).abs() > 0.5;
+                    let lit = props.override_render_highlighted_sprite.unwrap_or(
+                        if widget.bucket == sunrise_client::widgets::WidgetBucket::Field {
+                            widget.focused && props.active
+                        } else {
+                            props.active && props.hovered
+                        },
+                    );
+                    let v_start = batch.vertices.len();
+                    let mut saw_primary_sprite = false;
+                    let mut emitted_tooltip = false;
+                    for d in &drawn.calls[widget.range.clone()] {
+                        match &d.call {
+                            Call::Tooltip(_) => {
+                                if props.hovered {
+                                    self.paint_book_call(batch, d, &mut tooltip);
+                                    emitted_tooltip = true;
+                                }
+                            }
+                            Call::Sprite { id, x, y, w, h } if !saw_primary_sprite => {
+                                saw_primary_sprite = true;
+                                let eff_id = if widget.highlightable {
+                                    let base = id.strip_suffix("_highlighted").unwrap_or(id);
+                                    if lit {
+                                        format!("{base}_highlighted")
+                                    } else {
+                                        base.to_owned()
+                                    }
+                                } else {
+                                    id.clone()
+                                };
+                                let modified = Drawn {
+                                    call: Call::Sprite {
+                                        id: eff_id,
+                                        x: *x,
+                                        y: *y,
+                                        w: if resized { rw.round() as i32 } else { *w },
+                                        h: if resized { rh.round() as i32 } else { *h },
+                                    },
+                                    pose: d.pose,
+                                };
+                                self.paint_book_call(batch, &modified, &mut tooltip);
+                            }
+                            _ => self.paint_book_call(batch, d, &mut tooltip),
+                        }
+                    }
+                    if props.hovered
+                        && !emitted_tooltip
+                        && tooltip.is_none()
+                        && let Some(key) = widget.tooltip_key.as_deref()
+                    {
+                        tooltip = Some(vec![(
+                            sunrise_game_data::text::Text::literal(
+                                self.translate_with_fallback(key, key),
+                            ),
+                            u32::MAX,
+                        )]);
+                    }
+                    if dx != 0.0 || dy != 0.0 {
+                        for v in &mut batch.vertices[v_start..] {
+                            v.pos[0] += dx;
+                            v.pos[1] += dy;
+                        }
+                    }
+                    if (props.alpha - 1.0).abs() > f32::EPSILON {
+                        for v in &mut batch.vertices[v_start..] {
+                            v.color =
+                                sunrise_client::widgets::scale_abgr_alpha(v.color, props.alpha);
+                        }
+                    }
+                }
+            }
+        }
+        if !collecting {
+            for call_idx in cursor_call..drawn.calls.len() {
+                if Some(call_idx) == drawn.item_tooltip_call && suppress_item_tooltip {
+                    continue;
+                }
+                self.paint_book_call(batch, &drawn.calls[call_idx], &mut tooltip);
+            }
+        }
+        tooltip
+    }
     /// Paints recipe book calls; returns the first tooltip set (vanilla keeps
     /// the first one a frame asks for).
     pub(in crate::game) fn paint_book(
@@ -2214,138 +2622,144 @@ impl crate::game::ClientGame<'_> {
     ) -> Option<Vec<(sunrise_game_data::text::Text, u32)>> {
         let mut tooltip: Option<Vec<(sunrise_game_data::text::Text, u32)>> = None;
         for d in calls {
-            let start = batch.vertices.len();
-            let atlas = &self.client.gui.atlas;
-            match &d.call {
-                Call::Blit {
-                    x, y, w, h, u, v, ..
-                } => {
-                    if let Some(r) = atlas.sprites.get("gui/recipe_book").copied() {
-                        let (w, h) = (*w as f32, *h as f32);
-                        batch.rect_uv(
-                            *x as f32,
-                            *y as f32,
-                            w,
-                            h,
-                            sub_rect(r, [*u, *v, w, h]),
-                            u32::MAX,
-                        );
-                    }
-                }
-                Call::Sprite { id, x, y, w, h } => {
-                    let name = id.as_str();
-                    let native = atlas
-                        .gui_rect(name)
-                        .is_some_and(|r| r.w as i32 == *w && r.h as i32 == *h);
-                    if native {
-                        batch.sprite(atlas, name, *x as f32, *y as f32);
-                    } else {
-                        sunrise_client::ui::nine_slice(
-                            batch,
-                            atlas,
-                            name,
-                            *x as f32,
-                            *y as f32,
-                            *w as f32,
-                            *h as f32,
-                            u32::MAX,
-                        );
-                    }
-                }
-                Call::Fill {
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    color,
-                } => batch.fill(
-                    atlas,
-                    *x0 as f32,
-                    *y0 as f32,
-                    (x1 - x0) as f32,
-                    (y1 - y0) as f32,
-                    argb(*color),
-                ),
-                Call::Highlight { x0, y0, x1, y1 } => {
-                    let (a, b) = (*x0.min(x1), *x0.max(x1));
-                    batch.text_highlight(
-                        atlas,
-                        (a as f32, *y0 as f32, (b - a) as f32, (y1 - y0) as f32),
-                        true,
-                    );
-                }
-                Call::Text {
-                    runs,
-                    x,
-                    y,
-                    color,
-                    shadow,
-                } => {
-                    let mut x = *x as f32;
-                    for r in runs {
-                        let style = Style {
-                            color: (r.color >= 0).then_some(r.color as u32),
-                            italic: r.italic.then_some(true),
-                            ..Style::default()
-                        };
-                        let t = Text::styled(r.text.clone(), style);
-                        batch.text_styled(atlas, &t, x, *y as f32, argb(*color), *shadow);
-                        x += atlas.font.width_text(&t);
-                    }
-                }
-                Call::Item { call, stack, x, y } => match call {
-                    ItemCall::Item | ItemCall::Fake => {
-                        self.draw_item_model(batch, stack, *x as f32, *y as f32, 0)
-                    }
-                    ItemCall::Decorations => {
-                        self.draw_item_decorations(batch, stack, *x as f32, *y as f32, None)
-                    }
-                },
-                Call::Tooltip(lines) => {
-                    if tooltip.is_none() {
-                        tooltip = Some(
-                            lines
-                                .iter()
-                                .map(|l| {
-                                    (
-                                        sunrise_game_data::text::Text::literal(
-                                            l.iter().map(|r| r.text.as_str()).collect::<String>(),
-                                        ),
-                                        u32::MAX,
-                                    )
-                                })
-                                .collect(),
-                        );
-                    }
-                }
-                Call::ItemTooltip { stack, more } => {
-                    if tooltip.is_none() {
-                        let mut lines = self.stack_tooltip(stack);
-                        if *more {
-                            lines.push((
-                                sunrise_game_data::text::Text::literal(
-                                    self.translate_with_fallback(
-                                        "gui.recipebook.moreRecipes",
-                                        "Right Click for More",
-                                    ),
-                                ),
-                                u32::MAX,
-                            ));
-                        }
-                        tooltip = Some(lines);
-                    }
-                }
-                Call::Stratum => {}
-            }
-            if d.pose != screen::IDENTITY {
-                let m = d.pose;
-                for v in &mut batch.vertices[start..] {
-                    let [x, y] = v.pos;
-                    v.pos = [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-                }
-            }
+            self.paint_book_call(batch, d, &mut tooltip);
         }
         tooltip
+    }
+    fn paint_book_call(
+        &mut self,
+        batch: &mut HudBatch,
+        d: &Drawn,
+        tooltip: &mut Option<Vec<(sunrise_game_data::text::Text, u32)>>,
+    ) {
+        let start = batch.vertices.len();
+        let atlas = &self.client.gui.atlas;
+        match &d.call {
+            Call::Blit {
+                x, y, w, h, u, v, ..
+            } => {
+                if let Some(r) = atlas.sprites.get("gui/recipe_book").copied() {
+                    let (w, h) = (*w as f32, *h as f32);
+                    batch.rect_uv(
+                        *x as f32,
+                        *y as f32,
+                        w,
+                        h,
+                        sub_rect(r, [*u, *v, w, h]),
+                        u32::MAX,
+                    );
+                }
+            }
+            Call::Sprite { id, x, y, w, h } => {
+                let name = id.as_str();
+                let native = atlas
+                    .gui_rect(name)
+                    .is_some_and(|r| r.w as i32 == *w && r.h as i32 == *h);
+                if native {
+                    batch.sprite(atlas, name, *x as f32, *y as f32);
+                } else {
+                    sunrise_client::ui::nine_slice(
+                        batch,
+                        atlas,
+                        name,
+                        *x as f32,
+                        *y as f32,
+                        *w as f32,
+                        *h as f32,
+                        u32::MAX,
+                    );
+                }
+            }
+            Call::Fill {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+            } => batch.fill(
+                atlas,
+                *x0 as f32,
+                *y0 as f32,
+                (x1 - x0) as f32,
+                (y1 - y0) as f32,
+                argb(*color),
+            ),
+            Call::Highlight { x0, y0, x1, y1 } => {
+                let (a, b) = (*x0.min(x1), *x0.max(x1));
+                batch.text_highlight(
+                    atlas,
+                    (a as f32, *y0 as f32, (b - a) as f32, (y1 - y0) as f32),
+                    true,
+                );
+            }
+            Call::Text {
+                runs,
+                x,
+                y,
+                color,
+                shadow,
+            } => {
+                let mut x = *x as f32;
+                for r in runs {
+                    let style = Style {
+                        color: (r.color >= 0).then_some(r.color as u32),
+                        italic: r.italic.then_some(true),
+                        ..Style::default()
+                    };
+                    let t = Text::styled(r.text.clone(), style);
+                    batch.text_styled(atlas, &t, x, *y as f32, argb(*color), *shadow);
+                    x += atlas.font.width_text(&t);
+                }
+            }
+            Call::Item { call, stack, x, y } => match call {
+                ItemCall::Item | ItemCall::Fake => {
+                    self.draw_item_model(batch, stack, *x as f32, *y as f32, 0)
+                }
+                ItemCall::Decorations => {
+                    self.draw_item_decorations(batch, stack, *x as f32, *y as f32, None)
+                }
+            },
+            Call::Tooltip(lines) => {
+                if tooltip.is_none() {
+                    *tooltip = Some(
+                        lines
+                            .iter()
+                            .map(|l| {
+                                (
+                                    sunrise_game_data::text::Text::literal(
+                                        l.iter().map(|r| r.text.as_str()).collect::<String>(),
+                                    ),
+                                    u32::MAX,
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            Call::ItemTooltip { stack, more } => {
+                if tooltip.is_none() {
+                    let mut lines = self.stack_tooltip(stack);
+                    if *more {
+                        lines.push((
+                            sunrise_game_data::text::Text::literal(self.translate_with_fallback(
+                                "gui.recipebook.moreRecipes",
+                                "Right Click for More",
+                            )),
+                            u32::MAX,
+                        ));
+                    }
+                    *tooltip = Some(lines);
+                }
+            }
+            Call::Stratum => {}
+        }
+        if d.pose != screen::IDENTITY {
+            let m = d.pose;
+            for v in &mut batch.vertices[start..] {
+                let [x, y] = v.pos;
+                v.pos = [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+            }
+        }
     }
 }
 

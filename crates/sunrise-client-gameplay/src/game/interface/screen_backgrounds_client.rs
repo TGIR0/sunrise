@@ -116,8 +116,12 @@ impl crate::game::ClientGame<'_> {
         batch: &mut HudBatch,
         overlay_id: &'static str,
     ) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return;
+        }
         if self.observed_overlay_now() == Some(overlay_id) {
             self.draw_mounted_screen_widgets(batch);
+            self.draw_pending_widget_tooltip(batch);
         }
     }
     pub fn draw_screen_phase(
@@ -125,6 +129,9 @@ impl crate::game::ClientGame<'_> {
         batch: &mut HudBatch,
         phase: sunrise_client::screen_draw::RenderPhase,
     ) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return;
+        }
         use sunrise_client::screen_draw::RenderPhase;
         if matches!(phase, RenderPhase::Foreground) {
             if !self.screen_over_playing() {
@@ -156,31 +163,86 @@ impl crate::game::ClientGame<'_> {
     /// This is a notice; mounted children draw
     /// inside the Pre-guarded contents pass (`draw_screen_phase`).
     pub(in crate::game) fn draw_screen_with_post_hook(&self, batch: &mut HudBatch) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return;
+        }
+        self.draw_pending_widget_tooltip(batch);
         if let Some(view) = self.screen_render_view(batch) {
             self.screen_render_end(batch, &view);
         }
     }
+    /// `ScreenEvent.Render.Post` for the topmost overlay screen drawn over gameplay
+    /// (`sign_editor`, `book_view`, `book_edit`, `dialog`, `server_pack_prompt`,
+    /// `code_of_conduct`, `link_prompt`, `command_prompt`), once a frame after the
+    /// overlay has drawn and before context menus and toasts.
+    pub(in crate::game) fn draw_overlay_screen_with_post_hook(&self, batch: &mut HudBatch) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return;
+        }
+        if let Some(view) = self.overlay_screen_render_view(batch) {
+            self.screen_render_end(batch, &view);
+        }
+    }
+    /// The topmost overlay screen as `ScreenEvent.Render.Post` sees it, once a frame:
+    /// None when no overlay is active, when no mod listens to `screen_render_post`, or
+    /// when a book or sign overlay did not draw (outside a world or behind `Screen::Win`).
+    pub(in crate::game::client_side) fn overlay_screen_render_view(
+        &self,
+        batch: &HudBatch,
+    ) -> Option<mod_api::ScreenView<'_>> {
+        let id = self.observed_overlay_now()?;
+        if !mod_api::__private::listened(mod_api::HookId::ScreenRenderPost) {
+            return None;
+        }
+        if !self.prompt_open()
+            && (self.common.player.is_none()
+                || self.client.title.0.is_some()
+                || self.remote_loading()
+                || self.client.screen == Screen::Win)
+        {
+            return None;
+        }
+        Some(self.screen_overlay_view_in(batch, id))
+    }
     /// `ScreenEvent.Render.Pre` for the open screen: whether it draws.
     /// Background and Foreground are reported by the screen while drawing.
     pub(in crate::game) fn draw_screen_with_pre_hook(&self, batch: &mut HudBatch) -> bool {
-        match self.screen_render_view(batch) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return true;
+        }
+        let drawn = match self.screen_render_view(batch) {
             Some(view) => self.screen_render_begin(batch, &view),
             None => true,
+        };
+        if !drawn {
+            sunrise_client::widgets::mark_render_vetoed();
         }
+        drawn
     }
     /// `draw_screen_with_post_hook` for the title's own screen, once a frame,
     /// after it has drawn and before the toasts.
     pub(in crate::game) fn draw_title_screen_with_post_hook(&self, batch: &mut HudBatch) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return;
+        }
+        self.draw_pending_widget_tooltip(batch);
         if let Some(view) = self.title_screen_render_view(batch) {
             self.screen_render_end(batch, &view);
         }
     }
     /// `draw_screen_with_pre_hook` for the title's own screens.
     pub(in crate::game) fn draw_title_screen_with_pre_hook(&self, batch: &mut HudBatch) -> bool {
-        match self.title_screen_render_view(batch) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return true;
+        }
+        let drawn = match self.title_screen_render_view(batch) {
             Some(view) => self.screen_render_begin(batch, &view),
             None => true,
+        };
+        if !drawn {
+            sunrise_client::widgets::mark_render_vetoed();
         }
+        drawn
     }
     /// `Screen.extractBlurredBackground` over the panorama or the world and
     /// HUD, when `menuBackgroundBlurriness` is at least 1.
@@ -209,6 +271,9 @@ impl crate::game::ClientGame<'_> {
         screen: &str,
         batch: &mut HudBatch,
     ) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return;
+        }
         let mut canceled = false;
         self.native_screen_transparent_background(screen, batch, &mut canceled);
         if !canceled {
@@ -231,18 +296,15 @@ impl crate::game::ClientGame<'_> {
         out
     }
     /// The open screen as the render hooks see it, once a frame: not while
-    /// playing with no screen, nor while the server pack prompt or a book
-    /// hides the open screen (`hud_layers` draws `Playing` then), and None
-    /// with no mod listening to a render hook, so nothing is built then.
+    /// playing with no screen, nor while an overlay screen (`screen_over_playing`)
+    /// covers the open screen, and None with no mod listening to a render hook,
+    /// so nothing is built then.
     pub(in crate::game::client_side) fn screen_render_view(
         &self,
         batch: &HudBatch,
     ) -> Option<mod_api::ScreenView<'_>> {
         let screen = self.client.screen;
-        if screen == Screen::Playing
-            || self.client.server_packs.0.prompt.is_some()
-            || self.client.book.is_some()
-            || !self.screen_render_listened()
+        if screen == Screen::Playing || self.screen_over_playing() || !self.screen_render_listened()
         {
             return None;
         }

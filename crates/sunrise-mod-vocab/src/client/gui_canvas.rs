@@ -1,8 +1,8 @@
 //! Lexical, transactional GUI drawing.
 
 use crate::{
-    Identifier, ItemStack, StackWriteError, Text, TextLayoutError, TextLayoutSize, TextLayoutSpec,
-    text::TextFormError,
+    FluidStack, GuiEntity, GuiEntityError, GuiEntityView, Identifier, ItemStack, StackWriteError,
+    Text, TextLayoutError, TextLayoutSize, TextLayoutSpec, TextMeshRef, text::TextFormError,
 };
 
 use super::hud_layout::{Blend, PoseOp};
@@ -76,6 +76,8 @@ pub enum GuiDrawError {
     Stack(StackWriteError),
     /// No sprite is present at the requested GUI or packed-atlas id.
     UnknownSprite,
+    /// The fluid is not registered (an unresolved saved fluid), so it has no look to draw.
+    UnknownFluid,
     /// `Vignette` and `Nausea` are only available for raw texture blits.
     UnsupportedSpriteBlend,
     /// The whole sprite size in a partial sprite blit was not positive on both axes.
@@ -84,6 +86,12 @@ pub enum GuiDrawError {
     UnknownTexture,
     /// A texture-axis divisor was zero.
     BadBlitRegion,
+    /// [`GuiCanvas::entity`] could not draw the entity: an unknown type, data that doesn't load,
+    /// no such entity, or a view that can't be drawn. Never `GuiEntityError::Unavailable`, which
+    /// is [`Self::Unavailable`].
+    Entity(GuiEntityError),
+    /// [`GuiCanvas::draw_text_mesh`] of a stale mesh ([`crate::TextMeshError::Stale`]).
+    StaleTextMesh,
 }
 
 impl std::fmt::Display for GuiDrawError {
@@ -96,10 +104,13 @@ impl std::fmt::Display for GuiDrawError {
             Self::TextLayout(error) => return write!(f, "GUI draw: {error}"),
             Self::Stack(error) => return write!(f, "GUI draw stack: {error:?}"),
             Self::UnknownSprite => "unknown GUI draw sprite",
+            Self::UnknownFluid => "unknown GUI draw fluid",
             Self::UnsupportedSpriteBlend => "this blend is not supported for GUI sprites",
             Self::BadSpriteRegion => "GUI sprite size must be positive",
             Self::UnknownTexture => "unknown GUI draw texture",
             Self::BadBlitRegion => "GUI blit texture-axis divisors must be nonzero",
+            Self::Entity(error) => return write!(f, "GUI draw entity: {error}"),
+            Self::StaleTextMesh => "the GUI draw's text mesh is stale",
         })
     }
 }
@@ -109,6 +120,7 @@ impl std::error::Error for GuiDrawError {
         match self {
             Self::Text(error) => Some(error),
             Self::TextLayout(error) => Some(error),
+            Self::Entity(error) => Some(error),
             _ => None,
         }
     }
@@ -181,6 +193,17 @@ pub trait GuiCanvas {
         shadow: bool,
     ) -> Result<TextLayoutSize, GuiDrawError>;
 
+    /// Draw a mesh laid out by
+    /// [`ClientTextClientHost::prepare_text`](crate::prelude::ClientTextClientHost::prepare_text)
+    /// in the current pose and scissor, each vertex's colour multiplied by straight-alpha ARGB
+    /// `argb` (a fade). With `0xFFFFFFFF` it draws exactly what [`Self::text`] draws for the
+    /// mesh's text at its options' `at`, `color` and `shadow`; nothing when their alpha or
+    /// `argb`'s is zero, as [`Self::text`] skips a transparent line. Refused, drawing nothing: a
+    /// stale mesh ([`GuiDrawError::StaleTextMesh`]), a canvas with no game to draw in
+    /// ([`GuiDrawError::Unavailable`]), and a vertex the current pose takes out of finite range
+    /// ([`GuiDrawError::NotFinite`]).
+    fn draw_text_mesh(&mut self, mesh: TextMeshRef, argb: u32) -> Result<(), GuiDrawError>;
+
     /// Draw the stack's 16-pixel GUI item model with its top-left at `at`, passing `seed` to
     /// its model resolver. This does not draw decorations. An empty stack draws nothing;
     /// inventory storage limits do not apply. New head-skin requests wait for the outer group
@@ -231,6 +254,23 @@ pub trait GuiCanvas {
 
     /// Draw a sprite by its exact packed atlas name (not its GUI id) at `[x, y, w, h]`.
     fn atlas_sprite(&mut self, name: &str, dst: [f32; 4], argb: u32) -> Result<(), GuiDrawError>;
+
+    /// Draw `fluid` filling `rect = [x, y, w, h]`, as a recipe viewer's or a tank screen's fluid
+    /// (NeoForge `IClientFluidTypeExtensions`: `getStillTexture`, `getTintColor`). It draws the
+    /// fluid's one appearance, the one an item's fluid layer and the world use: a registered fluid
+    /// model's still sprite, else the sprite its look (`data/<mod>/sunrise/fluid/<name>.json`)
+    /// names, else water's; times the look's tint made opaque, white for a sprite with no tint,
+    /// water's item colour 0xFF3F76E4 for a look with neither. Vanilla water draws
+    /// `block/water_still` times 0xFF3F76E4, lava `block/lava_still` untinted. The sprite tiles
+    /// at its own pixel size from the top left of `rect`, cut at the right and bottom edges. The
+    /// fill is one draw over the part of `rect` the scissor (else the screen) can show, its
+    /// shader repeating the sprite, so neither `rect`'s size, the pose's scale nor the screen's
+    /// adds geometry. A fluid no model knows draws the missing sprite, and the empty fluid
+    /// nothing. The sorted corners and the pose and scissor apply as for [`Self::fill`]. The
+    /// stack's amount and components do not change the drawing, and no tint provider reads them
+    /// yet. A fluid that is not registered is refused
+    /// with [`GuiDrawError::UnknownFluid`]; a non-finite `rect` with [`GuiDrawError::NotFinite`].
+    fn fluid(&mut self, fluid: &FluidStack, rect: [f32; 4]) -> Result<(), GuiDrawError>;
 
     /// Draw a region of a texture packed in the GUI atlas at `[x, y, w, h]`: `texture` is the
     /// packed name (a path under `textures/`, without `.png`) or a registered atlas's sprite
@@ -294,4 +334,22 @@ pub trait GuiCanvas {
         flip: bool,
         argb: u32,
     ) -> Result<(), GuiDrawError>;
+
+    /// Draw living entity `entity` standing in `view.rect` (`[x0, y0, x1, y1]`, local GUI
+    /// pixels), `view.size` GUI pixels a block, turned as `view.look` says, under the current
+    /// pose and scissor: vanilla's `InventoryScreen.extractEntityInInventoryFollowsMouse`
+    /// (`GuiEntityLook::At`, a point in local GUI pixels) and, for a fixed turn
+    /// (`GuiEntityLook::Turned`), `GuiGraphicsExtractor.entity` given the render state and the
+    /// rotation, as an item decorator shows a data model's mob over its icon.
+    /// It is drawn as [`crate::DrawContext::entity`] draws it: by its type's renderer as in the
+    /// world, full bright, lit by `Lighting.ENTITY_IN_UI`, with a depth of its own, cut off at
+    /// `view.rect` in local pixels (under a turned pose the box's edges turn with it) and, apart
+    /// from that, at the scissor. A `GuiEntity::Kind` drawn every frame is made once and kept.
+    ///
+    /// A view [`GuiEntityView::is_drawable`] refuses, or one whose sums or products overflow, is
+    /// refused with [`GuiDrawError::Entity`]`(`[`GuiEntityError::BadView`]`)`; an unknown type,
+    /// data that doesn't load or a stale handle with the matching [`GuiDrawError::Entity`]; a
+    /// box or vertex the current pose takes out of finite range with [`GuiDrawError::NotFinite`].
+    /// A canvas with no game to draw in answers [`GuiDrawError::Unavailable`].
+    fn entity(&mut self, entity: &GuiEntity, view: GuiEntityView) -> Result<(), GuiDrawError>;
 }

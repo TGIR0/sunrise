@@ -118,6 +118,14 @@ impl crate::game::ServerGame<'_> {
         if retire {
             guard.game.world.block_entities.publish_retirement();
         }
+        if commit && guard.game.common.transactions.is_empty() {
+            fn coordinator<'a>(
+                game: &'a mut crate::game::ServerGame<'_>,
+            ) -> &'a mut mod_api::__private::SnapshotJournalCoordinator {
+                &mut game.common.transactions.snapshot_journals
+            }
+            mod_api::__private::drain_root_commits(guard.game, coordinator);
+        }
         Some(if commit {
             StorageSettlement::Committed(owned)
         } else if refused {
@@ -148,10 +156,12 @@ impl crate::game::ServerGame<'_> {
         };
         let outer = self.common.transactions.closing.replace(closing);
         let guard = ClosingPhase::new(self, outer);
+        let mut level = *level;
         let mut merchant_corrections = std::mem::take(&mut level.trades.refused_clicks);
         merchant_corrections.append(&mut level.trades.correct_on_abort);
         let mount_replies = std::mem::take(&mut level.mount_replies);
         let departed = std::mem::take(&mut level.departed);
+        let snapshot_journals = std::mem::take(&mut level.snapshot_journals);
         guard
             .game
             .transactions
@@ -171,6 +181,7 @@ impl crate::game::ServerGame<'_> {
         level.after.clear();
         let _ = std::mem::take(&mut level.lifetimes);
         guard.game.server_tx_roll_back(level);
+        let snapshot_panic = snapshot_journals.abort();
         guard.game.close_departures(departed);
         if let Some(outer) = guard.game.transactions.last_mut() {
             outer.trades.refused_clicks.extend(merchant_corrections);
@@ -180,21 +191,91 @@ impl crate::game::ServerGame<'_> {
             }
         }
         guard.game.settle_mount_replies(mount_replies);
+        mod_api::__private::resume_settlement_panic(snapshot_panic);
     }
+    /// Restore lightweight `SimpleEnergyHandler` snapshots taken at this depth.
+    fn restore_energy_only(
+        &mut self,
+        entries: &mut HashMap<Pos, sunrise_gameplay_common::game::transactions::KeptEnergy>,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        let key = crate::game::server_side::machines::native_energy::energy_nbt_key();
+        for (pos, kept) in entries.drain() {
+            if self.common.world.block_entities.generation(&pos) != kept.generation {
+                continue;
+            }
+            if let Some(BlockEntity::Mod(m)) = self.common.world.block_entities.get_mut(&pos) {
+                match kept.energy {
+                    Some(tag) => {
+                        if let Some(slot) = m.nbt.get_mut(key) {
+                            *slot = tag;
+                        } else {
+                            m.nbt.insert(key.clone(), tag);
+                        }
+                    }
+                    None => {
+                        m.nbt.remove(key);
+                    }
+                }
+            }
+        }
+    }
+
     /// What closing `level` does, with the closing phase already set.
-    pub(in crate::game) fn close_level(&mut self, mut level: Level, commit: bool) {
+    pub(in crate::game) fn close_level(&mut self, mut level: Box<Level>, commit: bool) {
         if let Some(scope) = level.packets.take()
             && commit
             && let Some(packets) = scope.finish()
         {
             level.captured_packets.push(packets);
         }
+        debug_assert_eq!(
+            level.dimension,
+            Some(self.dim),
+            "transaction closed in a different level"
+        );
+        // Fast path for transactions that only touched lightweight journals (e.g. energy moves
+        // or read-only checks): skip scanning ~40 empty collections and recycle the `Level`
+        // frame so the next `open_storage_transaction` reuses its pre-initialized empty maps.
+        if level.is_lightweight() && level.lifetimes.is_empty_for_commit() {
+            if commit {
+                self.common
+                    .transactions
+                    .close_retained_originals(level.frame, true);
+                if let Some(owner) =
+                    entities::open_in(&mut self.common.transactions, self.common.dim)
+                {
+                    owner.merge_energy_only(&mut level.energy_only);
+                } else {
+                    for (pos, _) in level.energy_only.drain() {
+                        self.common.world.modified.insert((pos.0 >> 4, pos.2 >> 4));
+                    }
+                }
+                self.common.transactions.recycle_level(level);
+                return;
+            }
+            if JoinSeq::upcoming() == level.lifetimes.mark
+                && self.common.potions.thrown.len() == level.lifetimes.potions
+            {
+                self.common
+                    .transactions
+                    .close_retained_originals(level.frame, false);
+                self.restore_energy_only(&mut level.energy_only);
+                self.common.transactions.recycle_level(level);
+                return;
+            }
+        }
+        let mut level = *level;
         let mut merchant_corrections = std::mem::take(&mut level.trades.refused_clicks);
         if !commit {
             merchant_corrections.append(&mut level.trades.correct_on_abort);
         }
         let mount_replies = std::mem::take(&mut level.mount_replies);
         let departed = std::mem::take(&mut level.departed);
+        let snapshot_journals = std::mem::take(&mut level.snapshot_journals);
+        let mut snapshot_panic = None;
         debug_assert_eq!(
             level.dimension,
             Some(self.dim),
@@ -231,6 +312,7 @@ impl crate::game::ServerGame<'_> {
                     saved_pots: std::mem::take(&mut level.saved_pots),
                     removed_block_entities: std::mem::take(&mut level.removed_block_entities),
                     slots: std::mem::take(&mut level.slots),
+                    energy_only: std::mem::take(&mut level.energy_only),
                     blocks: std::mem::take(&mut level.blocks),
                     connection_groups: std::mem::take(&mut level.connection_groups),
                     item_entities: std::mem::take(&mut level.item_entities),
@@ -360,6 +442,7 @@ impl crate::game::ServerGame<'_> {
                 outer.save_chunks.extend(level.save_chunks);
                 outer.new_maps.append(&mut level.new_maps);
                 outer.after.extend(level.after);
+                outer.snapshot_journals.merge_child(snapshot_journals);
                 // The nearest enclosing transaction of this level takes its entities back; a
                 // parent in another level can't, and with none in this level they are told now.
                 match (level.dimension)
@@ -377,12 +460,17 @@ impl crate::game::ServerGame<'_> {
                 // The commit is in place before the effects run: a join one causes (a placed
                 // item's leftover spawning) never announces what the transaction added and removed.
                 self.commit_entity_journal(lifetimes, |game| game.server_tx_root_commit(level));
+                self.common
+                    .transactions
+                    .snapshot_journals
+                    .enqueue_root_commit(snapshot_journals);
             }
             (false, _) => {
                 // The entities it added go first, so nothing is put back into one.
                 let arrivals = self.roll_back_entity_journal(lifetimes);
                 let dimension = level.dimension;
                 self.server_tx_roll_back(level);
+                snapshot_panic = snapshot_journals.abort();
                 if let Some(enclosing) =
                     dimension.and_then(|dim| entities::open_in(&mut self.common.transactions, dim))
                 {
@@ -401,6 +489,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         self.settle_mount_replies(mount_replies);
+        mod_api::__private::resume_settlement_panic(snapshot_panic);
     }
 
     /// An unseeded pot loot table may draw from either the level or a named stream.
@@ -694,7 +783,13 @@ impl crate::game::ServerGame<'_> {
         let Some(level) = self.common.transactions.last_mut() else {
             return;
         };
-        if let Some(mob) = self.common.mobs.iter().find(|m| m.id == id && !m.removed) {
+        if let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == id && !m.removed)
+        {
             level.mob_health.entry((dim, id)).or_insert(KeptMobHealth {
                 health: mob.health,
                 absorption: mob.absorption,
@@ -717,9 +812,10 @@ impl crate::game::ServerGame<'_> {
         self.journal_mob_health(id);
         let mob = self
             .common
+            .entities
             .mobs
             .iter_mut()
-            .find(|mob| mob.id == id && !mob.removed)?;
+            .find(|mob| mob.core.id == id && !mob.removed)?;
         let invalidation = if !self.common.transactions.is_empty() {
             self.common.transactions.writes = self.common.transactions.writes.wrapping_add(1);
             let level = self
@@ -744,7 +840,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(modifiers) = modifiers {
                 level.effect_modifiers.push(((dim, id), modifiers));
                 super::living_attributes::modifier_invalidation_undo(
-                    &self.common.motion.attributes,
+                    self.common.motion.attributes(),
                     mob,
                 )
             } else {
@@ -975,6 +1071,9 @@ impl crate::game::ServerGame<'_> {
             }
         }
         // Storage is final. Publish save marks before any callback can unwind or start a save.
+        for (pos, _) in level.energy_only.drain() {
+            self.common.world.modified.insert((pos.0 >> 4, pos.2 >> 4));
+        }
         for (dim, chunk, _) in level.save_chunks {
             let world = if dim == self.common.dim {
                 Some(&mut self.common.world)
@@ -1022,7 +1121,7 @@ impl crate::game::ServerGame<'_> {
 
         let mut clean_groups = Vec::new();
         for (pos @ (x, y, z), was) in level.connection_groups {
-            self.common.world.set_connection_group_stored(x, y, z, was);
+            self.common.world.set_connection_cell_stored(x, y, z, was);
             if self
                 .common
                 .world
@@ -1120,8 +1219,8 @@ impl crate::game::ServerGame<'_> {
                 After::ChangedWithoutHook(pos) if !told_silent.insert(pos) => {}
                 After::ChangedHolder { holder, silent }
                     if !told_holders.insert((holder, silent)) => {}
-                After::ConnectionGroup(pos @ (x, y, z), group) => {
-                    self.common.world.set_connection_group(x, y, z, group, true);
+                After::ConnectionCell(pos @ (x, y, z), edit) => {
+                    self.common.world.edit_connection_cell(x, y, z, edit, true);
                     explicit_group_since_block.insert(pos);
                 }
                 After::Block(step) if ordered.contains_key(&step.pos) => {
@@ -1224,7 +1323,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         for (pos @ (x, y, z), was) in clean_groups {
-            if self.common.world.connection_group(x, y, z) == was
+            if self.common.world.connection_cell(x, y, z) == was
                 && let Some(log) = self.common.world.connection_group_log.as_mut()
             {
                 log.remove(&pos);
@@ -1312,13 +1411,23 @@ impl crate::game::ServerGame<'_> {
         for ((dim, id), kept) in equipment {
             let _ = self.with_effect_level(dim, |game| match kept {
                 KeptEquipment::Mob { slots, gear } => {
-                    if let Some(mob) = game.mobs.iter_mut().find(|m| m.id == id && !m.removed) {
+                    if let Some(mob) = game
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id && !m.removed)
+                    {
                         mob.extra.equipment = *slots;
                         mob.extra.gear = gear;
                     }
                 }
                 KeptEquipment::Stand(slots) => {
-                    if let Some(stand) = game.armor_stands.iter_mut().find(|a| a.id == id) {
+                    if let Some(stand) = game
+                        .entities
+                        .armor_stands
+                        .iter_mut()
+                        .find(|a| a.core.id == id)
+                    {
                         stand.equipment = *slots;
                     }
                 }
@@ -1327,7 +1436,7 @@ impl crate::game::ServerGame<'_> {
 
         for ((dim, id), kept) in level.mob_effects {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(mob) = game.mobs.iter_mut().find(|mob| mob.id == id) {
+                if let Some(mob) = game.entities.mobs.iter_mut().find(|mob| mob.core.id == id) {
                     mob.extra.effects = kept.active;
                     mob.extra.effect_chains = kept.chains;
                     mob.extra.ambient_effects = kept.ambient;
@@ -1338,7 +1447,7 @@ impl crate::game::ServerGame<'_> {
         }
         for ((dim, id), kept) in level.effect_modifiers.into_iter().rev() {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(mob) = game.mobs.iter_mut().find(|mob| mob.id == id) {
+                if let Some(mob) = game.entities.mobs.iter_mut().find(|mob| mob.core.id == id) {
                     kept.restore(mob);
                 }
             });
@@ -1346,9 +1455,14 @@ impl crate::game::ServerGame<'_> {
         for ((dim, id), changes) in std::mem::take(&mut level.modifier_changes) {
             let _ = self.with_effect_level(dim, |game| {
                 let common = &mut game.common;
-                if let Some(mob) = common.mobs.iter_mut().find(|m| m.id == id && !m.removed) {
+                if let Some(mob) = common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id && !m.removed)
+                {
                     super::living_attributes::undo_mob_modifiers(
-                        &common.motion.attributes,
+                        common.motion.attributes(),
                         mob,
                         changes,
                     );
@@ -1440,6 +1554,9 @@ impl crate::game::ServerGame<'_> {
                 None => self.server.hoppers.remove(&pos),
             };
         }
+        // After the whole entities: an energy snapshot kept here was captured before any whole
+        // capture of its entity at this depth, so its tag is the older one.
+        self.restore_energy_only(&mut level.energy_only);
         // After the whole entities: a slot kept here was kept before any whole capture of its
         // entity at this depth, so its stack is the older one. Only into the block entity it
         // was taken from: one a write replaced (a `set_block` in the transaction) is left as is.
@@ -1482,10 +1599,8 @@ impl crate::game::ServerGame<'_> {
                 .world
                 .set_stored(pos.0, pos.1, pos.2, block.state);
         }
-        for ((x, y, z), group) in level.connection_groups {
-            self.common
-                .world
-                .set_connection_group_stored(x, y, z, group);
+        for ((x, y, z), cell) in level.connection_groups {
+            self.common.world.set_connection_cell_stored(x, y, z, cell);
         }
         if let Some(random) = level.level_random {
             *self.common.world.random = random;
@@ -1527,22 +1642,22 @@ impl crate::game::ServerGame<'_> {
         }
         for ((dim, id), len) in level.mob_lengths {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(m) = game.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
                     m.extra.items.truncate(len);
                 }
             });
         }
         for (join, kept) in level.item_entities {
-            if let Some(index) = self.common.dropped.locate(join) {
-                kept.restore(&mut self.common.dropped[index]);
+            if let Some(index) = self.common.entities.dropped.locate(join) {
+                kept.restore(&mut self.common.entities.dropped[index]);
             }
         }
-        let general = &mut self.common.resident_entities.general.rows;
+        let general = &mut self.common.entities.general.rows;
         for (join, kept) in level.general_entities {
             if let Some(index) = general.locate(join) {
                 let row = &mut general[index];
                 if let Some(velocity) = kept.velocity {
-                    row.velocity = velocity;
+                    row.core.velocity = velocity;
                 }
                 if let Some(rotation) = kept.rotation {
                     row.rotation = rotation;
@@ -1554,8 +1669,8 @@ impl crate::game::ServerGame<'_> {
         }
         for ((dim, join), kept) in level.orbs {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(i) = game.orbs.locate(join) {
-                    let orb = &mut game.orbs[i];
+                if let Some(i) = game.entities.orbs.locate(join) {
+                    let orb = &mut game.entities.orbs[i];
                     (orb.value, orb.count, orb.age) = kept;
                 }
             });
@@ -1656,7 +1771,7 @@ impl crate::game::ServerGame<'_> {
         }
         for ((dim, id), kept) in level.mob_health {
             let _ = self.with_effect_level(dim, |game| {
-                if let Some(mob) = game.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(mob) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
                     mob.health = kept.health;
                     mob.absorption = kept.absorption;
                     mob.needs_sync = kept.needs_sync;
@@ -1836,11 +1951,11 @@ impl crate::game::ServerGame<'_> {
                 self.server_level_event_at(id, [x, y, z], data)
             }
             After::Payload(payload) => payload.publish(),
-            After::Packet(..) => {
-                debug_assert!(!self.is_logical_server(), "After::Packet is client-only");
+            After::Packet(..) | After::ClientMenuClose { .. } => {
+                debug_assert!(!self.is_logical_server(), "client-only transaction effect");
             }
             // Only reached through a root commit, which replays blocks and connection groups in order.
-            After::Block(_) | After::BulkBlocks(..) | After::ConnectionGroup(..) => {}
+            After::Block(_) | After::BulkBlocks(..) | After::ConnectionCell(..) => {}
             After::RecipeBookSettings(owner, player, book, before) => {
                 let key = book.as_str();
                 let flags = match self.player_storage_home(owner) {
@@ -2080,9 +2195,10 @@ impl crate::game::ServerGame<'_> {
             After::Emptied(id) => {
                 let emptied = self
                     .common
+                    .entities
                     .dropped
                     .iter()
-                    .position(|e| e.id == id && e.stack.count == 0);
+                    .position(|e| e.core.id == id && e.stack.count == 0);
                 if let Some(i) = emptied {
                     self.remove_dropped(i);
                 }
@@ -2090,9 +2206,10 @@ impl crate::game::ServerGame<'_> {
             After::EquipmentSync(id) => {
                 if let Some(mob) = self
                     .common
+                    .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 {
                     mob.needs_sync = true;
                 }
@@ -2295,7 +2412,13 @@ impl crate::game::ServerGame<'_> {
         journal: entities::EntityJournal,
     ) -> HashSet<u32> {
         for (id, was) in journal.mob_removed {
-            for mob in self.common.mobs.iter_mut().filter(|m| m.id == id) {
+            for mob in self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .filter(|m| m.core.id == id)
+            {
                 mob.removed = was;
             }
         }
@@ -2335,18 +2458,18 @@ impl crate::game::ServerGame<'_> {
             )*};
         }
         apart!(
-            self.crystals,
-            self.cushions,
-            self.paintings,
-            self.item_frames,
+            self.entities.crystals,
+            self.entities.cushions,
+            self.entities.paintings,
+            self.entities.item_frames,
             self.server.others.0,
-            self.breath_clouds,
-            self.bolts,
-            self.fangs.list,
-            self.ominous_spawners,
-            self.resident_entities.knots,
+            self.entities.breath_clouds,
+            self.entities.bolts,
+            self.entities.fangs.list,
+            self.entities.ominous_spawners,
+            self.entities.knots,
         );
-        if let Some(id) = (self.common.dragon.as_ref())
+        if let Some(id) = (self.common.entities.dragon.as_ref())
             .filter(|dragon| added(dragon.id, dragon.join_seq()))
             .map(|dragon| dragon.id)
         {

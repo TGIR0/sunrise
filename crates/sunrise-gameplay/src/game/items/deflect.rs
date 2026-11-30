@@ -1,8 +1,9 @@
-//! A player's blow at a ghast's fireball or a wind charge
-//! (`#minecraft:redirectable_projectile`): `Player.attack` turns it with
-//! `ProjectileDeflection.AIM_DEFLECT` instead of hurting anything. It flies on
-//! along the player's view and is the player's now (`Projectile.deflect`
+//! A player's blow at a projectile in `#minecraft:redirectable_projectile` (by
+//! default a ghast's fireball and both wind charges): `Player.attack` turns it
+//! with `ProjectileDeflection.AIM_DEFLECT` instead of hurting anything. It flies
+//! on along the player's view and is the player's now (`Projectile.deflect`
 //! sets the owner), so a ghast it meets dies of it (`Ghast.isReflectedFireball`).
+//! The tag is read as bound, so a data pack's change to it applies.
 use crate::game::ServerGame;
 use sunrise_core::geometry::Vec3;
 use sunrise_sim::{
@@ -40,7 +41,7 @@ impl ServerGame<'_> {
         let (from, to) = super::pick_ray::pick_ray_segment(eye, dir, reach);
         let mut pick = super::pick_ray::PickAccumulator::new(reach * reach);
         let mut best = None;
-        for (i, p) in self.common.creatures.projectiles.iter().enumerate() {
+        for (i, p) in self.common.entities.projectiles.iter().enumerate() {
             if !self.projectile_is_pickable(p) {
                 continue;
             }
@@ -50,7 +51,7 @@ impl ServerGame<'_> {
             } else {
                 p.bounds().inflate(Vec3::new(radius, radius, radius))
             };
-            if pick.consider_box(self, p.id, from, to, bb) {
+            if pick.consider_box(self, p.core.id, from, to, bb) {
                 best = Some((i, pick.hovered.unwrap().distance_sq.sqrt()));
             }
         }
@@ -72,10 +73,12 @@ impl ServerGame<'_> {
         if !self.before_block(t) {
             return false;
         }
-        if matches!(
-            self.creatures.projectiles[i].kind,
-            ProjectileKind::ShulkerBullet { .. }
-        ) {
+        // Player.attack tries `deflectProjectile` (the tag alone) before any damage, so a
+        // shulker bullet a data pack adds to the tag is turned, not hurt.
+        let p = &self.entities.projectiles[i];
+        if !self.projectile_redirectable(p)
+            && matches!(p.kind, ProjectileKind::ShulkerBullet { .. })
+        {
             self.hit_shulker_bullet(i);
         } else {
             self.deflect(i);
@@ -90,11 +93,11 @@ impl ServerGame<'_> {
         let ((_, _, _, magic), admitted) = self.melee_damage_with_admission(
             "minecraft:shulker_bullet",
             false,
-            Some(self.common.creatures.projectiles[i].id),
+            Some(self.common.entities.projectiles[i].core.id),
         );
         let sweep = self.sweep_before_hit("minecraft:shulker_bullet", false);
         let p = self.destroy_shulker_bullet(i);
-        self.vehicle_attack_sounds(p.aabb(), sweep, magic.then_some(p.id as i32));
+        self.vehicle_attack_sounds(p.aabb(), sweep, magic.then_some(p.core.id as i32));
         if admitted {
             self.remember_player_target(None);
         }
@@ -107,13 +110,13 @@ impl ServerGame<'_> {
     /// (`discard` and `gameEvent(ENTITY_DAMAGE)` from the bullet).
     pub fn destroy_shulker_bullet(&mut self, i: usize) -> Projectile {
         let (id, at, owner, owner_uuid, silent) = {
-            let p = &self.common.creatures.projectiles[i];
+            let p = &self.common.entities.projectiles[i];
             (
-                p.id,
-                [p.position.x, p.position.y, p.position.z],
+                p.core.id,
+                [p.core.position.x, p.core.position.y, p.core.position.z],
                 p.owner,
                 p.owner_uuid,
-                self.entity_silent(p.id),
+                self.entity_silent(p.core.id),
             )
         };
         let ctx = sunrise_level::sculk::Context {
@@ -132,7 +135,7 @@ impl ServerGame<'_> {
     pub(in crate::game::server_side) fn within_interaction_range(&self, i: usize) -> bool {
         let (Some(eye), Some(p)) = (
             self.common.eye_position(),
-            self.common.creatures.projectiles.get(i),
+            self.common.entities.projectiles.get(i),
         ) else {
             return false;
         };
@@ -164,7 +167,7 @@ impl ServerGame<'_> {
                 (self.common.pitch, self.common.yaw)
             }
             (Who::Mob(id), _) => {
-                let m = self.common.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 (m.head_pitch, m.yaw)
             }
         };
@@ -177,7 +180,7 @@ impl ServerGame<'_> {
         let (pitch, yaw) = (self.common.pitch, self.common.yaw);
         let (guest, owner_uuid) = (self.server.lan_acting, Some(self.acting_player_uuid()));
         self.common
-            .creatures
+            .entities
             .projectiles
             .update(i, |p| attack_deflect(p, pitch, yaw, owner_uuid, guest))
     }
@@ -254,21 +257,20 @@ use sunrise_gameplay_common::game::pick_ray::PickRayGameExt1 as _;
 pub(in crate::game) mod tests {
     use super::*;
     use sunrise_core::geometry::Aabb;
-    use sunrise_gameplay_common::game::deflect_common::{PICK_RADIUS, attackable, redirectable};
+    use sunrise_gameplay_common::game::deflect_common::PICK_RADIUS;
+    use sunrise_gameplay_common::game::tables::GameItems as _;
 
-    /// `Projectile.getPickRadius`: `isPickable() ? 1.0F : 0.0F` (`ShulkerBullet` inherits this).
-    fn pick_radius(p: &Projectile) -> f64 {
-        if attackable(p) { PICK_RADIUS } else { 0.0 }
-    }
-
-    /// Its box for the crosshair: the entity's box inflated by `Projectile.getPickRadius` (1.0 when pickable).
-    fn pick_box(p: &Projectile) -> Aabb {
-        let radius = pick_radius(p);
+    /// Its box for the crosshair: the entity's box inflated by `Projectile.getPickRadius`
+    /// (`isPickable() ? 1.0F : 0.0F`, which `ShulkerBullet` inherits).
+    fn pick_box(p: &Projectile, pickable: bool) -> Aabb {
+        let radius = if pickable { PICK_RADIUS } else { 0.0 };
         p.bounds().inflate(Vec3::new(radius, radius, radius))
     }
 
+    /// Which projectiles are pickable is the tag's answer (`projectile_is_pickable`); the
+    /// box a pickable one is found in is its own box and a block round it.
     #[test]
-    fn only_ghast_fireballs_and_wind_charges_are_redirectable() {
+    fn a_pickable_projectiles_box_grows_by_a_block() {
         let at = Vec3::new(0.0, 64.0, 0.0);
         let large = Projectile::fireball(
             ProjectileKind::LargeFireball { power: 1 },
@@ -276,9 +278,6 @@ pub(in crate::game) mod tests {
             None,
             [1.0, 0.0, 0.0],
         );
-        let small = Projectile::fireball(ProjectileKind::SmallFireball, at, None, [1.0, 0.0, 0.0]);
-        assert!(redirectable(&large));
-        assert!(!redirectable(&small));
         // A shulker bullet is pickable (`ShulkerBullet.isPickable`) and inherits `Projectile.getPickRadius` (1.0).
         let bullet = Projectile::new(
             ProjectileKind::ShulkerBullet {
@@ -291,15 +290,15 @@ pub(in crate::game) mod tests {
             at,
             None,
         );
-        assert!(attackable(&bullet) && !redirectable(&bullet));
-        assert!(!attackable(&small));
-        let b = pick_box(&bullet);
+        let b = pick_box(&bullet, true);
         assert_eq!(b.min_position().y, 63.0);
         assert_eq!(b.max_position().y, 65.3125);
         // The pick box: a block round the fireball's 1 x 1 box.
-        let b = pick_box(&large);
+        let b = pick_box(&large, true);
         assert_eq!(b.min_position().x, -1.5);
         assert_eq!(b.max_position().y, 66.0);
+        // Not pickable: its own box.
+        assert_eq!(pick_box(&large, false), large.bounds());
     }
 
     /// A wind charge past its first five ticks (`noDeflectTicks` run out).
@@ -309,7 +308,7 @@ pub(in crate::game) mod tests {
             Vec3::new(0.0, 70.0, 0.0),
             Some(Who::Mob(7)),
         );
-        p.velocity = Vec3::new(0.0, 1.5, 0.0);
+        p.core.velocity = Vec3::new(0.0, 1.5, 0.0);
         // Past `WindCharge.noDeflectTicks`.
         p.no_deflect_ticks = 0;
         p
@@ -327,7 +326,7 @@ pub(in crate::game) mod tests {
             None,
             None
         ));
-        assert_eq!(p.velocity, Vec3::new(0.0, 1.5, 0.0));
+        assert_eq!(p.core.velocity, Vec3::new(0.0, 1.5, 0.0));
         assert_eq!(p.owner, Some(Who::Mob(7)));
         assert!(!p.needs_sync);
         p.no_deflect_ticks = 0;
@@ -338,7 +337,7 @@ pub(in crate::game) mod tests {
             None,
             None
         ));
-        assert_eq!(p.velocity, look);
+        assert_eq!(p.core.velocity, look);
     }
 
     /// A player's blow sends it along `Entity.calculateViewVector(0, 0.001)`, on HotSpot 25.0.4.1
@@ -348,7 +347,7 @@ pub(in crate::game) mod tests {
         let mut p = wind_charge();
         assert!(attack_deflect(&mut p, 0.0, 0.001, None, None));
         assert_eq!(
-            [p.velocity.x, p.velocity.y, p.velocity.z].map(f64::to_bits),
+            [p.core.velocity.x, p.core.velocity.y, p.core.velocity.z].map(f64::to_bits),
             [0, 0x8000_0000_0000_0000, 0x3ff0_0000_0000_0000]
         );
     }
@@ -358,11 +357,154 @@ pub(in crate::game) mod tests {
         let mut p = wind_charge();
         let look = Vec3::new(0.0, -1.0, 0.0);
         aim_deflect(&mut p, Some(look), Some(Who::Player), Some([4; 4]), Some(3));
-        assert_eq!(p.velocity, look);
+        assert_eq!(p.core.velocity, look);
         assert_eq!((p.owner, p.owner_uuid), (Some(Who::Player), Some([4; 4])));
         assert_eq!(p.guest, Some(3));
         assert_eq!(p.acceleration, 0.1);
         assert!(p.needs_sync);
+    }
+
+    /// Binds `#minecraft:redirectable_projectile` to `members` alone, as a data pack's
+    /// tag would.
+    fn bind_redirectable(game: &mut ServerGame<'_>, members: &[&str]) {
+        let mut items = game.items().clone();
+        items.set_entity_type_tags(sunrise_items::items::EntityTypeTags::from_ordered(
+            [(
+                "minecraft:redirectable_projectile".into(),
+                members.iter().map(|m| m.to_string()).collect(),
+            )]
+            .into(),
+            items.entity_type_tags.ids().clone(),
+        ));
+        game.server_items = Some(std::sync::Arc::new(items));
+    }
+
+    /// The bound tag decides what a blow or another projectile's hit turns
+    /// (`Player.deflectProjectile`, `Projectile.onHit`) and what can be picked
+    /// (`Projectile.isPickable`). A data pack that takes the wind charge out
+    /// leaves it neither; one that adds the arrow makes a flying arrow both,
+    /// while a stuck one stays neither (`AbstractArrow.isPickable`); one that
+    /// adds the shulker bullet has a blow turn it.
+    #[test]
+    #[ignore = "daily"]
+    fn the_bound_tag_decides_what_a_blow_turns_and_what_is_picked() {
+        sunrise_gameplay_common::game::in_own_process(
+            "game::server_side::deflect::tests::the_bound_tag_decides_what_a_blow_turns_and_what_is_picked",
+            || {
+                crate::game::native_entity_refs::tests::with_game(|game| {
+                    let wind = wind_charge();
+                    let arrow = Projectile::new(
+                        ProjectileKind::Arrow {
+                            base_damage: 2.0,
+                            critical: false,
+                            effect: None,
+                        },
+                        Vec3::new(0.0, 70.0, 0.0),
+                        Some(Who::Player),
+                    );
+                    let mut stuck = arrow.clone();
+                    stuck.stuck = true;
+                    let bullet = Projectile::new(
+                        ProjectileKind::ShulkerBullet {
+                            target: Some(Who::Player),
+                            dir: None,
+                            steps: 0,
+                            delta: [0.0; 3],
+                            seed: 0,
+                        },
+                        Vec3::new(0.0, 70.0, 0.0),
+                        None,
+                    );
+                    let answers = |game: &ServerGame<'_>, p: &Projectile| {
+                        (
+                            game.projectile_redirectable(p),
+                            game.projectile_is_pickable(p),
+                        )
+                    };
+                    // Vanilla's own tag.
+                    assert_eq!(answers(game, &wind), (true, true));
+                    assert_eq!(answers(game, &arrow), (false, false));
+                    // A shulker bullet is pickable (`ShulkerBullet.isPickable`), but a blow hurts it.
+                    assert_eq!(answers(game, &bullet), (false, true));
+
+                    bind_redirectable(
+                        game,
+                        &["minecraft:fireball", "minecraft:breeze_wind_charge"],
+                    );
+                    assert_eq!(answers(game, &wind), (false, false));
+
+                    bind_redirectable(
+                        game,
+                        &[
+                            "minecraft:fireball",
+                            "minecraft:wind_charge",
+                            "minecraft:breeze_wind_charge",
+                            "minecraft:arrow",
+                        ],
+                    );
+                    assert_eq!(answers(game, &wind), (true, true));
+                    assert_eq!(answers(game, &arrow), (true, true));
+                    assert_eq!(answers(game, &stuck), (false, false));
+
+                    // `Player.attack` tries `deflectProjectile` first: a shulker bullet in the tag
+                    // is turned (`attack_redirectable`, the LAN attack), not hurt.
+                    bind_redirectable(game, &["minecraft:shulker_bullet"]);
+                    assert_eq!(answers(game, &bullet), (true, true));
+                });
+            },
+        );
+    }
+
+    /// A spectator's click reaches the camera through `handleSpectatorAction`, whose entity must have
+    /// a box and be pickable. A trident in flight and a firework rocket are in neither the projectile
+    /// list nor the object lookups, yet the bound tag makes them pickable.
+    #[test]
+    #[ignore = "daily"]
+    fn a_spectators_click_reaches_a_tagged_trident_and_rocket() {
+        sunrise_gameplay_common::game::in_own_process(
+            "game::server_side::deflect::tests::a_spectators_click_reaches_a_tagged_trident_and_rocket",
+            || {
+                crate::game::native_guest_turn_tests::with_guests(|game| {
+                    use sunrise_protocol::packets::play::{Serverbound, SpectatorAction};
+                    let (trident, rocket) = (5001, 5002);
+                    // Beside the guest at (3, 64, 5), inside entity interaction range.
+                    let at = Vec3::new(3.0, 65.0, 6.5);
+                    game.server.next_entity = game.server.next_entity.max(rocket);
+                    game.common.entities.tridents.push(
+                        sunrise_sim::thrown_trident::ThrownTrident::remote(trident, at, 0.0, 0.0),
+                    );
+                    game.common.entities.rockets.push(
+                        sunrise_gameplay_common::game::fireworks::Rocket::remote(
+                            rocket,
+                            at,
+                            Vec3::ZERO,
+                        ),
+                    );
+                    game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                        g.loaded = true;
+                        g.game_mode = sunrise_sim::lan::guest::SPECTATOR;
+                    });
+                    let camera = |game: &ServerGame<'_>| {
+                        game.server.cmds.0.guest_cameras.get(&12).map(|c| c.id)
+                    };
+                    let click = |game: &mut ServerGame<'_>, id: i32| {
+                        game.guest_set_camera(0, None);
+                        game.lan_guest_packet(
+                            12,
+                            Serverbound::SpectatorAction(SpectatorAction { target: Some(id) }),
+                        );
+                        camera(game)
+                    };
+                    // Vanilla's tag has neither.
+                    assert_eq!(click(game, trident as i32), None);
+                    assert_eq!(click(game, rocket as i32), None);
+
+                    bind_redirectable(game, &["minecraft:trident", "minecraft:firework_rocket"]);
+                    assert_eq!(click(game, trident as i32), Some(trident as i32));
+                    assert_eq!(click(game, rocket as i32), Some(rocket as i32));
+                });
+            },
+        );
     }
 
     #[test]
@@ -370,7 +512,7 @@ pub(in crate::game) mod tests {
         let mut p = wind_charge();
         p.owner_uuid = Some([7; 4]);
         aim_deflect(&mut p, None, None, None, None);
-        assert_eq!(p.velocity, Vec3::new(0.0, 1.5, 0.0));
+        assert_eq!(p.core.velocity, Vec3::new(0.0, 1.5, 0.0));
         assert_eq!((p.owner, p.owner_uuid), (None, None));
         assert_eq!(p.acceleration, 0.1);
         assert!(!p.needs_sync);

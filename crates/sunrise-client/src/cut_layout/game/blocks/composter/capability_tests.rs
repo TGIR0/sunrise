@@ -62,7 +62,7 @@ fn assert_quiet(game: &sunrise_gameplay::game::ServerGame<'_>, heard: &Mutex<Vec
         "tentative state was published"
     );
     assert!(
-        game.dropped.is_empty(),
+        game.entities.dropped.is_empty(),
         "a container extraction spawned bone meal"
     );
 }
@@ -303,7 +303,7 @@ fn sided_composter_transactions_preserve_literal_chance_and_defer_all_effects() 
                 assert_eq!(game.composter_level(POS), Some(0));
                 assert_eq!(heard.lock().unwrap().as_slice(), ["minecraft:block_change"]);
                 assert!(game.server.pending_sounds.is_empty());
-                assert!(game.dropped.is_empty());
+                assert!(game.entities.dropped.is_empty());
 
                 // A real bulk consumer offers all remaining items up to 64, not a pre-trimmed
                 // single item. Because `move_resources` visits each source index once per call
@@ -514,26 +514,22 @@ fn a_composter_click_supplies_its_interacting_player_and_no_this() {
         })
     };
     let mut items = game.items().clone();
-    items
-        .items
+    let item_map = Arc::make_mut(&mut items.items);
+    item_map
         .get_mut("minecraft:wheat_seeds")
         .unwrap()
         .compostable = Some(provider("interacting_entity"));
-    items
-        .items
+    item_map
         .get_mut("minecraft:beetroot_seeds")
         .unwrap()
         .compostable = Some(provider("this"));
     game.server_items = Some(Arc::new(items));
     game.build_registries();
     // The clicking player, beside the composter.
-    game.player = Some(
-        sunrise_sim::motion::PlayerMotion::new(
-            game.motion,
-            sunrise_core::geometry::Vec3::new(4.5, 64.0, 2.5),
-        )
-        .unwrap(),
-    );
+    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+        game.motion,
+        sunrise_core::geometry::Vec3::new(4.5, 64.0, 2.5),
+    ));
     for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
         game.world
             .chunks

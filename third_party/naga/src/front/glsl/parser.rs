@@ -26,6 +26,8 @@ pub struct ParsingContext<'source> {
     /// Used to store tokens already consumed by the parser but that need to be backtracked
     backtracked_token: Option<Token>,
     last_meta: Span,
+    /// Live recursive-descent depth across all recursive GLSL parser productions.
+    recursion_depth: u32,
 }
 
 impl<'source> ParsingContext<'source> {
@@ -34,7 +36,27 @@ impl<'source> ParsingContext<'source> {
             lexer: lexer.peekable(),
             backtracked_token: None,
             last_meta: Span::default(),
+            recursion_depth: 0,
         }
+    }
+
+    /// Runs `f` one recursion level deeper, refusing with [`ErrorKind::RecursionLimitExceeded`]
+    /// at `meta` if the live parser depth exceeds [`super::MAX_RECURSION_DEPTH`].
+    pub(super) fn track_recursion<F, R>(&mut self, meta: Span, f: F) -> Result<R>
+    where
+        F: FnOnce(&mut Self) -> Result<R>,
+    {
+        self.recursion_depth += 1;
+        if self.recursion_depth > super::MAX_RECURSION_DEPTH {
+            self.recursion_depth -= 1;
+            return Err(Error {
+                kind: ErrorKind::RecursionLimitExceeded,
+                meta,
+            });
+        }
+        let ret = f(self);
+        self.recursion_depth -= 1;
+        ret
     }
 
     /// Helper method for backtracking from a consumed token
@@ -238,14 +260,20 @@ impl<'source> ParsingContext<'source> {
         global_expression_kind_tracker: &mut crate::proc::ExpressionKindTracker,
         enclosing: &crate::front::SymbolTable<String, VariableReference>,
     ) -> Result<(Handle<Expression>, Span)> {
-        let mut ctx = Context::new(frontend, module, true, global_expression_kind_tracker)?;
-        ctx.enclosing = Some(enclosing);
+        let meta = self
+            .peek(frontend)
+            .map(|t| t.meta)
+            .unwrap_or(self.last_meta);
+        self.track_recursion(meta, |this| {
+            let mut ctx = Context::new(frontend, module, true, global_expression_kind_tracker)?;
+            ctx.enclosing = Some(enclosing);
 
-        let mut stmt_ctx = ctx.stmt_ctx();
-        let expr = self.parse_conditional(frontend, &mut ctx, &mut stmt_ctx, None)?;
-        let (root, meta) = ctx.lower_expect(stmt_ctx, frontend, expr, ExprPos::Rhs)?;
+            let mut stmt_ctx = ctx.stmt_ctx();
+            let expr = this.parse_conditional(frontend, &mut ctx, &mut stmt_ctx, None)?;
+            let (root, meta) = ctx.lower_expect(stmt_ctx, frontend, expr, ExprPos::Rhs)?;
 
-        Ok((root, meta))
+            Ok((root, meta))
+        })
     }
 }
 

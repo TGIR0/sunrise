@@ -1,4 +1,7 @@
 use super::*;
+use crate::game::state_seam::{
+    ActorInLevel, LevelId, LevelView, PlayerId, PlayerWrite, active_views,
+};
 
 fn snap_use_item_rotation(yaw: &mut f32, pitch: &mut f32, target_yaw: f32, target_pitch: f32) {
     let target_yaw = sunrise_gameplay_common::game::remote::wrap_degrees(target_yaw);
@@ -66,7 +69,13 @@ impl crate::game::ServerGame<'_> {
                 self.native_item_toss(uuid, item, &mut canceled);
                 self.common.native_lifecycle.held_joins.pop();
                 if canceled {
-                    if let Some(at) = self.common.dropped.iter().rposition(|d| d.id == id) {
+                    if let Some(at) = self
+                        .common
+                        .entities
+                        .dropped
+                        .iter()
+                        .rposition(|d| d.core.id == id)
+                    {
                         self.remove_dropped(at);
                     }
                     self.forget_entity(id);
@@ -87,44 +96,56 @@ impl crate::game::ServerGame<'_> {
         let at = |v: Vec3| [v.x, v.y, v.z];
         let centre = |p: [i32; 3]| p.map(|v| f64::from(v) + 0.5);
         let id = u32::try_from(id).ok()?;
-        if let Some(b) = self.common.boats.iter().find(|b| b.id == id) {
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
             let (lo, hi) = corners(b.bounds());
-            return Some((lo, hi, at(b.position)));
+            return Some((lo, hi, at(b.core.position)));
         }
-        if let Some(c) = self.common.carts.iter().find(|c| c.id == id) {
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
             let (lo, hi) = corners(c.bounds());
-            return Some((lo, hi, at(c.position)));
+            return Some((lo, hi, at(c.core.position)));
         }
-        if let Some(a) = self.common.armor_stands.iter().find(|a| a.id == id) {
+        if let Some(a) = self
+            .common
+            .entities
+            .armor_stands
+            .iter()
+            .find(|a| a.core.id == id)
+        {
             let (lo, hi) = corners(a.bounds());
-            return Some((lo, hi, at(a.position)));
+            return Some((lo, hi, at(a.core.position)));
         }
-        if let Some(c) = self.common.cushions.iter().find(|c| c.id == id) {
+        if let Some(c) = self.common.entities.cushions.iter().find(|c| c.id == id) {
             let (lo, hi) = corners(Aabb::new(
                 Vec3::new(c.position.x - 0.5, c.position.y, c.position.z - 0.5),
                 Vec3::new(c.position.x + 0.5, c.position.y + 0.25, c.position.z + 0.5),
             ));
             return Some((lo, hi, at(c.position)));
         }
-        if let Some(f) = self.common.item_frames.iter().find(|f| f.id == id) {
+        if let Some(f) = self.common.entities.item_frames.iter().find(|f| f.id == id) {
             let (lo, hi) = f.bounds();
             return Some((lo, hi, centre(f.pos)));
         }
-        if let Some(p) = self.common.paintings.iter().find(|p| p.id == id) {
+        if let Some(p) = self.common.entities.paintings.iter().find(|p| p.id == id) {
             let (lo, hi) = p.bounds();
             return Some((lo, hi, centre(p.pos)));
         }
-        if let Some(t) = self.common.tnts.iter().find(|t| t.id == id) {
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == id) {
             let (lo, hi) = corners(t.bounds());
-            return Some((lo, hi, at(t.position)));
+            return Some((lo, hi, at(t.core.position)));
         }
-        if let Some(f) = self.common.falling.iter().find(|f| f.id == id) {
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == id)
+        {
             let (lo, hi) = corners(f.bounds());
-            return Some((lo, hi, at(f.position)));
+            return Some((lo, hi, at(f.core.position)));
         }
         let row = self.common.general_row(id)?;
         let (lo, hi) = corners(sunrise_gameplay_common::game::entity::Entity::bounds(row));
-        Some((lo, hi, at(row.position)))
+        Some((lo, hi, at(row.core.position)))
     }
 
     /// Whether a block outline occludes the straight line from `eye` to `point`.
@@ -239,22 +260,24 @@ impl crate::game::ServerGame<'_> {
             self.send_guest_motion(conn, sent);
             return Ok(Struck::Landed);
         }
-        // A ghast's fireball or a wind charge: turned along the guest's own
-        // view (ServerGamePacketListenerImpl.handleInteract, then
-        // Player.attack's AIM_DEFLECT).
-        if let Some(i) = self.creatures.projectiles.iter().position(|p| {
-            p.id != 0
-                && p.id as i32 == id
-                && sunrise_gameplay_common::game::deflect_common::attackable(p)
+        // A projectile in `#redirectable_projectile`: turned along the guest's
+        // own view (ServerGamePacketListenerImpl.handleInteract, then
+        // Player.attack's `deflectProjectile`, tried before any damage). A
+        // shulker bullet outside the tag is hurt instead.
+        if let Some(i) = self.entities.projectiles.iter().position(|p| {
+            p.core.id != 0 && p.core.id as i32 == id && self.projectile_is_pickable(p)
         }) {
             let deflected = self.as_guest_at(gi, conn, |g| {
                 if packet && !g.within_interaction_range(i) {
                     return false;
                 }
-                if matches!(
-                    g.common.creatures.projectiles[i].kind,
-                    sunrise_sim::projectiles::ProjectileKind::ShulkerBullet { .. }
-                ) {
+                let p = &g.common.entities.projectiles[i];
+                if !g.projectile_redirectable(p)
+                    && matches!(
+                        p.kind,
+                        sunrise_sim::projectiles::ProjectileKind::ShulkerBullet { .. }
+                    )
+                {
                     g.hit_shulker_bullet(i);
                 } else {
                     g.deflect(i);
@@ -268,11 +291,13 @@ impl crate::game::ServerGame<'_> {
             });
         }
         if let Some(index) = self
+            .entities
             .mobs
             .iter()
-            .position(|m| m.id as i32 == id && m.alive())
+            .position(|m| m.core.id as i32 == id && m.alive())
             .filter(|_| {
                 self.common
+                    .entities
                     .dragon
                     .as_ref()
                     .is_none_or(|d| d.id as i32 != id)
@@ -281,7 +306,7 @@ impl crate::game::ServerGame<'_> {
             let Some(host) = self.server.lan.as_ref() else {
                 return Err(ActionRefused::Stale);
             };
-            if host.hub.guests[gi].vehicle == Some(self.common.mobs[index].id) {
+            if host.hub.guests[gi].vehicle == Some(self.common.entities.mobs[index].core.id) {
                 return Ok(Struck::Stopped);
             }
             // A mace's smash sets the attacker's velocity and sends it at once, before the
@@ -317,15 +342,17 @@ impl crate::game::ServerGame<'_> {
         let (old_yaw, old_pitch) = (host.hub.guests[gi].yaw, host.hub.guests[gi].pitch);
         let boat = self
             .common
+            .entities
             .boats
             .iter()
-            .position(|boat| boat.id as i32 == id);
+            .position(|boat| boat.core.id as i32 == id);
         let tnt = self
             .common
+            .entities
             .tnts
             .iter()
-            .find(|tnt| tnt.id as i32 == id)
-            .map(|tnt| tnt.id);
+            .find(|tnt| tnt.core.id as i32 == id)
+            .map(|tnt| tnt.core.id);
         let general = match u32::try_from(id)
             .ok()
             .and_then(|id| self.common.general_row(id))
@@ -335,7 +362,7 @@ impl crate::game::ServerGame<'_> {
                 if !catalog.pickable(row.type_slot) {
                     return Ok(Struck::Stopped);
                 }
-                Some((row.id, catalog.key(row.type_slot)))
+                Some((row.core.id, catalog.key(row.type_slot)))
             }
             None => None,
         };
@@ -508,7 +535,13 @@ impl crate::game::ServerGame<'_> {
         {
             return Some(g.bounds());
         }
-        if let Some(m) = self.common.mobs.iter().find(|m| m.id as i32 == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id as i32 == id)
+        {
             return Some(m.bounds());
         }
         if let Some((lo, hi, _)) = self.server_object_target(id) {
@@ -529,12 +562,32 @@ impl crate::game::ServerGame<'_> {
                 Vec3::new(p.x + half, p.y + knot.height, p.z + half),
             ));
         }
-        self.common
-            .creatures
+        if let Some(p) = self
+            .common
+            .entities
             .projectiles
             .iter()
-            .find(|p| p.id != 0 && p.id as i32 == id)
-            .map(|p| p.bounds())
+            .find(|p| p.core.id != 0 && p.core.id as i32 == id)
+        {
+            return Some(p.bounds());
+        }
+        // Tridents and firework rockets live in their own lists, not the projectile list.
+        let id = u32::try_from(id).ok().filter(|&id| id != 0)?;
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == id)
+        {
+            return Some(sunrise_gameplay_common::game::entity::Entity::bounds(t));
+        }
+        self.common
+            .entities
+            .rockets
+            .iter()
+            .find(|r| r.core.id == id)
+            .map(sunrise_gameplay_common::game::entity::Entity::bounds)
     }
     pub(in crate::game::server_side) fn guest_tick_death(&mut self, gi: usize) {
         let removed = self.server.lan.as_mut().and_then(|host| {
@@ -667,17 +720,22 @@ impl crate::game::ServerGame<'_> {
             }
         };
         let (mut consumed, mut block_fell_through) = (false, false);
+        let level = LevelId::loaded(self, self.common.dim);
         let Some(host) = self.server.lan.as_mut() else {
             return Err(ActionRefused::Stale);
         };
+        let actor = host
+            .hub
+            .guests
+            .get(gi)
+            .filter(|g| g.conn == conn)
+            .map(PlayerId::guest);
         // handleUseItemOn: within reach, then the hit point within
         // a block of the block's centre (logged when it isn't).
         let context = &host.hub.loop_context;
-        if !host
-            .hub
-            .guests
-            .update(gi, |g| g.reaches_block(context, hit.pos))
-        {
+        if !PlayerWrite::update(&mut host.hub.guests, gi, |view| {
+            view.guest.within_interaction_range(context, hit.pos, 1.0)
+        }) {
             return Err(ActionRefused::OutOfReach);
         }
         let inside = (0..3).all(|k| (hit.point[k] - f64::from(hit.pos[k]) - 0.5).abs() < 1.0000001);
@@ -697,19 +755,24 @@ impl crate::game::ServerGame<'_> {
             self.lan_log_event(sunrise_sim::lan::hub::HostEvent::Warn(line));
             return Err(ActionRefused::OutOfReach);
         }
-        let spectator = self
-            .server
-            .lan
-            .as_ref()
-            .is_some_and(|host| host.hub.guests[gi].spectator());
+        let actor = actor
+            .zip(level)
+            .map(|(player, level)| ActorInLevel { player, level });
+        let (spectator, min_y, max_y) = if let Some((level, player)) = active_views(self, level, gi)
+        {
+            let spectator = player.guest.spectator();
+            let (min, max) = level.build_limits();
+            (spectator, min, max)
+        } else {
+            let (min, max) = LevelView::resume(self, level).build_limits();
+            (false, min, max)
+        };
         let face = hit.face;
         // handleUseItemOn: above or below the world nothing is used and
         // the player is told the limit (the blocks are not resent);
         // under spawn protection nothing is used or placed; the player
         // is told and the blocks below go back. mayInteract: nothing is
         // used on a block outside the world border either.
-        let min_y = self.common.world.shape.min_y;
-        let max_y = self.common.world.shape.max_y() - 1;
         if hit.pos[1] > max_y {
             self.build_limit_message(conn, true, max_y);
             return Err(ActionRefused::Protected);
@@ -722,9 +785,7 @@ impl crate::game::ServerGame<'_> {
         if self.under_spawn_protection(gi, hit.pos) {
             self.spawn_protection_message(conn, hit.pos);
             refused = Some(ActionRefused::Protected);
-        } else if self
-            .common
-            .border
+        } else if LevelView::resume(self, level)
             .contains(f64::from(hit.pos[0]), f64::from(hit.pos[2]))
         {
             if spectator && self.spectator_use_portal(conn, gi, hit.pos) {
@@ -733,7 +794,7 @@ impl crate::game::ServerGame<'_> {
             }
             let logged = self.common.world.block_log.as_ref().map_or(0, Vec::len);
             let heard = self.server.pending_sounds.len();
-            let used = self.as_guest_at(gi, conn, |g| {
+            let action = |g: &mut Self| {
                 let attempt = g.was_block_placement_attempt(hand);
                 let saved = (g.server.forced_hit, g.server.guest_use);
                 g.server.forced_hit = Some(hit);
@@ -766,10 +827,16 @@ impl crate::game::ServerGame<'_> {
                     attempt,
                     fell_through,
                 )
-            });
+            };
+            let used = match actor {
+                Some(actor) => actor.with_guest(self, gi, conn, action),
+                None => self.as_guest_at(gi, conn, action),
+            };
             let (swung, result, attempt, fell_through) = used.map_err(|_| ActionRefused::Stale)?;
             block_fell_through = fell_through;
             self.lan_swing_back(conn, Some(swung));
+            #[cfg(test)]
+            crate::game::state_seam::tests::record_pending_placement_sounds(self, conn, heard);
             self.guest_use_sounds(conn, logged, heard);
             // A placement that did nothing at the top or bottom of the
             // world says why. Vanilla asks twice for the top (once
@@ -807,12 +874,15 @@ impl crate::game::ServerGame<'_> {
             );
         }
         // The client predicted a result: correct it with what really is.
-        let Some(host) = self.server.lan.as_mut() else {
+        let level = actor.map_or_else(
+            || LevelView::resume(self, level),
+            |actor| actor.resume_level(self),
+        );
+        let Some(host) = self.server.lan.as_ref() else {
             return refused.map_or(Ok(consumed), Err);
         };
         for pos in [hit.pos, hit.beside()] {
-            host.hub
-                .send_authoritative_block(conn, &self.common.world, pos);
+            host.hub.send_authoritative_block(conn, level.world(), pos);
         }
         refused.map_or(Ok(consumed), Err)
     }
@@ -829,6 +899,7 @@ impl crate::game::ServerGame<'_> {
     /// The fence of the knot whose entity id is `id` (`lan_assign_ids`).
     pub(in crate::game::server_side) fn knot_at_id(&self, id: i32) -> Option<[i32; 3]> {
         self.server
+            .knot_state
             .knot_ids
             .iter()
             .find(|&(_, &knot)| knot as i32 == id)
@@ -856,7 +927,8 @@ impl crate::game::ServerGame<'_> {
                 // side, so the ray meets the boat before them (the server
                 // attacks the entity it is sent).
                 let carries = u32::try_from(id).is_ok_and(|v| {
-                    self.common.boats.iter().any(|b| b.id == v) && !self.boat_mobs(v).is_empty()
+                    self.common.entities.boats.iter().any(|b| b.core.id == v)
+                        && !self.boat_mobs(v).is_empty()
                 });
                 if carries {
                     let near = |k: usize| eye[k].clamp(lo[k] + 0.01, hi[k] - 0.01);
@@ -875,9 +947,10 @@ impl crate::game::ServerGame<'_> {
         };
         let mob_box = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id as i32 == id)
+            .find(|m| m.core.id as i32 == id)
             .map(|m| {
                 let b = m.bounds();
                 let (mn, mx) = (b.min_position(), b.max_position());
@@ -973,8 +1046,9 @@ mod tests {
             return;
         }
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        let _rx = host_for(&mut game);
+        let mut fixture = crate::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
+        let _rx = host_for(game);
         game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             g.dimension = "minecraft:overworld".into();
             g.yaw = 15.0;
@@ -996,7 +1070,7 @@ mod tests {
             })
             .expect("UseItem preserves non-finite float bits on the wire");
             let decoded = Serverbound::decode(sb::USE_ITEM, &built.body).unwrap();
-            let before_proj = game.common.creatures.projectiles.len();
+            let before_proj = game.common.entities.projectiles.len();
             game.lan_guest_packet(1, decoded);
 
             let guest = &game.server.lan.as_ref().unwrap().hub.guests[0];
@@ -1008,17 +1082,17 @@ mod tests {
                 "sequence {sequence} still uses the held snowball"
             );
             assert_eq!(
-                game.common.creatures.projectiles.len(),
+                game.common.entities.projectiles.len(),
                 before_proj + 1,
                 "sequence {sequence} spawns a snowball"
             );
-            let proj = game.common.creatures.projectiles.last().unwrap();
+            let proj = game.common.entities.projectiles.last().unwrap();
             assert!(
-                proj.velocity.x.is_finite()
-                    && proj.velocity.y.is_finite()
-                    && proj.velocity.z.is_finite(),
+                proj.core.velocity.x.is_finite()
+                    && proj.core.velocity.y.is_finite()
+                    && proj.core.velocity.z.is_finite(),
                 "sequence {sequence} projectile velocity stays finite: {:?}",
-                proj.velocity
+                proj.core.velocity
             );
         }
     }

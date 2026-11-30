@@ -3,6 +3,7 @@ use sunrise_core::geometry::Vec3;
 #[cfg(test)]
 pub(crate) mod tests {
 
+    use super::super::game_tests::tests::{TestServerGame, server_game};
     use sunrise_core::geometry::Direction;
     use sunrise_gameplay::dispense_rules::{CLICK, FAIL, Slot};
     use sunrise_gameplay::game::server_side::dispenser::mod_dispensed;
@@ -215,9 +216,9 @@ pub(crate) mod tests {
                 .dispense_default_method((4, 64, 4), Direction::Up, stack.clone())
                 .unwrap();
             assert_eq!((left, event), (None, CLICK));
-            assert!(game.mobs.is_empty());
-            assert_eq!(game.dropped.len(), 1);
-            assert_eq!(game.dropped[0].stack, stack);
+            assert!(game.entities.mobs.is_empty());
+            assert_eq!(game.entities.dropped.len(), 1);
+            assert_eq!(game.entities.dropped[0].stack, stack);
         });
     }
     /// `IItemExtension.canEquip` at the dispenser: vanilla dresses the zombie, the first in
@@ -321,7 +322,8 @@ pub(crate) mod tests {
         // that accepts players would answer for the stack in place of its component.
         {
             let mut resources = None;
-            let mut game = server_with_guest(&mut resources);
+            let mut fixture = server_with_guest(&mut resources);
+            let game = fixture.game_mut();
             let zombies = vec![Tag::String("zombie".into())];
             let fields = vec![
                 ("slot", Tag::String("head".into())),
@@ -344,7 +346,8 @@ pub(crate) mod tests {
         let fits = Fits::new("minecraft:armor_stand");
         fits.installed(|| {
             let mut resources = None;
-            let mut game = server_with_guest(&mut resources);
+            let mut fixture = server_with_guest(&mut resources);
+            let game = fixture.game_mut();
             // Open the world and admit the guest as a join does, so its handle resolves.
             game.native_lifecycle
                 .begin_open(Some(mod_api::Authority::IntegratedServer));
@@ -358,10 +361,7 @@ pub(crate) mod tests {
                 .guest(2)
                 .unwrap()
                 .entity_id as u32;
-            assert_eq!(
-                dispense_at_guest(&mut game, "minecraft:iron_helmet"),
-                (false, 2)
-            );
+            assert_eq!(dispense_at_guest(game, "minecraft:iron_helmet"), (false, 2));
             let asked = ("head".to_owned(), guest, "minecraft:player".to_owned());
             let at = Some([8.5, 200.0, 8.5]);
             assert_eq!(
@@ -369,10 +369,7 @@ pub(crate) mod tests {
                 [(asked.0.clone(), asked.1, asked.2.clone(), at)]
             );
             *fits.accepts.lock().unwrap() = "minecraft:player";
-            assert_eq!(
-                dispense_at_guest(&mut game, "minecraft:iron_helmet"),
-                (true, 1)
-            );
+            assert_eq!(dispense_at_guest(game, "minecraft:iron_helmet"), (true, 1));
             assert_eq!(fits.asked(), [(asked.0, asked.1, asked.2, at)]);
         });
     }
@@ -394,14 +391,15 @@ pub(crate) mod tests {
         super::super::native_entity_refs::tests::with_game(|game| {
             let kind = game.res.mob_types().get("minecraft:cod").unwrap().clone();
             for id in [70, 71, 72] {
-                game.mobs
+                game.entities
+                    .mobs
                     .push(Mob::new(id, kind.clone(), Vec3::new(0.5, 70.0, 0.5), 0.0));
             }
             let holder = mod_api::EntityRef::new(game.native_lifecycle.epoch().unwrap(), 71);
             let index = Arc::new(Mutex::new(AttachmentIndex::default()));
             let mut values = Attachments::default();
             VALUE.set(&mut values, Holder::Entity(71), 10).unwrap();
-            let original = game.mobs.update(1, |mob| {
+            let original = game.entities.mobs.update(1, |mob| {
                 mob.attachment_lifetime().bind(&mut values, &index, holder);
                 mob.attachment_lifetime().registration().unwrap()
             });
@@ -409,17 +407,22 @@ pub(crate) mod tests {
             let before = index.lock().unwrap().snapshot(&key);
             game.mob_placed(71, &ItemStack::new("minecraft:axolotl_bucket", 1))
                 .unwrap();
-            assert!(game.mobs[1].extra.from_bucket);
+            assert!(game.entities.mobs[1].extra.from_bucket);
             assert_eq!(
-                game.mobs.iter().map(|m| m.id).collect::<Vec<_>>(),
+                game.entities
+                    .mobs
+                    .iter()
+                    .map(|m| m.core.id)
+                    .collect::<Vec<_>>(),
                 [70, 71, 72]
             );
             let current = game
+                .entities
                 .mobs
                 .update(1, |m| m.attachment_lifetime().registration().unwrap());
             assert!(original.same_registration(&current));
             assert_eq!(index.lock().unwrap().snapshot(&key).len(), 1);
-            game.mobs.remove(1);
+            game.entities.mobs.remove(1);
             assert!(index.lock().unwrap().snapshot(&key).is_empty());
             assert_eq!(before[0].entry.read(&VALUE), Ok(&10));
         });
@@ -481,12 +484,12 @@ pub(crate) mod tests {
             old.damage = 7;
             old.data_mut().custom_name = Some(sunrise_core::nbt::Tag::String("kept".into()));
             mob.extra.set_body_stack(Some(old.clone()));
-            game.mobs.push(mob);
+            game.entities.mobs.push(mob);
             let incoming = ItemStack::new("minecraft:dirt", 5);
             assert!(game.sulfur_cube_swallow((0, 0, 0), &incoming));
-            assert!(game.dropped.iter().any(|drop| drop.stack == old));
+            assert!(game.entities.dropped.iter().any(|drop| drop.stack == old));
             assert_eq!(
-                game.mobs[0].equipment_stacks()[6],
+                game.entities.mobs[0].equipment_stacks()[6],
                 Some(ItemStack::new("minecraft:dirt", 1))
             );
         });
@@ -520,8 +523,9 @@ pub(crate) mod tests {
     /// standing at (8.5, 200, 8.5) on a stone floor.
     pub(crate) fn server_with_guest(
         resources: &mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
-    ) -> sunrise_gameplay::game::ServerGame<'_> {
-        let mut game = super::super::game_tests::tests::server_game(resources);
+    ) -> TestServerGame<'_> {
+        let mut fixture = server_game(resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.block_ticks
@@ -577,7 +581,7 @@ pub(crate) mod tests {
         guest.placed = true;
         guest.loaded = true;
         game.server.lan.as_mut().unwrap().hub.guests.push(guest);
-        game
+        fixture
     }
     /// `EquipmentDispenseItemBehavior`: a server's player, the integrated
     /// owner or a guest, takes the piece (a server has no player of its own).
@@ -585,7 +589,8 @@ pub(crate) mod tests {
     #[ignore = "daily"]
     fn a_dispenser_equips_a_server_player_in_front() {
         let mut resources = None;
-        let mut game = server_with_guest(&mut resources);
+        let mut fixture = server_with_guest(&mut resources);
+        let game = fixture.game_mut();
         assert!(game.player.is_none(), "the server thread has no player");
         // The guest's feet are in block (8, 200, 8): the dispenser at y 201
         // facing down targets the block under it.
@@ -601,7 +606,7 @@ pub(crate) mod tests {
         assert!(!game.dispense_equipment((8, 201, 8), Direction::Down, &mut stack));
         assert_eq!(stack.count, 2);
         // A boots piece still has its own empty slot.
-        let (done, left) = dispense_at_guest(&mut game, "minecraft:iron_boots");
+        let (done, left) = dispense_at_guest(game, "minecraft:iron_boots");
         assert_eq!((done, left), (true, 1), "boots go on the free feet slot");
         let guest = game.server.lan.as_ref().unwrap().hub.guest(2).unwrap();
         assert!(guest.armor[3].is_some() && guest.armor[1].is_none());
@@ -611,7 +616,8 @@ pub(crate) mod tests {
     #[ignore = "daily"]
     fn a_dispenser_skips_a_spectator_and_a_dead_player() {
         let mut resources = None;
-        let mut game = server_with_guest(&mut resources);
+        let mut fixture = server_with_guest(&mut resources);
+        let game = fixture.game_mut();
         for spectate in [true, false] {
             game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                 g.game_mode = if spectate { 3 } else { 0 };
@@ -630,7 +636,8 @@ pub(crate) mod tests {
     fn a_dispenser_skips_an_armor_stand_whose_slot_is_locked() {
         use sunrise_sim::entities::ArmorStand;
         let mut resources = None;
-        let mut game = server_with_guest(&mut resources);
+        let mut fixture = server_with_guest(&mut resources);
+        let game = fixture.game_mut();
         game.server.lan.as_mut().unwrap().hub.guests.clear();
         let at = sunrise_core::geometry::Vec3::new(8.5, 200.0, 8.5);
         let mut stands = [(1, 1u32 << 4), (2, 0)].map(|(id, locked)| {
@@ -639,21 +646,21 @@ pub(crate) mod tests {
             s
         });
         stands[0].show_arms = true;
-        game.armor_stands.clear();
-        game.armor_stands.extend(stands.iter().cloned());
+        game.entities.armor_stands.clear();
+        game.entities.armor_stands.extend(stands.iter().cloned());
         // The head-locked first stand is skipped for a helmet; the second wears it.
         let mut stack = ItemStack::new("minecraft:iron_helmet", 1);
         assert!(game.dispense_equipment((8, 201, 8), Direction::Down, &mut stack));
-        assert!(game.armor_stands[0].equipment[5].is_none());
-        assert!(game.armor_stands[1].equipment[5].is_some());
+        assert!(game.entities.armor_stands[0].equipment[5].is_none());
+        assert!(game.entities.armor_stands[1].equipment[5].is_some());
         // The same stand takes chest armour: only its head is locked.
         let mut stack = ItemStack::new("minecraft:iron_chestplate", 1);
         assert!(game.dispense_equipment((8, 201, 8), Direction::Down, &mut stack));
-        assert!(game.armor_stands[0].equipment[4].is_some());
+        assert!(game.entities.armor_stands[0].equipment[4].is_some());
         // Every stand locked for that slot: nothing takes it (the dispenser ejects it).
-        game.armor_stands[0].disabled_slots = 1 << 4;
-        game.armor_stands[1].disabled_slots = 1 << 4;
-        game.armor_stands[1].equipment[5] = None;
+        game.entities.armor_stands[0].disabled_slots = 1 << 4;
+        game.entities.armor_stands[1].disabled_slots = 1 << 4;
+        game.entities.armor_stands[1].equipment[5] = None;
         let mut stack = ItemStack::new("minecraft:iron_helmet", 1);
         assert!(!game.dispense_equipment((8, 201, 8), Direction::Down, &mut stack));
         assert_eq!(stack.count, 1);
@@ -665,11 +672,12 @@ pub(crate) mod tests {
     #[ignore = "daily"]
     fn a_dispenser_equips_a_player_whose_client_is_still_loading() {
         let mut resources = None;
-        let mut game = server_with_guest(&mut resources);
+        let mut fixture = server_with_guest(&mut resources);
+        let game = fixture.game_mut();
         game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             (g.loaded, g.loading) = (false, true);
         });
-        let (done, left) = dispense_at_guest(&mut game, "minecraft:iron_helmet");
+        let (done, left) = dispense_at_guest(game, "minecraft:iron_helmet");
         assert_eq!((done, left), (true, 1));
         let guest = game.server.lan.as_ref().unwrap().hub.guest(2).unwrap();
         let head = guest.armor[0].as_ref().map(|s| &*s.item);
@@ -683,7 +691,8 @@ pub(crate) mod tests {
         // (stand id, guest id) -> who wears the helmet: the lower id joined first.
         for (stand_id, guest_id, guest_first) in [(7, 5, true), (3, 5, false)] {
             let mut resources = None;
-            let mut game = server_with_guest(&mut resources);
+            let mut fixture = server_with_guest(&mut resources);
+            let game = fixture.game_mut();
             game.server
                 .lan
                 .as_mut()
@@ -691,9 +700,11 @@ pub(crate) mod tests {
                 .hub
                 .guests
                 .update(0, |g| g.entity_id = guest_id);
-            game.armor_stands.clear();
-            game.armor_stands.extend(vec![stand_at(stand_id, 8.5, 8.5)]);
-            let (done, _) = dispense_at_guest(&mut game, "minecraft:iron_helmet");
+            game.entities.armor_stands.clear();
+            game.entities
+                .armor_stands
+                .extend(vec![stand_at(stand_id, 8.5, 8.5)]);
+            let (done, _) = dispense_at_guest(game, "minecraft:iron_helmet");
             assert!(done);
             let guest = game.server.lan.as_ref().unwrap().hub.guest(2).unwrap();
             assert_eq!(
@@ -701,7 +712,10 @@ pub(crate) mod tests {
                 guest_first,
                 "stand {stand_id}, guest {guest_id}"
             );
-            assert_eq!(game.armor_stands[0].equipment[5].is_some(), !guest_first);
+            assert_eq!(
+                game.entities.armor_stands[0].equipment[5].is_some(),
+                !guest_first
+            );
         }
     }
     /// `forEachAccessibleNonEmptySection` walks sections before join order:
@@ -711,16 +725,18 @@ pub(crate) mod tests {
     #[ignore = "daily"]
     fn a_dispenser_walks_entity_sections_before_ids() {
         let mut resources = None;
-        let mut game = server_with_guest(&mut resources);
+        let mut fixture = server_with_guest(&mut resources);
+        let game = fixture.game_mut();
         game.server.lan.as_mut().unwrap().hub.guests.clear();
         // Stand boxes are 0.5 wide: x 16.2 spans 15.95..16.45.
-        game.armor_stands.clear();
-        game.armor_stands
+        game.entities.armor_stands.clear();
+        game.entities
+            .armor_stands
             .extend(vec![stand_at(1, 16.2, 8.5), stand_at(2, 15.5, 8.5)]);
         let mut stack = ItemStack::new("minecraft:iron_helmet", 1);
         assert!(game.dispense_equipment((15, 201, 8), Direction::Down, &mut stack));
-        assert!(game.armor_stands[0].equipment[5].is_none());
-        assert!(game.armor_stands[1].equipment[5].is_some());
+        assert!(game.entities.armor_stands[0].equipment[5].is_none());
+        assert!(game.entities.armor_stands[1].equipment[5].is_some());
     }
     /// `DispenserBlock.getDispenseMethod`: the block the dispenser faces
     /// answers first and wins for any item; with no answer from it the item's
@@ -773,13 +789,13 @@ pub(crate) mod tests {
                 assert_eq!(out, None);
                 assert_eq!(heard.take(), [("block", [5, 64, 5], stone.0)]);
                 assert!(events.iter().any(|e| e == "L 1001 5,64,5 0"), "{events:?}");
-                assert!(game.dropped.is_empty());
+                assert!(game.entities.dropped.is_empty());
 
                 let (out, events) = dispense(game, "minecraft:cobblestone");
                 assert_eq!(out, None);
                 assert_eq!(heard.take(), [("block", [5, 64, 5], stone.0)]);
                 assert!(events.iter().any(|e| e == "L 1001 5,64,5 0"), "{events:?}");
-                assert!(game.dropped.is_empty());
+                assert!(game.entities.dropped.is_empty());
 
                 let (out, events) = dispense(game, "minecraft:stone");
                 assert_eq!(out, None);
@@ -788,14 +804,17 @@ pub(crate) mod tests {
                     [("block", [5, 64, 5], stone.0), ("item", [5, 64, 5], 0)]
                 );
                 assert!(events.iter().any(|e| e == "L 1000 5,64,5 0"), "{events:?}");
-                assert!(game.dropped.is_empty());
+                assert!(game.entities.dropped.is_empty());
 
                 game.world.set(6, 64, 5, air).unwrap();
                 let (out, events) = dispense(game, "minecraft:stick");
                 assert_eq!(out, None);
                 assert!(heard.take().is_empty());
-                assert_eq!(game.dropped.len(), 1);
-                assert_eq!(game.dropped[0].stack, ItemStack::new("minecraft:stick", 1));
+                assert_eq!(game.entities.dropped.len(), 1);
+                assert_eq!(
+                    game.entities.dropped[0].stack,
+                    ItemStack::new("minecraft:stick", 1)
+                );
                 assert!(events.iter().any(|e| e == "L 1000 5,64,5 0"), "{events:?}");
             });
         });

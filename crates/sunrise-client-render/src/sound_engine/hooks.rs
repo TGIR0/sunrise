@@ -94,6 +94,7 @@ impl SoundInstance {
         };
         sound.relative = self.relative;
         sound.effects = self.effects;
+        sound.seed = self.seed;
     }
 
     /// A sound a mod asks for (`ClientHost::play_local_sound`), through the same mapping
@@ -135,6 +136,14 @@ impl SoundInstance {
         };
         self.relative = edited.relative;
         self.effects = edited.effects;
+        if edited.seed != self.seed {
+            self.seed = edited.seed;
+            self.random = match edited.seed {
+                Some(seed) => sunrise_core::random::LegacyRandom::new(seed),
+                None => crate::random_source::create(),
+            };
+            self.chosen = false;
+        }
     }
 }
 
@@ -666,5 +675,66 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn play_sound_hook_sees_seed_and_can_override_variant_selection() {
+        use sunrise_core::random::RandomSource as _;
+        let mut registry = SoundRegistry::default();
+        registry.add_file(
+            "minecraft",
+            br#"{"item.bundle.insert":{"sounds":["item/bundle/insert1","item/bundle/insert2","item/bundle/insert3"]}}"#,
+            &|_, _| true,
+        );
+        let variant_for = |seed: i64| -> &'static str {
+            match LegacyRandom::new(seed).next_int_bound(3).unwrap() {
+                0 => "minecraft:item/bundle/insert1",
+                1 => "minecraft:item/bundle/insert2",
+                _ => "minecraft:item/bundle/insert3",
+            }
+        };
+        let seed_a = 10_i64;
+        let seed_b = (11_i64..1000)
+            .find(|&s| variant_for(s) != variant_for(seed_a))
+            .unwrap();
+        subscribed(Log::default(), || {
+            let mut engine = SoundEngine::new(registry);
+            let inputs = Arc::new(LoadInputs::new(BTreeMap::new(), std::env::temp_dir()));
+            let context = LoadContext::new(DataLoadOrigin::ClientPreload, inputs, []);
+            engine.set_loop_context(context.loop_context(LoopSide::Client, []));
+            let mut backend = Null::default();
+
+            let play_req = SoundPlay::at(
+                "minecraft:item.bundle.insert",
+                SoundSource::Players,
+                [0.0; 3],
+            )
+            .with_seed(seed_a);
+            let mut instance = SoundInstance::from_play(&play_req, LegacyRandom::new(seed_a));
+            instance.seed = Some(seed_a);
+            let id = engine.add(instance, true);
+            let result = start(&mut engine, &mut backend, id, |sound| {
+                let sound = sound.as_mut().unwrap();
+                assert_eq!(sound.seed, Some(seed_a));
+                sound.seed = Some(seed_b);
+            });
+            assert_eq!(result, PlayResult::Started);
+            let resolved = engine.instance(id).unwrap().sound.as_ref().unwrap();
+            assert_eq!(resolved.location, variant_for(seed_b));
+
+            // Clearing `seed` to `None` switches back to an unseeded random and still resolves.
+            let mut instance2 = SoundInstance::from_play(&play_req, LegacyRandom::new(seed_a));
+            instance2.seed = Some(seed_a);
+            let id2 = engine.add(instance2, true);
+            let result2 = start(&mut engine, &mut backend, id2, |sound| {
+                let sound = sound.as_mut().unwrap();
+                assert_eq!(sound.seed, Some(seed_a));
+                sound.seed = None;
+            });
+            assert_eq!(result2, PlayResult::Started);
+            let started2 = engine.instance(id2).unwrap();
+            assert_eq!(started2.seed, None);
+            assert!(started2.sound.is_some());
+        });
     }
 }

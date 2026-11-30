@@ -45,6 +45,10 @@ impl Hooks for RegisteredMod {
             r.register_setting(SettingSpec::toggle("on", "test.on", false))
                 .unwrap(),
         );
+        let _ = self.choice.set(
+            r.register_setting(SettingSpec::choice("mode", "test.mode", ["a", "b", "c"], 0))
+                .unwrap(),
+        );
         let _ = self.range.set(
             r.register_setting(SettingSpec::range(
                 "scale",
@@ -56,10 +60,7 @@ impl Hooks for RegisteredMod {
             ))
             .unwrap(),
         );
-        let _ = self.choice.set(
-            r.register_setting(SettingSpec::choice("mode", "test.mode", ["a", "b", "c"], 0))
-                .unwrap(),
-        );
+        r.show_setting_when_choice("scale", "mode", 1).unwrap();
         let _ = self.color.set(
             r.register_setting(SettingSpec::color("tint", "test.tint", 0x11_2233))
                 .unwrap(),
@@ -154,16 +155,42 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
                         tooltip: None,
                         value: NativeSettingValue::Toggle(false),
                         category: None,
+                        visible_when: None,
                     }],
                     ..Default::default()
                 }),
             }];
-            fn ui_row<'a>(game: &'a mut crate::game::ClientGame<'_>) -> &'a mut NativeSettingValue {
+            fn ui_setting_index(game: &crate::game::ClientGame<'_>, key: &str) -> usize {
+                game.client.settings.mods.installed[0]
+                    .native
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .iter()
+                    .position(|setting| setting.key == key)
+                    .unwrap()
+            }
+            fn ui_row<'a>(
+                game: &'a crate::game::ClientGame<'_>,
+                key: &str,
+            ) -> &'a NativeSettingValue {
+                &game.client.settings.mods.installed[0]
+                    .native
+                    .as_ref()
+                    .unwrap()
+                    .settings[ui_setting_index(game, key)]
+                .value
+            }
+            fn ui_row_mut<'a>(
+                game: &'a mut crate::game::ClientGame<'_>,
+                key: &str,
+            ) -> &'a mut NativeSettingValue {
+                let index = ui_setting_index(game, key);
                 &mut game.client.settings.mods.installed[0]
                     .native
                     .as_mut()
                     .unwrap()
-                    .settings[0]
+                    .settings[index]
                     .value
             }
             // First capture establishes the persisted baseline without notifying.
@@ -175,12 +202,30 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
             );
             game.common.loop_context = Arc::new(load.captured_loop_context(LoopSide::Client));
             game.sync_native_settings_from_loop_context();
-            assert_eq!(*ui_row(game), NativeSettingValue::Toggle(true));
+            let registered_settings = game.native_page_settings("alpha");
+            game.client.settings.mods.installed[0]
+                .native
+                .as_mut()
+                .unwrap()
+                .settings = registered_settings;
+            assert_eq!(*ui_row(game, "on"), NativeSettingValue::Toggle(true));
             assert_eq!(game.setting_bool(alpha_on), Ok(true));
             assert_eq!(game.setting_f64(alpha_scale), Ok(0.0));
             assert_eq!(game.setting_choice(alpha_mode), Ok(0));
             assert_eq!(game.setting_color(alpha_tint), Ok(0x11_2233));
             assert_eq!(game.setting_bool(beta_on), Ok(true));
+            let registered_page = game.native_page_settings("alpha");
+            let registered_scale = registered_page
+                .iter()
+                .find(|setting| setting.key == "scale")
+                .unwrap();
+            assert_eq!(
+                registered_scale.visible_when,
+                Some(sunrise_client::mod_list::SettingVisibility {
+                    choice_setting: "mode".into(),
+                    choice_index: 1,
+                })
+            );
             assert!(alpha_seen.lock().unwrap().is_empty());
 
             // Unknown key and wrong-kind reads return typed errors.
@@ -191,8 +236,9 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
             );
 
             // Options > Mods sends its clicked row through the same persist-and-notify path.
-            ui_row(game).click();
-            game.native_setting_event(0, 0);
+            ui_row_mut(game, "on").click();
+            let on_index = ui_setting_index(game, "on");
+            game.native_setting_event(0, on_index);
             assert_eq!(game.setting_bool(alpha_on), Ok(false));
             let on_file = root.join("alpha/on");
             assert_eq!(fs::read_to_string(&on_file).unwrap(), "false");
@@ -206,9 +252,10 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
             // also leaves the value and notification count alone.
             fs::remove_file(&on_file).unwrap();
             fs::create_dir(&on_file).unwrap();
-            ui_row(game).click();
-            game.native_setting_event(0, 0);
-            assert_eq!(*ui_row(game), NativeSettingValue::Toggle(false));
+            ui_row_mut(game, "on").click();
+            let on_index = ui_setting_index(game, "on");
+            game.native_setting_event(0, on_index);
+            assert_eq!(*ui_row(game, "on"), NativeSettingValue::Toggle(false));
             assert_eq!(game.setting_bool(alpha_on), Ok(false));
             fs::remove_dir(&on_file).unwrap();
             fs::write(&on_file, "false").unwrap();
@@ -227,6 +274,11 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
                 game.setting_f64(alpha_scale).unwrap().to_bits(),
                 (-0.0f64).to_bits()
             );
+            assert!(matches!(
+                ui_row(game, "scale"),
+                NativeSettingValue::Range { value, .. }
+                    if value.to_bits() == (-0.0f64).to_bits()
+            ));
             assert_eq!(alpha_seen.lock().unwrap().len(), 2);
 
             // Invalid kind or out-of-range write refuses without changing live state.
@@ -267,6 +319,59 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
                     ("mode".to_owned(), SettingValue::Choice(1)),
                 ]
             );
+
+            // A non-default dependent value survives an Options close/reopen while its
+            // controlling choice keeps the row hidden, then remains available when shown.
+            assert_eq!(
+                game.set_setting(alpha_scale, SettingValue::Range(0.5)),
+                Ok(true)
+            );
+            assert_eq!(
+                game.set_setting(alpha_mode, SettingValue::Choice(0)),
+                Ok(true)
+            );
+            let reopen = LoadContext::new_with_registered(
+                DataLoadOrigin::ClientPreload,
+                Arc::new(LoadInputs::new(BTreeMap::new(), root.clone())),
+                [],
+                registered_setting_keys(),
+            );
+            game.common.loop_context = Arc::new(reopen.captured_loop_context(LoopSide::Client));
+            game.sync_native_settings_from_loop_context();
+            assert_eq!(game.setting_choice(alpha_mode), Ok(0));
+            assert_eq!(game.setting_f64(alpha_scale), Ok(0.5));
+            let reopened_page = game.native_page_settings("alpha");
+            let reopened_mode = reopened_page
+                .iter()
+                .find(|setting| setting.key == "mode")
+                .unwrap();
+            assert!(matches!(
+                &reopened_mode.value,
+                NativeSettingValue::Choice { index: 0, .. }
+            ));
+            let reopened_scale = reopened_page
+                .iter()
+                .find(|setting| setting.key == "scale")
+                .unwrap();
+            assert_eq!(
+                reopened_scale.value,
+                NativeSettingValue::Range {
+                    min: -2.0,
+                    max: 2.0,
+                    step: 0.5,
+                    value: 0.5,
+                }
+            );
+            assert_eq!(
+                game.set_setting(alpha_mode, SettingValue::Choice(1)),
+                Ok(true)
+            );
+            let shown_scale = game
+                .native_page_settings("alpha")
+                .into_iter()
+                .find(|setting| setting.key == "scale")
+                .unwrap();
+            assert_eq!(shown_scale.value, reopened_scale.value);
 
             // A single-owner page refresh notifies the same way.
             alpha_seen.lock().unwrap().clear();
@@ -310,13 +415,121 @@ fn single_owner_reads_writes_reloads_exact_f64_and_contains_callback_panics() {
                 game.set_setting(alpha_on, SettingValue::Toggle(true)),
                 Ok(true)
             );
-            assert_eq!(*ui_row(game), NativeSettingValue::Toggle(true));
+            assert_eq!(*ui_row(game, "on"), NativeSettingValue::Toggle(true));
             assert_eq!(alpha_seen.lock().unwrap().len(), seen_before_panic);
             assert_eq!(
                 game.set_setting(beta_on, SettingValue::Toggle(false)),
                 Ok(true)
             );
             assert_eq!(beta_calls.load(Ordering::Relaxed), 1);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn start_mods_lists_builtin_mod_row_with_settings_and_config_screen() {
+    if run_fresh_cases(
+        "game::native_hooks::mod_settings_tests::start_mods_lists_builtin_mod_row_with_settings_and_config_screen",
+        "SUNRISE_BUILTIN_MODS_SCREEN_CHILD",
+        &["client"],
+    ) {
+        return;
+    }
+    struct BuiltinWithConfig;
+    #[mod_api::__subscriptions]
+    impl Hooks for BuiltinWithConfig {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.register_setting(SettingSpec::toggle(
+                "enabled",
+                "sunrise_probe.enabled",
+                true,
+            ))
+            .unwrap();
+            r.register_config_screen(Arc::new(|_: &dyn mod_api::ClientHost| true))
+                .unwrap();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pkg_dir = dir
+        .path()
+        .join(sunrise_mod_package::mod_list::NATIVE_DIR)
+        .join("sunrise_probe");
+    fs::create_dir_all(&pkg_dir).unwrap();
+    fs::write(
+        pkg_dir.join("sunrise-mod.toml"),
+        "id='sunrise_probe'\nname='Alpha Probe'\nversion='0.1.0'\nside='client'\nbuiltin=true\n",
+    )
+    .unwrap();
+    const BUILTIN: &[mod_api::__private::native::BuiltMod] =
+        &[mod_api::__private::native::BuiltMod {
+            id: "sunrise_probe",
+            version: "0.1.0",
+            side: mod_api::Side::Client,
+        }];
+    let runtime = Arc::new(
+        sunrise_mod_package::runtime::Runtime::load_with_builtins(
+            &dir.path().join("sunrise-client"),
+            &[],
+            BUILTIN,
+        )
+        .unwrap(),
+    );
+    let mods: mod_api::Mods =
+        vec![ModEntry::new("sunrise_probe", Box::new(BuiltinWithConfig))].into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        mod_platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
+        with_client_game(|game| {
+            use sunrise_gameplay_common::game::mods::ModGameExt1 as _;
+            game.common.mods.native = runtime.clone();
+            game.start_mods();
+            assert_eq!(game.client.settings.mods.title_count(), 0);
+            let index = game
+                .client
+                .settings
+                .mods
+                .installed
+                .iter()
+                .position(|row| row.id == "sunrise_probe")
+                .expect("start_mods lists loaded built-in mods via side_list_native_mods");
+            let row = &game.client.settings.mods.installed[index];
+            let page = row.native.as_ref().expect("built-in row has NativePage");
+            assert_eq!(page.settings.len(), 1);
+            assert_eq!(page.settings[0].key, "enabled");
+            assert!(page.own_screen);
+            assert!(game.client.settings.mods.info["sunrise_probe"].builtin);
+
+            let mut screen = sunrise_client_render::mods_screen::ModsScreen::new(
+                427,
+                240,
+                false,
+                &game.client.settings.mods,
+            );
+            let measure = sunrise_client_render::screen_draw::Measure(&game.client.gui.atlas.font);
+            // Alpha Probe sorts first alphabetically before Minecraft (no Bundled header).
+            let list_x = 26.0;
+            let first_row_y = 48.0;
+            screen.click(&measure, list_x, first_row_y);
+            // Config button is the third panel button.
+            let draws = screen.draw(&measure, (0, 0), 0, 0);
+            assert!(!draws.is_empty());
+            let mut config_action = None;
+            for x in (160..420).step_by(8) {
+                let (action, sound) = screen.click(&measure, f64::from(x), 188.0);
+                if matches!(
+                    action,
+                    sunrise_client_render::mods_screen::Action::Config(_)
+                ) {
+                    assert!(sound);
+                    config_action = Some(action);
+                    break;
+                }
+            }
+            assert_eq!(
+                config_action,
+                Some(sunrise_client_render::mods_screen::Action::Config(index))
+            );
         });
     });
 }

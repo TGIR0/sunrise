@@ -135,6 +135,6 @@ fn main() -> sunrise_client::Result<()> {
             (entries, Box::leak(built.into_boxed_slice()))
         }
     };
-    sunrise_mod_host::main_with(entries, built, startup);
+    sunrise_mod_host::main_with(entries, built, &[], startup);
     Ok(())
 }

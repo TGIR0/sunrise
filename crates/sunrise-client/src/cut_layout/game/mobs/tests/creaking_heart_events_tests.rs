@@ -13,9 +13,10 @@ use sunrise_sim::motion::PlayerMotion;
 
 fn game<'a>(
     resources: &'a mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
-) -> sunrise_gameplay::game::ServerGame<'a> {
-    let mut game = sunrise_gameplay::game::game_tests::tests::server_game(resources);
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 200.0, 4.5)).unwrap());
+) -> sunrise_gameplay::game::game_tests::tests::TestServerGame<'a> {
+    let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(resources);
+    let game = fixture.game_mut();
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 200.0, 4.5)));
     game.build_registries();
     game.set_allow_commands(true);
     for x in -1..=1 {
@@ -39,7 +40,7 @@ fn game<'a>(
     ] {
         assert!(game.run_command(command), "{command}");
     }
-    game
+    fixture
 }
 
 /// The game events posted while `f` runs, as `(event, position, source)`.
@@ -67,22 +68,34 @@ fn heart_with_a_creaking(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> (
     }
     for _ in 0..300 {
         game.tick_creaking_heart((0, 202, 0)).unwrap();
-        if let Some(m) = game.mobs.iter().find(|m| m.species() == Species::Creaking) {
-            return (m.id, [m.position.x, m.position.y, m.position.z]);
+        if let Some(m) = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.species() == Species::Creaking)
+        {
+            return (
+                m.core.id,
+                [m.core.position.x, m.core.position.y, m.core.position.z],
+            );
         }
     }
-    panic!("the heart spawned no creaking: {:?}", game.mobs.len());
+    panic!(
+        "the heart spawned no creaking: {:?}",
+        game.entities.mobs.len()
+    );
 }
 
 #[test]
 #[ignore = "daily"]
 fn a_heart_spawn_posts_entity_place_and_the_poof() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     game.start_audio_capture();
     sunrise_gameplay_common::game::side_ops::events::TEST_POSTED_EVENTS
         .with(|e| *e.borrow_mut() = Some(Vec::new()));
-    let (id, at) = heart_with_a_creaking(&mut game);
+    let (id, at) = heart_with_a_creaking(game);
     let events = sunrise_gameplay_common::game::side_ops::events::TEST_POSTED_EVENTS
         .with(|e| e.borrow_mut().take().unwrap_or_default());
     let places: Vec<_> = events
@@ -96,17 +109,27 @@ fn a_heart_spawn_posts_entity_place_and_the_poof() {
     );
     let poofs: Vec<_> = game
         .server
-        .lan_entity_events
+        .lan_queues
+        .entity_events
         .iter()
         .filter(|(mob, event)| *mob == id as i32 && *event == 60)
         // The packet carries only the entity id and event; clients resolve
         // the poof's position from that entity, not a packet coordinate.
         .map(|&(mob, event)| {
-            let entity = game.mobs.iter().find(|m| m.id == mob as u32).unwrap();
+            let entity = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == mob as u32)
+                .unwrap();
             (
                 mob,
                 event,
-                [entity.position.x, entity.position.y, entity.position.z],
+                [
+                    entity.core.position.x,
+                    entity.core.position.y,
+                    entity.core.position.z,
+                ],
             )
         })
         .collect();
@@ -114,7 +137,7 @@ fn a_heart_spawn_posts_entity_place_and_the_poof() {
         poofs,
         vec![(id as i32, 60, at)],
         "{:?}",
-        game.server.lan_entity_events
+        game.server.lan_queues.entity_events
     );
 }
 
@@ -122,8 +145,9 @@ fn a_heart_spawn_posts_entity_place_and_the_poof() {
 #[ignore = "daily"]
 fn each_resin_clump_posts_block_place() {
     let mut resources = None;
-    let mut game = game(&mut resources);
-    let (id, _) = heart_with_a_creaking(&mut game);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
+    let (id, _) = heart_with_a_creaking(game);
     let heart = game.world.block(0, 202, 0);
     assert_eq!(
         game.pack
@@ -134,7 +158,7 @@ fn each_resin_clump_posts_block_place() {
         Some("awake".into()),
         "night left the heart awake"
     );
-    let events = posted(&mut game, |g| g.creaking_hurt([0, 202, 0], id, true));
+    let events = posted(game, |g| g.creaking_hurt([0, 202, 0], id, true));
     let clumps: Vec<_> = events
         .iter()
         .filter(|(event, ..)| *event == "minecraft:block_place")
@@ -163,26 +187,28 @@ fn each_resin_clump_posts_block_place() {
 #[ignore = "daily"]
 fn shearing_a_copper_golem_posts_shear_at_the_golem() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     assert!(game.run_command(
         "summon minecraft:copper_golem 4.5 200 4.5 \
          {NoAI:1b,PersistenceRequired:1b,next_weather_age:-2L}"
     ));
     let index = game
+        .entities
         .mobs
         .iter()
         .position(|m| m.species() == Species::CopperGolem)
         .expect("the golem");
     // OfferFlowerGoal.stop: the poppy on the antenna.
-    game.receive_gift(game.mobs[index].id, "minecraft:poppy");
+    game.receive_gift(game.entities.mobs[index].core.id, "minecraft:poppy");
     assert!(game.golem_shearable(index), "the antenna holds the poppy");
     let at = {
-        let p = game.mobs[index].position;
+        let p = game.entities.mobs[index].core.position;
         [p.x, p.y, p.z]
     };
     game.common.inventory[game.common.selected] =
         Some(sunrise_client::items::ItemStack::new("minecraft:shears", 1));
-    let events = posted(&mut game, |g| {
+    let events = posted(game, |g| {
         assert!(g.interact_copper_golem(index, "minecraft:shears"));
     });
     let shears: Vec<_> = events
@@ -195,7 +221,7 @@ fn shearing_a_copper_golem_posts_shear_at_the_golem() {
         "the golem's SHEAR from the player: {events:?}"
     );
     assert!(
-        game.mobs[index].saddle_item().is_none(),
+        game.entities.mobs[index].saddle_item().is_none(),
         "the antenna is empty"
     );
 }

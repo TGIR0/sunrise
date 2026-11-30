@@ -292,7 +292,10 @@ pub(crate) mod tests {
             std::fs::write(path.join("src/lib.rs"), "").unwrap();
         }
         let sources = sunrise_gameplay_common::game::mods::ModsState {
-            native: Arc::new(Runtime::load(&dir.path().join("sunrise-client"), BUILT).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&dir.path().join("sunrise-client"), BUILT, &[])
+                    .unwrap(),
+            ),
             ..Default::default()
         };
         let probe = Arc::new(Probe::default());
@@ -343,13 +346,12 @@ pub(crate) mod tests {
         with_inert_block(
             "cut_layout::game::server_side::disabled_block_tests::tests::reenabled_owner_resumes_held_scheduled_tick",
             |game, state, probe| {
-                game.server
-                    .tickets
-                    .0
-                    .update(Some(sunrise_sim::ticket_levels::Sources {
+                game.server.chunk_ticking.tickets.update(Some(
+                    sunrise_sim::ticket_levels::Sources {
                         forced: vec![(0, 0)],
                         ..Default::default()
-                    }));
+                    },
+                ));
                 game.with_level(|_, _, ticks| {
                     ticks
                         .add_chunk(POS.chunk(), Default::default(), Default::default())
@@ -528,13 +530,12 @@ pub(crate) mod tests {
                 .map(|(block, source, target)| {
                     (target, state(block), state(source), state(target))
                 });
-                game.server
-                    .tickets
-                    .0
-                    .update(Some(sunrise_sim::ticket_levels::Sources {
+                game.server.chunk_ticking.tickets.update(Some(
+                    sunrise_sim::ticket_levels::Sources {
                         forced: vec![(0, 0)],
                         ..Default::default()
-                    }));
+                    },
+                ));
                 game.with_level(|b, level, ticks| {
                     ticks.add_empty_chunk(base.chunk()).unwrap();
                     assert!(mod_api::__private::set_mod_enabled("inert_test", false));
@@ -642,15 +643,32 @@ pub(crate) mod tests {
                 let replacement = registry
                     .default_state("minecraft:stripped_oak_log")
                     .unwrap();
+                let block_maps = Arc::new(BlockMaps::from_values(
+                    [(
+                        "minecraft:observer",
+                        BlockMapValue::Waxable {
+                            waxed: "inert_test:machine".into(),
+                            generate_block_transform: true,
+                        },
+                    )],
+                    |_| 0,
+                ));
                 game.res
                     .behaviours()
-                    .set_block_maps(Some(Arc::new(BlockMaps::from_values(
-                        [(
-                            "minecraft:observer",
-                            BlockMapValue::Waxable("inert_test:machine".into()),
-                        )],
-                        |_| 0,
-                    ))));
+                    .set_block_maps(Some(block_maps.clone()));
+                let (ox, wax) = block_maps.generated_axe_transforms();
+                let bindings =
+                    sunrise_sim::block_transform::provider_bindings(registry, None).unwrap();
+                let extra = sunrise_sim::block_transform::assemble_extra_transformers(
+                    [],
+                    ox,
+                    wax,
+                    [],
+                    &bindings,
+                );
+                game.res.set_transformers(Arc::new(
+                    sunrise_sim::block_transform::Transformers::default().with_extra(extra, None),
+                ));
                 let hit = Hit {
                     pos: [POS.x, POS.y, POS.z],
                     face: [0, 1, 0],

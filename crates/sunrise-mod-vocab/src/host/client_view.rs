@@ -84,6 +84,8 @@ pub trait ClientViewClientHost {
     fn view_hit(&self) -> Option<(f32, Hit)>;
     /// Side: client.
     /// The most recently extracted world frame's camera, if one exists.
+    /// `None` outside a loaded level (the title screen, before login, while reconfiguring) and
+    /// before that level's first camera extraction; leaving a world clears the last one.
     /// During GUI rendering this is the current frame, including bob/spin and FOV.
     fn camera(&self) -> Option<Camera>;
     /// Side: client.
@@ -110,6 +112,12 @@ pub trait ClientViewClientHost {
     /// (the rotation-only packet when riding); a call after that step goes out the next tick.
     /// `NotFinite`, changing nothing, for a NaN or infinite value; `NoWorld` outside a client world.
     fn set_local_rotation(&mut self, yaw: f32, pitch: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Applies a relative look delta to the local player (`Entity.turn(dx, dy)` in vanilla's
+    /// `0.15`-degree units), firing `player_turn`, updating previous-frame interpolation angles
+    /// and boat clamping, and notifying the look tutorial. Returns `false`, changing nothing, if
+    /// outside a client world or either delta is not finite.
+    fn turn_player(&mut self, dx: f64, dy: f64) -> bool;
     /// Side: client.
     /// The entity the view follows (`Minecraft.getCameraEntity`): the entity a server attached
     /// the camera to, else the local player. None outside a client world.

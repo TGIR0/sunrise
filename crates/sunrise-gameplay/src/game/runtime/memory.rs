@@ -49,14 +49,15 @@ pub(in crate::game::server_side) fn player_census(hub: &Hub) -> Players {
         let (packets, queued) = g.sender.queued();
         bytes += queued
             + set(g.sent_chunks.capacity())
-            + vec_bytes(&g.chunk_queue)
+            + g.pending_chunks.heap_bytes()
+            + vec_bytes(&g.recheck_chunks)
             + g.tracker.heap_bytes();
         rows.push((
             g.name.clone(),
             [
                 queued,
                 packets,
-                g.chunk_queue.len(),
+                g.pending_chunks.len() + g.recheck_chunks.len(),
                 g.sent_chunks.len(),
                 g.tracker.len(),
             ],
@@ -150,13 +151,13 @@ impl ServerGame<'_> {
             }
         };
         level(
-            &self.common.mobs,
+            &self.common.entities.mobs,
             [
-                self.common.dropped.len(),
-                self.common.orbs.len(),
-                self.common.creatures.projectiles.len(),
-                self.common.carts.len(),
-                self.common.boats.len(),
+                self.common.entities.dropped.len(),
+                self.common.entities.orbs.len(),
+                self.common.entities.projectiles.len(),
+                self.common.entities.carts.len(),
+                self.common.entities.boats.len(),
             ],
         );
         for dim in self.server.levels.0.parked_dims() {
@@ -333,7 +334,7 @@ pub(in crate::game) mod tests {
                 .get(&format!("minecraft:{kind}"))
                 .unwrap()
                 .clone();
-            game.mobs.push(Mob::new(
+            game.entities.mobs.push(Mob::new(
                 id,
                 kind,
                 sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5),

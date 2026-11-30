@@ -42,7 +42,7 @@ sys.path.insert(0, str(ROOT))
 from tools import lab, test_rust_parity as base, test_model_baking_parity as baking
 
 PARITY = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity'
-TEST = 'game::client_side::spawner_client_tick_tests::client_ticks_match_the_vanilla_cases'
+TEST = 'cut_layout::game::client_side::spawner_client_tick_tests::client_ticks_match_the_vanilla_cases'
 COMMITTED = lab.ROOT / 'docs/parity/block-entity-client-ticks.jsonl'
 NAME = 'block_entity_client_tick'
 TRIAL_STATES = ['inactive', 'waiting_for_players', 'active', 'waiting_for_reward_ejection', 'ejecting_reward', 'cooldown']
@@ -282,7 +282,7 @@ def main():
         env = lab.game_env(os.environ, **homes, RUST_MIN_STACK='16777216')
         # The shared vanilla build (no Extras, no controllers), as the other harnesses of this test
         # binary take it; the parity workflow warms this feature variant before running the harnesses.
-        binaries = [lab.parity_fixtures(default_features=False)]
+        binaries = [lab.parity_fixtures(client=False)]
         env['SUNRISE_TEST_RESOURCES'] = str(args.resources.resolve())
         env['SUNRISE_CLIENT_TICK_CASES'] = str(inputs)
         env['SUNRISE_CLIENT_TICK_OUT'] = str(build / 'rust.jsonl')

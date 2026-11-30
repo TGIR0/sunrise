@@ -202,7 +202,7 @@ impl Hooks for Probe {
 
     fn entity_leave_level(
         &self,
-        _: &mut dyn ServerHost,
+        _: mod_api::HostSide<'_>,
         event: &mut mod_api::EntityLeaveLevelEvent<'_>,
     ) {
         self.observed.leaves.lock().unwrap().push(event.entity);
@@ -240,7 +240,7 @@ impl Hooks for UnsubscribedProbe {
 
     fn entity_leave_level(
         &self,
-        host: &mut dyn ServerHost,
+        host: mod_api::HostSide<'_>,
         event: &mut mod_api::EntityLeaveLevelEvent<'_>,
     ) {
         self.0.entity_leave_level(host, event);
@@ -284,7 +284,7 @@ pub(crate) fn with_probe(
             game.build_registries();
             game.set_allow_commands(true);
             assert!(game.run_command("forceload add 0 0"));
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 8.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 8.5)));
             bind_local_player(game, 7, 7);
             game.selected = 0;
             game.inventory[0] = Some(ItemStack::new("minecraft:fishing_rod", 1));

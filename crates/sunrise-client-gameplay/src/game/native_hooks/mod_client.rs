@@ -40,64 +40,63 @@ pub use sunrise_gameplay_common::game::native_hooks::{
     BonemealCheck, BonemealSource, CauldronFluidContents, CauldronInteractions, ChunkRef,
     ClientMiningPrediction, ClientPacket, ClientPayload, ClientReloadListeners, ClockAdjustment,
     ColorResolvers, Compound, ConnectionKind, ConnectsToCall, ContainerLootFilled, CreativeCache,
-    DAMAGE_HOOKS, DamageContainer, DamageHooks, DamageLevel, DataMapType, DebugEntry,
-    DebugRenderer, Despawn, Direction, EffectKey, EnchantmentInfo, EntityLayers, EntityRenderers,
-    ExplosionStart, FluidKind, FrameModel, FrameModelEdit, FxHashMap, GameLevel, GameMode,
-    GameRuleValue, GameTests, GuiLayerRegistrar, HandDrawContext, HandRender, HitLevel, HurtSource,
-    Hurting, Identifier, Ingredient, InsideEffects, InteractionAttempt, InteractionKey,
+    DAMAGE_HOOKS, DamageContainer, DamageHooks, DamageLevel, DebugEntry, DebugRenderer, Despawn,
+    Direction, EffectKey, EnchantmentInfo, EntityLayers, EntityRenderers, ExplosionStart,
+    FluidKind, FrameModel, FrameModelEdit, FxHashMap, GameLevel, GameMode, GameRuleValue,
+    GameTests, GuiLayerRegistrar, HandDrawContext, HandRender, HitLevel, HurtSource, Hurting,
+    Identifier, Ingredient, InsideEffects, InteractionAttempt, InteractionKey,
     ItemAfterVerticalCollisionCall, ItemClick, ItemEntityRef, ItemFished, ItemModelRegistration,
     ItemTintSourceRegistration, JsonAnimationTypeRegistration, Knock, LayerDefinitionRegistration,
     LevelAccess, LevelDimension, LevelRef, LevelView, LifecycleContext, LiveDamageContainer,
-    LiveDamageRead, LivingRef, LoadConditions, LootDrops, MOD_MENUS, MapDecorationType, MobRef,
-    ModBlockEntity, ModBlockEntityFields, ModGameExt1, ModelLoaderRegistration, NativeHookHost,
-    NativeRecipeLayout, NeighbourUpdate, NoteBlockChange, ParticleGroupRegistration,
-    ParticleOptions, ParticleProviders, ParticleType, Path, PathBuf, PathComputationType,
-    PermissionLevel, PhantomSpawnResult, Placement, PlacementContext, PoiTypeExtensions,
-    PortalShape, PresetEditorFactoryRegistration, RailShape, RangeSelectPropertyRegistration,
-    ScheduleResult, Screen, ScreenWidgets, ScreenshotImage, SelectPropertyRegistration,
-    ServerReloadListeners, ServerTickPhase, SharedGameExt1, ShieldBlock, SkullModel, SleepProblem,
-    SpawnEntry, SpecialModelRenderers, SpriteSourceRegistration, StandaloneModelRegistration,
-    Suggestion, Tag, TextureAtlasRegistration, TickPriority, Ticks, ToolUse, TooltipElement,
-    TryIntoApi, TryIntoEngine, UpdateShapeCall, UseAnimation, UsePhase, Victim,
-    VillagerProfessions, Who, add_pack_finders, add_section_geometry, add_server_reload_listeners,
-    adjacent_block_path_type, affect_neighbors_after_removal, animal_tame, anvil_update,
-    apply_enchantments, apply_menu_button_cursor, armor_hurt, arrow_nock,
-    authoritative_world_for_mods, baby_entity_spawn, beacon_color_multiplier, block_drops,
-    block_entity_load_additional, block_entity_neighbors, block_entity_on_load_routes_tests,
-    block_entity_on_load_tests, block_entity_read, block_entity_save_additional,
-    block_entity_save_additional_tests, block_entity_type_add_blocks, block_grow_feature,
-    block_landing, block_path_type, block_sticky, block_tool_modification, block_use_item_on,
-    block_use_result, block_use_without_item, bonemeal, bounce_restitution, camera_math,
-    can_be_connected_to, can_be_hydrated, can_continue_sleeping, can_drop_from_explosion,
-    can_entity_destroy, can_equip, can_harvest_block, can_perform_action, can_place_item,
-    can_player_sleep, can_sustain_plant, chat_recipient, chunk_ticket_level_updated, chunk_watch,
-    client_information_updated, client_pause_read, clone_item_stack, config_dir, connects_to,
-    console_line, container_loot_filled, crafting_remainder, create_fluid_source,
-    create_skull_models, create_spawn_position, creator_mod_id, crop_grow, custom_click_action,
-    custom_spawners, damage_item, damage_post, damage_pre, data_maps_updated,
-    default_components_bound, dimension_id, dispense_method, effect_particle_modification,
-    empty_contents, enchant_power_bonus, enchanted_block_loot, enchanted_entity_loot,
-    enchantment_level_set, enchantments, enderman_anger, engine_reduction, entity_change_block_pre,
-    entity_constructing, entity_entering_section, entity_inside, entity_interact_specific,
-    entity_invulnerability_check, entity_mob_griefing, entity_place, entity_size,
-    entity_struck_by_lightning, entity_travel_to_dimension, execution_role, exp_drop,
-    explosion_detonate, explosion_knockback, explosion_notice_containment, explosion_resistance,
-    explosion_start, extend_poi_types, falling_tick, farmland_trample, fence_gate_in_wall,
-    finalize_spawn, fire_behaviour, fire_odds, fishing_medium, flags, fluid_place_block,
-    fluid_rules, fluid_tick, friction, fs, game_rule_changed, game_shutting_down, grindstone_place,
-    grindstone_take, hand_pose_matrix, hurt_server_args, ignited_by_lava, incoming_damage,
-    incoming_tests, ingredient_test, install_block_contact_hooks, install_client_hooks,
-    invulnerability_check, is_fertile, is_fire_source, is_not_replaceable_by_pick_action,
-    is_pathfindable, is_piglin_currency, is_possible_to_respawn_in, is_primary_item_for,
-    item_after_vertical_collision, item_attack, item_container, item_crafted, item_destroyed,
-    item_fallthrough, item_fished, item_interact_mob, item_smelted, item_stacked_on_other,
-    item_toss, knockback, level_helpers, level_save, level_sounds, level_tick_tests, level_world,
-    light_emission, living_breathe, living_change_target, living_conversion_post,
-    living_conversion_pre, living_damage_post, living_damage_pre, living_death,
-    living_death_message, living_death_post, living_destroy_block, living_drops,
-    living_experience_drop, living_get_projectile, living_shield_block, living_use_totem,
-    living_visibility, loot, makes_piglins_neutral, map_decoration_types, math, menu_links,
-    menu_slot_changed, menu_slot_rules, menu_slot_take, menu_transfer, minecart_pass,
+    LiveDamageRead, LivingRef, LootDrops, MOD_MENUS, MapDecorationType, MobRef, ModBlockEntity,
+    ModBlockEntityFields, ModGameExt1, ModelLoaderRegistration, NativeHookHost, NativeRecipeLayout,
+    NeighbourUpdate, NoteBlockChange, ParticleGroupRegistration, ParticleOptions,
+    ParticleProviders, ParticleType, Path, PathBuf, PathComputationType, PermissionLevel,
+    PhantomSpawnResult, Placement, PlacementContext, PoiTypeExtensions, PortalShape,
+    PresetEditorFactoryRegistration, RailShape, RangeSelectPropertyRegistration, ScheduleResult,
+    Screen, ScreenWidgets, ScreenshotImage, SelectPropertyRegistration, ServerReloadListeners,
+    ServerTickPhase, SharedGameExt1, ShieldBlock, SkullModel, SleepProblem, SpawnEntry,
+    SpecialModelRenderers, SpriteSourceRegistration, StandaloneModelRegistration, Suggestion, Tag,
+    TextureAtlasRegistration, TickPriority, Ticks, ToolUse, TooltipElement, TryIntoApi,
+    TryIntoEngine, UpdateShapeCall, UseAnimation, UsePhase, Victim, VillagerProfessions, Who,
+    add_pack_finders, add_section_geometry, add_server_reload_listeners, adjacent_block_path_type,
+    affect_neighbors_after_removal, animal_tame, anvil_update, apply_enchantments,
+    apply_menu_button_cursor, armor_hurt, arrow_nock, authoritative_world_for_mods,
+    baby_entity_spawn, beacon_color_multiplier, block_drops, block_entity_load_additional,
+    block_entity_neighbors, block_entity_on_load_routes_tests, block_entity_on_load_tests,
+    block_entity_read, block_entity_save_additional, block_entity_save_additional_tests,
+    block_entity_type_add_blocks, block_grow_feature, block_landing, block_path_type, block_sticky,
+    block_tool_modification, block_use_item_on, block_use_result, block_use_without_item, bonemeal,
+    bounce_restitution, camera_math, can_be_connected_to, can_be_hydrated, can_continue_sleeping,
+    can_drop_from_explosion, can_entity_destroy, can_equip, can_harvest_block, can_perform_action,
+    can_place_item, can_player_sleep, can_sustain_plant, chat_recipient,
+    chunk_ticket_level_updated, chunk_watch, client_information_updated, client_pause_read,
+    clone_item_stack, config_dir, connects_to, console_line, container_loot_filled,
+    crafting_remainder, create_fluid_source, create_skull_models, create_spawn_position,
+    creator_mod_id, crop_grow, custom_click_action, custom_spawners, damage_item, damage_post,
+    damage_pre, data_maps_updated, default_components_bound, dimension_id, dispense_method,
+    effect_particle_modification, empty_contents, enchant_power_bonus, enchanted_block_loot,
+    enchanted_entity_loot, enchantment_level_set, enchantments, enderman_anger, engine_reduction,
+    entity_change_block_pre, entity_constructing, entity_entering_section, entity_inside,
+    entity_interact_specific, entity_invulnerability_check, entity_leave_level,
+    entity_mob_griefing, entity_place, entity_size, entity_struck_by_lightning,
+    entity_travel_to_dimension, execution_role, exp_drop, explosion_detonate, explosion_knockback,
+    explosion_notice_containment, explosion_resistance, explosion_start, extend_poi_types,
+    falling_tick, farmland_trample, fence_gate_in_wall, finalize_spawn, fire_behaviour, fire_odds,
+    fishing_medium, flags, fluid_place_block, fluid_rules, fluid_tick, friction, fs,
+    game_rule_changed, game_shutting_down, grindstone_place, grindstone_take, hand_pose_matrix,
+    hurt_server_args, ignited_by_lava, incoming_damage, incoming_tests, ingredient_test,
+    install_block_contact_hooks, install_client_hooks, invulnerability_check, is_fertile,
+    is_fire_source, is_not_replaceable_by_pick_action, is_pathfindable, is_piglin_currency,
+    is_possible_to_respawn_in, is_primary_item_for, item_after_vertical_collision, item_attack,
+    item_container, item_crafted, item_destroyed, item_fallthrough, item_fished, item_interact_mob,
+    item_smelted, item_stacked_on_other, item_toss, knockback, level_helpers, level_save,
+    level_sounds, level_tick_tests, level_world, light_emission, living_breathe,
+    living_change_target, living_conversion_post, living_conversion_pre, living_damage_post,
+    living_damage_pre, living_death, living_death_message, living_death_post, living_destroy_block,
+    living_drops, living_experience_drop, living_get_projectile, living_shield_block,
+    living_use_totem, living_visibility, loot, makes_piglins_neutral, map_decoration_types, math,
+    menu_links, menu_slot_changed, menu_slot_rules, menu_slot_take, menu_transfer, minecart_pass,
     mob_effect_events, mob_kind, mob_source, mob_spawn_checks, mob_split, mod_api_host,
     mod_data_root, mod_list, mod_mismatch, mod_particles_ok, mod_settings, must_survive,
     native_add_section_geometry, native_block_entity_on_load, native_block_entity_type_add_blocks,
@@ -112,40 +111,39 @@ pub use sunrise_gameplay_common::game::native_hooks::{
     native_register_entity_spectator_shaders, native_register_fluid_models,
     native_register_item_models, native_register_item_tint_sources,
     native_register_json_animation_types, native_register_layer_definitions,
-    native_register_load_conditions, native_register_model_loaders,
-    native_register_particle_groups, native_register_particle_providers,
-    native_register_preset_editors, native_register_range_select_item_model_property,
-    native_register_render_pipelines, native_register_select_item_model_property,
-    native_register_special_model_renderer, native_register_sprite_sources,
-    native_register_texture_atlases, native_register_villager_professions,
-    native_standalone_models, native_village_siege, neighbor_notify, note_block_play,
-    on_block_exploded, on_block_placed_by, on_block_state_change, on_caught_fire,
-    on_chunk_unloaded, on_destroyed_by_player, on_destroyed_by_push_reaction, on_dropped_by_player,
-    on_item_use_first, packet_types, packet_view, permissions_changed, piston_carries_block_entity,
-    piston_push_reaction, place_liquid, placement_context, player_bed_leave, player_break_speed,
-    player_brewed_potion, player_destroy_item, player_destroyed_block, player_enchant_item,
-    player_flyable_fall, player_game_mode_changed, player_harvest_check, player_inventory_changed,
-    player_item_smithed, player_leave, player_move, player_passage_cross, player_pong,
-    player_set_spawn, player_spawn_phantoms, player_start_spectating_entity, player_swap_hands,
-    player_xp_change, player_xp_level_change, portal_spawn, potion_brew_post, potion_brew_pre,
-    pre_remove_side_effects, property_change, rails, recipe_book_categories, recipe_book_place,
-    recipe_result, recipe_sources, register_block_state_models, register_block_tint_sources,
-    register_cauldron_fluid_content, register_cauldron_interaction, register_color_resolvers,
-    register_debug_entries, register_debug_renderers, register_dimension_transition_screen,
-    register_entity_renderers, register_entity_spectator_shaders, register_fluid_models,
-    register_game_tests, register_item_models, register_item_tint_sources,
-    register_json_animation_types, register_layer_definitions, register_load_conditions,
-    register_model_loaders, register_particle_groups, register_particle_providers,
-    register_range_select_item_model_property, register_render_pipelines,
-    register_select_item_model_property, register_special_model_renderer, register_sprite_sources,
-    register_texture_atlases, register_villager_professions, registered_potions, remove_block,
-    respawn_position, right_click_item, runtime_environment, screen_chars, server_chat,
-    server_tick_rate_changed, set_placed_by, shield_block, should_check_weak_power,
-    should_redstone_wire_connect_to, sound_and_shader_helpers, spread_players_teleport,
-    startup_math_profile, stateful_block_entity, supported, supports_enchantment, sweep_attack,
-    tags_updated, teleport_command, tool_modified_state, use_item_on_block, use_totem,
-    vanilla_game_event, wind_burst, with_property, world_for_mods, xp_orb_targeting,
-    xp_repair_ratio,
+    native_register_model_loaders, native_register_particle_groups,
+    native_register_particle_providers, native_register_preset_editors,
+    native_register_range_select_item_model_property, native_register_render_pipelines,
+    native_register_select_item_model_property, native_register_special_model_renderer,
+    native_register_sprite_sources, native_register_texture_atlases,
+    native_register_villager_professions, native_standalone_models, native_village_siege,
+    neighbor_notify, note_block_play, on_block_exploded, on_block_placed_by, on_block_state_change,
+    on_caught_fire, on_chunk_unloaded, on_destroyed_by_player, on_destroyed_by_push_reaction,
+    on_dropped_by_player, on_item_use_first, packet_types, packet_view, permissions_changed,
+    piston_carries_block_entity, piston_push_reaction, place_liquid, placement_context,
+    player_bed_leave, player_break_speed, player_brewed_potion, player_destroy_item,
+    player_destroyed_block, player_enchant_item, player_flyable_fall, player_game_mode_changed,
+    player_harvest_check, player_inventory_changed, player_item_smithed, player_leave, player_move,
+    player_passage_cross, player_pong, player_set_spawn, player_spawn_phantoms,
+    player_start_spectating_entity, player_swap_hands, player_xp_change, player_xp_level_change,
+    portal_spawn, potion_brew_post, potion_brew_pre, pre_remove_side_effects, property_change,
+    rails, recipe_book_categories, recipe_book_place, recipe_result, recipe_sources,
+    register_block_state_models, register_block_tint_sources, register_cauldron_fluid_content,
+    register_cauldron_interaction, register_color_resolvers, register_debug_entries,
+    register_debug_renderers, register_dimension_transition_screen, register_entity_renderers,
+    register_entity_spectator_shaders, register_fluid_models, register_game_tests,
+    register_item_models, register_item_tint_sources, register_json_animation_types,
+    register_layer_definitions, register_model_loaders, register_particle_groups,
+    register_particle_providers, register_range_select_item_model_property,
+    register_render_pipelines, register_select_item_model_property,
+    register_special_model_renderer, register_sprite_sources, register_texture_atlases,
+    register_villager_professions, registered_potions, remove_block, respawn_position,
+    right_click_item, runtime_environment, screen_chars, server_chat, server_tick_rate_changed,
+    set_placed_by, shield_block, should_check_weak_power, should_redstone_wire_connect_to,
+    sound_and_shader_helpers, spread_players_teleport, startup_math_profile, stateful_block_entity,
+    supported, supports_enchantment, sweep_attack, tags_updated, teleport_command,
+    tool_modified_state, use_item_on_block, use_totem, vanilla_game_event, wind_burst,
+    with_property, world_for_mods, xp_orb_targeting, xp_repair_ratio,
 };
 #[cfg(feature = "test-support")]
 pub use sunrise_gameplay_common::game::native_hooks::{block_entity_for_block, item_fall_on_tests};
@@ -245,6 +243,9 @@ pub mod register_client_tooltip_component_factories;
 #[path = "register_entity_layers.rs"]
 pub(in crate::game) mod register_entity_layers;
 
+#[path = "register_render_state_modifiers.rs"]
+pub(in crate::game) mod register_render_state_modifiers;
+
 #[path = "register_gui_layers.rs"]
 pub(in crate::game) mod register_gui_layers;
 
@@ -326,7 +327,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// The staged or shown native screen belonging to this opening, not a
     /// prior opening of the same numeric window id.
-    pub(in crate::game) fn active_native_screen(&self) -> Option<&OpenNativeScreen> {
+    pub fn active_native_screen(&self) -> Option<&OpenNativeScreen> {
         let screen = self.client.mod_screen.0.as_ref()?;
         let remote = &self.client.remote.as_ref()?.menu;
         (!screen.detached
@@ -336,14 +337,39 @@ impl crate::game::ClientGame<'_> {
     }
     /// What `set_screen` does once the hooks have answered: `screen` opens,
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
+    /// Clears `screen_parent_stack` so replacement opens behave exactly as before.
     pub(in crate::game) fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
+        self.apply_screen_inner(screen, owner, true);
+    }
+    /// Variant of `apply_screen` for child-screen opens and returns that preserve
+    /// `screen_parent_stack`.
+    pub(in crate::game) fn apply_screen_keeping_parents(
+        &mut self,
+        screen: Screen,
+        owner: Option<&str>,
+    ) {
+        self.apply_screen_inner(screen, owner, false);
+    }
+    fn apply_screen_inner(&mut self, screen: Screen, owner: Option<&str>, clear_parents: bool) {
         self.client.pointer_grab_request.set(None);
         if self.client.screen_grab {
             self.capture(false);
         }
+        // A mod's own screen opened over the open menu (`mod_screen_open_over_menu`) keeps
+        // it, as one replacing that screen keeps it, while the menu is still the one it was
+        // opened over; any other screen ends the sub-screen and leaves the menu as it leaves
+        // a replaced container screen.
+        let keeps_menu = screen == Screen::Mod
+            && self
+                .client
+                .native_mod_screen_menu
+                .is_some_and(|kept| self.open_menu_key() == Some(kept));
+        if !keeps_menu {
+            self.client.native_mod_screen_menu = None;
+        }
         // `before` may already have closed it. Overlays that keep Inventory
         // underneath don't pass through this replacement path.
-        if screen != Screen::Inventory {
+        if screen != Screen::Inventory && !keeps_menu {
             if self.active_native_screen().is_some() {
                 self.remote_close_container();
             } else if self
@@ -362,8 +388,18 @@ impl crate::game::ClientGame<'_> {
         if self.client.screen == Screen::Chat && screen != Screen::Chat {
             self.remove_chat_screen(crate::game::client_side::chat::ChatExit::Interrupted);
         }
+        if self.client.screen == Screen::Mod
+            && screen != Screen::Mod
+            && std::mem::take(&mut self.client.mod_settings_dirty)
+        {
+            self.client
+                .settings
+                .save(&sunrise_gameplay_common::game::options_path());
+        }
         self.client.screen = screen;
-        self.client.native_mod_screen_parent = false;
+        if clear_parents {
+            self.client.screen_parent_stack.clear();
+        }
         if let Some(owner) = owner {
             self.client.native_mod_screen = Some(owner.to_owned());
         } else if screen != Screen::Mod {
@@ -389,6 +425,11 @@ impl crate::game::ClientGame<'_> {
         let replacing = std::mem::replace(&mut self.client.screen_state.0.replacing, true);
         match self.client.screen {
             Screen::Inventory => self.close_container_client(),
+            // A mod's screen over a kept menu: the menu closes as its container screen's would.
+            Screen::Mod if self.mod_screen_menu().is_some() => {
+                self.client.native_mod_screen_menu = None;
+                self.close_container_client();
+            }
             Screen::Creative => self.close_creative_menu(),
             Screen::Options => self.client.chat_ui.options.discard_draw(),
             _ => {}
@@ -605,7 +646,7 @@ impl crate::game::ClientGame<'_> {
                 );
             }
         }
-        if s.screen.has_draw() {
+        if s.screen.has_draw() && !sunrise_client::widgets::is_collecting_widgets() {
             let frame = s.frame(batch, (ox, oy), self.client.cursor);
             let mut draw = crate::game::host::draw::GameDrawContext::new(self, batch);
             s.screen.draw(self, frame, &mut draw);
@@ -631,6 +672,9 @@ impl crate::game::ClientGame<'_> {
     }
     /// The open mod screen's tooltip under the cursor.
     pub(crate) fn draw_native_screen_tooltip(&mut self, batch: &mut HudBatch) {
+        if sunrise_client::widgets::is_collecting_widgets() {
+            return;
+        }
         // Over no item: an empty slot still gets the mod's hint (which fuel it takes).
         // A carried stack hides only slot tooltips, as AbstractContainerScreen's;
         // the screen's other parts keep theirs, as a vanilla widget's tooltip does.
@@ -842,13 +886,7 @@ impl crate::game::ClientGame<'_> {
     /// follows on opening and when a resize rebuilds the receiver's children.
     pub fn observe_change(&mut self, current: Option<ObservedScreen>) {
         let changed = match (&self.client.screen_state.0.observed, &current) {
-            (Some(old), Some(new)) => {
-                old.id != new.id
-                    || old.menu != new.menu
-                    || old.menu_generation != new.menu_generation
-                    || old.mod_screen != new.mod_screen
-                    || old.dialog_key != new.dialog_key
-            }
+            (Some(old), Some(new)) => !old.same_receiver(new),
             (None, None) => false,
             _ => true,
         };
@@ -873,7 +911,67 @@ impl crate::game::ClientGame<'_> {
                     from.is_some(),
                 );
             }
+            let opening_overlay = current.as_ref().is_some_and(|new| new.overlay);
+            let revealed_suspended = old.is_some()
+                && current.as_ref().is_some_and(|new| {
+                    self.client
+                        .screen_state
+                        .0
+                        .suspended_under_overlay
+                        .last()
+                        .is_some_and(|(saved, _)| saved.same_receiver(new))
+                });
             self.client.screen_state.0.bump_instance();
+            if opening_overlay {
+                if let Some(prev) = self.client.screen_state.0.observed.take() {
+                    let next_id = self.client.screen_state.0.widgets.next_id.get();
+                    let saved_widgets = std::mem::take(&mut self.client.screen_state.0.widgets);
+                    self.client.screen_state.0.widgets.next_id.set(next_id);
+                    self.client
+                        .screen_state
+                        .0
+                        .suspended_under_overlay
+                        .push((prev, saved_widgets));
+                }
+                self.reset_screen_ime();
+                self.client.screen_state.0.observed = current.clone();
+                if let Some(new) = &current
+                    && self.common.options.execution_role.is_client()
+                {
+                    self.init_screen_widgets(&new.view());
+                }
+                return;
+            }
+            if revealed_suspended {
+                let overlay_next_id = self.client.screen_state.0.widgets.next_id.get();
+                self.clear_screen_widgets();
+                let (saved_obs, saved_widgets) = self
+                    .client
+                    .screen_state
+                    .0
+                    .suspended_under_overlay
+                    .pop()
+                    .expect("revealed suspended screen exists");
+                let restored_next = saved_widgets.next_id.get().max(overlay_next_id);
+                saved_widgets.next_id.set(restored_next);
+                self.client.screen_state.0.widgets = saved_widgets;
+                self.client.screen_state.0.observed = current.clone();
+                if let Some(new) = &current
+                    && saved_obs.screen_size != new.screen_size
+                    && self.common.options.execution_role.is_client()
+                {
+                    if self.screen_repositions_on_resize(new.id) {
+                        self.reposition_screen_widgets();
+                    } else {
+                        self.clear_screen_widgets();
+                        self.init_screen_widgets(&new.view());
+                    }
+                } else {
+                    self.sync_children_cache();
+                }
+                return;
+            }
+            self.client.screen_state.0.suspended_under_overlay.clear();
             self.clear_screen_widgets();
             self.client.screen_state.0.observed = current.clone();
             if let Some(new) = &current
@@ -885,42 +983,110 @@ impl crate::game::ClientGame<'_> {
         }
         if let (Some(old), Some(new)) = (&self.client.screen_state.0.observed, &current)
             && old.screen_size != new.screen_size
-            // Screen.resize calls repositionElements. Screen's default rebuilds
-            // widgets; these receivers override it to relayout existing children.
-            // A panel rect can also move independently (e.g. opening a recipe book).
-            && !matches!(
-                new.id,
-                "options"
-                    | "world_options"
-                    | "stats"
-                    | "advancements"
-                    | "social"
-                    | "debug_options"
-                    | "dialog"
-                    | "dialog_warning"
-                    | "confirm_link"
-                    | "demo_intro"
-                    | "link_prompt"
-                    | "code_of_conduct"
-                    | "world_select"
-                    | "world_create"
-                    | "world_create_flat"
-                    | "world_create_buffet"
-                    | "world_edit"
-                    | "world_recover"
-                    | "multiplayer"
-                    | "multiplayer_warning"
-                    | "disconnected"
-                    | "onboarding"
-            )
+            && self.common.options.execution_role.is_client()
         {
-            self.clear_screen_widgets();
-            self.init_screen_widgets(&new.view());
+            if self.screen_repositions_on_resize(new.id) {
+                self.reposition_screen_widgets();
+            } else {
+                self.clear_screen_widgets();
+                self.init_screen_widgets(&new.view());
+            }
         }
         self.client.screen_state.0.observed = current;
     }
+    /// Whether this screen's vanilla 26.3 counterpart overrides `Screen.repositionElements()`
+    /// to re-layout existing children instead of inheriting `Screen.repositionElements()`
+    /// (`Screen.java:444`, which calls `rebuildWidgets()`).
+    fn screen_repositions_on_resize(&self, id: &str) -> bool {
+        match id {
+            // OptionsScreen.java:88, OptionsSubScreen.java:56, VideoSettingsScreen.java:295,
+            // KeyBindsScreen.java:53, LanguageSelectScreen.java:84, PackSelectionScreen.java:163,
+            // CreditsAndAttributionScreen.java:39, TelemetryInfoScreen.java:82
+            "options"
+            | "video_settings"
+            | "sound_options"
+            | "controls"
+            | "key_binds"
+            | "mouse_settings"
+            | "chat_options"
+            | "accessibility_options"
+            | "language_select"
+            | "font_options"
+            | "resource_packs"
+            | "skin_customization"
+            | "online_options"
+            | "credits_and_attribution"
+            | "hdr_calibration"
+            // WorldOptionsScreen.java:454, PopupScreen.java:92, RestrictionsScreen.java:105,
+            // AbstractGameRulesScreen.java:86
+            | "world_options"
+            // StatsScreen.java:136
+            | "stats"
+            // AdvancementsScreen.java:82
+            | "advancements"
+            // FriendsOverlayScreen.java:115
+            | "friends"
+            // SocialInteractionsScreen.java:149
+            | "social"
+            // DebugOptionsScreen.java:110
+            | "debug_options"
+            // DialogScreen.java:101, WaitingForResponseScreen.java:47
+            | "dialog"
+            // DialogScreen.WarningScreen extends ConfirmScreen (ConfirmScreen.java:59)
+            | "dialog_warning"
+            // ServerLinksDialogScreen extends ButtonListDialogScreen extends DialogScreen (DialogScreen.java:101)
+            | "server_links"
+            // ConfirmLinkScreen extends ConfirmScreen (ConfirmScreen.java:59)
+            | "confirm_link"
+            | "link_prompt"
+            | "ban_notice"
+            // ClientPacketListener.java:1611 opens PopupScreen (PopupScreen.java:92)
+            | "demo_intro"
+            // ConfirmScreen (ConfirmScreen.java:59)
+            | "command_prompt"
+            | "server_pack_prompt"
+            | "world_delete"
+            | "server_delete"
+            | "low_disk_space"
+            | "missing_biome_regions"
+            | "missing_mods"
+            | "adopt_biome_regions"
+            | "pack_validation_failed"
+            // CodeOfConductScreen / SafetyScreen extend WarningScreen (WarningScreen.java:56)
+            | "code_of_conduct"
+            | "multiplayer_warning"
+            // SelectWorldScreen.java:139
+            | "world_select"
+            // CreateWorldScreen.java:267, ExperimentsScreen.java:80,
+            // ConfirmExperimentalFeaturesScreen.java:69,98, AbstractGameRulesScreen.java:86
+            | "world_create"
+            // CreateFlatWorldScreen.java:98
+            | "world_create_flat"
+            // CreateBuffetWorldScreen.java:78
+            | "world_create_buffet"
+            // EditWorldScreen.java:142
+            | "world_edit"
+            // RecoverWorldDataScreen.java:143
+            | "world_recover"
+            // GenericMessageScreen.java:22
+            | "world_backup"
+            // JoinMultiplayerScreen.java:133
+            | "multiplayer"
+            // DisconnectedScreen.java:71
+            | "disconnected"
+            // AccessibilityOnboardingScreen.java:90
+            | "onboarding"
+            // RealmsMainScreen.java:188 and Realms*Screen subclasses
+            | "realms" => true,
+            // DeathScreen.TitleConfirmScreen extends ConfirmScreen (ConfirmScreen.java:59);
+            // ordinary DeathScreen inherits Screen.repositionElements() -> rebuildWidgets().
+            "dead" => self.client.chat_ui.death_confirm.is_some(),
+            _ => false,
+        }
+    }
     pub fn observe_screen(&mut self) {
         self.settle_title_mode();
+        self.settle_options_page();
         self.refresh_screen_widgets();
     }
     pub(in crate::game) fn observe_view(&self, view: ScreenView<'_>) -> ObservedScreen {
@@ -942,6 +1108,7 @@ impl crate::game::ClientGame<'_> {
                 (true, _, _) => (true, false, None),
                 key => key,
             }),
+            sub_page: self.observed_sub_page(view.id),
             title: view
                 .title
                 .and_then(|_| self.client.remote.as_ref()?.shared_menu_title_snapshot()),
@@ -952,6 +1119,47 @@ impl crate::game::ClientGame<'_> {
             partial_tick: view.partial_tick,
             regions: Vec::new(),
         }
+    }
+    fn observed_sub_page(&self, id: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        match id {
+            "options"
+            | "video_settings"
+            | "sound_options"
+            | "controls"
+            | "key_binds"
+            | "mouse_settings"
+            | "chat_options"
+            | "accessibility_options"
+            | "language_select"
+            | "font_options"
+            | "resource_packs"
+            | "skin_customization"
+            | "online_options"
+            | "credits_and_attribution"
+            | "hdr_calibration" => self.client.chat_ui.options.sub_page_key().hash(&mut hasher),
+            "world_options" => self
+                .client
+                .world_options
+                .0
+                .as_ref()
+                .map(|o| o.sub_page_key())
+                .hash(&mut hasher),
+            "dead" => self
+                .client
+                .chat_ui
+                .death_confirm
+                .is_some()
+                .hash(&mut hasher),
+            _ if self.client.screen == Screen::Playing && self.observed_overlay_now().is_none() => {
+                if let Some(title) = self.client.title.0.as_ref() {
+                    title.sub_page_key().hash(&mut hasher);
+                }
+            }
+            _ => {}
+        }
+        hasher.finish()
     }
     /// Snapshot of the receiving screen for screen input hooks, including overlays.
     pub(in crate::game) fn observed_input_screen(&self) -> Option<ObservedScreen> {
@@ -1056,6 +1264,28 @@ impl crate::game::ClientGame<'_> {
                 self.set_screen(Screen::Paused);
             }
             ScreenTarget::Options => self.open_options(false),
+            ScreenTarget::VideoSettings => {
+                let in_world = self.common.player.is_some();
+                self.client
+                    .chat_ui
+                    .options
+                    .open_at(in_world, sunrise_client::options_ui::Page::Video);
+                self.client
+                    .chat_ui
+                    .options
+                    .capture_video_atlas(&self.client.settings);
+                self.set_screen(Screen::Options);
+            }
+            ScreenTarget::HdrCalibration => {
+                if self
+                    .client
+                    .chat_ui
+                    .options
+                    .open_hdr_calibration(&self.client.settings)
+                {
+                    self.set_screen(Screen::Options);
+                }
+            }
             ScreenTarget::Inventory => {
                 // A menu the server opened for the screen asked for (a crafting
                 // table) closes: the inventory shows the player's own. With
@@ -1151,7 +1381,9 @@ impl crate::game::ClientGame<'_> {
         receiver: Option<&ObservedScreen>,
         c: char,
     ) -> bool {
-        if !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPre) {
+        if self.client.synthetic_input.get()
+            || !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPre)
+        {
             return false;
         }
         let Some(receiver) = receiver else {
@@ -1203,8 +1435,10 @@ impl crate::game::ClientGame<'_> {
     }
     /// `ScreenEvent.CharacterTyped.Post` for a character that neither mounted
     /// widgets nor any text box took, on the captured receiving screen.
-    pub(crate) fn screen_chars_post_on(&self, receiver: Option<&ObservedScreen>, c: char) {
-        if !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPost) {
+    pub(crate) fn screen_chars_post_on(&mut self, receiver: Option<&ObservedScreen>, c: char) {
+        if self.client.synthetic_input.get()
+            || !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPost)
+        {
             return;
         }
         let Some(receiver) = receiver else {
@@ -1279,7 +1513,13 @@ impl crate::game::ClientGame<'_> {
                 let opens = match title_target_id(target) {
                     // An overlay over the title would stay in front of it unless cleared.
                     Some(_) => title_available && (clears_overlays || !self.screen_over_playing()),
-                    None => !title_available && !blocked,
+                    None => match target {
+                        ScreenTarget::VideoSettings => !blocked,
+                        ScreenTarget::HdrCalibration => {
+                            !blocked && self.client.chat_ui.options.hdr_output_active()
+                        }
+                        _ => !title_available && !blocked,
+                    },
                 };
                 if opens {
                     ScreenDecision::Vanilla(target)
@@ -1327,12 +1567,15 @@ impl crate::game::ClientGame<'_> {
     /// game's own key handling, which a cancel then skips. False with no
     /// subscriber, no receiving screen, or a key with no vanilla name.
     pub(crate) fn screen_key_post_on(
-        &self,
+        &mut self,
         receiver: Option<&ObservedScreen>,
         key: KeyCode,
         pressed: bool,
         repeat: bool,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return false;
+        }
         let hook = if pressed {
             mod_api::HookId::ScreenKeyPressedPost
         } else {
@@ -1359,11 +1602,14 @@ impl crate::game::ClientGame<'_> {
     /// control socket's `key` command both ask before a screen acts on a key.
     /// False when no receiving screen is open, and for a key with no vanilla name.
     pub(crate) fn screen_key_pressed_on(
-        &self,
+        &mut self,
         receiver: Option<&ObservedScreen>,
         key: KeyCode,
         repeat: bool,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return false;
+        }
         let (Some(name), Some(receiver)) = (keybinds::key_name(key), receiver) else {
             return false;
         };
@@ -1378,10 +1624,13 @@ impl crate::game::ClientGame<'_> {
         canceled
     }
     pub(crate) fn screen_key_released_on(
-        &self,
+        &mut self,
         receiver: Option<&ObservedScreen>,
         key: KeyCode,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return false;
+        }
         let (Some(name), Some(receiver)) = (keybinds::key_name(key), receiver) else {
             return false;
         };
@@ -1394,8 +1643,11 @@ impl crate::game::ClientGame<'_> {
         );
         canceled
     }
-    pub(in crate::game) fn screen_mouse_dragged(&self, delta: [f32; 2]) -> ScreenMousePre {
-        if self.pad_synthetic_input() || delta == [0.0; 2] {
+    pub(in crate::game) fn screen_mouse_dragged(&mut self, delta: [f32; 2]) -> ScreenMousePre {
+        if self.menu_focus_synthetic_pointer()
+            || self.client.synthetic_input.get()
+            || delta == [0.0; 2]
+        {
             return ScreenMousePre::NotFired;
         }
         let Some(button) = self
@@ -1428,11 +1680,21 @@ impl crate::game::ClientGame<'_> {
             ))
         }
     }
+    pub(crate) fn screen_overlay_view_in(
+        &self,
+        batch: &HudBatch,
+        id: &'static str,
+    ) -> ScreenView<'_> {
+        self.screen_overlay_view_rect(id, [0.0, 0.0, batch.width, batch.height])
+    }
     pub(crate) fn screen_overlay_view(&self, id: &'static str) -> ScreenView<'_> {
         let rect = self.renderer_framebuffer().map_or([0.0; 4], |framebuffer| {
             let batch = HudBatch::new(framebuffer, self.client.settings.gui_scale_inputs());
             [0.0, 0.0, batch.width, batch.height]
         });
+        self.screen_overlay_view_rect(id, rect)
+    }
+    fn screen_overlay_view_rect(&self, id: &'static str, rect: [f32; 4]) -> ScreenView<'_> {
         ScreenView::from(mod_api::__private::built::ScreenView {
             id,
             mod_screen: None,
@@ -1623,7 +1885,8 @@ impl crate::game::ClientGame<'_> {
         let gated = heard
             || (self.common.options.execution_role.is_client()
                 && !self.client.screen_state.0.replacing
-                && mod_api::__private::listened(mod_api::HookId::ScreenInitPost));
+                && (mod_api::__private::listened(mod_api::HookId::ScreenInitPre)
+                    || mod_api::__private::listened(mod_api::HookId::ScreenInitPost)));
         let Some(title) = self.client.title.0.as_mut() else {
             return;
         };
@@ -1652,6 +1915,115 @@ impl crate::game::ClientGame<'_> {
                     title.activate_mode(mode);
                 }
                 self.release_mappings_on_screen_open();
+                self.commit_screen_transition();
+            }
+        }
+    }
+    /// Settle a deferred `OptionsUi` subscreen transition through `screen_opening` /
+    /// `screen_closing` / `screen_init_post`, mirroring `settle_title_mode`.
+    pub fn settle_options_page(&mut self) {
+        use crate::game::client_side::ParentScreen;
+        use sunrise_client::options_ui::{OptionsTransition, Page};
+
+        let heard = self.screen_hooks_heard();
+        let mod_parent = matches!(
+            self.client.screen_parent_stack.last(),
+            Some(ParentScreen::Mod(_))
+        );
+        let gated = heard
+            || mod_parent
+            || (self.common.options.execution_role.is_client()
+                && !self.client.screen_state.0.replacing
+                && (mod_api::__private::listened(mod_api::HookId::ScreenInitPre)
+                    || mod_api::__private::listened(mod_api::HookId::ScreenInitPost)));
+        self.client.chat_ui.options.gated = gated;
+        if self.client.screen != Screen::Options {
+            return;
+        }
+        let Some(tr) = self.client.chat_ui.options.take_pending_transition() else {
+            return;
+        };
+        let now = self.observed_now();
+        self.observe_change(now);
+
+        // HDR calibration opened as a child of a mod screen returns directly to that mod screen.
+        if matches!(tr, OptionsTransition::Back | OptionsTransition::HdrSave)
+            && self.client.chat_ui.options.page() == Page::HdrCalibration
+            && let Some(ParentScreen::Mod(parent_mod)) =
+                self.client.screen_parent_stack.last().cloned()
+        {
+            let decision = if heard {
+                let from = self.screen_change_view(Screen::Options);
+                let to = screen_view_for_mod(&self.screen_change_view(Screen::Mod), &parent_mod);
+                self.decide_screen(&from, &to, true, false)
+            } else {
+                ScreenDecision::Open
+            };
+            match decision {
+                ScreenDecision::Keep => (),
+                ScreenDecision::ModScreen(mod_id) => {
+                    let events = self
+                        .client
+                        .chat_ui
+                        .options
+                        .apply_transition(tr, &mut self.client.settings);
+                    let _ = self.handle_option_events(events);
+                    self.client.screen_parent_stack.pop();
+                    self.apply_screen(Screen::Mod, Some(mod_id));
+                }
+                ScreenDecision::Vanilla(target) => {
+                    let events = self
+                        .client
+                        .chat_ui
+                        .options
+                        .apply_transition(tr, &mut self.client.settings);
+                    let _ = self.handle_option_events(events);
+                    self.client.screen_parent_stack.pop();
+                    self.open_screen_target(target);
+                }
+                ScreenDecision::Open => {
+                    let events = self
+                        .client
+                        .chat_ui
+                        .options
+                        .apply_transition(tr, &mut self.client.settings);
+                    let _ = self.handle_option_events(events);
+                    self.client.screen_parent_stack.pop();
+                    self.apply_screen_keeping_parents(Screen::Mod, Some(&parent_mod));
+                }
+            }
+            return;
+        }
+
+        let Some(target_page) = self.client.chat_ui.options.transition_target_page(tr) else {
+            let events = self
+                .client
+                .chat_ui
+                .options
+                .apply_transition(tr, &mut self.client.settings);
+            let _ = self.handle_option_events(events);
+            return;
+        };
+        let decision = if heard {
+            let base = self.screen_change_view(Screen::Options);
+            let to = screen_view_with_id(&base, target_page.screen_id());
+            self.decide_screen(&base, &to, true, false)
+        } else {
+            ScreenDecision::Open
+        };
+        match decision {
+            ScreenDecision::Keep => (),
+            ScreenDecision::ModScreen(mod_id) => self.apply_screen(Screen::Mod, Some(mod_id)),
+            ScreenDecision::Vanilla(target) => self.open_screen_target(target),
+            ScreenDecision::Open => {
+                let events = self
+                    .client
+                    .chat_ui
+                    .options
+                    .apply_transition(tr, &mut self.client.settings);
+                let _ = self.handle_option_events(events);
+                self.release_mappings_on_screen_open();
+                self.client.screen_state.0.build.reopened();
                 self.commit_screen_transition();
             }
         }
@@ -1742,7 +2114,7 @@ impl crate::game::ClientGame<'_> {
     /// `world_create`, `multiplayer`, `add_server`…), no menu and no menu
     /// title, the whole window as its rectangle and no slots (no menu is
     /// open). None while no title screen is up.
-    pub fn title_screen_view(&self, batch: &HudBatch) -> Option<ScreenView<'_>> {
+    pub fn title_screen_view(&self, batch: &HudBatch) -> Option<ScreenView<'static>> {
         let title = self.client.title.0.as_ref()?;
         Some(ScreenView::from(mod_api::__private::built::ScreenView {
             id: title.mode.id(),
@@ -1886,6 +2258,7 @@ impl crate::game::ClientGame<'_> {
             HookId::ScreenCharTypedPost,
             HookId::ScreenOpening,
             HookId::ScreenClosing,
+            HookId::ScreenInitPre,
             HookId::ScreenInitPost,
             HookId::ScreenRoom,
             HookId::ScreenExclusionAreas,
@@ -1920,12 +2293,17 @@ impl crate::game::ClientGame<'_> {
         self.screen_view_at(screen, self.screen_rect(batch, screen))
     }
     /// `screen_view` with an explicit panel `rect` for container layout.
-    pub(in crate::game) fn screen_view_at(&self, screen: Screen, rect: [f32; 4]) -> ScreenView<'_> {
+    pub fn screen_view_at(&self, screen: Screen, rect: [f32; 4]) -> ScreenView<'_> {
         // Only the inventory screen shows a server's menu.
         let menu_shown = screen == Screen::Inventory;
         let shown_native = menu_shown.then(|| self.shown_native_screen()).flatten();
+        let id = if screen == Screen::Options {
+            self.client.chat_ui.options.page().screen_id()
+        } else {
+            screen.id()
+        };
         ScreenView::from(mod_api::__private::built::ScreenView {
-            id: screen.id(),
+            id,
             mod_screen: (screen == Screen::Mod).then(|| self.mod_screen()).flatten(),
             menu: self
                 .remote_menu_type()
@@ -1943,7 +2321,13 @@ impl crate::game::ClientGame<'_> {
                 .filter(|_| menu_shown)
                 .or_else(|| shown_native.and_then(|s| s.menu.title.as_ref())),
             rect,
-            slots: self.slot_count(),
+            // A mod's screen over a kept menu shows none of the covered container screen's
+            // slots (they stay in the menu, as the covered screen's `screen_slot` answers say).
+            slots: if screen == Screen::Mod && self.mod_screen_menu().is_some() {
+                0
+            } else {
+                self.slot_count()
+            },
             mouse: self.cursor(),
             partial_tick: self.common.clock.fraction() as f32,
             regions: self.screen_regions(screen),
@@ -1951,7 +2335,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// Button Post sees the original receiver and its answer; return the final handled bit.
     pub(in crate::game) fn screen_button_post(
-        &self,
+        &mut self,
         receiver: &ObservedScreen,
         button: i32,
         pressed: bool,
@@ -1959,6 +2343,9 @@ impl crate::game::ClientGame<'_> {
         double_click: bool,
         handled: bool,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return handled;
+        }
         let screen = receiver.view();
         let mut result = TriState::Default;
         if pressed {
@@ -1982,8 +2369,8 @@ impl crate::game::ClientGame<'_> {
         result.or(handled)
     }
     /// Unhandled scroll/drag notices go to the receiver captured before handling.
-    pub(in crate::game) fn screen_mouse_post(&self, post: ScreenMousePost) {
-        if post.handled {
+    pub(in crate::game) fn screen_mouse_post(&mut self, post: ScreenMousePost) {
+        if post.handled || self.client.synthetic_input.get() {
             return;
         }
         let screen = post.receiver.view();
@@ -1998,6 +2385,13 @@ impl crate::game::ClientGame<'_> {
     }
     pub(in crate::game) fn native_screen_player_slot(&self, slot: usize) -> Option<(f32, f32)> {
         let [x, y] = self.shown_native_screen()?.player_slot_position(slot)?;
+        Some((x, y))
+    }
+
+    /// Where the open mod screen puts equipment slot `slot` (500..505), for a menu type
+    /// declaring `player_equipment`.
+    pub(in crate::game) fn native_screen_equipment_slot(&self, slot: usize) -> Option<(f32, f32)> {
+        let [x, y] = self.shown_native_screen()?.equipment_slot_position(slot)?;
         Some((x, y))
     }
 
@@ -2097,6 +2491,12 @@ impl crate::game::ClientGame<'_> {
                 value: ui_setting_value(spec, self.live_setting(owner, spec)),
                 category: mod_api::__private::setting_category(mod_id, &spec.key)
                     .map(str::to_owned),
+                visible_when: mod_api::__private::setting_visibility(mod_id, &spec.key).map(
+                    |(choice_setting, choice_index)| sunrise_client::mod_list::SettingVisibility {
+                        choice_setting: choice_setting.to_owned(),
+                        choice_index,
+                    },
+                ),
             })
             .collect()
     }
@@ -2160,12 +2560,50 @@ impl crate::game::ClientGame<'_> {
         else {
             return;
         };
-        if let Some(setting) = page
+        let changed = if let Some(setting) = page
             .settings
             .iter_mut()
             .find(|setting| setting.key == spec.key)
         {
-            setting.value = ui_setting_value(spec, value);
+            let next = ui_setting_value(spec, value);
+            if !Self::native_setting_values_equal(&setting.value, &next) {
+                setting.value = next;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.client.chat_ui.options.layout_changed();
+        }
+    }
+
+    /// `NativeSettingValue`'s derived equality considers signed zero equal. The settings
+    /// store compares range values by bits, so keep the displayed model in sync with it.
+    fn native_setting_values_equal(left: &NativeSettingValue, right: &NativeSettingValue) -> bool {
+        match (left, right) {
+            (
+                NativeSettingValue::Range {
+                    min: left_min,
+                    max: left_max,
+                    step: left_step,
+                    value: left_value,
+                },
+                NativeSettingValue::Range {
+                    min: right_min,
+                    max: right_max,
+                    step: right_step,
+                    value: right_value,
+                },
+            ) => {
+                left_min.to_bits() == right_min.to_bits()
+                    && left_max.to_bits() == right_max.to_bits()
+                    && left_step.to_bits() == right_step.to_bits()
+                    && left_value.to_bits() == right_value.to_bits()
+            }
+            _ => left == right,
         }
     }
 
@@ -2254,9 +2692,6 @@ impl crate::game::ClientGame<'_> {
     }
     pub fn test_window_mut(&mut self) -> &mut Option<std::sync::Arc<winit::window::Window>> {
         &mut self.client.window.0
-    }
-    pub fn test_pad(&self) -> &crate::game::pad::Pads {
-        &self.client.pad.0
     }
 }
 

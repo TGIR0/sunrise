@@ -115,7 +115,6 @@ pub(super) fn tooltip(page: usize, r: usize) -> Option<Text> {
 pub(super) fn sunrise_page_tooltip(page: Page) -> Option<&'static str> {
     Some(match page {
         Page::Sunrise => "sunrise.pages.settings.tooltip",
-        Page::Controller => "sunrise.pages.controller.tooltip",
         Page::Agent => "sunrise.pages.agent.tooltip",
         Page::Mods => "sunrise.pages.mods.tooltip",
         Page::Music => "sunrise.pages.music.tooltip",
@@ -586,7 +585,7 @@ mod tests {
             "test.binds"
         }
         fn title(&self) -> &'static str {
-            "sunrise.extras.header.inventory"
+            "sunrise.extras.header.chat"
         }
         fn place(&self) -> added::Place {
             added::Place::Extras
@@ -632,7 +631,7 @@ mod tests {
             "test.shifting"
         }
         fn title(&self) -> &'static str {
-            "sunrise.extras.header.inventory"
+            "sunrise.extras.header.chat"
         }
         fn place(&self) -> added::Place {
             added::Place::Extras

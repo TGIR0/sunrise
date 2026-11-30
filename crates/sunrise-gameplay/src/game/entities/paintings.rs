@@ -3,6 +3,7 @@
 //! checks every 100 ticks, breaking by attack (`dropItem`), saving, and
 //! `PaintingRenderer` quads.
 use super::Hit;
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use std::sync::Arc;
 use sunrise_core::random::RandomSource;
 use sunrise_gameplay_common::game::{
@@ -34,14 +35,14 @@ impl crate::game::ServerGame<'_> {
             hit.pos[1],
             hit.pos[2] + hit.face[2],
         ];
-        self.server.next_entity += 1;
+        advance_entity_id_counter(&mut self.server.next_entity);
         let mut candidate = Painting {
             attachment_lifetime: Default::default(),
             join: Default::default(),
             id: self.server.next_entity,
             pos,
             facing,
-            variant: Arc::from(""),
+            variant: None,
             asset: None,
             width: 1,
             height: 1,
@@ -70,12 +71,14 @@ impl crate::game::ServerGame<'_> {
             .next_int_bound(fitting.len() as i32)
             .unwrap_or(0) as usize;
         let v = &fitting[pick];
-        (candidate.variant, candidate.width, candidate.height) = (v.id.clone(), v.width, v.height);
+        (candidate.variant, candidate.width, candidate.height) =
+            (Some(v.id.clone()), v.width, v.height);
         // EntityType.createDefaultStackConfig -> Painting.applyImplicitComponents:
         // the stack's `painting/variant` replaces the random pick, and that
         // painting has to survive where it goes (else the use is CONSUME).
         if let Some(v) = world_paintings!(self).of_stack(stack).cloned() {
-            (candidate.variant, candidate.width, candidate.height) = (v.id, v.width, v.height);
+            (candidate.variant, candidate.width, candidate.height) =
+                (Some(v.id), v.width, v.height);
             if !self.common.painting_survives(&candidate) {
                 self.award_stat("used", &stack.item, 1);
                 return true;
@@ -91,12 +94,13 @@ impl crate::game::ServerGame<'_> {
             &own,
         );
         if let Some((_, _, Some(variant))) = sunrise_sim::entity_nbt::painting_from_nbt(&raw)
-            && *candidate.variant != *variant
+            && candidate.variant.as_deref() != Some(variant.as_str())
             && let Some(v) = world_paintings!(self)
                 .get(&sunrise_world::datafix::dynamic::namespaced(&variant))
                 .cloned()
         {
-            (candidate.variant, candidate.width, candidate.height) = (v.id, v.width, v.height);
+            (candidate.variant, candidate.width, candidate.height) =
+                (Some(v.id), v.width, v.height);
             if !self.common.painting_survives(&candidate) {
                 self.award_stat("used", &stack.item, 1);
                 return true;
@@ -120,7 +124,7 @@ impl crate::game::ServerGame<'_> {
         // added; ItemStack.useOn then counts the use.
         let ctx = self.player_context(None);
         self.post_game_event("minecraft:entity_place", at, ctx);
-        self.common.paintings.push(candidate);
+        self.common.entities.paintings.push(candidate);
         self.common
             .world
             .modified
@@ -215,15 +219,21 @@ impl crate::game::ServerGame<'_> {
         by_player: bool,
     ) -> Option<(Painting, [f64; 3])> {
         let (id, pos) = (
-            self.common.paintings[index].id,
-            self.common.paintings[index].pos,
+            self.common.entities.paintings[index].id,
+            self.common.entities.paintings[index].pos,
         );
         if self.hanging_break_cancelled("minecraft:painting", pos, by_player) {
             return None;
         }
         // Found again by id after the listener: gone, nothing is removed.
-        let index = self.common.paintings.iter().position(|p| p.id == id)?;
-        let p = self.common.paintings.remove(index);
+        let index = self
+            .common
+            .entities
+            .paintings
+            .iter()
+            .position(|p| p.id == id)?;
+        let p = self.common.entities.paintings.remove(index);
+        crate::game::record_departure!(self.common.dim, p.id, "minecraft:painting", None);
         let (lo, hi) = p.bounds();
         let at = [
             (lo[0] + hi[0]) / 2.0,
@@ -245,9 +255,14 @@ impl crate::game::ServerGame<'_> {
         let mut told = None;
         // EntityTickList copy-on-iterate: while a listener may remove paintings, the round visits
         // the paintings that were there when it began, each found again by its join.
-        let joins: Option<Vec<_>> = round
-            .told_listening()
-            .then(|| self.common.paintings.iter().map(|p| p.join).collect());
+        let joins: Option<Vec<_>> = round.told_listening().then(|| {
+            self.common
+                .entities
+                .paintings
+                .iter()
+                .map(|p| p.join)
+                .collect()
+        });
         let mut turns = joins.iter().flatten();
         let mut i = 0;
         loop {
@@ -256,20 +271,20 @@ impl crate::game::ServerGame<'_> {
             }
             if joins.is_some() {
                 let Some(&join) = turns.next() else { break };
-                let Some(at) = self.common.paintings.locate(join) else {
+                let Some(at) = self.common.entities.paintings.locate(join) else {
                     continue;
                 };
                 i = at;
-            } else if i >= self.common.paintings.len() {
+            } else if i >= self.common.entities.paintings.len() {
                 break;
             }
-            let (lo, hi) = self.common.paintings[i].bounds();
+            let (lo, hi) = self.common.entities.paintings[i].bounds();
             let centre = [0, 2].map(|k| ((lo[k] + hi[k]) / 2.0).floor() as i32);
             if !ticking(centre[0], centre[1]) {
                 i += 1;
                 continue;
             }
-            let id = self.common.paintings[i].id;
+            let id = self.common.entities.paintings[i].id;
             // ServerLevel.tick skips an entity that `isRemoved`, here one whose removal is queued.
             let target = super::commands::Target::Painting(id);
             if self.target_removed(&target)
@@ -283,19 +298,33 @@ impl crate::game::ServerGame<'_> {
                 i += 1;
                 continue;
             }
-            if self.common.paintings.get(i).is_none_or(|p| p.id != id) {
-                let Some(now) = self.common.paintings.iter().position(|p| p.id == id) else {
+            if self
+                .common
+                .entities
+                .paintings
+                .get(i)
+                .is_none_or(|p| p.id != id)
+            {
+                let Some(now) = self
+                    .common
+                    .entities
+                    .paintings
+                    .iter()
+                    .position(|p| p.id == id)
+                else {
                     continue;
                 };
                 i = now;
             }
             told = Some(id);
+            crate::game::record_turn!(self.common.dim, id, "minecraft:painting", None);
             // `Entity.tickCount` is raised before the rest of the tick, and is not saved.
-            self.common.paintings[i].ticks = self.common.paintings[i].ticks.saturating_add(1);
-            self.common.paintings[i].check_interval += 1;
-            if self.common.paintings[i].check_interval >= 100 {
-                self.common.paintings[i].check_interval = 0;
-                let p = self.common.paintings[i].clone();
+            self.common.entities.paintings[i].ticks =
+                self.common.entities.paintings[i].ticks.saturating_add(1);
+            self.common.entities.paintings[i].check_interval += 1;
+            if self.common.entities.paintings[i].check_interval >= 100 {
+                self.common.entities.paintings[i].check_interval = 0;
+                let p = self.common.entities.paintings[i].clone();
                 if !self.common.painting_survives(&p) && self.discard_painting(i) {
                     continue;
                 }
@@ -327,7 +356,7 @@ pub(in crate::game) mod tests {
             id: 1,
             pos: [0, 0, 0],
             facing: 0,
-            variant: Arc::from("minecraft:kebab"),
+            variant: Some(Arc::from("minecraft:kebab")),
             asset: None,
             width: 1,
             height: 1,

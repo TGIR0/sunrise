@@ -670,13 +670,10 @@ pub(crate) mod tests {
             guest.dimension = Dim::Overworld.id().into();
             // Creative: no fall or suffocation where the teleports below land.
             guest.game_mode = sunrise_sim::lan::guest::CREATIVE;
-            guest.motion = Some(Box::new(
-                sunrise_sim::motion::PlayerMotion::new(
-                    game.motion,
-                    sunrise_core::geometry::Vec3::new(0.5, 80.0, 0.5),
-                )
-                .unwrap(),
-            ));
+            guest.motion = Some(Box::new(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                sunrise_core::geometry::Vec3::new(0.5, 80.0, 0.5),
+            )));
             guest.max_unacknowledged = 1000;
             game.server.lan.as_mut().unwrap().hub.guests.push(guest);
 
@@ -1154,7 +1151,7 @@ mod request_save_tests {
     fn requested_save_waits_without_consuming_the_queue_while_lifted() {
         sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
             game.server.levels.0.request_save(Dim::Overworld);
-            let pass = game.dropped.lift();
+            let pass = game.entities.dropped.lift();
             game.run_requested_saves();
             assert_eq!(game.server.levels.0.requested_saves, [Dim::Overworld]);
             drop(pass);

@@ -6,6 +6,9 @@
 pub mod native_libraries;
 pub use native_libraries::{GAME_BUILD_ID, RUSTC_VERSION, main};
 
+mod builtins;
+pub use builtins::BuiltInMod;
+
 mod loading;
 pub use loading::main_with;
 

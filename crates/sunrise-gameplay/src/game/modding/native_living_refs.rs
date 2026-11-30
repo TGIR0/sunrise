@@ -10,7 +10,7 @@
 use super::commands::{Target, items::Owner};
 use super::living_attributes::AttributeWrite;
 use crate::game::ServerGame;
-use mod_api::client::first_person::Hand;
+use mod_api::Hand;
 use mod_api::{
     AttributeModifier, AttributeOperation, Direction, EntityRef, EquipmentSlot, Identifier,
     LivingRef, ModifierLifetime,
@@ -129,7 +129,7 @@ impl ServerGame<'_> {
                 .player_knockback_from_mod(living, target, knock, SOURCE)
                 .is_some(),
             Target::Mob(_) => {
-                let Some(i) = self.common.mob_index.find(&self.common.mobs, id) else {
+                let Some(i) = self.common.mob_index.find(&self.common.entities.mobs, id) else {
                     return false;
                 };
                 let plan = self.prepare_knockback_credit(id as i32, None, &NO_ATTACK);
@@ -140,7 +140,7 @@ impl ServerGame<'_> {
                     &mut credit,
                     None
                 );
-                self.common.mobs[i].knockback(
+                self.common.entities.mobs[i].knockback(
                     level,
                     strength,
                     x,
@@ -160,7 +160,7 @@ impl ServerGame<'_> {
                     &mut credit,
                     None
                 );
-                self.common.dragon.as_mut().is_some_and(|d| {
+                self.common.entities.dragon.as_mut().is_some_and(|d| {
                     crate::game::server_side::dragon::knockback(d, level, knock, SOURCE, resistance)
                 })
             }
@@ -255,16 +255,17 @@ impl ServerGame<'_> {
     ) -> bool {
         let Some(index) = self
             .common
+            .entities
             .armor_stands
             .iter()
-            .position(|stand| stand.id == id)
+            .position(|stand| stand.core.id == id)
         else {
             return false;
         };
-        let resistance = self.common.armor_stands[index]
+        let resistance = self.common.entities.armor_stands[index]
             .live
             .read(
-                &self.common.motion.attributes,
+                self.common.motion.attributes(),
                 "minecraft:armor_stand",
                 "minecraft:knockback_resistance",
                 sunrise_world::attribute_map::ValueKind::Computed,
@@ -283,9 +284,9 @@ impl ServerGame<'_> {
         if level.knockback_canceled(pushed, &mut knock) {
             return false;
         }
-        let stand = &mut self.common.armor_stands[index];
+        let stand = &mut self.common.entities.armor_stands[index];
         knock.apply(
-            &mut stand.velocity,
+            &mut stand.core.velocity,
             resistance,
             stand.ground.on_ground,
             level.random(),
@@ -319,7 +320,7 @@ impl ServerGame<'_> {
                     .map(|(_, t)| t),
             ),
             Target::Mob(id) => {
-                let mob = self.common.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 Some(
                     sunrise_sim::mobs::spear_use::is_using_item(mob)
                         .then(|| mob.extra.using_item.unsigned_abs() - 1),
@@ -416,7 +417,7 @@ impl ServerGame<'_> {
     ) -> f64 {
         self.common
             .motion
-            .attributes
+            .attributes()
             .definition(attribute)
             .map_or(base, |d| d.sanitize(base))
     }
@@ -487,7 +488,12 @@ impl ServerGame<'_> {
                 )
             }
             Target::Mob(id) => {
-                let m = self.common.mobs.iter().find(|m| m.id == id && !m.removed)?;
+                let m = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed)?;
                 Some(self.mob_portal_eligible(m))
             }
             _ => None,
@@ -508,7 +514,12 @@ impl ServerGame<'_> {
         let Target::Mob(id) = self.native_living_read_target(living)? else {
             return None;
         };
-        let m = self.common.mobs.iter().find(|m| m.id == id && !m.removed)?;
+        let m = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == id && !m.removed)?;
         let [min, max] = self.entity_bounding_box(target)?;
         let bounds = sunrise_core::geometry::Aabb::new(
             sunrise_core::geometry::Vec3::new(min[0], min[1], min[2]),
@@ -526,7 +537,12 @@ impl ServerGame<'_> {
     pub(in crate::game) fn living_can_freeze(&self, living: LivingRef) -> Option<bool> {
         match self.native_living_read_target(living)? {
             Target::Mob(id) => {
-                let m = self.common.mobs.iter().find(|m| m.id == id && !m.removed)?;
+                let m = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed)?;
                 let w = self.mob_world_base(&[]);
                 Some(sunrise_sim::mobs::ai::can_freeze(m, &w))
             }
@@ -540,7 +556,12 @@ impl ServerGame<'_> {
     pub(in crate::game) fn living_can_breathe_underwater(&self, living: LivingRef) -> Option<bool> {
         match self.native_living_read_target(living)? {
             Target::Mob(id) => {
-                let mob = self.common.mobs.iter().find(|m| m.id == id && !m.removed)?;
+                let mob = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed)?;
                 Some(self.items().entity_type_tags.has_bit(
                     mob.kind.flags.entity_tag_slot,
                     EntityTypeTags::CAN_BREATHE_UNDER_WATER,
@@ -616,9 +637,10 @@ impl ServerGame<'_> {
                 self.journal_mob_health(id);
                 let Some(m) = self
                     .common
+                    .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -657,9 +679,10 @@ impl ServerGame<'_> {
             Some(Target::Mob(id)) => {
                 let Some(m) = self
                     .common
+                    .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -697,7 +720,9 @@ impl ServerGame<'_> {
         if let Some(credit) = credit {
             let conn = self.resolve_player_credit(credit)?;
             let id = self.player_entity_id_by_connection(conn)?;
-            return self.entity(u32::try_from(id).ok()?);
+            return self.entity(sunrise_gameplay_common::game::entity_ids::entity_id_bits(
+                id,
+            ));
         }
         self.living_last_attacker(living)
     }
@@ -724,7 +749,12 @@ impl ServerGame<'_> {
                 .kill_credit(self.common.world.game_time)
                 .and_then(|id| self.credited_entity(id)),
             Target::Mob(id) => {
-                let m = self.common.mobs.iter().find(|m| m.id == id && !m.removed)?;
+                let m = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed)?;
                 let who = m.recent_hurt_by()?;
                 let attacker = match who {
                     Who::Mob(attacker) => {
@@ -790,14 +820,16 @@ impl ServerGame<'_> {
             }
             Target::Mob(id) => {
                 let (_, join) = self.last_hurt_living_target(id)?;
-                self.common.mobs[self.common.mobs.locate(join)?].last_hurt_mob
+                self.common.entities.mobs[self.common.entities.mobs.locate(join)?].last_hurt_mob
             }
             Target::Stand(id) => {
                 let (_, join) = self.last_hurt_living_target(id)?;
-                self.common.armor_stands[self.common.armor_stands.locate(join)?].last_hurt_mob
+                self.common.entities.armor_stands[self.common.entities.armor_stands.locate(join)?]
+                    .last_hurt_mob
             }
             Target::Dragon(id) => {
                 self.common
+                    .entities
                     .dragon
                     .as_ref()
                     .filter(|d| d.id == id)?
@@ -849,9 +881,9 @@ impl ServerGame<'_> {
     ) -> Option<EquipmentRead<'_>> {
         let body = match target {
             // A removed mob still lends what it wears.
-            Target::Mob(id) => {
-                sunrise_sim::health::LivingBody::Mob(self.common.mobs.iter().find(|m| m.id == id)?)
-            }
+            Target::Mob(id) => sunrise_sim::health::LivingBody::Mob(
+                self.common.entities.mobs.iter().find(|m| m.core.id == id)?,
+            ),
             target => self.native_living_body(target)?,
         };
         super::native_living_body::body_equipment(body, slot)
@@ -869,7 +901,7 @@ impl ServerGame<'_> {
         let Target::Mob(id) = self.native_living_target(living)? else {
             return None;
         };
-        let mob = self.common.mobs.iter().find(|m| m.id == id)?;
+        let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         let slot = match slot {
             EquipmentSlot::MainHand => "mainhand",
             EquipmentSlot::OffHand => "offhand",
@@ -916,21 +948,24 @@ impl ServerGame<'_> {
         match target {
             Target::Mob(id) => {
                 self.common
+                    .entities
                     .mobs
                     .iter_mut()
-                    .find(|mob| mob.id == id)?
+                    .find(|mob| mob.core.id == id)?
                     .set_equipment_stack(slot as usize, updated);
             }
             Target::Stand(id) => {
                 self.common
+                    .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|stand| stand.id == id)?
+                    .find(|stand| stand.core.id == id)?
                     .equipment
                     .set(slot as usize, updated);
             }
             Target::Dragon(id) => {
                 self.common
+                    .entities
                     .dragon
                     .as_mut()
                     .filter(|dragon| dragon.id == id)?
@@ -1080,7 +1115,13 @@ impl ServerGame<'_> {
         let stack = equipment_stack(stack);
         let equippable = stack.as_ref().and_then(|s| self.equippable_slot_sound(s));
         if let Target::Mob(id) = t {
-            let Some(mob) = self.common.mobs.iter_mut().find(|m| m.id == id) else {
+            let Some(mob) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            else {
                 return false;
             };
             let changed = {
@@ -1101,7 +1142,7 @@ impl ServerGame<'_> {
                 return false;
             }
             if changed && !mob.first_tick {
-                let at = mob.position;
+                let at = mob.core.position;
                 let sound = equippable.as_ref().and_then(|(equip_slot, sound)| {
                     (!mob.silent && *equip_slot as usize == slot as usize)
                         .then(|| {
@@ -1136,12 +1177,20 @@ impl ServerGame<'_> {
         let equip_event_at = match t {
             Target::Stand(id) => self
                 .common
+                .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
-                .map(|a| (a.equipment.get(slot as usize), a.position, a.first_tick)),
+                .find(|a| a.core.id == id)
+                .map(|a| {
+                    (
+                        a.equipment.get(slot as usize),
+                        a.core.position,
+                        a.first_tick,
+                    )
+                }),
             Target::Dragon(id) => self
                 .common
+                .entities
                 .dragon
                 .as_ref()
                 .filter(|d| d.id == id)
@@ -1284,9 +1333,10 @@ impl ServerGame<'_> {
             return None;
         };
         self.common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && m.is_tamable())
+            .find(|m| m.core.id == id && m.is_tamable())
     }
     /// Runs `f` as the player `target` names: the one acting now, or a guest
     /// in the level in place through `as_guest` (`native_as_player`). False
@@ -1329,14 +1379,23 @@ impl ServerGame<'_> {
         randomly: bool,
         thrown_from_hand: bool,
     ) -> Option<u32> {
-        let m = self.common.mobs.iter_mut().find(|m| m.id == id)?;
+        let m = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)?;
         let v = sunrise_sim::entities::drop_motion(&mut m.random, m.yaw, m.head_pitch, randomly);
-        let at = [m.position.x, m.eye_y() - f64::from(0.3f32), m.position.z];
+        let at = [
+            m.core.position.x,
+            m.eye_y() - f64::from(0.3f32),
+            m.core.position.z,
+        ];
         let thrower = thrown_from_hand.then(|| self.uuid_for(id));
         self.spawn_item(stack, at, v, 40);
         let item = self.just_spawned_item()?;
         item.thrower = thrower;
-        Some(item.id)
+        Some(item.core.id)
     }
 }
 
@@ -1399,6 +1458,48 @@ pub mod tests {
             .unwrap()
         );
         assert_eq!(game.dim, Dim::Overworld);
+    }
+
+    /// `LivingEntity.getKillCredit` resolves the remembered player. The mod
+    /// handle must preserve all of that player's entity ID bits.
+    #[cfg(test)]
+    #[test]
+    #[ignore = "daily"]
+    fn kill_credit_keeps_a_high_bit_player_id() {
+        use crate::game::native_guest_turn_tests::with_guests_at;
+        use sunrise_core::prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS};
+        use sunrise_gameplay_common::game::{
+            combat_common::PlayerCredit, in_own_process, test_fixtures::fixture_resident_column,
+        };
+
+        const NAME: &str =
+            "game::server_side::native_living_refs::tests::kill_credit_keeps_a_high_bit_player_id";
+        in_own_process(NAME, || {
+            let root = crate::prepared_test_root::prepared_root(&[
+                WORLDGEN_INPUTS,
+                SERVER_INPUTS,
+                &["movement-properties.nbt"],
+            ]);
+            with_guests_at(root, |game| {
+                game.server
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .guests
+                    .update(0, |guest| {
+                        guest.entity_id = -2_147_483_647;
+                    });
+                fixture_resident_column(&mut game.world, (0, 0));
+                let pig = summon_mob(game, "minecraft:pig", "{NoAI:1b}");
+                let living = game.living(game.entity(pig).unwrap()).unwrap();
+                // `with_guests_at` puts the guest with UUID 12 in the first row.
+                game.server
+                    .last_hurt_by_player
+                    .insert(pig, PlayerCredit(12));
+                assert_eq!(living.kill_credit(game).map(|e| e.id()), Some(0x8000_0001));
+            });
+        });
     }
 
     #[cfg(test)]

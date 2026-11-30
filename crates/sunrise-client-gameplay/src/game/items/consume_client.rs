@@ -65,11 +65,17 @@ impl ClientGame<'_> {
             return;
         }
         let spawned = {
-            let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id as u32) else {
+            let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id as u32)
+            else {
                 return;
             };
             let from = [m.previous.x, m.previous.y, m.previous.z];
-            let to = [m.position.x, m.position.y, m.position.z];
+            let to = [m.core.position.x, m.core.position.y, m.core.position.z];
             let (width, height) = (f64::from(m.width()), f64::from(m.height()));
             let mut spawned = Vec::with_capacity(128);
             sunrise_client::particles::living_teleport_particles(

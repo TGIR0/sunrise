@@ -514,6 +514,7 @@ pub struct Session {
     config: Config,
     copy_bytes: usize,
     ring_bytes: usize,
+    rttime_wall_only: bool,
     threads: Vec<Arc<ThreadState>>,
     unwinder: Option<eh::StackUnwinder>,
     unwound: u64,
@@ -522,6 +523,7 @@ pub struct Session {
 
 /// Starts sampling every registered thread `select` accepts and that no other session samples.
 pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Session> {
+    let rttime_wall_only = !os::cpu_timers_allowed()?;
     os::install_handler()?;
     let copy = match config.unwind {
         Unwind::FramePointer => 0,
@@ -531,12 +533,13 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
     let samples = match config.ring_samples {
         0 => 2 * config.hz as usize,
         n => n,
-    } * (1 + usize::from(config.wall));
+    } * (1 + usize::from(config.wall && !rttime_wall_only));
     let ring_bytes = samples.max(2) * align8(HDR + copy.max(MAX_FRAMES * 8));
     let mut session = Session {
         config,
         copy_bytes: copy,
         ring_bytes,
+        rttime_wall_only,
         threads: Vec::new(),
         unwinder: None,
         unwound: 0,
@@ -567,8 +570,10 @@ impl Session {
                 counter.store(0, Relaxed);
             }
             state.copy_bytes.store(self.copy_bytes, Relaxed);
-            *state.timer.lock().unwrap() = Some(os::arm(&state.target, config.hz)?);
-            if config.wall {
+            if !self.rttime_wall_only {
+                *state.timer.lock().unwrap() = Some(os::arm(&state.target, config.hz)?);
+            }
+            if config.wall || self.rttime_wall_only {
                 let period = 1_000_000_000 / u64::from(config.hz.max(1));
                 state.wall_period_ns.store(period, Relaxed);
                 state.wall_cpu_ns.store(0, Relaxed);
@@ -585,6 +590,11 @@ impl Session {
             self.threads.push(state.clone());
         }
         Ok(())
+    }
+
+    /// Whether a zero RTTIME limit switched the session to monotonic-clock timers only.
+    pub fn rttime_wall_only(&self) -> bool {
+        self.rttime_wall_only
     }
 
     /// Hands every record written so far, thread by thread, to `f`; stack copies are unwound here, on the calling thread.

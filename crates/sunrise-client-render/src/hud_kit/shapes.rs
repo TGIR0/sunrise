@@ -25,6 +25,7 @@ pub struct Stop(pub f32, pub u32);
 
 /// How many segments an arc spanning `span` radians at `radius` GUI px is cut into: one per
 /// `ARC_STEP` of its outer edge, at least 1 and at most `MAX_SEGMENTS`.
+#[cfg(test)]
 pub(crate) fn arc_segments(span: f32, radius: f32) -> usize {
     let length = span.abs() * radius.max(0.0);
     ((length / ARC_STEP).ceil() as usize).clamp(1, MAX_SEGMENTS)
@@ -36,6 +37,7 @@ pub fn snap(radius: f32) -> f32 {
 }
 
 /// The point `radius` GUI px from `centre` at `angle` (radians from up, clockwise).
+#[cfg(test)]
 pub(crate) fn on_circle([cx, cy]: [f32; 2], radius: f32, angle: f32) -> [f32; 2] {
     [cx + radius * angle.sin(), cy - radius * angle.cos()]
 }
@@ -74,6 +76,7 @@ impl HudBatch {
     }
 
     /// A four-cornered piece, corners in order round it, each its own colour.
+    #[cfg(test)]
     fn quad_shaded(&mut self, uv: [f32; 2], p: [[f32; 2]; 4], c: [u32; 4]) {
         for i in [0, 1, 2, 0, 2, 3] {
             self.flat(p[i], uv, c[i]);
@@ -98,6 +101,7 @@ impl HudBatch {
     /// An annular sector in one colour: between radii `r0` and `r1` (GUI px, snapped to whole
     /// px) from `angles[0]` to `angles[1]` (radians from up, clockwise), cut into
     /// [`arc_segments`]. With `r0` 0 it is a pie slice; a span of `TAU` is a whole ring.
+    #[cfg(test)]
     pub(crate) fn fill_arc(
         &mut self,
         atlas: &HudAtlas,
@@ -117,6 +121,7 @@ impl HudBatch {
 
     /// An annular sector from `colours[0]` at its inner radius to `colours[1]` at its outer one;
     /// the radii are already snapped.
+    #[cfg(test)]
     fn arc_shaded(
         &mut self,
         uv: [f32; 2],
@@ -143,6 +148,7 @@ impl HudBatch {
     }
 
     /// A disc of radius `radius` GUI px (snapped) in one colour.
+    #[cfg(test)]
     pub(crate) fn fill_disc(
         &mut self,
         atlas: &HudAtlas,
@@ -163,6 +169,7 @@ impl HudBatch {
     /// centre out, blending linearly between them: a dark disc fading to nothing at its rim is
     /// `[Stop(0.0, dark), Stop(1.0, dark with alpha 0)]`. Stops are in order of their fraction;
     /// before the first and after the last the colour holds.
+    #[cfg(test)]
     pub(crate) fn fill_disc_gradient(
         &mut self,
         atlas: &HudAtlas,
@@ -206,6 +213,7 @@ impl HudBatch {
     }
 
     /// Moves every vertex added since `start` by `(dx, dy)` GUI px.
+    #[cfg(test)]
     pub(crate) fn translate_since(&mut self, start: usize, dx: f32, dy: f32) {
         if dx == 0.0 && dy == 0.0 {
             return;

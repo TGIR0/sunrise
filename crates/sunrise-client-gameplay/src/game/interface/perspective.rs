@@ -404,7 +404,7 @@ impl crate::game::ClientGame<'_> {
         let mount = self
             .common
             .riding
-            .and_then(|id| self.common.mobs.iter().find(|m| m.id == id))
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
             .map(Mob::camera_scale_and_distance);
         // AbstractBoat.positionRider turns a passenger by the boat's
         // deltaRotation after its yRotO was saved, and LocalPlayer.getViewYRot
@@ -413,12 +413,12 @@ impl crate::game::ClientGame<'_> {
         let ride_turn = self
             .common
             .riding
-            .and_then(|id| self.common.boats.iter().find(|b| b.id == id))
+            .and_then(|id| self.common.entities.boats.iter().find(|b| b.core.id == id))
             .map_or_else(
                 || {
                     self.common
                         .riding
-                        .and_then(|id| self.common.carts.iter().find(|c| c.id == id))
+                        .and_then(|id| self.common.entities.carts.iter().find(|c| c.core.id == id))
                         .map_or(0.0, |c| c.passenger_yaw_delta)
                 },
                 |b| b.delta_rotation,
@@ -525,7 +525,7 @@ impl crate::game::ClientGame<'_> {
         let swinging = self.common.swing.swinging();
         // currentSwing.hand().asArm(mainArm).
         let swing_right_arm = swinging.then(|| {
-            (self.common.swing.attack_hand() == mod_api::client::first_person::Hand::Main)
+            (self.common.swing.attack_hand() == mod_api::Hand::Main)
                 != self.client.settings.main_hand_left
         });
         // LivingEntity.isVisuallySwimming and Entity.isInWater.
@@ -549,10 +549,14 @@ impl crate::game::ClientGame<'_> {
             .sleeping
             .map_or(0, |head| self.common.bed_facing(head));
         let spectator = self.own_player_is_spectator();
-        let boat_yaw = self
-            .common
-            .riding
-            .and_then(|id| self.common.boats.iter().find(|b| b.id == id).map(|b| b.yaw));
+        let boat_yaw = self.common.riding.and_then(|id| {
+            self.common
+                .entities
+                .boats
+                .iter()
+                .find(|b| b.core.id == id)
+                .map(|b| b.yaw)
+        });
         let blocking = boat_yaw.is_none()
             && self.common.using.is_some_and(|(slot, ticks)| {
                 self.common
@@ -578,7 +582,7 @@ impl crate::game::ClientGame<'_> {
         let (from, at) =
             player_model_positions(previous_position, position, m.extra.crouching, crouching);
         m.previous = from;
-        m.position = at;
+        m.core.position = at;
         // The rider's own tick turns its body before the vehicle positions it
         // (Entity.rideTick). Seat displacement only updates the drawn position.
         let turn_movement = if riding {
@@ -641,8 +645,8 @@ impl crate::game::ClientGame<'_> {
         // `LivingEntityRenderer.isShaking` (#11217).
         m.ticks_frozen = ticks_frozen;
         m.extra.passenger = riding;
-        m.extra.previous_velocity = m.velocity;
-        m.velocity = velocity;
+        m.extra.previous_velocity = m.core.velocity;
+        m.core.velocity = velocity;
         m.extra.fall_flying = fall_flying;
         m.extra.fall_fly_ticks = fly_ticks;
         m.extra.auto_spin_attack = spinning;
@@ -708,7 +712,7 @@ impl crate::game::ClientGame<'_> {
     /// agent's `turn`.
     /// The model's old pitch is the player's `xRotO`, which the turn moves
     /// with `xRot` (`turn_rotation`).
-    pub fn turn_player(&mut self, mut xo: f64, mut yo: f64) {
+    pub(in crate::game::client_side) fn apply_player_turn(&mut self, mut xo: f64, mut yo: f64) {
         if self.common.player.is_some() && mod_api::__private::listened(mod_api::HookId::PlayerTurn)
         {
             let (orig_x, orig_y) = (xo, yo);
@@ -748,7 +752,7 @@ impl crate::game::ClientGame<'_> {
         if let Some(b) = self
             .common
             .riding
-            .and_then(|id| self.common.boats.iter().find(|b| b.id == id))
+            .and_then(|id| self.common.entities.boats.iter().find(|b| b.core.id == id))
         {
             let (yaw, clamped) =
                 sunrise_level::camera_math::clamp_boat_rotation(self.common.yaw, b.yaw);
@@ -825,9 +829,10 @@ impl crate::game::ClientGame<'_> {
             }
             let stand = self
                 .common
+                .entities
                 .armor_stands
                 .iter()
-                .find(|stand| stand.id == id)?;
+                .find(|stand| stand.core.id == id)?;
             Some((id, stand.previous_body_yaw, stand.body_yaw))
         });
         if let Some(model) = self.client.player_model.as_mut() {
@@ -873,7 +878,7 @@ impl crate::game::ClientGame<'_> {
             .player
             .as_ref()
             .map_or_else(|| m.eye_height(), |p| f64::from(p.dimensions.eye_height));
-        let probe = entity_light_block(m.position, m.extra.crouching, eye);
+        let probe = entity_light_block(m.core.position, m.extra.crouching, eye);
         let light = self.common.world.light(probe[0], probe[1], probe[2]);
         let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
         let atlas = &self.client.gui.atlas;
@@ -909,6 +914,13 @@ impl crate::game::ClientGame<'_> {
         let layers = if show_layers { resolved.layers } else { None };
         frame_draw.capture_model =
             layers.is_some() || (listened && self.mob_render_post_listened(true));
+        // Extract once per view whenever an added layer or matching render-state modifier is active.
+        let extracted = (layers.is_some()
+            || super::native_render_state_modifiers::has_living_render_state_modifiers(m))
+        .then(|| {
+            let id = u32::try_from(self.own_entity_id()).unwrap_or(0);
+            self.extract_living_render_state(m, id, alpha as f32, camera, true)
+        });
         // A spectator still draws its own model in third person: the poses'
         // visibility (set by player_model_visibility) hides body parts, and
         // translucent_body marks the body OIT for the ghostly look. Only first
@@ -982,7 +994,7 @@ impl crate::game::ClientGame<'_> {
                 supported: resolved.supported,
                 hidden,
             };
-            self.mod_layer_geometry(
+            self.mod_layer_geometry_with_state(
                 m,
                 Some(who),
                 model,
@@ -990,7 +1002,9 @@ impl crate::game::ClientGame<'_> {
                 &stock_ctx,
                 alpha as f32,
                 camera,
+                None,
                 packed,
+                extracted.as_ref(),
                 out,
             );
         }
@@ -1056,16 +1070,16 @@ impl crate::game::ClientGame<'_> {
         // preview is the same size whatever the player's scale.
         m.extra.model_scale = 0.0;
         // The render state: still, facing out, the head toward the cursor.
-        m.previous = m.position;
+        m.previous = m.core.position;
         m.body_yaw = 180.0 + x_angle * 20.0;
         m.previous_body_yaw = m.body_yaw;
         m.head_yaw = m.body_yaw + x_angle * 20.0;
         m.previous_head_yaw = m.head_yaw;
         m.head_pitch = -y_angle * 20.0;
         m.previous_head_pitch = m.head_pitch;
-        m.position.y += 0.125 * f64::from(u8::from(m.extra.crouching));
-        m.previous = m.position;
-        let camera = glam::DVec3::new(m.position.x, m.position.y, m.position.z);
+        m.core.position.y += 0.125 * f64::from(u8::from(m.extra.crouching));
+        m.previous = m.core.position;
+        let camera = glam::DVec3::new(m.core.position.x, m.core.position.y, m.core.position.z);
         let atlas = &self.client.gui.atlas;
         let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let mut verts = Vec::new();

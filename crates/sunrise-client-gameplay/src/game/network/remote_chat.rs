@@ -557,8 +557,7 @@ impl crate::game::ClientGame<'_> {
                 &[],
             ),
         ];
-        let mut layout = self.command_prompt_layout(prompt, (w, h));
-        layout.declare_no(1);
+        let layout = self.command_prompt_layout(prompt, (w, h));
         layout.draw(batch, atlas, self.client.cursor, &labels);
         self.draw_overlay_mounted_widgets(batch, "command_prompt");
     }
@@ -624,6 +623,15 @@ impl crate::game::ClientGame<'_> {
             prompt.focus = focus;
         }
         false
+    }
+
+    pub(in crate::game) fn command_prompt_press_child(&mut self, tag: u64) -> bool {
+        if self.client.command_prompt.0.is_none() || tag > 1 {
+            return false;
+        }
+        self.play_audio_button_click();
+        self.answer_command_prompt(tag == 0);
+        true
     }
 
     pub(in crate::game::client_side) fn command_prompt_click(&mut self) -> bool {

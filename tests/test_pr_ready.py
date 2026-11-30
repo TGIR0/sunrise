@@ -1,6 +1,5 @@
 import argparse
 import contextlib
-import datetime
 import io
 import json
 import os
@@ -38,7 +37,8 @@ SURFACE_DEPENDENCIES = {
     "sunrise-mod-vocab": {"sunrise-mod-api", "sunrise-mod-api-macros"},
 }
 MODS = ""
-CLIPPY = f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{pr_ready.CI_CLIPPY_SERVER} || status=$?\nexit "$status"'
+CLIPPY = (f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{pr_ready.CI_CLIPPY_SERVER} || status=$?\n'
+          f'{pr_ready.CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
 
 
 def args(host="local", quick=False, harnesses=False, full=False):
@@ -165,10 +165,10 @@ class PrReadyTests(unittest.TestCase):
                 if wrapper is not None:
                     env["RUSTC_WRAPPER"] = wrapper
                 steps = [pr_ready.Step(name, "printf 'ran\\n'")
-                         for name in ("clippy", "registry clippy", "dispatch tests clippy")]
+                         for name in ("clippy", "dispatch tests clippy")]
                 with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(io.StringIO()) as log:
                     pr_ready.run_script(steps, "local", verbose=False)
-                self.assertEqual([(step.status, step.output.strip()) for step in steps], [("pass", "ran")] * 3)
+                self.assertEqual([(step.status, step.output.strip()) for step in steps], [("pass", "ran")] * 2)
                 expected = wrapper in (None, "", "other-wrapper")
                 self.assertEqual(log.getvalue().count(pr_ready.CLIPPY_CACHE_HINT), int(expected))
                 if expected:
@@ -370,7 +370,7 @@ class PrReadyTests(unittest.TestCase):
                 self.assertIsNone(step.skip)
                 self.assertEqual(step.command, pr_ready.CONTENT_ROOT_TESTS)
 
-    def test_dispatch_and_registry_suites_run_when_their_inputs_change(self):
+    def test_dispatch_suite_runs_when_its_inputs_change(self):
         def suite_steps(path):
             with mock.patch.object(pr_ready, "affected_here", return_value=[]):
                 steps = pr_ready.plan(args(quick=True), "origin/main", {path}, SURFACE_PACKAGES, LIBRARIES,
@@ -389,20 +389,9 @@ class PrReadyTests(unittest.TestCase):
                 self.assertIn("crates/sunrise-mod-api-gen/dispatch-tests/Cargo.toml",
                               by_name["dispatch tests clippy"].command)
                 self.assertIn("--test-threads=4", by_name["dispatch tests tests"].command)
-                self.assertEqual(by_name["mod registry tests clippy"].skip, "mod registry untouched")
-        for path in ["crates/sunrise-mod-registry/src/main.rs", "crates/sunrise-mod-registry/Cargo.toml"]:
-            with self.subTest(path=path):
-                by_name = suite_steps(path)
-                for name in ("mod registry tests clippy", "mod registry tests tests"):
-                    self.assertIsNone(by_name[name].skip)
-                self.assertEqual(by_name["dispatch tests clippy"].skip, "dispatch surface untouched")
-                # A separate workspace: refused by nothing, and none of the root workspace's checks.
-                for name in ("rustfmt", "clippy"):
-                    self.assertEqual(by_name[name].skip, "no Rust change")
-                self.assertEqual(by_name["tests"].skip, "no crate touched")
         by_name = suite_steps("crates/sunrise-core/src/lib.rs")
         self.assertEqual(by_name["dispatch tests clippy"].skip, "dispatch surface untouched")
-        self.assertEqual(by_name["mod registry tests tests"].skip, "mod registry untouched")
+        self.assertEqual(by_name["dispatch tests tests"].skip, "dispatch surface untouched")
 
     def surface_step(self, changed, name="posix", packages=SURFACE_PACKAGES, dependencies=SURFACE_DEPENDENCIES):
         with mock.patch.object(pr_ready, "affected_here", return_value=[]), \
@@ -644,6 +633,15 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(by_name["doc tests"].command,
                          "cargo test --locked -p core -p sunrise-client -p world --doc")
 
+    def test_a_change_to_the_game_executable_alone_lints_the_vanilla_build(self):
+        # CI lints the vanilla game on every Rust change; nothing depends on sunrise-game, the crate it lints.
+        packages = {name: f"crates/{name}" for name in ("sunrise-client", "sunrise-game")}
+        dependencies = {"sunrise-game": {"sunrise-client"}, "sunrise-client": set()}
+        with mock.patch.object(pr_ready, "affected_here", return_value=[]):
+            steps = pr_ready.plan(args(), "origin/main", {"crates/sunrise-game/src/main.rs"},
+                                  packages, set(packages), dependencies)
+        self.assertEqual({step.name: step for step in steps}["clippy"].command, CLIPPY)
+
     def test_dependent_scope_handles_cycles_and_multiple_changed_crates(self):
         dependencies = {"a": {"b"}, "b": {"a"}, "c": {"b"}, "d": set()}
         self.assertEqual(pr_ready.dependent_crates(["a"], dependencies), ["a", "b", "c"])
@@ -708,7 +706,7 @@ class PrReadyTests(unittest.TestCase):
         self.assertIn("no workspace crate owns crates/alpha/b.rs, crates/zeta/a.rs:", str(caught.exception))
 
     def test_separate_workspaces_are_not_built_by_the_main_workspace(self):
-        for path in ("crates/sunrise-mod-registry/src/main.rs", "crates/sunrise-telemetry-server/src/main.rs"):
+        for path in ("crates/sunrise-telemetry-server/src/main.rs",):
             with self.subTest(path=path):
                 self.assertFalse(pr_ready.workspace_rust(path))
                 by_name = self.selected_steps({path}, PACKAGES, DEPENDENCIES)
@@ -723,7 +721,7 @@ class PrReadyTests(unittest.TestCase):
 
     def test_full_runs_the_workspace_whatever_changed(self):
         for changed in ({"crates/sunrise-client/src/game/a.rs"}, {"README.md"}, {"crates/unknown/src/lib.rs"},
-                        {"crates/sunrise-mod-registry/src/main.rs"}):
+                        {"crates/sunrise-telemetry-server/src/main.rs"}):
             with self.subTest(changed=changed):
                 by_name = self.selected_steps(changed, full=True)
                 self.assertEqual(by_name["clippy"].command, CLIPPY)
@@ -966,19 +964,33 @@ class PrReadyTests(unittest.TestCase):
                                   {"sunrise-world"}, {})
             self.assertIn("--changed-files", steps[-1].command)
 
-    def test_ci_s_rust_follows_the_six_week_train(self):
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2025, 2, 20)), 85)
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2025, 6, 26)), 88)
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2026, 10, 31)), 99)
-        self.assertEqual(pr_ready.ci_rust(datetime.date(2026, 11, 12)), 100)
+    def test_ci_s_rust_is_the_pin_ci_installs(self):
+        pinned = pr_ready.ci_rust()
+        major, minor, patch = (int(part) for part in (pr_ready.ROOT / "tools/ci/rust-version").read_text().split("."))
+        self.assertEqual(pinned, (major, minor, patch))
+        with tempfile.TemporaryDirectory() as tmp:
+            pin = Path(tmp) / "rust-version"
+            pin.write_text("1.99.1\n")
+            self.assertEqual(pr_ready.ci_rust(pin), (1, 99, 1))
+            pin.write_text("1.100\n")
+            self.assertEqual(pr_ready.ci_rust(pin), (1, 100, 0))
+            pin.write_text("stable\n")
+            self.assertIsNone(pr_ready.ci_rust(pin))
+            pin.write_bytes(b"1.99.1\xff\n")
+            self.assertIsNone(pr_ready.ci_rust(pin))
+            self.assertIsNone(pr_ready.ci_rust(Path(tmp) / "missing"))
 
     def test_an_older_rust_warns_without_failing(self):
-        today = datetime.date(2026, 10, 31)
-        self.assertIsNone(pr_ready.old_rust((1, 99, 1), today))
-        self.assertIsNone(pr_ready.old_rust(None, today))
-        warning = pr_ready.old_rust((1, 97, 0), today)
-        self.assertIn("1.97.0 is older than CI's stable (1.99)", warning)
-        self.assertIn("`rustup update`", warning)
+        ci = (1, 99, 1)
+        self.assertIsNone(pr_ready.old_rust((1, 99, 1), ci))
+        self.assertIsNone(pr_ready.old_rust((1, 100, 0), ci))
+        self.assertIsNone(pr_ready.old_rust(None, ci))
+        self.assertIsNone(pr_ready.old_rust((1, 97, 0), None))
+        self.assertIn("1.99.0 is older than CI's pinned Rust (1.99.1", pr_ready.old_rust((1, 99, 0), ci))
+        warning = pr_ready.old_rust((1, 97, 0), ci)
+        self.assertIn("1.97.0 is older than CI's pinned Rust (1.99.1, tools/ci/rust-version)", warning)
+        self.assertIn("`rustup toolchain install 1.99.1`", warning)
+        self.assertIn("`RUSTUP_TOOLCHAIN=1.99.1 python3 tools/pr_ready.py --quick`", warning)
         steps = pr_ready.plan(args(quick=True), "origin/main", {"crates/sunrise-core/src/jmath.rs"}, PACKAGES, LIBRARIES,
                               DEPENDENCIES)
         by_name = {step.name: step for step in steps}

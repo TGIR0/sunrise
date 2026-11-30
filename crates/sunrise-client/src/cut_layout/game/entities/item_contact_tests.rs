@@ -86,22 +86,25 @@ fn the_active_stack_survives_a_partial_contact_and_consumption_removes_the_entit
         .data_mut()
         .set_other("fixture:opaque", Some(sunrise_core::nbt::Tag::Long(99)));
     let spawn = |game: &mut sunrise_gameplay::game::ServerGame<'_>, count| {
-        game.dropped.clear();
+        game.entities.dropped.clear();
         let mut stack = input.clone();
         stack.count = count;
         game.spawn_item(stack, [landing[0], 64.1, landing[2]], [0.0, -0.3, 0.0], 20);
         game.server.ticked_entities_through = game.server.next_entity;
-        game.dropped[0].clone()
+        game.entities.dropped[0].clone()
     };
     let mut vanilla = None;
     with_game(|game| {
         prepare(game);
         let before = spawn(game, 13);
         game.tick_items();
-        let item = game.dropped[0].clone();
-        assert_eq!(item.id, before.id);
-        assert_eq!(item.position, Vec3::new(landing[0], landing[1], landing[2]));
-        assert_eq!(item.velocity, Vec3::ZERO);
+        let item = game.entities.dropped[0].clone();
+        assert_eq!(item.core.id, before.core.id);
+        assert_eq!(
+            item.core.position,
+            Vec3::new(landing[0], landing[1], landing[2])
+        );
+        assert_eq!(item.core.velocity, Vec3::ZERO);
         assert_eq!(item.stack, input);
         assert_eq!(item.age, 1);
 
@@ -118,23 +121,26 @@ fn the_active_stack_survives_a_partial_contact_and_consumption_removes_the_entit
             prepare(game);
             let old = spawn(game, 13);
             game.tick_items();
-            let item = &game.dropped[0];
-            assert_eq!(item.id, old.id);
+            let item = &game.entities.dropped[0];
+            assert_eq!(item.core.id, old.core.id);
             assert_eq!(item.join_seq(), old.join_seq());
-            assert_eq!(item.position, vanilla.position);
-            assert_eq!(item.velocity, vanilla.velocity);
+            assert_eq!(item.core.position, vanilla.core.position);
+            assert_eq!(item.core.velocity, vanilla.core.velocity);
             let mut expected = input.clone();
             expected.count = 11;
             assert_eq!(item.stack, expected);
             assert_eq!(
                 probe.contacts.lock().unwrap().as_slice(),
-                &[(false, old.id, [4, 63, 4], landing, 13)]
+                &[(false, old.core.id, [4, 63, 4], landing, 13)]
             );
 
             for count in [1, 2] {
                 spawn(game, count);
                 game.tick_items();
-                assert!(game.dropped.is_empty(), "consumed stack of {count}");
+                assert!(
+                    game.entities.dropped.is_empty(),
+                    "consumed stack of {count}"
+                );
             }
         });
     });
@@ -207,21 +213,23 @@ fn client_item(
         size_answer: None,
         attachment_lifetime: Default::default(),
         rotation: [0.0, 0.0],
-        join: Default::default(),
+        core: sunrise_sim::entity_core::EntityCore::new(
+            id,
+            at,
+            Vec3::new(velocity[0], velocity[1], velocity[2]),
+        ),
         health: 5,
         fire_ticks: 0,
-        id,
         stack,
         thrower: None,
         target: None,
-        position: at,
         previous: at,
-        velocity: Vec3::new(velocity[0], velocity[1], velocity[2]),
         ground: Default::default(),
         fall_distance: 0.0,
         age: 0,
         lifespan: ItemEntity::LIFETIME,
         pickup_delay,
+        synced_fire: false,
         stack_revision: 0,
         bob_offset: 0.0,
         ticks: 0,
@@ -340,7 +348,7 @@ fn item_restitution_uses_the_legacy_contact_on_both_simulating_sides() {
                         if let Some(ceiling) = ceiling {
                             game.world.set(4, 65, 4, ceiling).unwrap();
                         }
-                        game.dropped.clear();
+                        game.entities.dropped.clear();
                         part.calls.lock().unwrap().clear();
                         part.bounced.lock().unwrap().clear();
                         game.persist.sync_body_position.clear();
@@ -358,19 +366,19 @@ fn item_restitution_uses_the_legacy_contact_on_both_simulating_sides() {
                                 )
                             });
                         assert_eq!(result, (true, false));
-                        assert_eq!(item.position.y, landed_y);
+                        assert_eq!(item.core.position.y, landed_y);
                         assert_eq!(
-                            item.velocity.y.to_bits(),
+                            item.core.velocity.y.to_bits(),
                             expected_y.to_bits(),
                             "floor {floor:?}, start {y}"
                         );
                         assert_eq!(
-                            game.persist.sync_body_position.contains(&item.id),
+                            game.persist.sync_body_position.contains(&item.core.id),
                             !client && expected_y > 0.0
                         );
                         let bounced = part.bounced.lock().unwrap();
                         if !client && calls {
-                            assert_eq!(*bounced, [(item.id as i32, [4, 63, 4])]);
+                            assert_eq!(*bounced, [(item.core.id as i32, [4, 63, 4])]);
                         } else {
                             assert!(
                                 bounced.is_empty(),
@@ -383,7 +391,7 @@ fn item_restitution_uses_the_legacy_contact_on_both_simulating_sides() {
                                 *got,
                                 [(
                                     client,
-                                    item.id as i32,
+                                    item.core.id as i32,
                                     "minecraft:item".to_owned(),
                                     [4, 63, 4]
                                 )]
@@ -396,7 +404,7 @@ fn item_restitution_uses_the_legacy_contact_on_both_simulating_sides() {
                 with_game(|game| {
                     run(game, false, &part, |game, pos, vel| {
                         game.spawn_item(ItemStack::new("minecraft:iron_ingot", 1), pos, vel, 20);
-                        game.dropped[0].clone()
+                        game.entities.dropped[0].clone()
                     });
                 });
                 let mut next_id = 1_u32;
@@ -451,12 +459,12 @@ fn tnt_cart_fall_dispatches_restitution_only_if_the_cart_survives() {
                                 .chunks
                                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
                             game.world.set(4, 63, 4, glass).unwrap();
-                            game.carts.clear();
+                            game.entities.carts.clear();
                             let mut cart =
                                 Minecart::new(id, CartKind::Tnt, Vec3::new(4.5, 64.25, 4.5));
                             cart.fall_distance = fall;
-                            cart.velocity = Vec3::new(0.0, -1.0, 0.0);
-                            game.carts.push(cart);
+                            cart.core.velocity = Vec3::new(0.0, -1.0, 0.0);
+                            game.entities.carts.push(cart);
                             part.calls.lock().unwrap().clear();
                             let mut tick_cart = None;
                             sunrise_sim::block_contact::in_level(
@@ -466,7 +474,7 @@ fn tnt_cart_fall_dispatches_restitution_only_if_the_cart_survives() {
                                     match mover {
                                         None => {
                                             // The tick moves a clone of its joined resident row.
-                                            let mut cart = game.carts[0].clone();
+                                            let mut cart = game.entities.carts[0].clone();
                                             assert_eq!(
                                                 game.move_cart(
                                                     &mut cart,
@@ -489,21 +497,21 @@ fn tnt_cart_fall_dispatches_restitution_only_if_the_cart_survives() {
                                             assert!(
                                                 entity
                                                     .move_by(game, [0.0, -0.5, 0.0], cause)
-                                                    .is_some()
+                                                    .is_ok()
                                             );
                                         }
                                     }
                                 },
                             );
                             assert_eq!(
-                                game.carts.iter().any(|cart| cart.id == id),
+                                game.entities.carts.iter().any(|cart| cart.core.id == id),
                                 survives,
                                 "{mover:?}"
                             );
                             let calls = part.calls.lock().unwrap();
                             if survives {
-                                let cart = tick_cart.as_ref().unwrap_or(&game.carts[0]);
-                                assert_eq!(cart.position.y.to_bits(), 64.0_f64.to_bits());
+                                let cart = tick_cart.as_ref().unwrap_or(&game.entities.carts[0]);
+                                assert_eq!(cart.core.position.y.to_bits(), 64.0_f64.to_bits());
                                 assert_eq!(
                                     *calls,
                                     [(
@@ -513,7 +521,7 @@ fn tnt_cart_fall_dispatches_restitution_only_if_the_cart_survives() {
                                         [4, 63, 4]
                                     )]
                                 );
-                                assert!(cart.velocity.y > 0.0);
+                                assert!(cart.core.velocity.y > 0.0);
                             } else {
                                 assert!(calls.is_empty(), "{mover:?}");
                             }
@@ -553,13 +561,13 @@ fn item_support_survives_idle_then_clears_on_an_airborne_move() {
                     [1.0, -0.96, 0.0],
                     20,
                 );
-                let mut item = game.dropped[0].clone();
+                let mut item = game.entities.dropped[0].clone();
                 let tick = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
                             item: &mut ItemEntity| {
                     game.tick_item_with_block_contacts(item, None, &[], false, None, &mut |_| {})
                 };
                 assert_eq!(tick(game, &mut item), (true, false));
-                assert_eq!(item.position, Vec3::new(5.5, 64.0, 4.5));
+                assert_eq!(item.core.position, Vec3::new(5.5, 64.0, 4.5));
                 // Only the old horizontal footprint had a supporting block.
                 assert!(item.ground.on_ground);
                 assert_eq!(item.ground.supporting_block, Some(support));
@@ -567,16 +575,16 @@ fn item_support_survives_idle_then_clears_on_an_airborne_move() {
                 game.world
                     .set(support.x, support.y, support.z, air)
                     .unwrap();
-                item.velocity = Vec3::ZERO;
+                item.core.velocity = Vec3::ZERO;
                 // The next tick must not be one of the four-tick movement updates.
-                item.ticks = item.id.wrapping_neg() & 3;
+                item.ticks = item.core.id.wrapping_neg() & 3;
                 assert_eq!(tick(game, &mut item), (true, false));
-                assert_eq!(item.position, Vec3::new(5.5, 64.0, 4.5));
+                assert_eq!(item.core.position, Vec3::new(5.5, 64.0, 4.5));
                 assert_eq!(item.ground.supporting_block, Some(support));
 
-                item.velocity = Vec3::new(0.1, 0.2, 0.0);
+                item.core.velocity = Vec3::new(0.1, 0.2, 0.0);
                 assert_eq!(tick(game, &mut item), (true, false));
-                assert!(item.position.y > 64.0);
+                assert!(item.core.position.y > 64.0);
                 assert!(!item.ground.on_ground);
                 assert_eq!(item.ground.supporting_block, None);
             });
@@ -628,7 +636,7 @@ impl BlockPart for StepProbe {
     ) {
         // A later inside write wins over the step; settle then drags this movement.
         event.run_after(mod_api::InsideEffect::Freeze, |view| {
-            view.set_velocity([0.5, 0.0, 0.0]);
+            view.set_delta_movement([0.5, 0.0, 0.0]);
         });
     }
 
@@ -713,22 +721,22 @@ fn step_on_edits_grounded_bodies_before_inside_effects_and_settle() {
                     let clear_calls = || std::mem::take(&mut *part.calls.lock().unwrap());
                     let mut item = spawn(game, 2, 64.25);
                     assert_eq!(tick(game, &mut item, None), (true, false));
-                    assert_eq!(item.position.y, 64.0);
+                    assert_eq!(item.core.position.y, 64.0);
                     let settled = if client { 0.25 } else { 0.5 } * f64::from(0.98_f32 * 0.6_f32);
-                    assert_eq!(item.velocity.x, settled);
-                    assert_eq!(clear_calls(), [(client, item.id as i32, floor, false)]);
+                    assert_eq!(item.core.velocity.x, settled);
+                    assert_eq!(clear_calls(), [(client, item.core.id as i32, floor, false)]);
 
                     game.world.set(4, 64, 4, air).unwrap();
-                    item.velocity = Vec3::ZERO;
-                    item.ticks = item.id.wrapping_neg() & 3;
+                    item.core.velocity = Vec3::ZERO;
+                    item.ticks = item.core.id.wrapping_neg() & 3;
                     assert_eq!(tick(game, &mut item, None), (true, false));
-                    assert_eq!(item.position, Vec3::new(4.5, 64.0, 4.5));
-                    assert_eq!(item.velocity.x, 0.25); // no movement drag on an idle tick
-                    assert_eq!(clear_calls(), [(client, item.id as i32, floor, false)]);
+                    assert_eq!(item.core.position, Vec3::new(4.5, 64.0, 4.5));
+                    assert_eq!(item.core.velocity.x, 0.25); // no movement drag on an idle tick
+                    assert_eq!(clear_calls(), [(client, item.core.id as i32, floor, false)]);
                     assert_eq!(tick(game, &mut item, None), (true, false));
                     let displacement = if client { 0.25 } else { 0.125 };
-                    assert_eq!(item.position.x, 4.5 + displacement);
-                    assert_eq!(clear_calls(), [(client, item.id as i32, floor, false)]);
+                    assert_eq!(item.core.position.x, 4.5 + displacement);
+                    assert_eq!(clear_calls(), [(client, item.core.id as i32, floor, false)]);
                     if !client {
                         // The actual next move spent the preceding multiplier and
                         // the stone Part installed a fresh one on its own step.
@@ -743,7 +751,7 @@ fn step_on_edits_grounded_bodies_before_inside_effects_and_settle() {
                     assert!(clear_calls().is_empty());
 
                     let position = Vec3::new(4.5, 64.0, 4.5);
-                    let mut player = PlayerMotion::new(game.motion, position).unwrap();
+                    let mut player = PlayerMotion::new(game.motion, position);
                     player.entity_id = 77;
                     player.ground.on_ground = true;
                     player.shift_key_down = true;
@@ -790,14 +798,14 @@ fn step_on_edits_grounded_bodies_before_inside_effects_and_settle() {
                 }
                 with_game(|game| {
                     run_common(game, false, &part, |game, count, height| {
-                        game.dropped.clear();
+                        game.entities.dropped.clear();
                         game.spawn_item(
                             ItemStack::new("minecraft:iron_ingot", count),
                             [4.5, height, 4.5],
                             [0.0, -0.96, 0.0],
                             20,
                         );
-                        game.dropped[0].clone()
+                        game.entities.dropped[0].clone()
                     });
                     let stone = game
                         .pack
@@ -807,20 +815,19 @@ fn step_on_edits_grounded_bodies_before_inside_effects_and_settle() {
                         .unwrap();
                     let floor = [4, 63, 4];
                     let clear_calls = || std::mem::take(&mut *part.calls.lock().unwrap());
-                    game.server
-                        .tickets
-                        .0
-                        .update(Some(sunrise_sim::ticket_levels::Sources {
+                    game.server.chunk_ticking.tickets.update(Some(
+                        sunrise_sim::ticket_levels::Sources {
                             forced: vec![(0, 0)],
                             ..Default::default()
-                        }));
+                        },
+                    ));
                     let mut stand =
                         sunrise_sim::entities::ArmorStand::new(78, Vec3::new(4.5, 64.25, 4.5), 0.0);
-                    stand.velocity.y = -0.5;
-                    game.armor_stands.push(stand);
+                    stand.core.velocity.y = -0.5;
+                    game.entities.armor_stands.push(stand);
                     game.tick_armor_stands().unwrap();
-                    assert_eq!(game.armor_stands[0].position.y, 64.0);
-                    assert_eq!(game.armor_stands[0].velocity.x, 0.5);
+                    assert_eq!(game.entities.armor_stands[0].core.position.y, 64.0);
+                    assert_eq!(game.entities.armor_stands[0].core.velocity.x, 0.5);
                     assert_eq!(clear_calls(), [(false, 78, floor, false)]);
 
                     use {
@@ -829,7 +836,7 @@ fn step_on_edits_grounded_bodies_before_inside_effects_and_settle() {
                     };
                     let seat = Vec3::new(8.5, 64.0, 4.5);
                     game.world.set(8, 63, 4, stone).unwrap();
-                    game.player = Some(PlayerMotion::new(game.motion, seat).unwrap());
+                    game.player = Some(PlayerMotion::new(game.motion, seat));
                     bind_local_player(game, 80, 1);
                     game.server.lan_acting = Some(2);
                     game.server.lan_acting_name = Some("boat_step".into());
@@ -851,9 +858,9 @@ fn step_on_edits_grounded_bodies_before_inside_effects_and_settle() {
                         0.0,
                     );
                     boat.ground.on_ground = true;
-                    game.boats.push(boat);
+                    game.entities.boats.push(boat);
                     game.tick_boats();
-                    assert_eq!(game.boats[0].fire_ticks, 40);
+                    assert_eq!(game.entities.boats[0].fire_ticks, 40);
                     assert_eq!(clear_calls(), [(false, 79, [8, 63, 4], false); 2]);
                 });
                 let mut next_id = 1_u32;
@@ -946,14 +953,14 @@ fn step_on_hurts_the_stepping_body_and_guards_its_block_writes() {
                         .chunks
                         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
                     game.world.set(4, 63, 4, stone).unwrap();
-                    game.dropped.clear();
+                    game.entities.dropped.clear();
                     game.spawn_item(
                         ItemStack::new("minecraft:iron_ingot", 2),
                         [4.5, 64.25, 4.5],
                         [0.0, -0.96, 0.0],
                         20,
                     );
-                    let mut item = game.dropped[0].clone();
+                    let mut item = game.entities.dropped[0].clone();
                     let before = item.health;
                     sunrise_sim::block_contact::in_level(game.tick, Some(game.dim.id()), || {
                         assert_eq!(
@@ -998,10 +1005,10 @@ fn step_on_hurts_the_stepping_body_and_guards_its_block_writes() {
                             })
                             .collect();
                         stack.data_mut().container = contents.clone();
-                        game.dropped.clear();
+                        game.entities.dropped.clear();
                         game.spawn_item(stack, [4.5, 64.25, 4.5], [0.0, -0.96, 0.0], 20);
-                        game.dropped[0].health = 1;
-                        let mut item = game.dropped.remove(0);
+                        game.entities.dropped[0].health = 1;
+                        let mut item = game.entities.dropped.remove(0);
                         sunrise_sim::block_contact::in_level(
                             game.tick,
                             Some(game.dim.id()),
@@ -1019,10 +1026,10 @@ fn step_on_hurts_the_stepping_body_and_guards_its_block_writes() {
                                 );
                             },
                         );
-                        assert_eq!(game.dropped.len(), contents.len());
-                        for (drop, (_, stack)) in game.dropped.iter().zip(contents) {
+                        assert_eq!(game.entities.dropped.len(), contents.len());
+                        for (drop, (_, stack)) in game.entities.dropped.iter().zip(contents) {
                             assert_eq!(drop.stack, stack);
-                            assert_eq!(drop.position, item.position);
+                            assert_eq!(drop.core.position, item.core.position);
                         }
                         game.drain_entity_inside();
                     }
@@ -1134,7 +1141,7 @@ fn step_on_can_hurt_only_living_bodies_on_the_same_block() {
                         .default_state("minecraft:stone")
                         .unwrap();
                     game.world.set(4, 63, 4, stone).unwrap();
-                    game.server.tickets.0.update(None);
+                    game.server.chunk_ticking.tickets.update(None);
 
                     let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
                     let mut pig =
@@ -1142,14 +1149,14 @@ fn step_on_can_hurt_only_living_bodies_on_the_same_block() {
                     pig.no_ai = true;
                     pig.ground.on_ground = true;
                     let pig_health = pig.health;
-                    game.mobs.push(pig);
+                    game.entities.mobs.push(pig);
                     game.spawn_item(
                         ItemStack::new("minecraft:iron_ingot", 1),
                         [4.5, 64.25, 4.5],
                         [0.0, -0.96, 0.0],
                         20,
                     );
-                    let mut item = game.dropped.remove(0);
+                    let mut item = game.entities.dropped.remove(0);
                     let item_health = item.health;
 
                     sunrise_sim::block_contact::in_level(game.tick, Some(game.dim.id()), || {
@@ -1169,10 +1176,10 @@ fn step_on_can_hurt_only_living_bodies_on_the_same_block() {
                     let seen = part.0.lock().unwrap();
                     assert!(seen.contains(&(77, Some(true))), "pig contact: {seen:?}");
                     assert!(
-                        seen.contains(&(item.id as i32, Some(false))),
+                        seen.contains(&(item.core.id as i32, Some(false))),
                         "item contact: {seen:?}"
                     );
-                    assert_eq!(game.mobs[0].health, pig_health - 1.0);
+                    assert_eq!(game.entities.mobs[0].health, pig_health - 1.0);
                     assert_eq!(item.health, item_health);
                 });
             });
@@ -1285,7 +1292,7 @@ fn step_on_refuses_only_the_invalid_part_outputs() {
                             [0.0, -0.96, 0.0],
                             20,
                         );
-                        let mut item = game.dropped.remove(0);
+                        let mut item = game.entities.dropped.remove(0);
                         sunrise_sim::block_contact::in_level(
                             game.tick,
                             Some(game.dim.id()),
@@ -1305,7 +1312,10 @@ fn step_on_refuses_only_the_invalid_part_outputs() {
                         );
                         assert_eq!(item.health, 5);
                         let written = if x == 9 { f64::MAX } else { 2.0 };
-                        assert_eq!(item.velocity.x, written * f64::from(0.98_f32 * 0.6_f32));
+                        assert_eq!(
+                            item.core.velocity.x,
+                            written * f64::from(0.98_f32 * 0.6_f32)
+                        );
                         assert_eq!(game.world.block(x, 63, 4), stone);
                         game.drain_entity_inside();
                         assert_eq!(game.world.block(x, 63, 4), glass);
@@ -1386,7 +1396,7 @@ fn contact_hurt_uses_the_world_damage_type_tags_and_death_message() {
                     );
                     mob.no_ai = true;
                     mob.ground.on_ground = true;
-                    mob.velocity.y = -0.08;
+                    mob.core.velocity.y = -0.08;
                     if id == 74 {
                         let mut boots = ItemStack::new("minecraft:leather_boots", 1);
                         boots.enchant("minecraft:frost_walker", 1);
@@ -1394,10 +1404,15 @@ fn contact_hurt_uses_the_world_damage_type_tags_and_death_message() {
                             mob.set_equipment_stack(sunrise_items::equipment::FEET, Some(boots))
                         );
                     }
-                    game.mobs.push(mob);
+                    game.entities.mobs.push(mob);
                 }
                 let health = |game: &sunrise_gameplay::game::ServerGame<'_>, id| {
-                    game.mobs.iter().find(|mob| mob.id == id).unwrap().health
+                    game.entities
+                        .mobs
+                        .iter()
+                        .find(|mob| mob.core.id == id)
+                        .unwrap()
+                        .health
                 };
                 game.tick_mobs().unwrap();
                 assert_eq!(health(game, 71), 20.0, "hot floor is fire damage");
@@ -1427,7 +1442,13 @@ fn contact_hurt_uses_the_world_damage_type_tags_and_death_message() {
                     )
                     .unwrap();
                 game.tick_mobs().unwrap();
-                let dead = game.mobs.iter().find(|mob| mob.id == 73).unwrap().clone();
+                let dead = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|mob| mob.core.id == 73)
+                    .unwrap()
+                    .clone();
                 assert_eq!(dead.health, 0.0);
                 assert_eq!(
                     game.mob_death_message(&dead, None).component()["translate"],
@@ -1487,7 +1508,7 @@ fn contact_hurt_uses_the_player_creative_and_frost_walker_bypass_tag() {
                     game.server_items = Some(Arc::new(items));
                     let resources = game.motion;
                     let new_player = || {
-                        let mut player = PlayerMotion::new(resources, at).unwrap();
+                        let mut player = PlayerMotion::new(resources, at);
                         player.ground.on_ground = true;
                         player.invulnerable = creative;
                         player
@@ -1575,7 +1596,7 @@ fn contact_hurt_uses_the_orbs_level_fall_immunity_tag() {
                     .default_state("minecraft:terracotta")
                     .unwrap();
                 game.world.set(4, 63, 4, block).unwrap();
-                game.server.tickets.0.update(None);
+                game.server.chunk_ticking.tickets.update(None);
                 for tagged in [false, true] {
                     let mut items = world_items!(game).clone();
                     let mut tags = items.entity_type_tags.ordered().clone();
@@ -1591,7 +1612,7 @@ fn contact_hurt_uses_the_orbs_level_fall_immunity_tag() {
                         items.entity_type_tags.ids().clone(),
                     ));
                     game.server_items = Some(Arc::new(items));
-                    game.orbs.push(ExperienceOrb::new(
+                    game.entities.orbs.push(ExperienceOrb::new(
                         17,
                         Vec3::new(4.5, 64.25, 4.5),
                         Vec3::new(0.0, -0.5, 0.0),
@@ -1607,11 +1628,14 @@ fn contact_hurt_uses_the_orbs_level_fall_immunity_tag() {
                         },
                     );
                     if tagged {
-                        assert_eq!(game.orbs.len(), 1);
-                        assert_eq!(game.orbs[0].position.y.to_bits(), 64.0_f64.to_bits());
-                        assert_eq!(game.orbs[0].health, 5);
+                        assert_eq!(game.entities.orbs.len(), 1);
+                        assert_eq!(
+                            game.entities.orbs[0].core.position.y.to_bits(),
+                            64.0_f64.to_bits()
+                        );
+                        assert_eq!(game.entities.orbs[0].health, 5);
                     } else {
-                        assert!(game.orbs.is_empty());
+                        assert!(game.entities.orbs.is_empty());
                     }
                 }
             });

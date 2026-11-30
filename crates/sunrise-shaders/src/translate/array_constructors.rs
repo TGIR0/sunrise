@@ -18,7 +18,7 @@ const ELEMENTS: [&str; 16] = [
 pub(super) fn rewrite(text: &str) -> String {
     let tokens = lex(text);
     let structs = structs(&tokens);
-    walk(&tokens, &structs)
+    walk(&tokens, &structs, 0)
 }
 
 type Structs<'a> = Vec<(&'a str, Vec<&'a str>)>;
@@ -74,7 +74,10 @@ fn next(tokens: &[&str], mut i: usize) -> Option<usize> {
     (i < tokens.len()).then_some(i)
 }
 
-fn walk(tokens: &[&str], structs: &Structs) -> String {
+fn walk(tokens: &[&str], structs: &Structs, depth: u32) -> String {
+    if depth >= naga::front::glsl::MAX_RECURSION_DEPTH {
+        return tokens.concat();
+    }
     let mut out = String::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -86,19 +89,19 @@ fn walk(tokens: &[&str], structs: &Structs) -> String {
             for t in &tokens[i..=open] {
                 out.push_str(t);
             }
-            let (mut depth, mut start, mut arg) = (0usize, open + 1, 0usize);
+            let (mut depth_parens, mut start, mut arg) = (0usize, open + 1, 0usize);
             for k in open + 1..=close {
                 let t = tokens[k];
                 match t {
-                    "(" | "[" | "{" => depth += 1,
-                    ")" | "]" | "}" if depth > 0 => depth -= 1,
-                    "," | ")" if depth == 0 => {
+                    "(" | "[" | "{" => depth_parens += 1,
+                    ")" | "]" | "}" if depth_parens > 0 => depth_parens -= 1,
+                    "," | ")" if depth_parens == 0 => {
                         let ty = types
                             .get(arg)
                             .or(types.last())
                             .copied()
                             .unwrap_or(tokens[i]);
-                        push_arg(&mut out, ty, &tokens[start..k], structs);
+                        push_arg(&mut out, ty, &tokens[start..k], structs, depth + 1);
                         out.push_str(t);
                         start = k + 1;
                         arg += 1;
@@ -116,7 +119,7 @@ fn walk(tokens: &[&str], structs: &Structs) -> String {
 }
 
 /// `T(arg)` around one argument, its white space left outside; nested constructors rewritten.
-fn push_arg(out: &mut String, ty: &str, arg: &[&str], structs: &Structs) {
+fn push_arg(out: &mut String, ty: &str, arg: &[&str], structs: &Structs, depth: u32) {
     let lead = arg.iter().take_while(|t| is_ws(t)).count();
     let trail = arg[lead..].iter().rev().take_while(|t| is_ws(t)).count();
     let body = &arg[lead..arg.len() - trail];
@@ -124,7 +127,7 @@ fn push_arg(out: &mut String, ty: &str, arg: &[&str], structs: &Structs) {
     if !body.is_empty() {
         out.push_str(ty);
         out.push('(');
-        out.push_str(&walk(body, structs));
+        out.push_str(&walk(body, structs, depth));
         out.push(')');
     }
     arg[arg.len() - trail..]

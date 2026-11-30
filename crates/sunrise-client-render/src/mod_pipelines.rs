@@ -8,10 +8,11 @@
 //! load; an optional one is logged and left out. A frame reads none of this by name.
 use mod_api::{
     BUILTIN_RENDER_TYPE_IDS, BlendFactor, ColorTargetState, DepthCompare, Identifier,
-    LayeringTransform, PackGlslInput, PackPassSlot, PackUniformType, PackUniformValue,
-    PipelineBlend, PipelineModifier, PipelineModifierRef, PipelineState, PipelineTexture,
-    PipelineTextureError, PrimitiveTopology, RenderPipeline, RenderPipelineError,
-    RenderPipelineRef, RenderSetup, RenderTypeError, RenderTypeRef, TextureTransform,
+    LayeringTransform, OutlineProperty, PackGlslInput, PackPassSlot, PackUniformType,
+    PackUniformValue, PipelineBlend, PipelineModifier, PipelineModifierRef, PipelineState,
+    PipelineTexture, PipelineTextureError, PrimitiveTopology, RenderPipeline, RenderPipelineError,
+    RenderPipelineRef, RenderSetup, RenderTypeError, RenderTypeRef, RenderTypeTextureSource,
+    TextureTransform,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -280,7 +281,10 @@ fn reserved_pack_identifier(name: &str) -> Option<&'static str> {
     {
         return Some("built-in shader-pack sampler or image");
     }
-    if sunrise_render_shaderpack::pack_uniforms::NAMES.contains(&name) {
+    // The display uniforms bind only in a pack served Sunrise's HDR extension, after a mod's
+    // registration: a mod keeps the names it could use before them.
+    use sunrise_render_shaderpack::pack_uniforms::{DISPLAY, NAMES};
+    if NAMES.contains(&name) && !DISPLAY.contains(&name) {
         return Some("built-in shader-pack uniform");
     }
     None
@@ -699,6 +703,68 @@ impl ResolvedRenderType<'_> {
         match self {
             Self::Builtin(_) => TextureTransform::Default,
             Self::Custom { setup, .. } => setup.texture_transform,
+        }
+    }
+
+    /// Whether this render type lights its geometry by the lightmap (`RenderSetup.useLightmap`,
+    /// which `RenderType.draw` binds to `Sampler2`). Of the built-ins, `RenderTypes.eyes` and
+    /// `lightning` have none.
+    pub fn uses_lightmap(&self) -> bool {
+        match self {
+            Self::Builtin(builtin) => !matches!(
+                builtin,
+                BuiltinRenderType::Eyes | BuiltinRenderType::Lightning
+            ),
+            Self::Custom { setup, .. } => setup.use_lightmap,
+        }
+    }
+}
+
+/// What a render type's geometry adds to a glowing entity's outline (vanilla 26.3
+/// `OutlineBufferSource.getBuffer`, which asks `RenderType.isOutline` and then
+/// `RenderType.outline()`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderTypeOutline<'a> {
+    /// Nothing: `OutlineProperty.NONE`, or `AFFECTS_OUTLINE` with no texture binding of its
+    /// outline texture name (`RenderType.outline()` is empty).
+    None,
+    /// `IS_OUTLINE`: the render type is itself an outline pass (`RenderType.isOutline`), drawn
+    /// into the outline and not as colour.
+    Itself,
+    /// `AFFECTS_OUTLINE`: `RenderTypes.outline` of the named texture binding, which masks the
+    /// silhouette by its alpha. `None` for a built-in with an outline, whose mask is its own
+    /// `Sampler0`, the atlas its geometry samples.
+    Masked(Option<&'a RenderTypeTextureSource>),
+}
+
+impl<'a> ResolvedRenderType<'a> {
+    /// What this render type's geometry adds to a glowing entity's outline. Of the built-ins,
+    /// `eyes`, `energySwirl` and `lightning` are `OutlineProperty.NONE`; the rest are masked by
+    /// their own texture.
+    pub fn outline(&self) -> RenderTypeOutline<'a> {
+        match *self {
+            Self::Builtin(
+                BuiltinRenderType::Eyes
+                | BuiltinRenderType::EnergySwirl
+                | BuiltinRenderType::Lightning,
+            ) => RenderTypeOutline::None,
+            Self::Builtin(_) => RenderTypeOutline::Masked(None),
+            Self::Custom { setup, .. } => match &setup.outline {
+                OutlineProperty::None => RenderTypeOutline::None,
+                OutlineProperty::IsOutline => RenderTypeOutline::Itself,
+                OutlineProperty::AffectsOutline { texture } => {
+                    // `RenderSetup.outlineTextureName`, `"Sampler0"` unless named.
+                    let name = texture.as_deref().unwrap_or("Sampler0");
+                    setup
+                        .textures
+                        .iter()
+                        .find(|binding| binding.name == name)
+                        .map_or(RenderTypeOutline::None, |binding| {
+                            RenderTypeOutline::Masked(Some(&binding.source))
+                        })
+                }
+                _ => RenderTypeOutline::None,
+            },
         }
     }
 }
@@ -1814,6 +1880,25 @@ pub(crate) fn wgpu_compare(compare: DepthCompare) -> wgpu::CompareFunction {
     }
 }
 
+/// The raster depth bias `ds` declares. With `standard_z` (the pack's forward depth plane, where
+/// nearer is smaller) the constant and the slope scale are negated, since mods declare the bias
+/// for reversed-Z, where a positive bias moves toward the camera.
+pub(crate) fn wgpu_depth_bias(ds: mod_api::DepthState, standard_z: bool) -> wgpu::DepthBiasState {
+    let (constant, slope_scale) = if standard_z {
+        (
+            ds.depth_bias_constant.saturating_neg(),
+            -ds.depth_bias_slope_scale,
+        )
+    } else {
+        (ds.depth_bias_constant, ds.depth_bias_slope_scale)
+    };
+    wgpu::DepthBiasState {
+        constant,
+        slope_scale,
+        clamp: 0.0,
+    }
+}
+
 /// Owned runtime descriptors (`depth_targets`, `uniforms`, `pipelines`) for `PackPost`.
 pub fn pack_runtime_specs() -> sunrise_render_shaderpack::pack_post::OwnedModPackRuntime {
     pack_runtime_specs_of(registered())
@@ -1900,6 +1985,11 @@ pub(crate) fn pack_runtime_specs_of(
             pass_slot: mod_pass_slot(pass_slot),
             depth_target,
             depth_compare,
+            // Judged on the declared values: negating a zero slope gives -0.0, which wgpu's
+            // bias comparison does not equal to the default.
+            depth_bias: depth_state
+                .filter(|ds| ds.depth_bias_constant != 0 || ds.depth_bias_slope_scale != 0.0)
+                .map(|ds| wgpu_depth_bias(ds, true)),
             depth_write,
             cull: pipeline.state.cull,
             program_mode: pipeline
@@ -1967,6 +2057,37 @@ mod tests {
     use super::*;
     use mod_api::__private::game::RegistrationContextNew;
     use mod_api::WorldDepth;
+
+    /// Every macro the game defines when it serves Sunrise's HDR to a pack is refused as a
+    /// mod's pack define, so only the serving decision sets it.
+    #[test]
+    fn a_mod_pack_define_cant_set_sunrise_hdrs_macros() {
+        let plain = sunrise_shaders::Macros::standard();
+        let mut served = plain.clone();
+        served.define_sunrise_hdr(sunrise_shaders::Tonemap::Pack);
+        let names: Vec<&str> = served
+            .names()
+            .filter(|name| !plain.is_defined(name))
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        for name in names {
+            let binding = mod_api::PackBinding::new().define(name);
+            assert!(binding.validate_syntax().is_err(), "{name}");
+        }
+    }
+
+    /// The display uniforms of Sunrise's HDR extension stay names a mod may give its own pack
+    /// uniforms or samplers, as before them; every other built-in stays reserved.
+    #[test]
+    fn a_mod_keeps_the_display_uniforms_names() {
+        use sunrise_render_shaderpack::pack_uniforms::{DISPLAY, NAMES};
+        for name in DISPLAY {
+            assert_eq!(reserved_pack_identifier(name), None, "{name}");
+        }
+        for name in NAMES.iter().filter(|n| !DISPLAY.contains(n)) {
+            assert!(reserved_pack_identifier(name).is_some(), "{name}");
+        }
+    }
 
     const VSH: &str = "\
 #version 330
@@ -2840,6 +2961,52 @@ void main() {
     }
 
     #[test]
+    fn only_a_declared_depth_bias_reaches_the_pack_spec_in_standard_z() {
+        let biased = |name: &str, constant: i32, slope: f32| {
+            RenderPipeline::new(
+                id(name),
+                id(name),
+                PipelineBlend::Opaque,
+                WorldDepth::Tested,
+            )
+            .depth_compare(mod_api::DepthCompare::Greater)
+            .depth_bias(constant, slope)
+            .pack_binding(
+                mod_api::PackBinding::new()
+                    .program("example_program")
+                    .slot(mod_api::PackPassSlot::AfterOpaqueGbuffers),
+            )
+        };
+        let list = [
+            biased("example:none", 0, 0.0),
+            biased("example:both", 100, 2.0),
+            biased("example:slope", 0, 3.0),
+        ];
+        let runtime = pack_runtime_specs_of(&list);
+        let [none, both, slope] = &runtime.pipelines[..] else {
+            panic!("three pipelines expected");
+        };
+        assert_eq!(none.depth_bias, None);
+        // Reversed-Z bias 100 and 2.0 are -100 and -2.0 in the pack's forward depth.
+        assert_eq!(
+            both.depth_bias,
+            Some(wgpu::DepthBiasState {
+                constant: -100,
+                slope_scale: -2.0,
+                clamp: 0.0,
+            })
+        );
+        assert_eq!(
+            slope.depth_bias,
+            Some(wgpu::DepthBiasState {
+                constant: 0,
+                slope_scale: -3.0,
+                clamp: 0.0,
+            })
+        );
+    }
+
+    #[test]
     fn modifier_stacks_intern_and_apply_outermost_wins_with_neoforge_labels() {
         use mod_api::__private::game::RegistrationContextNew;
         use mod_api::{Hooks, ModEntry, RegisterPipelineModifiersEvent, RegistrationContext};
@@ -3085,6 +3252,11 @@ void main() {
         let cutout = gen1.render_type_slot_in(&custom, item_cutout).unwrap();
         assert!(!cutout.is_translucent());
         assert_eq!(cutout.layering(), LayeringTransform::None);
+        // The setup's lightmap and outline reach the resolved type.
+        assert!(resolved.uses_lightmap());
+        assert_eq!(resolved.outline(), RenderTypeOutline::None);
+        assert!(cutout.uses_lightmap());
+        assert_eq!(cutout.outline(), RenderTypeOutline::Masked(None));
         assert_eq!(
             gen2.render_type_slot_in(&custom, glow_rt).unwrap_err(),
             RenderTypeError::Stale
@@ -3093,6 +3265,95 @@ void main() {
             gen1.resolve_render_type_in(&custom, &id("example:nope")),
             Err(RenderTypeError::Unknown)
         );
+    }
+
+    /// `RenderSetup.useLightmap` and `OutlineProperty` as the item draws read them: a setup
+    /// without `use_lightmap` binds no lightmap; `NONE` adds nothing to the outline, `IS_OUTLINE`
+    /// is the outline itself, and `AFFECTS_OUTLINE` is masked by its named texture binding, or
+    /// adds nothing when the setup has no binding of that name (`RenderType.outline()` empty).
+    /// The built-ins follow `RenderTypes`.
+    #[test]
+    fn a_render_types_lightmap_and_outline_follow_its_setup() {
+        use mod_api::{SamplerAddress, SamplerFilter};
+        let mask = RenderTypeTextureSource::StandaloneTexture(id("example:mask"));
+        let atlas = RenderTypeTextureSource::AtlasSprite(id("example:item/glow"));
+        let setup = || RenderSetup::new(id("example:rt"), id("example:glow"));
+        let bound = |setup: RenderSetup, name: &str, source: &RenderTypeTextureSource| {
+            setup.with_texture(
+                name,
+                source.clone(),
+                SamplerFilter::Nearest,
+                SamplerAddress::ClampToEdge,
+            )
+        };
+        let affects = |texture: Option<&str>| OutlineProperty::AffectsOutline {
+            texture: texture.map(String::from),
+        };
+        let cases = [
+            (setup(), false, RenderTypeOutline::None),
+            (
+                setup()
+                    .use_lightmap(true)
+                    .outline(OutlineProperty::IsOutline),
+                true,
+                RenderTypeOutline::Itself,
+            ),
+            // No `Sampler0` binding: no outline.
+            (
+                setup().outline(affects(None)),
+                false,
+                RenderTypeOutline::None,
+            ),
+            (
+                bound(setup(), "Sampler0", &atlas).outline(affects(None)),
+                false,
+                RenderTypeOutline::Masked(Some(&atlas)),
+            ),
+            (
+                bound(bound(setup(), "Sampler0", &atlas), "Mask", &mask)
+                    .outline(affects(Some("Mask"))),
+                false,
+                RenderTypeOutline::Masked(Some(&mask)),
+            ),
+            // A named mask the setup does not bind: no outline, even with a `Sampler0`.
+            (
+                bound(setup(), "Sampler0", &atlas).outline(affects(Some("Mask"))),
+                false,
+                RenderTypeOutline::None,
+            ),
+        ];
+        for (setup, lightmap, outline) in &cases {
+            let resolved = ResolvedRenderType::Custom {
+                slot: 0,
+                setup,
+                mod_pipeline_slot: None,
+            };
+            assert_eq!(resolved.uses_lightmap(), *lightmap, "{setup:?}");
+            assert_eq!(resolved.outline(), *outline, "{setup:?}");
+        }
+        for (builtin, lightmap, outline) in [
+            (
+                BuiltinRenderType::EntityCutout,
+                true,
+                RenderTypeOutline::Masked(None),
+            ),
+            (
+                BuiltinRenderType::ItemTranslucent,
+                true,
+                RenderTypeOutline::Masked(None),
+            ),
+            (BuiltinRenderType::Eyes, false, RenderTypeOutline::None),
+            (
+                BuiltinRenderType::EnergySwirl,
+                true,
+                RenderTypeOutline::None,
+            ),
+            (BuiltinRenderType::Lightning, false, RenderTypeOutline::None),
+        ] {
+            let resolved = ResolvedRenderType::Builtin(builtin);
+            assert_eq!(resolved.uses_lightmap(), lightmap, "{builtin:?}");
+            assert_eq!(resolved.outline(), outline, "{builtin:?}");
+        }
     }
 
     #[test]

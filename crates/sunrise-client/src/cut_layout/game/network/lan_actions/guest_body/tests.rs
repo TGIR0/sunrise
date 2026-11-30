@@ -36,13 +36,80 @@ pub(crate) fn guest(entity_id: i32) -> Guest {
     )
 }
 
+/// #6705: a guest whose saved `XpSeed` is 0 draws it as its saved data loads, before its first
+/// body exists; that body then continues the same stream instead of seeding a fresh one, so the
+/// draw is the player's own. A saved seed is kept and the body starts its stream fresh, and a new
+/// player (nothing loaded) keeps 0. Neither a later body nor its first one draws a seed.
+#[test]
+#[ignore = "daily"]
+fn the_enchanting_seed_is_drawn_at_load_from_the_players_own_random() {
+    use sunrise_core::nbt::Tag;
+    use sunrise_sim::{lan::playerdata, save::Level};
+    let root = crate::prepared_test_root::prepared_root(&[]);
+    let assets = Assets::load(&root).unwrap();
+    let resources = MotionResources::load(&root, &assets).unwrap();
+    let world = tempfile::tempdir().unwrap();
+    let loaded = |entity_id: i32, saved: Tag| {
+        let mut level = Level::default();
+        level.read_player(&saved);
+        level.player_extra = Some(saved);
+        level.singleplayer_file = true;
+        let mut g = guest(entity_id);
+        playerdata::load_owner(&mut g, world.path(), Some(&level));
+        let seed_at_load = g.xp_seed;
+        initialize(&resources, &mut g);
+        assert_eq!(g.xp_seed, seed_at_load, "the first body draws no seed");
+        g
+    };
+    let stream = |entity_id: i32| {
+        sunrise_sim::mobs::entity_random(entity_id as u32, Vec3::new(0.5, 64.0, 0.5))
+    };
+    let at = || {
+        Tag::List(vec![
+            Tag::Double(0.5f64.to_bits()),
+            Tag::Double(64.0f64.to_bits()),
+            Tag::Double(0.5f64.to_bits()),
+        ])
+    };
+
+    let mut zero = loaded(2, Tag::compound([("Pos", at()), ("XpSeed", Tag::Int(0))]));
+    let mut own = stream(2);
+    assert_eq!(
+        zero.xp_seed,
+        own.next_int(),
+        "drawn from the player's own stream"
+    );
+    let body = &mut zero.motion.as_mut().unwrap().random;
+    assert_eq!(
+        body.next_int(),
+        own.next_int(),
+        "the body continues that stream"
+    );
+
+    let mut kept = loaded(
+        3,
+        Tag::compound([("Pos", at()), ("XpSeed", Tag::Int(-123_456_789))]),
+    );
+    assert_eq!(kept.xp_seed, -123_456_789);
+    let body = &mut kept.motion.as_mut().unwrap().random;
+    assert_eq!(
+        body.next_int(),
+        stream(3).next_int(),
+        "nothing drew from it"
+    );
+
+    let mut fresh = guest(5);
+    initialize(&resources, &mut fresh);
+    assert_eq!(fresh.xp_seed, 0);
+}
+
 #[test]
 #[ignore = "daily"]
 fn co_located_guests_own_distinct_streams_and_restore_the_saved_body() {
     let root = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
     let assets = Assets::load(&root).unwrap();
     let resources = MotionResources::load(&root, &assets).unwrap();
-    let mut owner = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5)).unwrap();
+    let mut owner = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5));
     let mut first = guest(2);
     let mut second = guest(3);
     let saved = SavedBody {
@@ -104,7 +171,7 @@ fn accepted_hit_moves_through_teleport_restore_but_not_respawn() {
     let hit = Arc::new(AcceptedHit::capture(source, &attack, None));
     for restore_all in [true, false] {
         let mut player = guest(2);
-        assert!(initialize(&resources, &mut player));
+        initialize(&resources, &mut player);
         player.motion.as_mut().unwrap().health.accepted_hit = Some(hit.clone());
         let previous = player.new_body(restore_all).unwrap();
         if restore_all {
@@ -123,7 +190,7 @@ fn accepted_hit_moves_through_teleport_restore_but_not_respawn() {
                 "a new living identity inherits no accepted blow"
             );
         }
-        assert!(initialize(&resources, &mut player));
+        initialize(&resources, &mut player);
         assert!(
             player.carried_hit.is_none(),
             "initialization consumes the pending owner once"
@@ -155,11 +222,11 @@ fn entity_tick_count_moves_through_teleport_bodies_but_respawn_starts_at_zero() 
     let resources = MotionResources::load(&root, &assets).unwrap();
 
     let mut guest = guest(2);
-    assert!(initialize(&resources, &mut guest));
+    initialize(&resources, &mut guest);
     guest.motion.as_mut().unwrap().health.tick_count = 123;
     guest.new_body(true);
     assert_eq!(guest.carried_tick_count, Some(123));
-    assert!(initialize(&resources, &mut guest));
+    initialize(&resources, &mut guest);
     assert_eq!(guest.motion.as_ref().unwrap().health.tick_count, 123);
 
     guest.new_body(true);
@@ -167,7 +234,7 @@ fn entity_tick_count_moves_through_teleport_bodies_but_respawn_starts_at_zero() 
     assert!(guest.motion.is_none());
     guest.new_body(false);
     assert_eq!(guest.carried_tick_count, None);
-    assert!(initialize(&resources, &mut guest));
+    initialize(&resources, &mut guest);
     assert_eq!(guest.motion.as_ref().unwrap().health.tick_count, 0);
 }
 
@@ -205,9 +272,10 @@ fn guest_equipment_changes_powder_snow_support_on_the_same_move() {
                 let mut guest = online_guest(1);
                 guest.loaded = true;
                 guest.position = [1.5, 64.0, 1.5];
-                guest.motion = Some(Box::new(
-                    PlayerMotion::new(game.motion, Vec3::new(1.5, 64.0, 1.5)).unwrap(),
-                ));
+                guest.motion = Some(Box::new(PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(1.5, 64.0, 1.5),
+                )));
                 game.server.lan.as_mut().unwrap().hub.guests.push(guest);
                 for boots in [true, false] {
                     game.server
@@ -342,9 +410,10 @@ pub(crate) fn breathing_guest_tick(meddle: bool) -> (Option<String>, i32, i32) {
                 let mut guest = online_guest(1);
                 guest.loaded = true;
                 guest.position = [1.5, 64.0, 1.5];
-                guest.motion = Some(Box::new(
-                    PlayerMotion::new(game.motion, Vec3::new(1.5, 64.0, 1.5)).unwrap(),
-                ));
+                guest.motion = Some(Box::new(PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(1.5, 64.0, 1.5),
+                )));
                 guest.armor[0] = Some(ItemStack::new("minecraft:turtle_helmet", 1));
                 guest.armor[1] = Some(ItemStack::new("minecraft:diamond_chestplate", 1));
                 game.server.lan.as_mut().unwrap().hub.guests.push(guest);

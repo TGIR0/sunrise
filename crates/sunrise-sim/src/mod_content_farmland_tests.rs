@@ -129,8 +129,9 @@ impl BlockLandingWorld for World {
 }
 
 #[test]
+#[ignore = "daily"]
 fn unknown_farmland_base_is_a_typed_load_error() {
-    let Some(base) = prepared() else { return };
+    let base = crate::prepared_test_root::prepared_root(&[CONTENT_PLAN_INPUTS]);
     let scratch =
         std::env::temp_dir().join(format!("sunrise-farmland-unknown-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);

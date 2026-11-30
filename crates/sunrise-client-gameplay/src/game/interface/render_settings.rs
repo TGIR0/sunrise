@@ -41,7 +41,6 @@ impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn renderer_for(
         &self,
         window: Arc<Window>,
-        pack: &PackResources,
         client_pack: &crate::game::client_side::resource_tables_client::ClientPackResources,
         gui: &UiResources,
         opened: Option<sunrise_client::gfx::Opened>,
@@ -49,7 +48,6 @@ impl crate::game::ClientGame<'_> {
         build_renderer(
             window,
             self.common.options.offscreen,
-            pack,
             client_pack,
             gui,
             opened.map_or_else(
@@ -98,7 +96,7 @@ impl crate::game::ClientGame<'_> {
                     .is_empty()
             });
         let outcome = if available {
-            native_shaders::outcome(&path)
+            native_shaders::outcome(&path, self.client.settings.sunrise.iris_compat_of(picked))
         } else {
             Some(false)
         };
@@ -125,7 +123,8 @@ impl crate::game::ClientGame<'_> {
             return;
         };
         let follows = renderer.frame_follows(&self.client.settings.sunrise, request);
-        if !shader_packs::reconcile_pack_hdr(follows, &mut renderer.pack_hdr, shape.hdr) {
+        let installed = (&mut renderer.pack_hdr_pick, &mut renderer.pack_hdr);
+        if !shader_packs::reconcile_pack_hdr(follows, installed, (&shape.pick, shape.hdr)) {
             return;
         }
         if let Err(e) = self.rebuild_renderer() {
@@ -144,21 +143,16 @@ impl crate::game::ClientGame<'_> {
         if let Some(renderer) = &mut self.client.renderer.0 {
             renderer.release_surface();
         }
-        let mut renderer = match self.renderer_for(
-            window,
-            &self.common.pack,
-            &self.client.client_pack,
-            &self.client.gui,
-            None,
-        ) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                if let Some(renderer) = &mut self.client.renderer.0 {
-                    renderer.recreate_surface()?;
+        let mut renderer =
+            match self.renderer_for(window, &self.client.client_pack, &self.client.gui, None) {
+                Ok(renderer) => renderer,
+                Err(error) => {
+                    if let Some(renderer) = &mut self.client.renderer.0 {
+                        renderer.recreate_surface()?;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
         let mut world_kept = false;
         if let Some(old) = &mut self.client.renderer.0 {
             renderer.resize(old.config.width, old.config.height);
@@ -260,13 +254,7 @@ impl crate::game::ClientGame<'_> {
     }
 
     pub fn new_renderer(&self, window: Arc<Window>) -> Result<Box<Renderer>> {
-        self.renderer_for(
-            window,
-            &self.common.pack,
-            &self.client.client_pack,
-            &self.client.gui,
-            None,
-        )
+        self.renderer_for(window, &self.client.client_pack, &self.client.gui, None)
     }
 
     /// A renderer made again from the resources loaded takes over: what named the old one's
@@ -324,7 +312,7 @@ mod tests {
     fn a_new_hdr_request_alone_is_looked_at_again() {
         let mut attempts = FrameAttempt::default();
         let path = PathBuf::from("pack");
-        let mut installed = Some(Tonemap::Pack);
+        let (mut pick, mut installed) = ("pack".to_owned(), Some(Tonemap::Pack));
         let mut look =
             |hdr| look_again(&mut attempts, Some("8-bit"), path.clone(), Some(true), hdr);
         assert!(look(Some(Tonemap::Pack)));
@@ -332,8 +320,8 @@ mod tests {
         assert!(look(Some(Tonemap::Sunrise)));
         assert!(!reconcile_pack_hdr(
             true,
-            &mut installed,
-            Some(Tonemap::Sunrise)
+            (&mut pick, &mut installed),
+            ("pack", Some(Tonemap::Sunrise))
         ));
         assert_eq!(installed, Some(Tonemap::Sunrise));
         assert!(!look(Some(Tonemap::Sunrise)));

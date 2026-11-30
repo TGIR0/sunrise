@@ -409,9 +409,10 @@ impl crate::game::ClientGame<'_> {
         let entity = p.entity as u32;
         let Some(species) = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == entity)
+            .find(|m| m.core.id == entity)
             .map(sunrise_sim::mobs::Mob::species)
             .filter(|&s| sunrise_gameplay_common::mount_rules::has_mount_menu(s))
         else {
@@ -463,10 +464,15 @@ impl crate::game::ClientGame<'_> {
             .as_mut()
             .and_then(|r| r.menu_extra.take())
             .filter(|e| e.window == p.container);
+        let opening = extra.as_ref().and_then(|e| e.opening);
+        let mod_type = sunrise_level::containers::mod_menu_type(&menu);
+        // An opening-only payload for a stock menu is not factory context.
+        let extra = extra.filter(|e| {
+            e.opening.is_none() || mod_type.is_some() || e.pos.is_some() || !e.data.is_empty()
+        });
         let target = extra
             .as_ref()
-            .map_or(target, |e| e.pos.map(|p| (p[0], p[1], p[2])));
-        let mod_type = sunrise_level::containers::mod_menu_type(&menu);
+            .map_or(target, |e| e.pos.map(|[x, y, z]| (x, y, z)));
         // MenuScreens.create looks up the constructor before touching the active window.
         if mod_type.is_some() && !mod_api::__private::has_menu_screen_factory(&menu) {
             log::warn!("no screen factory for menu {menu}");
@@ -587,6 +593,9 @@ impl crate::game::ClientGame<'_> {
         };
         let title = menu_title(&p.title);
         self.remote_set_menu(Some((p.container, menu.clone())), Some(title));
+        if let Some(remote) = self.client.remote.as_mut() {
+            remote.menu.opening = opening;
+        }
         self.common.craft_size = if menu == "minecraft:crafting" { 3 } else { 2 };
         self.common.container = None;
         if let Some(entity) = entity {
@@ -700,21 +709,6 @@ impl crate::game::ClientGame<'_> {
             }
             None => (),
         }
-    }
-    /// A QUICK_MOVE on the server's open menu with nothing predicted: the
-    /// client's slots stay as they are and every slot it moved comes back from
-    /// the server (`broadcastChanges`), the answer the next step waits for.
-    /// A prediction the server agrees with gets no answer at all.
-    pub(in crate::game::client_side) fn remote_quick_move_unpredicted(
-        &mut self,
-        internal: usize,
-    ) -> bool {
-        let (container, menu) = self.remote_menu();
-        let Some(slot) = Self::menu_slot_index(&menu, internal) else {
-            return false;
-        };
-        self.send_unpredicted_clicks(container, [(slot as i16, 0, Input::QuickMove)]);
-        true
     }
     pub fn remote_reject_container(&mut self, container: i32) {
         self.remote_close_local();
@@ -974,7 +968,7 @@ impl crate::game::ClientGame<'_> {
         // `Gui.setScreen` clears the focus of the screen it takes down: the
         // container's keyboard focus must not outlive it (a Tab bound to the
         // inventory moves the focus and closes the container in one press).
-        self.pad_clear_focus();
+        self.clear_screen_focus();
         self.client.recipe_ui.0.reset_screen();
         if self.client.mod_screen.0.take().is_some() {
             self.clear_mod_book_placement_screen();

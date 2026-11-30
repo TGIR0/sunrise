@@ -106,6 +106,7 @@ fn state(sprite: &str, foil: FoilType, display: DisplayContext) -> ItemRenderSta
         hdr_tier: 0,
         hdr_light: 0,
         held_tint: None,
+        outline_pass: false,
     }
 }
 
@@ -1523,6 +1524,805 @@ fn gui_special_foil_projects_in_slot_and_oversized_target_pose_before_screen_pla
     fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn gui_drawn_and_atlas_resolved_cache_stay_bit_exact_across_slot_relocation_and_scale_reset() {
+    let root = fixture("gui-atlas-resolved-cache");
+    fs::write(
+        root.join("items.json"),
+        r#"{"minecraft:stone":{"minecraft:item_model":"minecraft:stone"},"minecraft:bow":{"minecraft:item_model":"minecraft:bow"},"minecraft:potion":{"minecraft:item_model":"minecraft:potion"}}"#,
+    )
+    .unwrap();
+    let items_dir = root.join("assets/minecraft/items");
+    fs::create_dir_all(&items_dir).unwrap();
+    fs::write(
+        items_dir.join("stone.json"),
+        r#"{"model":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("bow.json"),
+        r#"{"model":{"type":"minecraft:condition","property":"minecraft:using_item","on_true":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"},"on_false":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("potion.json"),
+        r#"{"model":{"type":"minecraft:model","model":"minecraft:item/enchanted_book","tints":[{"type":"minecraft:potion","default":-13083194}]}}"#,
+    )
+    .unwrap();
+    let data = crate::test_resources::item_data(
+        &root,
+        sunrise_world::native_load_context::DataLoadOrigin::ClientPreload,
+    )
+    .unwrap();
+    let renderer = ItemRenderer::load(
+        &sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
+        &data,
+    )
+    .unwrap();
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+    let frame = GlintFrame::default();
+
+    assert!(renderer.models.is_static_plain_item("minecraft:stone"));
+    assert!(!renderer.models.is_static_plain_item("minecraft:bow"));
+    assert!(renderer.models.is_static_plain_item("minecraft:potion"));
+
+    let stone = sunrise_items::items::ItemStack::new("minecraft:stone", 1);
+    let stone_key = gui::GuiResolveKey {
+        stack: &stone,
+        display: DisplayContext::Gui,
+        seed: 0,
+        hdr_on: false,
+        gui_scale: 2.0,
+    };
+    assert!(renderer.cached_gui_resolved_state(stone_key).is_none());
+    let stone_state = state(
+        "minecraft:item/enchanted_book",
+        FoilType::None,
+        DisplayContext::Gui,
+    );
+    let recorded = renderer.record_gui_resolved_state(stone_key, stone_state);
+    let hit = renderer
+        .cached_gui_resolved_state(stone_key)
+        .expect("static plain item must hit resolved cache");
+    assert!(Arc::ptr_eq(&recorded.state, &hit.state));
+
+    // Dynamic item never enters the memo.
+    let bow = sunrise_items::items::ItemStack::new("minecraft:bow", 1);
+    let bow_key = gui::GuiResolveKey {
+        stack: &bow,
+        display: DisplayContext::Gui,
+        seed: 0,
+        hdr_on: false,
+        gui_scale: 2.0,
+    };
+    let bow_state = state(
+        "minecraft:item/enchanted_book",
+        FoilType::None,
+        DisplayContext::Gui,
+    );
+    renderer.record_gui_resolved_state(bow_key, bow_state);
+    assert!(
+        renderer.cached_gui_resolved_state(bow_key).is_none(),
+        "dynamic item must never enter resolved cache"
+    );
+
+    // Draw plain + component (potion) + foil items across scale reset (`2.0 -> 3.0 -> 2.0`),
+    // verifying bit-exact vertices against a fresh renderer.
+    let mut potion = sunrise_items::items::ItemStack::new("minecraft:potion", 1);
+    let mut potion_data = sunrise_items::item_data::StackData::default();
+    potion_data.potion = Some("minecraft:healing".into());
+    potion.extra = Some(Box::new(potion_data));
+    let potion_state = renderer.resolve(
+        &sunrise_sim::item_models::stack_view(&potion),
+        DisplayContext::Gui,
+        None,
+        None,
+        0,
+        &sunrise_assets::item_model::NoEnv,
+    );
+
+    let fresh = renderer.clone_for_tests().unwrap();
+    let foil_state = state(
+        "minecraft:item/enchanted_book",
+        FoilType::Standard,
+        DisplayContext::Gui,
+    );
+    for scale in [2.0_f32, 3.0, 2.0] {
+        let mut batch_cached = crate::hud::HudBatch::scratch([640, 360]);
+        batch_cached.scale = scale;
+        let pkey = gui::GuiResolveKey {
+            stack: &potion,
+            display: DisplayContext::Gui,
+            seed: 0,
+            hdr_on: false,
+            gui_scale: scale,
+        };
+        let p_cached = renderer
+            .cached_gui_resolved_state(pkey)
+            .unwrap_or_else(|| renderer.record_gui_resolved_state(pkey, potion_state.clone()));
+        gui::draw_with_frame(
+            &hit.state,
+            &renderer,
+            &sprites,
+            &NoHost,
+            &mut batch_cached,
+            10.0,
+            20.0,
+            frame,
+        );
+        gui::draw_with_frame_and_slot(
+            &p_cached.state,
+            &gui::GuiItemEnv {
+                renderer: &renderer,
+                sprites: &sprites,
+                host: &NoHost,
+            },
+            &mut batch_cached,
+            [20.0, 20.0],
+            frame,
+            Some(p_cached.preallocated_slot),
+        );
+        gui::draw_with_frame(
+            &foil_state,
+            &renderer,
+            &sprites,
+            &NoHost,
+            &mut batch_cached,
+            30.0,
+            20.0,
+            frame,
+        );
+        renderer.end_gui_frame();
+
+        let mut batch_fresh = crate::hud::HudBatch::scratch([640, 360]);
+        batch_fresh.scale = scale;
+        gui::draw_with_frame(
+            &hit.state,
+            &fresh,
+            &sprites,
+            &NoHost,
+            &mut batch_fresh,
+            10.0,
+            20.0,
+            frame,
+        );
+        gui::draw_with_frame(
+            &potion_state,
+            &fresh,
+            &sprites,
+            &NoHost,
+            &mut batch_fresh,
+            20.0,
+            20.0,
+            frame,
+        );
+        gui::draw_with_frame(
+            &foil_state,
+            &fresh,
+            &sprites,
+            &NoHost,
+            &mut batch_fresh,
+            30.0,
+            20.0,
+            frame,
+        );
+        fresh.end_gui_frame();
+
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&batch_cached.vertices),
+            bytemuck::cast_slice::<_, u8>(&batch_fresh.vertices),
+            "plain + component + foil draw at scale={scale} must be bit-exact across scale reset"
+        );
+    }
+
+    // Scale reset cleared stone; HDR flip also invalidates resolved cache.
+    assert!(
+        renderer.cached_gui_resolved_state(stone_key).is_none(),
+        "scale reset inside GuiItemAtlasSlots::reset must clear resolved cache"
+    );
+    let stone_state2 = state(
+        "minecraft:item/enchanted_book",
+        FoilType::None,
+        DisplayContext::Gui,
+    );
+    renderer.record_gui_resolved_state(stone_key, stone_state2);
+    let hdr_key = gui::GuiResolveKey {
+        hdr_on: true,
+        ..stone_key
+    };
+    assert!(
+        renderer.cached_gui_resolved_state(hdr_key).is_none(),
+        "HDR toggle must invalidate resolved cache"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+fn memo_fixture(name: &str) -> (PathBuf, ItemRenderer) {
+    let root = fixture(name);
+    fs::write(
+        root.join("items.json"),
+        r#"{
+            "minecraft:stone":{"minecraft:item_model":"minecraft:stone"},
+            "minecraft:potion":{"minecraft:item_model":"minecraft:potion"},
+            "minecraft:diamond_pickaxe":{"minecraft:item_model":"minecraft:diamond_pickaxe","minecraft:max_damage":1561},
+            "minecraft:arrow":{"minecraft:item_model":"minecraft:arrow","minecraft:max_stack_size":64},
+            "minecraft:bundle":{"minecraft:item_model":"minecraft:bundle"},
+            "minecraft:compass":{"minecraft:item_model":"minecraft:compass"},
+            "minecraft:clock":{"minecraft:item_model":"minecraft:clock"},
+            "minecraft:team_item":{"minecraft:item_model":"minecraft:team_item"},
+            "minecraft:custom_item":{"minecraft:item_model":"minecraft:custom_item"}
+        }"#,
+    )
+    .unwrap();
+    let items_dir = root.join("assets/minecraft/items");
+    fs::create_dir_all(&items_dir).unwrap();
+    let models_dir = root.join("assets/minecraft/models/item");
+    fs::create_dir_all(&models_dir).unwrap();
+    fs::write(
+        models_dir.join("enchanted_book.json"),
+        r##"{"textures":{"layer0":"minecraft:item/enchanted_book"},"elements":[{"from":[0,0,7],"to":[16,16,9],"faces":{"south":{"texture":"#layer0","tintindex":0}}}]}"##,
+    )
+    .unwrap();
+    fs::write(
+        models_dir.join("alt_book.json"),
+        r##"{"textures":{"layer0":"minecraft:item/enchanted_book"},"elements":[{"from":[2,2,7],"to":[14,14,9],"faces":{"south":{"texture":"#layer0","tintindex":0}}}]}"##,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("stone.json"),
+        r#"{"model":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("potion.json"),
+        r#"{"model":{"type":"minecraft:model","model":"minecraft:item/enchanted_book","tints":[{"type":"minecraft:potion","default":-13083194},{"type":"minecraft:custom_model_data","index":0,"default":-1}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("diamond_pickaxe.json"),
+        r#"{"model":{"type":"minecraft:condition","property":"minecraft:damaged","on_true":{"type":"minecraft:model","model":"minecraft:item/alt_book"},"on_false":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("arrow.json"),
+        r#"{"model":{"type":"minecraft:range_dispatch","property":"minecraft:count","normalize":false,"entries":[{"threshold":16,"model":{"type":"minecraft:model","model":"minecraft:item/alt_book"}}],"fallback":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("bundle.json"),
+        r#"{"model":{"type":"minecraft:condition","property":"minecraft:bundle/has_selected_item","on_true":{"type":"minecraft:composite","models":[{"type":"minecraft:model","model":"minecraft:item/enchanted_book"},{"type":"minecraft:bundle/selected_item"}]},"on_false":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("compass.json"),
+        r#"{"model":{"type":"minecraft:range_dispatch","property":"minecraft:compass","target":"spawn","entries":[{"threshold":0,"model":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("clock.json"),
+        r#"{"model":{"type":"minecraft:range_dispatch","property":"minecraft:time","source":"daytime","entries":[{"threshold":0,"model":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("team_item.json"),
+        r#"{"model":{"type":"minecraft:model","model":"minecraft:item/enchanted_book","tints":[{"type":"minecraft:team","default":-1}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        items_dir.join("custom_item.json"),
+        r#"{"model":{"type":"minecraft:condition","property":"minecraft:using_item","on_true":{"type":"minecraft:model","model":"minecraft:item/alt_book"},"on_false":{"type":"minecraft:model","model":"minecraft:item/enchanted_book"}}}"#,
+    )
+    .unwrap();
+    let data = crate::test_resources::item_data(
+        &root,
+        sunrise_world::native_load_context::DataLoadOrigin::ClientPreload,
+    )
+    .unwrap();
+    let renderer = ItemRenderer::load(
+        &sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
+        &data,
+    )
+    .unwrap();
+    (root, renderer)
+}
+
+fn draw_with_memo(
+    renderer: &ItemRenderer,
+    sprites: &HashMap<String, crate::hud::Rect>,
+    stack: &sunrise_items::items::ItemStack,
+    scale: f32,
+    hdr_on: bool,
+) -> Vec<u8> {
+    let key = gui::GuiResolveKey {
+        stack,
+        display: DisplayContext::Gui,
+        seed: 0,
+        hdr_on,
+        gui_scale: scale,
+    };
+    let cached = renderer.cached_gui_resolved_state(key).unwrap_or_else(|| {
+        let state = renderer.resolve(
+            &sunrise_sim::item_models::stack_view(stack),
+            DisplayContext::Gui,
+            None,
+            None,
+            0,
+            &sunrise_assets::item_model::NoEnv,
+        );
+        renderer.record_gui_resolved_state(key, state)
+    });
+    let mut batch = crate::hud::HudBatch::scratch([640, 360]);
+    batch.scale = scale;
+    gui::draw_with_frame_and_slot(
+        &cached.state,
+        &gui::GuiItemEnv {
+            renderer,
+            sprites,
+            host: &NoHost,
+        },
+        &mut batch,
+        [16.0, 24.0],
+        GlintFrame::default(),
+        Some(cached.preallocated_slot),
+    );
+    bytemuck::cast_slice::<_, u8>(&batch.vertices).to_vec()
+}
+
+fn potion_stack(potion_id: &str, custom_color: Option<i32>) -> sunrise_items::items::ItemStack {
+    let mut stack = sunrise_items::items::ItemStack::new("minecraft:potion", 1);
+    let mut data = sunrise_items::item_data::StackData::default();
+    data.potion = Some(potion_id.into());
+    if let Some(color) = custom_color {
+        data.potion_extra = vec![(
+            "custom_color".to_owned(),
+            sunrise_core::nbt::Tag::Int(color),
+        )];
+    }
+    stack.extra = Some(Box::new(data));
+    stack
+}
+
+#[test]
+fn gui_memo_1_component_stack_hits_and_matches_fresh_resolve() {
+    let (root, renderer) = memo_fixture("gui-memo-1");
+    let fresh = renderer.clone_for_tests().unwrap();
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+    let potion = potion_stack("minecraft:healing", Some(0x00FF_3366));
+
+    let v1 = draw_with_memo(&renderer, &sprites, &potion, 2.0, false);
+    assert_eq!(renderer.gui_resolved_hits(), 0);
+    assert_eq!(renderer.gui_resolved_misses(), 1);
+    assert_eq!(renderer.gui_resolved_len(), 1);
+
+    let v2 = draw_with_memo(&renderer, &sprites, &potion, 2.0, false);
+    assert_eq!(renderer.gui_resolved_hits(), 1);
+    assert_eq!(renderer.gui_resolved_misses(), 1);
+
+    let fresh_state = fresh.resolve(
+        &sunrise_sim::item_models::stack_view(&potion),
+        DisplayContext::Gui,
+        None,
+        None,
+        0,
+        &sunrise_assets::item_model::NoEnv,
+    );
+    let mut fresh_batch = crate::hud::HudBatch::scratch([640, 360]);
+    fresh_batch.scale = 2.0;
+    gui::draw_with_frame(
+        &fresh_state,
+        &fresh,
+        &sprites,
+        &NoHost,
+        &mut fresh_batch,
+        16.0,
+        24.0,
+        GlintFrame::default(),
+    );
+    let v_fresh = bytemuck::cast_slice::<_, u8>(&fresh_batch.vertices);
+    assert!(!v1.is_empty(), "potion draw must emit vertices");
+    assert_eq!(v1, v2);
+    assert_eq!(v2.as_slice(), v_fresh);
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_memo_2_equal_content_different_allocation_shares_entry() {
+    let (root, renderer) = memo_fixture("gui-memo-2");
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+    let p1 = potion_stack("minecraft:speed", Some(0x0033_99FF));
+    let p2 = potion_stack("minecraft:speed", Some(0x0033_99FF));
+
+    let v1 = draw_with_memo(&renderer, &sprites, &p1, 2.0, false);
+    let v2 = draw_with_memo(&renderer, &sprites, &p2, 2.0, false);
+    assert_eq!(v1, v2);
+    assert_eq!(renderer.gui_resolved_len(), 1);
+    assert_eq!(renderer.gui_resolved_hits(), 1);
+    assert_eq!(renderer.gui_resolved_misses(), 1);
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_memo_3_invalidates_on_component_damage_count_and_bundle_selected() {
+    let (root, renderer) = memo_fixture("gui-memo-3");
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+
+    // 1) Potion custom_color & potion id changes miss and match fresh resolve.
+    let p_red = potion_stack("minecraft:healing", Some(0x00FF_0000));
+    let p_blue = potion_stack("minecraft:healing", Some(0x0000_00FF));
+    let p_speed = potion_stack("minecraft:speed", Some(0x00FF_0000));
+    let v_red = draw_with_memo(&renderer, &sprites, &p_red, 2.0, false);
+    let v_blue = draw_with_memo(&renderer, &sprites, &p_blue, 2.0, false);
+    assert!(!v_red.is_empty(), "tinted potion must emit vertices");
+    assert_ne!(
+        v_red, v_blue,
+        "custom_color change must produce distinct vertices"
+    );
+    let _ = draw_with_memo(&renderer, &sprites, &p_speed, 2.0, false);
+    assert_eq!(renderer.gui_resolved_misses(), 3);
+
+    // 2) custom_model_data change misses.
+    let mut p_cmd = potion_stack("minecraft:healing", Some(0x00FF_0000));
+    let mut cmd = sunrise_core::nbt::Compound::new();
+    cmd.insert(
+        "colors".into(),
+        sunrise_core::nbt::Tag::List(vec![sunrise_core::nbt::Tag::Int(0x0011_2233)]),
+    );
+    p_cmd.extra.as_deref_mut().unwrap().set_other(
+        "minecraft:custom_model_data",
+        Some(sunrise_core::nbt::Tag::Compound(cmd)),
+    );
+    let _ = draw_with_memo(&renderer, &sprites, &p_cmd, 2.0, false);
+    assert_eq!(renderer.gui_resolved_misses(), 4);
+
+    // 3) Damage change misses.
+    let pick_ok = sunrise_items::items::ItemStack::new("minecraft:diamond_pickaxe", 1);
+    let mut pick_dmg = sunrise_items::items::ItemStack::new("minecraft:diamond_pickaxe", 1);
+    pick_dmg.damage = 5;
+    let _ = draw_with_memo(&renderer, &sprites, &pick_ok, 2.0, false);
+    let _ = draw_with_memo(&renderer, &sprites, &pick_dmg, 2.0, false);
+    assert_eq!(renderer.gui_resolved_misses(), 6);
+
+    // 4) Count-driven range_dispatch misses when count changes.
+    let arrow_1 = sunrise_items::items::ItemStack::new("minecraft:arrow", 1);
+    let arrow_32 = sunrise_items::items::ItemStack::new("minecraft:arrow", 32);
+    let _ = draw_with_memo(&renderer, &sprites, &arrow_1, 2.0, false);
+    let _ = draw_with_memo(&renderer, &sprites, &arrow_32, 2.0, false);
+    assert_eq!(renderer.gui_resolved_misses(), 8);
+
+    // 5) Bundle with different bundle_selected misses.
+    let mut b0 = sunrise_items::items::ItemStack::new("minecraft:bundle", 1);
+    let mut b0_data = sunrise_items::item_data::StackData::default();
+    b0_data.bundle_contents = vec![
+        sunrise_items::items::ItemStack::new("minecraft:stone", 1),
+        potion_stack("minecraft:healing", Some(0x0000_FF00)),
+    ];
+    b0_data.bundle_selected = sunrise_items::item_data::BundleSelected(0);
+    b0.extra = Some(Box::new(b0_data));
+
+    let mut b1 = b0.clone();
+    b1.extra.as_deref_mut().unwrap().bundle_selected = sunrise_items::item_data::BundleSelected(1);
+    let v_b0 = draw_with_memo(&renderer, &sprites, &b0, 2.0, false);
+    let v_b1 = draw_with_memo(&renderer, &sprites, &b1, 2.0, false);
+    assert_eq!(renderer.gui_resolved_misses(), 10);
+    assert_ne!(
+        v_b0, v_b1,
+        "bundle_selected change must miss and render selected item"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_memo_4_clears_on_scale_change_and_hdr_flip() {
+    let (root, renderer) = memo_fixture("gui-memo-4");
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+    let potion = potion_stack("minecraft:healing", Some(0x00AA_BBCC));
+
+    let _ = draw_with_memo(&renderer, &sprites, &potion, 2.0, false);
+    assert_eq!(renderer.gui_resolved_len(), 1);
+
+    // Scale change clears memo.
+    let _ = draw_with_memo(&renderer, &sprites, &potion, 3.0, false);
+    assert_eq!(renderer.gui_resolved_misses(), 2);
+    assert_eq!(renderer.gui_resolved_len(), 1);
+
+    // HDR flip clears memo.
+    let _ = draw_with_memo(&renderer, &sprites, &potion, 3.0, true);
+    assert_eq!(renderer.gui_resolved_misses(), 3);
+    assert_eq!(renderer.gui_resolved_len(), 1);
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_memo_5_dynamic_trees_never_enter_memo() {
+    let (root, renderer) = memo_fixture("gui-memo-5");
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+
+    for id in [
+        "minecraft:compass",
+        "minecraft:clock",
+        "minecraft:team_item",
+        "minecraft:custom_item",
+    ] {
+        let stack = sunrise_items::items::ItemStack::new(id, 1);
+        assert!(
+            !renderer.is_static_stack(&stack),
+            "{id} must be classified as dynamic"
+        );
+        let _ = draw_with_memo(&renderer, &sprites, &stack, 2.0, false);
+    }
+
+    // A bundle whose selected item is a compass is also dynamic.
+    let mut bundle_with_compass = sunrise_items::items::ItemStack::new("minecraft:bundle", 1);
+    let mut bdata = sunrise_items::item_data::StackData::default();
+    bdata.bundle_contents = vec![sunrise_items::items::ItemStack::new("minecraft:compass", 1)];
+    bdata.bundle_selected = sunrise_items::item_data::BundleSelected(0);
+    bundle_with_compass.extra = Some(Box::new(bdata));
+    assert!(!renderer.is_static_stack(&bundle_with_compass));
+    let _ = draw_with_memo(&renderer, &sprites, &bundle_with_compass, 2.0, false);
+
+    // A plain item whose minecraft:item_model component overrides to a compass is dynamic.
+    let mut overridden = sunrise_items::items::ItemStack::new("minecraft:stone", 1);
+    let mut odata = sunrise_items::item_data::StackData::default();
+    odata.set_other(
+        "minecraft:item_model",
+        Some(sunrise_core::nbt::Tag::String("minecraft:compass".into())),
+    );
+    overridden.extra = Some(Box::new(odata));
+    assert!(!renderer.is_static_stack(&overridden));
+    let _ = draw_with_memo(&renderer, &sprites, &overridden, 2.0, false);
+
+    assert_eq!(
+        renderer.gui_resolved_len(),
+        0,
+        "dynamic trees must never enter the resolved-state memo"
+    );
+    assert_eq!(renderer.gui_resolved_hits(), 0);
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_memo_6_foil_not_cached_and_end_gui_frame_drops_animated_slots() {
+    let (root, renderer) = memo_fixture("gui-memo-6");
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+
+    let stone = sunrise_items::items::ItemStack::new("minecraft:stone", 1);
+    let _ = draw_with_memo(&renderer, &sprites, &stone, 2.0, false);
+    assert_eq!(renderer.gui_resolved_len(), 1);
+    assert_eq!(renderer.gui_atlas_used_len(), 1);
+
+    // Foil potion: never enters resolved memo; its atlas slot is dropped at end_gui_frame.
+    let mut foil_potion = potion_stack("minecraft:healing", Some(0x00FF_00FF));
+    foil_potion.extra.as_deref_mut().unwrap().set_other(
+        "minecraft:enchantment_glint_override",
+        Some(sunrise_core::nbt::Tag::Byte(1)),
+    );
+    let _ = draw_with_memo(&renderer, &sprites, &foil_potion, 2.0, false);
+    assert_eq!(
+        renderer.gui_resolved_len(),
+        1,
+        "foil stack must not enter resolved memo"
+    );
+    assert_eq!(renderer.gui_atlas_used_len(), 2);
+
+    renderer.end_gui_frame();
+    assert_eq!(
+        renderer.gui_atlas_used_len(),
+        1,
+        "end_gui_frame must drop animated/foil slot while retaining static slot"
+    );
+    assert_eq!(
+        renderer.gui_resolved_len(),
+        1,
+        "static entry must survive end_gui_frame"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_memo_7_resource_reload_starts_with_empty_memo() {
+    let (root, renderer) = memo_fixture("gui-memo-7");
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+    let potion = potion_stack("minecraft:healing", Some(0x0012_3456));
+
+    let _ = draw_with_memo(&renderer, &sprites, &potion, 2.0, false);
+    assert_eq!(renderer.gui_resolved_len(), 1);
+
+    // Resource reload constructs a fresh ItemRenderer (`PackResources::load` / `ClientCore::finish`).
+    let data = crate::test_resources::item_data(
+        &root,
+        sunrise_world::native_load_context::DataLoadOrigin::ClientPreload,
+    )
+    .unwrap();
+    let reloaded = ItemRenderer::load(
+        &sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
+        &data,
+    )
+    .unwrap();
+    assert_eq!(reloaded.gui_resolved_len(), 0);
+    assert_eq!(reloaded.gui_resolved_hits(), 0);
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_memo_8_bounded_by_vanilla_atlas_capacity() {
+    let (root, renderer) = memo_fixture("gui-memo-8");
+    let sprites = dummy_hud_sprites(&["item/enchanted_book"]);
+    // Cap max texture size to 512 so at scale 4 (64px slots) capacity is 8x8 = 64 slots.
+    renderer
+        .max_texture_size
+        .store(512, std::sync::atomic::Ordering::Relaxed);
+
+    for i in 0..100 {
+        let potion = potion_stack("minecraft:healing", Some(i));
+        let _ = draw_with_memo(&renderer, &sprites, &potion, 4.0, false);
+        renderer.end_gui_frame();
+    }
+
+    let cap = renderer.gui_resolved_capacity();
+    assert_eq!(cap, 64, "512px atlas at scale 4 holds 8x8 = 64 slots");
+    assert!(
+        renderer.gui_resolved_len() <= cap,
+        "resolved memo len {} must not exceed vanilla atlas capacity {}",
+        renderer.gui_resolved_len(),
+        cap
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn gui_crossing_memo_cow_mutation_clone_eviction_reload_and_zero_damage() {
+    use mod_api::__private::parts_installation::item_key;
+    use sunrise_core::nbt::{Compound, JavaString, Tag};
+
+    struct DyedColorComp;
+    impl mod_api::Component for DyedColorComp {
+        type Value = i32;
+        fn id(&self) -> &str {
+            "minecraft:dyed_color"
+        }
+        fn decode(&self, value: &Tag) -> Option<i32> {
+            match value {
+                Tag::Int(v) => Some(*v),
+                _ => None,
+            }
+        }
+        fn encode(&self, value: i32) -> Tag {
+            Tag::Int(value)
+        }
+    }
+
+    let (root, renderer) = memo_fixture("gui-crossing-memo");
+    renderer
+        .max_texture_size
+        .store(512, std::sync::atomic::Ordering::Relaxed);
+
+    // Build an owned mod_api::ItemStack with a component patch.
+    let key = item_key(1);
+    let mut stack = mod_api::ItemStack::new(key, 1).unwrap();
+    let mut patch = Compound::new();
+    patch.insert(
+        JavaString::from("minecraft:dyed_color"),
+        Tag::Int(0x00FF_0000),
+    );
+    stack.set_components(patch).unwrap();
+
+    let arc1 = Arc::clone(
+        mod_api::__private::item_stack_components_arc(&stack)
+            .expect("stack with patch has Arc<Components>"),
+    );
+    let (_, extra1) = sunrise_items::item_data::decode_components_compound(arc1.as_nbt());
+    assert!(
+        renderer
+            .cached_gui_decoded_patch(&arc1, false, false, 4.0)
+            .is_none()
+    );
+    renderer.record_gui_decoded_patch(&arc1, false, extra1.clone(), false, 4.0);
+    assert_eq!(renderer.gui_decoded_patch_len(), 1);
+    assert_eq!(
+        Arc::strong_count(&arc1),
+        3,
+        "stack + local arc1 + memo guard hold strong refs"
+    );
+
+    // Clone shares the same Arc<Components> and hits the crossing memo.
+    let cloned = stack.clone();
+    let cloned_arc = mod_api::__private::item_stack_components_arc(&cloned).unwrap();
+    assert!(Arc::ptr_eq(&arc1, cloned_arc));
+    let hit = renderer
+        .cached_gui_decoded_patch(cloned_arc, false, false, 4.0)
+        .expect("clone must hit crossing memo");
+    assert_eq!(hit, extra1);
+    assert_eq!(renderer.gui_decoded_patch_hits(), 1);
+
+    // Explicit zero-damage flag stays distinct on the same Arc<Components>.
+    assert!(
+        renderer
+            .cached_gui_decoded_patch(&arc1, true, false, 4.0)
+            .is_none(),
+        "explicit zero-damage must not alias non-explicit-zero entry"
+    );
+    renderer.record_gui_decoded_patch(&arc1, true, extra1.clone(), false, 4.0);
+    assert_eq!(renderer.gui_decoded_patch_len(), 2);
+
+    // Mutating via set / remove / set_components / clear allocates a new Arc (or None)
+    // and misses the old cached entry.
+    stack.set(&DyedColorComp, 0x0000_FF00).unwrap();
+    let arc_set = mod_api::__private::item_stack_components_arc(&stack).unwrap();
+    assert!(!Arc::ptr_eq(&arc1, arc_set));
+    assert!(
+        renderer
+            .cached_gui_decoded_patch(arc_set, false, false, 4.0)
+            .is_none()
+    );
+
+    stack.remove(&DyedColorComp);
+    assert!(mod_api::__private::item_stack_components_arc(&stack).is_none());
+
+    let mut patch2 = Compound::new();
+    patch2.insert(
+        JavaString::from("minecraft:dyed_color"),
+        Tag::Int(0x0000_00FF),
+    );
+    stack.set_components(patch2).unwrap();
+    let arc2 = mod_api::__private::item_stack_components_arc(&stack).unwrap();
+    assert!(!Arc::ptr_eq(&arc1, arc2));
+    assert!(
+        renderer
+            .cached_gui_decoded_patch(arc2, false, false, 4.0)
+            .is_none()
+    );
+
+    stack.set_components(Compound::new()).unwrap();
+    assert!(mod_api::__private::item_stack_components_arc(&stack).is_none());
+
+    // Drop `cloned` so only `arc1` + memo guard remain; verify eviction drops the memo's Arc.
+    drop(cloned);
+    assert_eq!(Arc::strong_count(&arc1), 3); // arc1 + (false) guard + (true) guard
+    for i in 0..80 {
+        let mut s = mod_api::ItemStack::new(key, 1).unwrap();
+        let mut p = Compound::new();
+        p.insert(JavaString::from("minecraft:dyed_color"), Tag::Int(i));
+        s.set_components(p).unwrap();
+        let a = mod_api::__private::item_stack_components_arc(&s).unwrap();
+        renderer.record_gui_decoded_patch(a, false, None, false, 4.0);
+        renderer.end_gui_frame();
+    }
+    assert!(renderer.gui_decoded_patch_len() <= renderer.gui_resolved_capacity());
+    assert_eq!(
+        Arc::strong_count(&arc1),
+        1,
+        "eviction must drop memo's strong Arc<Components>"
+    );
+
+    // Verify dropping ItemRenderer (resource reload) drops all cached Arc<Components>.
+    let mut reload_stack = mod_api::ItemStack::new(key, 1).unwrap();
+    let mut rp = Compound::new();
+    rp.insert(JavaString::from("minecraft:dyed_color"), Tag::Int(0x123456));
+    reload_stack.set_components(rp).unwrap();
+    let reload_arc =
+        Arc::clone(mod_api::__private::item_stack_components_arc(&reload_stack).unwrap());
+    renderer.record_gui_decoded_patch(&reload_arc, false, None, false, 4.0);
+    drop(reload_stack);
+    assert_eq!(Arc::strong_count(&reload_arc), 2);
+    drop(renderer);
+    assert_eq!(
+        Arc::strong_count(&reload_arc),
+        1,
+        "dropping ItemRenderer on reload must release cached Arc<Components>"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
 fn glint_witness_26_3() -> Value {
     let path = std::env::var_os("SUNRISE_ITEM_GLINT_WITNESS")
         .map(PathBuf::from)
@@ -1772,6 +2572,336 @@ fn eid_83245_pose() -> Mat4 {
     p.scale(0.525, 0.525, 0.525);
     p.rotate_y(std::f32::consts::PI);
     p.to_glam()
+}
+
+/// A renderer over the glint fixture and the `item/book` sprite at `[0.25, 0.5]..[0.5, 0.75]`
+/// of the atlas, for the custom render type tests (#5786).
+fn render_setup_fixture(name: &str) -> (ItemRenderer, HashMap<String, Rect>) {
+    let root = fixture(name);
+    let data = crate::test_resources::item_data(
+        &root,
+        sunrise_world::native_load_context::DataLoadOrigin::ClientPreload,
+    )
+    .unwrap();
+    let renderer = ItemRenderer::load(
+        &sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
+        &data,
+    )
+    .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    let sprites = HashMap::from([(
+        "item/book".into(),
+        Rect {
+            u0: 0.25,
+            v0: 0.5,
+            u1: 0.5,
+            v1: 0.75,
+            w: 8,
+            h: 16,
+        },
+    )]);
+    (renderer, sprites)
+}
+
+/// A layer of `state`'s one quad drawn with `setup`, moved `x` blocks so its quads say which
+/// layer they are.
+fn custom_layer(plain: &LayerRender, setup: Option<mod_api::RenderSetup>, x: f32) -> LayerRender {
+    use sunrise_client_render::mod_pipelines::ResolvedRenderType;
+    LayerRender {
+        matrix: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
+        render_type: setup.map(|setup| {
+            let setup: &'static mod_api::RenderSetup = Box::leak(Box::new(setup));
+            ResolvedRenderType::Custom {
+                slot: 0,
+                setup,
+                mod_pipeline_slot: None,
+            }
+        }),
+        ..plain.clone()
+    }
+}
+
+fn render_setup() -> mod_api::RenderSetup {
+    let id = |text: &str| mod_api::Identifier::parse(text).unwrap();
+    mod_api::RenderSetup::new(id("test:render_type"), id("test:pipeline"))
+}
+
+/// The atlas UVs of the fixture's `item/book` quad (model UVs `[0, 0]`, `[0, 1]`, `[1, 1]`,
+/// `[1, 0]`).
+const BOOK_UV: [[f32; 2]; 4] = [[0.25, 0.5], [0.25, 0.75], [0.5, 0.75], [0.5, 0.5]];
+const BOOK_MODEL_UV: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+
+/// Every `TextureTransform` a custom render type can name maps to the matrix `RenderType.draw`
+/// sets (#5786): the three glint transforms at vanilla's scales 8, 0.5 and 0.16.
+#[test]
+fn every_texture_transform_maps_to_its_item_draw() {
+    use mod_api::TextureTransform as T;
+    assert_eq!(
+        item_texture_transform(T::Default),
+        Some(ItemTextureTransform::Default)
+    );
+    assert_eq!(
+        item_texture_transform(T::Offset([0.125, -0.25])),
+        Some(ItemTextureTransform::Offset([0.125, -0.25]))
+    );
+    assert_eq!(
+        item_texture_transform(T::Glint),
+        Some(ItemTextureTransform::Glint(8.0))
+    );
+    assert_eq!(
+        item_texture_transform(T::EntityGlint),
+        Some(ItemTextureTransform::Glint(0.5))
+    );
+    assert_eq!(
+        item_texture_transform(T::ArmorEntityGlint),
+        Some(ItemTextureTransform::Glint(0.16))
+    );
+}
+
+/// A custom render type's texture matrix reaches the submitted quads exactly (#5786): `Offset`
+/// moves the atlas UVs; a glint transform draws a glint-only pass whose atlas UVs are untouched
+/// and whose glint texture is sampled at `TextureTransform.setupGlintTexturing` of the model's own
+/// UVs at the transform's scale, in the world and in the GUI.
+#[test]
+fn a_render_types_texture_transform_reaches_the_submitted_quads() {
+    use mod_api::TextureTransform as T;
+    let (renderer, sprites) = render_setup_fixture("render-setup-transform");
+    let plain = state("item/book", FoilType::None, DisplayContext::Ground).layers[0].clone();
+    let submitted = |transform: T| {
+        let mut state = state("item/book", FoilType::None, DisplayContext::Ground);
+        state.layers = vec![custom_layer(
+            &plain,
+            Some(
+                render_setup()
+                    .use_lightmap(true)
+                    .texture_transform(transform),
+            ),
+            0.0,
+        )];
+        let mut quads: Vec<ItemQuad> = Vec::new();
+        state.submit(&renderer, &sprites, &NoHost, Mat4::IDENTITY, &mut quads);
+        assert_eq!(quads.len(), 1, "{transform:?}");
+        quads[0]
+    };
+
+    let default = submitted(T::Default);
+    assert_eq!(
+        (default.uv, default.foil, default.glint_scale),
+        (BOOK_UV, Foil::None, None)
+    );
+    let offset = submitted(T::Offset([0.125, -0.25]));
+    assert_eq!(
+        (offset.uv, offset.foil, offset.glint_scale),
+        (
+            [[0.375, 0.25], [0.375, 0.5], [0.625, 0.5], [0.625, 0.25]],
+            Foil::None,
+            None
+        )
+    );
+
+    let frame = Glint {
+        speed: 0.5,
+        alpha: 0.75,
+        millis: 55_000,
+        scale: Glint::ITEM_SCALE,
+    };
+    for (transform, scale) in [
+        (T::Glint, Glint::ITEM_SCALE),
+        (T::EntityGlint, Glint::ENTITY_SCALE),
+        (T::ArmorEntityGlint, Glint::ARMOR_SCALE),
+    ] {
+        let quad = submitted(transform);
+        assert_eq!(
+            (quad.uv, quad.foil_uv, quad.gui_glint_uv, quad.foil),
+            (BOOK_UV, BOOK_MODEL_UV, None, Foil::GlintOnly),
+            "{transform:?}"
+        );
+        assert_eq!(quad.glint_scale, Some(scale), "{transform:?}");
+        let expected = Glint { scale, ..frame };
+        assert_eq!(frame.for_item_quad(&quad).scale, scale, "{transform:?}");
+
+        let mut vertices = Vec::new();
+        let mut sink = WorldSink {
+            out: &mut vertices,
+            light: 0x20 | 0x30 << 8,
+            lights: None,
+            glint: Some(frame),
+            tier: 0,
+        };
+        sink.quad(quad);
+        assert_eq!(vertices.len(), 4, "{transform:?}");
+        for (i, vertex) in vertices.iter().enumerate() {
+            assert_eq!(
+                vertex.layer,
+                crate::gfx::GLINT_ONLY_OVERLAY,
+                "{transform:?}"
+            );
+            assert_eq!(vertex.uv, BOOK_UV[i], "{transform:?}");
+            assert_eq!(
+                vertex.glint_uv,
+                expected.uv(BOOK_MODEL_UV[i]),
+                "{transform:?} corner {i}"
+            );
+        }
+    }
+}
+
+/// `RenderSetup.useLightmap` reaches the submitted quads (#5786): without it the quad is marked
+/// as binding no lightmap and keeps the submission's packed light, and a world draw gives it the
+/// unlit `NO_LIGHTMAP` light instead of lightmap coordinates; with it the packed light is used
+/// as given, and a plain layer keeps the draw's light.
+#[test]
+fn a_render_type_without_a_lightmap_draws_its_quads_unlit() {
+    let (renderer, sprites) = render_setup_fixture("render-setup-lightmap");
+    let mut state = state("item/book", FoilType::None, DisplayContext::Ground);
+    let packed = 0x00A0_0050;
+    let plain = state.layers[0].clone();
+    let with_light = |layer: LayerRender| LayerRender {
+        submit_options: mod_api::SpecialModelSubmitOptions::default().with_packed_light(packed),
+        ..layer
+    };
+    state.layers = vec![
+        with_light(custom_layer(&plain, Some(render_setup()), 0.0)),
+        with_light(custom_layer(
+            &plain,
+            Some(render_setup().use_lightmap(true)),
+            1.0,
+        )),
+        custom_layer(&plain, None, 2.0),
+    ];
+
+    let mut quads: Vec<ItemQuad> = Vec::new();
+    state.submit(&renderer, &sprites, &NoHost, Mat4::IDENTITY, &mut quads);
+    assert_eq!(
+        quads
+            .iter()
+            .map(|q| (q.no_lightmap, q.packed_light))
+            .collect::<Vec<_>>(),
+        [(true, Some(packed)), (false, Some(packed)), (false, None)]
+    );
+
+    let draw_light = 0x20 | 0x30 << 8;
+    let mut vertices = Vec::new();
+    let mut sink = WorldSink {
+        out: &mut vertices,
+        light: draw_light,
+        lights: None,
+        glint: None,
+        tier: 0,
+    };
+    state.submit(&renderer, &sprites, &NoHost, Mat4::IDENTITY, &mut sink);
+    // Packed `0x00A0_0050` is block 0x50 and sky 0xA0: sky in the low byte, block in the next,
+    // and `light.z = 1` for exact coordinates.
+    let exact = 0xA0 | 0x50 << 8 | 1 << 16;
+    assert_eq!(
+        vertices.iter().map(|v| v.light).collect::<Vec<_>>(),
+        [[NO_LIGHTMAP; 4], [exact; 4], [draw_light; 4]].concat()
+    );
+}
+
+/// A glowing item's outline follows `RenderType.isOutline` and `RenderType.outline()` (#5786):
+/// a `NONE` layer, an `AFFECTS_OUTLINE` layer without its named texture bound, and one masked by
+/// a texture that is not the atlas add nothing; an `IS_OUTLINE` layer is drawn only into the
+/// outline; an `AFFECTS_OUTLINE` layer masked by an atlas sprite is outlined at its untransformed
+/// UVs; and when every layer is outlined as drawn the drawn vertices are the silhouette.
+#[test]
+fn a_glowing_items_outline_follows_each_layers_render_type() {
+    use mod_api::{OutlineProperty, RenderTypeTextureSource, SamplerAddress, SamplerFilter};
+    let (renderer, sprites) = render_setup_fixture("render-setup-outline");
+    let id = |text: &str| mod_api::Identifier::parse(text).unwrap();
+    let bound = |setup: mod_api::RenderSetup, name: &str, source: RenderTypeTextureSource| {
+        setup.with_texture(
+            name,
+            source,
+            SamplerFilter::Nearest,
+            SamplerAddress::ClampToEdge,
+        )
+    };
+    let atlas = || RenderTypeTextureSource::AtlasSprite(id("minecraft:item/book"));
+    let affects = |texture: Option<&str>| OutlineProperty::AffectsOutline {
+        texture: texture.map(String::from),
+    };
+    let mut state = state("item/book", FoilType::None, DisplayContext::Ground);
+    let plain = state.layers[0].clone();
+    state.layers = vec![
+        // 0: `NONE`.
+        custom_layer(&plain, Some(render_setup()), 0.0),
+        // 1: `IS_OUTLINE`.
+        custom_layer(
+            &plain,
+            Some(render_setup().outline(OutlineProperty::IsOutline)),
+            1.0,
+        ),
+        // 2: masked by the atlas.
+        custom_layer(
+            &plain,
+            Some(bound(render_setup(), "Sampler0", atlas()).outline(affects(None))),
+            2.0,
+        ),
+        // 3: no `Sampler0` bound.
+        custom_layer(&plain, Some(render_setup().outline(affects(None))), 3.0),
+        // 4: masked by a standalone texture.
+        custom_layer(
+            &plain,
+            Some(
+                bound(
+                    render_setup(),
+                    "Mask",
+                    RenderTypeTextureSource::StandaloneTexture(id("test:mask")),
+                )
+                .outline(affects(Some("Mask"))),
+            ),
+            4.0,
+        ),
+        // 5: no custom render type.
+        custom_layer(&plain, None, 5.0),
+        // 6: masked by the atlas, with a UV offset.
+        custom_layer(
+            &plain,
+            Some(
+                bound(render_setup(), "Sampler0", atlas())
+                    .outline(affects(None))
+                    .texture_transform(mod_api::TextureTransform::Offset([0.125, 0.0])),
+            ),
+            6.0,
+        ),
+    ];
+    // The layer a quad came from (its corners start at `x - 0.5`) and its UVs.
+    let drawn = |state: &ItemRenderState| {
+        let mut quads: Vec<ItemQuad> = Vec::new();
+        state.submit(&renderer, &sprites, &NoHost, Mat4::IDENTITY, &mut quads);
+        quads
+            .iter()
+            .map(|q| ((q.pos[0].x + 0.5) as u32, q.uv))
+            .collect::<Vec<_>>()
+    };
+    let moved = [[0.375, 0.5], [0.375, 0.75], [0.625, 0.75], [0.625, 0.5]];
+    assert_eq!(
+        drawn(&state),
+        [
+            (0, BOOK_UV),
+            (2, BOOK_UV),
+            (3, BOOK_UV),
+            (4, BOOK_UV),
+            (5, BOOK_UV),
+            (6, moved)
+        ],
+        "the colour draw leaves out the IS_OUTLINE layer"
+    );
+    let outlined = state
+        .outline_layers()
+        .expect("not every layer is outlined as drawn");
+    assert_eq!(
+        drawn(&outlined),
+        [(1, BOOK_UV), (2, BOOK_UV), (5, BOOK_UV), (6, BOOK_UV)],
+        "the outline: IS_OUTLINE and the atlas-masked layers, untransformed"
+    );
+
+    state.layers = vec![state.layers[2].clone(), state.layers[5].clone()];
+    assert!(
+        state.outline_layers().is_none(),
+        "atlas-masked layers are their own silhouette"
+    );
 }
 
 /// 26.3 parity: `Glint::uv` matches `TextureTransform.setupGlintTexturing` bit-for-bit.

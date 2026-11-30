@@ -1,10 +1,10 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
 
 #[cfg(test)]
 pub(crate) use super::server_side::native_entity_refs;
 
 #[cfg(feature = "client")]
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "blocks/beacon_cull_tests.rs"]
 pub(crate) mod beacon_cull_tests;
 #[cfg(feature = "client")]
@@ -12,7 +12,7 @@ pub(crate) mod beacon_cull_tests;
 #[path = "runtime/core_tests_client.rs"]
 pub(crate) mod core_tests_client;
 #[cfg(feature = "client")]
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "entities/crosshair_pick_tests.rs"]
 pub(crate) mod crosshair_pick_tests;
 #[cfg(feature = "client")]
@@ -45,6 +45,10 @@ pub(crate) mod highlight_tip_tests;
 pub(crate) mod initial_client_models_tests_client;
 #[cfg(feature = "client")]
 #[cfg(test)]
+#[path = "interface/menu_focus_tests.rs"]
+pub(crate) mod menu_focus_tests;
+#[cfg(feature = "client")]
+#[cfg(test)]
 #[path = "modding/mod_menu_decisions_tests.rs"]
 pub(crate) mod mod_menu_decisions_tests;
 #[cfg(feature = "client")]
@@ -71,6 +75,10 @@ pub(crate) mod native_key_mappings_tests;
 #[cfg(test)]
 #[path = "modding/native_level_sound_except_tests_client.rs"]
 pub(crate) mod native_level_sound_except_tests_client;
+#[cfg(feature = "client")]
+#[cfg(test)]
+#[path = "modding/native_movement_writes_client_tests.rs"]
+pub(crate) mod native_movement_writes_client_tests;
 #[cfg(feature = "client")]
 #[cfg(test)]
 #[path = "modding/native_scene_live_tests.rs"]
@@ -107,7 +115,7 @@ pub(crate) mod server_packs;
 #[path = "interface/tests/sign_chain_tests.rs"]
 pub(crate) mod sign_chain_tests;
 #[cfg(feature = "client")]
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "mobs/spawner_client_tick_tests.rs"]
 pub(crate) mod spawner_client_tick_tests;
 #[cfg(feature = "client")]
@@ -339,6 +347,11 @@ pub(crate) mod titles;
 pub(crate) mod startup_menu;
 
 #[cfg(feature = "client")]
+#[cfg(test)]
+#[path = "interface/startup_shader_options_tests.rs"]
+mod startup_shader_options_tests;
+
+#[cfg(feature = "client")]
 #[path = "interface/spectator.rs"]
 pub(crate) mod spectator;
 
@@ -363,10 +376,6 @@ pub(crate) mod pointer_capture;
 #[cfg(feature = "client")]
 #[path = "interface/play_keys.rs"]
 pub(crate) mod play_keys;
-
-#[cfg(feature = "client")]
-#[path = "interface/pad/mod.rs"]
-pub(crate) mod pad;
 
 #[path = "interface/options.rs"]
 pub(crate) mod options;
@@ -403,10 +412,6 @@ pub(crate) mod item_draw;
 #[cfg(feature = "client")]
 #[path = "interface/gui_entity.rs"]
 pub(crate) mod gui_entity;
-
-#[cfg(feature = "client")]
-#[path = "interface/extras.rs"]
-pub(crate) mod extras;
 
 #[path = "interface/dialogs.rs"]
 pub(crate) mod dialogs;

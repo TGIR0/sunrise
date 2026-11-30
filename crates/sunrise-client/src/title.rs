@@ -41,7 +41,7 @@ pub use buffet::State as BuffetEditor;
 pub use create_world::{DIFFICULTIES, WorldOptions};
 pub use flat::{FlatLayer, FlatSettings, State as FlatEditor};
 pub use onboarding::Onboarding;
-use preset_buttons::{ADDED_IDS, CREDITS_ID, credits_notice};
+use preset_buttons::{ADDED_IDS, CREDITS_KEY, credits_notice};
 use preset_editors::PresetEditorFactories;
 use world_toast::WorldToast;
 
@@ -354,6 +354,20 @@ pub enum Action {
         selected: Vec<String>,
     },
 }
+/// Identity of a widget focused by game-level keyboard/controller navigation on a [`Title`] screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavFocus {
+    Button(u8),
+    CreateField(u8),
+}
+
+/// Focus and input-mode state passed explicitly into [`Title::draw_with_items`] for widget tooltips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TooltipFocus {
+    pub nav: Option<NavFocus>,
+    pub keyboard_input: bool,
+}
+
 pub struct Title {
     rule_registry: std::sync::Arc<crate::gamerules::RuleRegistry>,
     /// The screen shown. Code here changes it through `set_mode` or `activate_mode`.
@@ -390,9 +404,6 @@ pub struct Title {
     warning_check: Cell<[f32; 4]>,
     /// The bottom notice's `PlainTextButton` as last drawn: x, y, width, height.
     credits_button: Cell<[f32; 4]>,
-    /// The main menu's own widgets a mod removed at `ScreenEvent.Init.Post`, by id
-    /// ([`Title::init_children`]): neither drawn, pressed nor focused until the next init.
-    removed_children: Vec<u8>,
     /// `Minecraft.allowsMultiplayer()` once the account's attributes are known.
     pub allows_multiplayer: bool,
     /// The packages in the mods folder (the Mods screen's rows): the main menu's added buttons
@@ -437,6 +448,9 @@ pub struct Title {
     pub onboarding_finished: bool,
     /// Focused button id, for keyboard navigation.
     pub focused_button: Option<u8>,
+    /// Cached `WorldCreationUiState.findResultFolder` result, recomputed on Create World entry and
+    /// name edits rather than per render frame.
+    create_result_folder: String,
     /// CreateWorldScreen's Experiments screen, over Create New World.
     experiments: RefCell<Option<experiments::ExperimentsScreen>>,
     /// ConfirmExperimentalFeaturesScreen, over Create New World.
@@ -454,6 +468,8 @@ pub struct Title {
     pack_validation: Option<(Vec<String>, PackScreen)>,
     /// The screen the failed selection came from, for the confirm's answer.
     pack_validation_from: PackScreen,
+    /// Last mouse click on a world row (`WorldListEntry.mouseClicked` 250 ms double-click).
+    last_world_click: Option<(usize, std::time::Instant)>,
 }
 /// The screen whose Done started a selection change: `onAbort` reopens it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -466,19 +482,22 @@ pub(crate) struct Button {
     y: f32,
     w: f32,
     label: String,
+    /// Structured label when the button comes from a translation key, preserving
+    /// translation identity for the widget collector and override table.
+    text: Option<Text>,
     enabled: bool,
     id: u8,
     icon: Option<(&'static str, f32)>,
     /// `SpriteIconButton.TextAndIcon`: the icon at the right end, the text
     /// centred in the room left of it.
     trailing: Option<(&'static str, f32)>,
-    /// Its job on the screen, for the controller (`widgets::Action`).
-    action: Option<crate::widgets::Action>,
 }
 impl Button {
-    fn does(mut self, action: crate::widgets::Action) -> Self {
-        self.action = Some(action);
-        self
+    fn display_text(&self) -> std::borrow::Cow<'_, Text> {
+        match &self.text {
+            Some(text) => std::borrow::Cow::Borrowed(text),
+            None => std::borrow::Cow::Owned(Text::literal(&self.label)),
+        }
     }
     /// `AbstractButton.extractDefaultLabel`: the label centred with a 2 px
     /// margin, and slid inside the button when it does not fit
@@ -487,63 +506,33 @@ impl Button {
     /// label on Create World, hi_in's Join Server in the Multiplayer footer).
     /// A button with a `trailing` icon is `SpriteIconButton.TextAndIcon`, whose
     /// label keeps clear of the icon: see [`Button::draw_label_at`].
+    #[cfg(test)]
     fn draw_label(&self, batch: &mut HudBatch, atlas: &HudAtlas, color: u32) {
         self.draw_label_at(batch, atlas, color, crate::hud_overlays::now_ms());
     }
 
-    /// [`Button::draw_label`] at `now_ms`. `SpriteIconButton.TextAndIcon`
-    /// (`extractContents`) hands the label to `acceptScrolling` with `left`
-    /// at the button's x plus 2, `right` at its x plus width minus the
-    /// sprite's width minus 4, and `centerX` at its x plus half its width: the
-    /// label slides inside that box when wider, and one that fits is moved
-    /// left until it ends where the icon's room begins. A plain button takes
-    /// its centre from the midpoint of the unreserved content bounds.
-    /// Controller glyph room narrows the fit and clip bounds, not the centre.
+    #[cfg(test)]
     fn draw_label_at(&self, batch: &mut HudBatch, atlas: &HudAtlas, color: u32, now_ms: i64) {
-        let room = if self.action.is_some() && self.enabled {
-            crate::widgets::action_glyph_room()
-        } else {
-            0.0
-        };
-        let left = self.x + 2.0;
-        let (center_x, right) = match self.trailing {
-            Some((_, size)) => (
-                self.x + (self.w / 2.0).floor(),
-                self.x + self.w - size - 4.0,
-            ),
-            None => {
-                let right = self.x + self.w - 2.0;
-                // `acceptScrollingWithDefaultCenter`: truncate the midpoint toward zero.
-                (((left + right) / 2.0).trunc(), right)
-            }
-        };
-        crate::ui::scrolling_text_around_at(
+        crate::ui::button_label_at(
             batch,
             atlas,
+            [self.x, self.y, self.w, 20.0],
             &Text::literal(&self.label),
-            center_x,
-            left + room,
-            right,
-            self.y,
-            self.y + 20.0,
-            now_ms,
-            color,
+            crate::ui::ButtonLabelLayout {
+                room: 0.0,
+                trailing_width: self.trailing.map(|(_, size)| size),
+                offset: None,
+                now_ms,
+                color,
+                glyph_scale: 1.0,
+            },
         );
     }
 }
 
-/// Java String.hashCode for text seeds (WorldOptions.parseSeed).
+/// WorldOptions.parseSeed.
 pub fn parse_seed(text: &str) -> Option<i64> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    Some(t.parse::<i64>().unwrap_or_else(|_| {
-        i64::from(
-            t.encode_utf16()
-                .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))),
-        )
-    }))
+    sunrise_server_files::seed_text::parse_seed(&text.encode_utf16().collect::<Vec<u16>>())
 }
 /// LevelSummary.createInfo: a hardcore world's mode in red (CommonColors.RED),
 /// else `gameMode.` + its GameType name, then commands and the version.
@@ -699,6 +688,26 @@ impl Title {
     pub fn activate_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.mode_activation = self.mode_activation.wrapping_add(1);
+        self.last_world_click = None;
+        self.refresh_create_result_folder();
+    }
+    /// Recompute the cached Create New World target folder from the current name (`findResultFolder`).
+    pub fn refresh_create_result_folder(&mut self) {
+        if let Mode::Create { name, .. } = &self.mode {
+            self.create_result_folder = self.target_folder(name);
+        }
+    }
+    /// Resolve a screen-space point to the [`Title`] widget identity at that point.
+    pub fn nav_focus_at(&self, w: f32, h: f32, pos: (f32, f32)) -> Option<NavFocus> {
+        if let Mode::Create { options, .. } = &self.mode
+            && let Some(field) = create_world::field_at(w, h, options.tab, pos)
+        {
+            return Some(NavFocus::CreateField(field));
+        }
+        self.buttons(w, h)
+            .into_iter()
+            .find(|b| crate::ui::hovered(pos, b.x, b.y, b.w, 20.0))
+            .map(|b| NavFocus::Button(b.id))
     }
     /// Which activation is shown, independent of the screen's layout or id.
     pub fn mode_activation(&self) -> u64 {
@@ -803,7 +812,6 @@ impl Title {
             message_lines: Cell::new(1),
             warning_check: Cell::new([0.0; 4]),
             credits_button: Cell::new([0.0; 4]),
-            removed_children: Vec::new(),
             allows_multiplayer: true,
             mods: 0,
             ban_queue: Default::default(),
@@ -826,6 +834,7 @@ impl Title {
             rules: RefCell::new(None),
             onboarding_finished: false,
             focused_button: None,
+            create_result_folder: String::new(),
             experiments: RefCell::new(None),
             confirm_experiments: RefCell::new(None),
             preparing: false,
@@ -833,6 +842,7 @@ impl Title {
             reopen_selected: None,
             pack_validation: None,
             pack_validation_from: PackScreen::DataPacks,
+            last_world_click: None,
         }
     }
     /// Retain additional repository sources across world-creation screens.
@@ -1809,9 +1819,6 @@ impl Title {
             seed,
             creative,
             day_time: 0,
-            health: 20.0,
-            food: 20,
-            saturation: 5.0,
             ..Level::default()
         };
         level.hardcore = options.hardcore;
@@ -2088,13 +2095,9 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             7 => icon("accessibility.onboarding.accessibility.button.narration"),
             _ => Narratable::button(b.label.clone(), rect, b.enabled),
         };
-        // TitleScreen.init adds the icon row after Minecraft Realms and before
-        // Options... and Quit Game, which Sunrise draws first.
-        narratable.order(match b.id {
-            5..=7 => 1,
-            2 | 3 => 2,
-            _ => 0,
-        })
+        // `main_buttons` already lists widgets in `TitleScreen.init` order:
+        // Singleplayer, Multiplayer, Realms, added buttons, icon row, Options..., Quit Game.
+        narratable
     }
 
     /// The `Tooltip` vanilla sets on a button of the open screen, as its key:
@@ -2183,6 +2186,25 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             *focus = 2;
         }
         changed
+    }
+    /// Whether the active title screen hosts a vanilla `TabNavigationBar`
+    /// (`CreateWorldScreen`, `RealmsConfigureWorldScreen`), whose `Ctrl+Tab`
+    /// runs before `Screen.keyPressed`'s focus Tab navigation.
+    pub fn has_tab_bar(&self) -> bool {
+        !self.preparing
+            && self.rules.borrow().is_none()
+            && self.experiments.borrow().is_none()
+            && self.confirm_experiments.borrow().is_none()
+            && matches!(self.mode, Mode::Create { .. } | Mode::Realms(_))
+    }
+    /// Whether the multiplayer server list (`JoinMultiplayerScreen` /
+    /// `ServerSelectionList`) is open, where `Shift+ArrowUp`/`Shift+ArrowDown`
+    /// reorders saved servers before focus arrow navigation.
+    pub fn is_multiplayer_list(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Multiplayer(crate::multiplayer::Screen::List { .. })
+        )
     }
     /// `TabNavigationBar.keyPressed`: with Ctrl held, a digit picks a tab and
     /// Tab steps to the next one, or to the previous with Shift. `None` for a
@@ -2279,16 +2301,44 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 return (Action::None, true, true);
             }
         }
-        if matches!(self.mode, Mode::Main) && !self.removed_children.contains(&CREDITS_ID) {
-            let [bx, by, bw, bh] = self.credits_button.get();
-            if (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y) {
+        if matches!(self.mode, Mode::Main) {
+            let credits_text = Text::translate(CREDITS_KEY, &[]);
+            if let Some([bx, by, bw, bh]) = crate::widgets::resolve_engine_input(
+                crate::widgets::WidgetBucket::Button,
+                Some(&credits_text),
+                None,
+                0,
+                self.credits_button.get(),
+                true,
+            ) && (bx..bx + bw).contains(&x)
+                && (by..by + bh).contains(&y)
+            {
                 return (Action::Credits, true, true);
             }
         }
+        let mut counts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         let hit = self
             .buttons(w, h)
             .into_iter()
-            .find(|b| b.enabled && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + 20.0)
+            .find(|b| {
+                let label = b.display_text();
+                let key = crate::widgets::stable_key_from_text(label.as_ref());
+                let occ = {
+                    let c = counts.entry(key).or_insert(0);
+                    let cur = *c;
+                    *c = cur.saturating_add(1);
+                    cur
+                };
+                crate::widgets::resolve_engine_input(
+                    crate::widgets::WidgetBucket::Button,
+                    Some(label.as_ref()),
+                    None,
+                    occ,
+                    [b.x, b.y, b.w, 20.0],
+                    b.enabled,
+                )
+                .is_some_and(|[bx, by, bw, bh]| x >= bx && x < bx + bw && y >= by && y < by + bh)
+            })
             .map(|b| b.id);
         if hit.is_some() {
             self.focused_button = hit;
@@ -2632,15 +2682,25 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     });
                 if let Some((index, world, (rx, ry))) = chosen {
                     *handled = true;
-                    // WorldListEntry.mouseClicked: the icon joins at once.
+                    // WorldListEntry.mouseClicked: the icon joins at once; clicking the
+                    // rest of an already-selected row joins only on a double click (250 ms),
+                    // not on a single click after keyboard/controller focus selected it.
                     let on_icon = (0.0..32.0).contains(&rx) && (0.0..32.0).contains(&ry);
+                    let double_click = *selected == Some(index)
+                        && self.last_world_click.is_some_and(|(last, at)| {
+                            last == index && at.elapsed() < std::time::Duration::from_millis(250)
+                        });
                     // WorldListEntry.canInteract: only a world that can be played joins.
-                    if (on_icon || *selected == Some(index)) && world.can_play() {
+                    if (on_icon || double_click) && world.can_play() {
+                        self.last_world_click = None;
                         return self.play(world);
                     }
+                    self.last_world_click = Some((index, std::time::Instant::now()));
                     if let Mode::Select { selected, .. } = &mut self.mode {
                         *selected = Some(index);
                     }
+                } else {
+                    self.last_world_click = None;
                 }
                 Action::None
             }
@@ -2824,6 +2884,23 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             _ => Action::None,
         }
     }
+    /// Whether a text field currently has focus on the title screen or any of
+    /// its subscreens (read-only equivalent of `has_caret_field() || focused_field().is_some()`).
+    pub fn has_text_field_focused(&self) -> bool {
+        if let Some(rules) = self.rules.borrow().as_ref() {
+            return rules.typing();
+        }
+        match &self.mode {
+            Mode::Select { .. } => self.search_focused,
+            Mode::Edit { focused: true, .. } => true,
+            Mode::Create { focus, .. } => matches!(*focus, 0 | 1),
+            Mode::Multiplayer(screen) => screen.has_focused_text(),
+            Mode::Realms(screen) => screen.has_focused_text(),
+            Mode::CreateFlat { flat, .. } => flat.page == flat::Page::Presets && flat.share_focused,
+            Mode::CreateBuffet { buffet, .. } => buffet.query_focused,
+            _ => false,
+        }
+    }
     /// The focused text field, its id and maximum length (copy and paste).
     pub fn focused_field(&mut self) -> Option<(crate::clipboard::FieldId, &mut String, usize)> {
         if self.rules.get_mut().is_some() {
@@ -2858,6 +2935,9 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         self.caret.get_mut().edit(id, value, max, f);
         if *value != before {
             self.search_changed();
+            if id == WORLD_NAME {
+                self.refresh_create_result_folder();
+            }
         }
         true
     }
@@ -2897,7 +2977,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         });
     }
     /// The focused field's box on screen.
-    fn focused_rect(&self, (w, h): (f32, f32)) -> Option<[f32; 4]> {
+    pub fn focused_rect(&self, (w, h): (f32, f32)) -> Option<[f32; 4]> {
         let x = (w / 2.0).floor() - 100.0;
         match &self.mode {
             Mode::Select { .. } if self.search_focused => Some([x, 21.0, 200.0, 20.0]),
@@ -3015,7 +3095,28 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         if let Some(id) = self.focused_button {
             let (w, h) = size;
             let buttons = self.buttons(w, h);
-            if let Some(b) = buttons.into_iter().find(|b| b.id == id && b.enabled) {
+            let mut counts: std::collections::HashMap<String, u32> =
+                std::collections::HashMap::new();
+            if let Some(b) = buttons.into_iter().find(|b| {
+                let label = b.display_text();
+                let key = crate::widgets::stable_key_from_text(label.as_ref());
+                let occ = {
+                    let c = counts.entry(key).or_insert(0);
+                    let cur = *c;
+                    *c = cur.saturating_add(1);
+                    cur
+                };
+                b.id == id
+                    && crate::widgets::resolve_engine_input(
+                        crate::widgets::WidgetBucket::Button,
+                        Some(label.as_ref()),
+                        None,
+                        occ,
+                        [b.x, b.y, b.w, 20.0],
+                        b.enabled,
+                    )
+                    .is_some()
+            }) {
                 let action = self.click_action(b.x, b.y, (w, h), Some(id), &mut true);
                 return (action, true);
             }
@@ -3374,6 +3475,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             return false;
         };
         self.search_focused = false;
+        self.last_world_click = None;
         if let Mode::Select { selected, .. } = &mut self.mode {
             *selected = Some(index);
         }
@@ -3391,13 +3493,37 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         self.rules.borrow().is_some().hash(&mut hasher);
         hasher.finish()
     }
+
+    /// Distinguishes sub-screens and overlays that share a `Title` `Mode::id()`.
+    pub fn sub_page_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.rules.borrow().is_some().hash(&mut hasher);
+        self.preparing.hash(&mut hasher);
+        self.pack_validation.is_some().hash(&mut hasher);
+        self.confirm_experiments
+            .borrow()
+            .is_some()
+            .hash(&mut hasher);
+        self.experiments.borrow().is_some().hash(&mut hasher);
+        match &self.mode {
+            Mode::CreateFlat { flat, .. } => std::mem::discriminant(&flat.page).hash(&mut hasher),
+            Mode::Realms(screen) => screen.subscreen_key().hash(&mut hasher),
+            _ => {}
+        }
+        hasher.finish()
+    }
     /// The keyboard's focus left a text field for another widget: the field
     /// loses the keys (`EditBox.setFocused(false)`).
     pub fn blur_field(&mut self) {
+        if let Some(rules) = self.rules.get_mut().as_mut() {
+            rules.blur_fields();
+        }
         match &mut self.mode {
             Mode::Select { .. } => self.search_focused = false,
             Mode::Edit { focused, .. } => *focused = false,
             Mode::Create { focus, .. } => *focus = 2,
+            Mode::CreateBuffet { buffet, .. } => buffet.query_focused = false,
             _ => {}
         }
     }

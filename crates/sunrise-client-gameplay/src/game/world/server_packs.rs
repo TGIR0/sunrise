@@ -525,8 +525,7 @@ impl crate::game::ClientGame<'_> {
         sunrise_client::widgets::begin_screen(|| {
             super::screen_info::confirm("pack_prompt", &title.plain(), &message.plain())
         });
-        let mut layout = prompt.layout(atlas, (w, h));
-        layout.declare_no();
+        let layout = prompt.layout(atlas, (w, h));
         layout.draw(batch, atlas, self.client.cursor, [&yes, &no]);
         self.draw_overlay_mounted_widgets(batch, "server_pack_prompt");
     }
@@ -592,6 +591,15 @@ impl crate::game::ClientGame<'_> {
                 },
             );
         }
+    }
+
+    pub(in crate::game) fn pack_prompt_press_child(&mut self, tag: u64) -> Result<bool> {
+        if self.client.server_packs.0.prompt.is_none() || tag > 1 {
+            return Ok(false);
+        }
+        self.play_audio_button_click();
+        self.answer_pack_prompt(tag == 0)?;
+        Ok(true)
     }
 
     /// A left click on the prompt: its answer when it hit a button.

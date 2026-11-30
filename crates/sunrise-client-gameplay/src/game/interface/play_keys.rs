@@ -40,6 +40,9 @@ impl crate::game::ClientGame<'_> {
             if let Some(slot) = VanillaMappingSlot::by_default_key(key)
                 && Self::tick_mapping(slot.definition().0)
             {
+                if slot.definition().0 == "key.drop" && self.has_control_down() {
+                    self.client.drop_stack_queued = true;
+                }
                 self.client.vanilla_mappings.click(slot);
                 return Ok(());
             }
@@ -66,7 +69,6 @@ impl crate::game::ClientGame<'_> {
         key: KeyCode,
         raw: KeyCode,
     ) -> Result<()> {
-        self.direct_craft_stop();
         // `CreativeModeInventoryScreen.keyPressed` clears `ignoreTextInput` on
         // every key, before it decides anything.
         self.client.creative_ignore_text = false;
@@ -107,7 +109,7 @@ impl crate::game::ClientGame<'_> {
                     self.capture(false);
                 }
                 Screen::Creative => {
-                    self.pad_clear_focus();
+                    self.clear_screen_focus();
                     self.mod_browser_closed();
                     self.common.carried = None;
                     self.set_screen_with(Screen::Playing, |g| g.close_creative_menu());
@@ -125,7 +127,7 @@ impl crate::game::ClientGame<'_> {
                     if self.client.screen == Screen::Inventory {
                         self.close_container_client();
                     } else {
-                        self.pad_clear_focus();
+                        self.clear_screen_focus();
                     }
                     self.client.pause_focus = None;
                     self.set_screen(Screen::Playing);
@@ -169,7 +171,9 @@ impl crate::game::ClientGame<'_> {
             _ if self.client.screen == Screen::Dead => {
                 let _ = self.death_key(key)?;
             }
-            _ if self.client.screen == Screen::Stats => self.stats_key(raw),
+            _ if self.client.screen == Screen::Stats => {
+                let _ = self.stats_key(raw);
+            }
             _ => {}
         }
         Ok(())
@@ -225,8 +229,8 @@ impl crate::game::ClientGame<'_> {
             }
         }
         while self.consume_mapping_click("key.drop") {
+            let all = self.has_control_down() || std::mem::take(&mut self.client.drop_stack_queued);
             if !self.own_player_is_spectator() && self.client.remote.is_some() {
-                let all = self.has_control_down() || self.input_takes_stack_drop();
                 self.remote_drop(all);
             }
         }

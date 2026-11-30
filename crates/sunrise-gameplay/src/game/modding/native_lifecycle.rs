@@ -3,10 +3,7 @@
 
 use sunrise_gameplay_common::game::native_lifecycle_common::OpenState;
 
-use super::{
-    execution_role::ExecutionRole,
-    scheduled_tasks::{ServerTask, dispose_pending_task, report_failure, run_all},
-};
+use super::scheduled_tasks::{ServerTask, dispose_pending_task, report_failure, run_all};
 use mod_api::{ScheduleError, TaskId};
 // Their old home, for mixin code that names them here.
 #[allow(unused_imports)]
@@ -17,6 +14,9 @@ pub(in crate::game) use mod_api::{
 impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn server_lifecycle_open_at(&mut self, epoch: WorldEpoch) {
         self.server.levels.0.active_closed = false;
+        if self.server.levels.0.incarnation(self.common.dim).is_none() {
+            self.server.levels.0.open_incarnation(self.common.dim);
+        }
         self.clear_composter_randoms();
         self.reset_entity_residency();
         self.common.entity_initialization = Default::default();
@@ -26,11 +26,7 @@ impl crate::game::ServerGame<'_> {
         self.clear_all_async_chunk_requests();
         self.close_all_saved_chunk_readers();
         self.close_all_detached_generators();
-        let authority = match self.common.options.execution_role {
-            ExecutionRole::Client => None,
-            ExecutionRole::IntegratedServer => Some(Authority::IntegratedServer),
-            ExecutionRole::DedicatedServer => Some(Authority::DedicatedServer),
-        };
+        let authority = self.common.options.execution_role.native_authority();
         self.common.native_lifecycle.begin_open_at(authority, epoch);
     }
 

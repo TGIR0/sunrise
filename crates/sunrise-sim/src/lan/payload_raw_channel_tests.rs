@@ -173,6 +173,7 @@ impl IPayloadHandler for FaultHandler {
         context: &mut dyn IPayloadContext,
     ) -> Result<(), mod_api::PayloadHandleError> {
         use std::sync::atomic::Ordering;
+        assert_eq!(context.connection_type(), mod_api::ConnectionType::Other);
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.fault {
             Some(Fault::Failed) => {
@@ -228,7 +229,9 @@ fn network_raw_failures_drop_only_the_failing_copy() {
             let transport =
                 Transport::capture(Side::Server, crate::raw_payloads::TEST_RECORD_OVERHEAD)
                     .unwrap();
-            transport.accept(&[]).unwrap();
+            transport
+                .accept_peer(&[], mod_api::ConnectionType::Other)
+                .unwrap();
             transport.finish_configuration().unwrap();
             let (sender, _) = PlayerSender::payload_executor_test_sender(transport.clone());
             let endpoint = Endpoint::server(sender);

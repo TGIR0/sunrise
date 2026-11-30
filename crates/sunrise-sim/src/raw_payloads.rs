@@ -16,7 +16,7 @@ pub use incoming::{Body, Classified, Failure, Incoming};
 mod endpoint;
 pub use endpoint::{
     Admission, ConfigurationTask, Endpoint, HostedAdmission, HostedEndpoint, HostedOutput,
-    HostedPreparedSend, Output, Prepared, PreparedSend,
+    HostedPreparedSend, Output, Prepared, PreparedSend, ValidatedBundle,
 };
 mod pairing;
 pub use pairing::PairingPayload;
@@ -324,6 +324,15 @@ impl Local {
         accepted: &[negotiation::Entry],
         side: Side,
     ) -> Result<Peer, String> {
+        self.freeze_peer(accepted, side, mod_api::ConnectionType::Sunrise)
+    }
+    /// Freeze sole-owner callbacks with the connection's negotiated peer kind.
+    pub fn freeze_peer(
+        self: &Arc<Self>,
+        accepted: &[negotiation::Entry],
+        side: Side,
+        connection_type: mod_api::ConnectionType,
+    ) -> Result<Peer, String> {
         let mut phases = [HashMap::new(), HashMap::new()];
         for entry in accepted {
             let receives = entry.flow() == Flow::Bidirectional
@@ -359,6 +368,7 @@ impl Local {
         Ok(Peer {
             local: self.clone(),
             side,
+            connection_type,
             phases,
             credit: None,
         })
@@ -369,6 +379,7 @@ impl Local {
 pub struct Peer {
     pub local: Arc<Local>,
     side: Side,
+    connection_type: mod_api::ConnectionType,
     phases: [HashMap<String, Option<PayloadReceiver>>; 2],
     // Declared last so owned table storage is released before its credits.
     credit: Option<(
@@ -377,6 +388,10 @@ pub struct Peer {
     )>,
 }
 impl Peer {
+    /// Whether this connection completed Sunrise's `sunrise:payloads` negotiation.
+    pub fn connection_type(&self) -> mod_api::ConnectionType {
+        self.connection_type
+    }
     fn owned_snapshot_bytes(&self) -> usize {
         // These immutable maps are constructed only by insertion in freeze: no
         // erasure/tombstones. Reuse the audited conservative fresh table model.

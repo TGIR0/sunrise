@@ -181,12 +181,11 @@ impl Fixture {
     }
 
     fn on(adapter: Option<wgpu::Adapter>, features: wgpu::Features) -> Option<Self> {
-        let Some(adapter) = adapter else {
-            eprintln!("Post destination test skipped: no GPU adapter");
-            return None;
-        };
+        let adapter = adapter?;
         if !adapter.features().contains(features) {
-            eprintln!("Post destination test skipped: the adapter lacks {features:?}");
+            crate::gfx::test_gpu::skip_or_fail(format_args!(
+                "post destination fixture needs {features:?}"
+            ));
             return None;
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -324,6 +323,7 @@ impl Fixture {
                 ..fixture_frame(&hud)
             },
             &Default::default(),
+            Default::default(),
             size,
             size,
             &[],
@@ -458,7 +458,7 @@ fn frame_clear_and_retained_history_apply_before_partial_post_writes() {
 }
 
 // Frame literal adapted from MIT Sunrise f700231 pack_uniforms.rs test API setup.
-fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
+pub(super) fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
     Frame {
         eye: glam::DVec3::ZERO,
         eye_rotation: [0.0; 2],

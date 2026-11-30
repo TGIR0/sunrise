@@ -28,7 +28,12 @@ impl crate::game::ServerGame<'_> {
         }
         let t = self.level_entity(id)?;
         if let Target::Mob(m) = t
-            && !self.common.mobs.iter().any(|x| x.id == m && x.alive())
+            && !self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .any(|x| x.core.id == m && x.alive())
         {
             return None;
         }
@@ -42,22 +47,36 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn camera_extra(&self, id: i32) -> Option<CameraExtra> {
         let id = u32::try_from(id).ok().filter(|&id| id != 0)?;
         let at = |v: Vec3| [v.x, v.y, v.z];
-        if let Some(t) = self.common.tnts.iter().find(|t| t.id == id) {
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == id) {
             return Some(CameraExtra {
-                position: at(t.position),
+                position: at(t.core.position),
                 rotation: [0.0; 2],
                 bounds: t.bounds(),
             });
         }
-        if let Some(f) = self.common.falling.iter().find(|f| f.id == id) {
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == id)
+        {
             // EntityType.FALLING_BLOCK: 0.98 x 0.98.
             let h = 0.49;
             return Some(CameraExtra {
-                position: at(f.position),
+                position: at(f.core.position),
                 rotation: [0.0; 2],
                 bounds: Aabb::new(
-                    Vec3::new(f.position.x - h, f.position.y, f.position.z - h),
-                    Vec3::new(f.position.x + h, f.position.y + 0.98, f.position.z + h),
+                    Vec3::new(
+                        f.core.position.x - h,
+                        f.core.position.y,
+                        f.core.position.z - h,
+                    ),
+                    Vec3::new(
+                        f.core.position.x + h,
+                        f.core.position.y + 0.98,
+                        f.core.position.z + h,
+                    ),
                 ),
             });
         }
@@ -82,22 +101,29 @@ impl crate::game::ServerGame<'_> {
             return true;
         }
         match self.level_entity(id) {
-            // Projectile.isPickable: the redirectable projectiles
-            // (`#redirectable_projectile`); ShulkerBullet's is `true`.
-            Some(t @ Target::Projectile(_)) => matches!(
-                self.target_type(t).as_str(),
-                "minecraft:fireball"
-                    | "minecraft:wind_charge"
-                    | "minecraft:breeze_wind_charge"
-                    | "minecraft:shulker_bullet"
-            ),
+            // Projectile.isPickable: the bound `#redirectable_projectile`
+            // (ShulkerBullet's is `true`, AbstractArrow's adds not in the ground).
+            Some(Target::Projectile(id)) => self
+                .entities
+                .projectiles
+                .iter()
+                .find(|p| p.core.id == id)
+                .is_some_and(|p| self.projectile_is_pickable(p)),
+            Some(Target::Trident(id)) => self
+                .entities
+                .tridents
+                .iter()
+                .find(|t| t.core.id == id)
+                .is_some_and(|t| self.trident_is_pickable(t)),
+            Some(Target::Rocket(_)) => self.rocket_is_pickable(),
             // LivingEntity: not removed. ArmorStand: not a marker.
             Some(Target::Mob(_)) => self.camera_state(id).is_some(),
             Some(Target::Stand(s)) => self
                 .common
+                .entities
                 .armor_stands
                 .iter()
-                .any(|a| a.id == s && !a.marker),
+                .any(|a| a.core.id == s && !a.marker),
             // BlockAttachedEntity, minecarts, boats, end crystals.
             Some(Target::Frame(_) | Target::Painting(_) | Target::Boat(_) | Target::Cart(_))
             | Some(Target::Crystal(_)) => true,
@@ -287,3 +313,5 @@ impl crate::game::ServerGame<'_> {
 }
 
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
+
+use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;

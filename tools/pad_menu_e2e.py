@@ -179,11 +179,38 @@ class Game:
         self.ctl(*self.launch, timeout=500)
 
     def ctl(self, *words, timeout=60):
-        r = subprocess.run([str(self.args.ctl), '--socket', str(self.socket), *map(str, words)],
+        words = list(map(str, words))
+        pad_reply = False
+        if words[:2] == ['pad', 'focus']:
+            words = ['window-focus', *words[2:]]
+        elif words[:1] == ['pad']:
+            words = ['chat', '/pad ' + ' '.join(words[1:])]
+            pad_reply = True
+        elif words[:1] == ['options'] and len(words) >= 2 and words[1] in (
+            'controller',
+            'controller-binds',
+            'controller-radial',
+        ):
+            target = {
+                'controller': 'controller',
+                'controller-binds': 'binds',
+                'controller-radial': 'radial',
+            }[words[1]]
+            words = ['chat', f'/pad open {target}']
+            pad_reply = True
+        r = subprocess.run([str(self.args.ctl), '--socket', str(self.socket), *words],
                            cwd=self.game_home, env=self.env, capture_output=True, text=True, timeout=timeout)
         data = json.loads(r.stdout or '{}')
         if r.returncode or data.get('error'):
             raise RuntimeError(f'{words}: {data}; {r.stderr}')
+        if pad_reply:
+            chat = data.get('chat') or []
+            if not chat:
+                raise RuntimeError(f'{words}: empty chat reply: {data}')
+            parsed = json.loads(chat[0])
+            if isinstance(parsed, dict) and parsed.get('error'):
+                raise RuntimeError(f'{words}: {parsed}')
+            return parsed
         return data
 
     def quit(self):
@@ -546,22 +573,22 @@ def settings_pages(args, name):
         game.title_buttons()
         game.pad('west')
         for page in ('video', 'sound', 'controls', 'keybinds', 'mouse', 'chat', 'accessibility', 'language', 'font',
-                     'packs', 'mods', 'graphics', 'graphics-advanced'):
+                     'packs', 'mods', 'sunrise'):
             game.ctl('options', page)
             time.sleep(SETTLE)
             game.wait_targets()
             menu = game.menu()
             check(menu['undeclared'] == [], f"undeclared on {page}: {menu['undeclared']}")
             check(declared(game).get('Done') is True, f'{page} declares {declared(game)}')
-        # A Graphics page's Done, drawn its own way, is pressed by B.
-        game.ctl('options', 'graphics')
+        # Sunrise Settings' Done, drawn its own way, is pressed by B.
+        game.ctl('options', 'sunrise')
         time.sleep(SETTLE)
         game.wait_targets()
         game.pad('down')
         before = game.rects()
         game.pad('east')
         game.wait_targets()
-        check(game.rects() != before, 'B did not press Done on Graphics')
+        check(game.rects() != before, 'B did not press Done on Sunrise Settings')
     finally:
         game.quit()
     return check.failures
@@ -1437,7 +1464,7 @@ VIBRATION_ABOUT = 'Rumble when something happens to you.'
 
 
 def controller_saved(game):
-    path = game.game_home / 'sunrise-controller.txt'
+    path = game.game_home / 'config' / 'sunrise-controller.txt'
     return path.read_text() if path.exists() else ''
 
 
@@ -1615,8 +1642,7 @@ def controller_settings_keys(args, name):
 
 
 OPTIONS_PAGES = ('main', 'video', 'sound', 'controls', 'keybinds', 'controller', 'controller-binds', 'controller-radial', 'mouse', 'chat',
-                 'accessibility', 'language', 'font', 'packs', 'mods', 'shader-packs', 'graphics', 'graphics-advanced',
-                 'graphics-hdr', 'extras', 'credits', 'sunrise', 'agent')
+                 'accessibility', 'language', 'font', 'packs', 'mods', 'shader-packs', 'extras', 'credits', 'sunrise', 'agent')
 # Screens allowed to draw no target, and why. The pad falls back to the crosshair on these.
 TARGETS_WAIT = 5
 
@@ -3833,7 +3859,7 @@ def pad_to(game, label, way, tries=30):
 def radial_editor(args, name):
     game = Game(args, name, world=True, seed=lambda home: (home / 'sunrise-controller.txt').write_text(RADIAL_SEED))
     check = Check()
-    saved = lambda: (game.game_home / 'sunrise-controller.txt').read_text()
+    saved = lambda: (game.game_home / 'config' / 'sunrise-controller.txt').read_text()
     pages = lambda: radial(game)['pages']
     enabled = lambda label: next((w.get('enabled') for w in game.widgets() if w.get('label') == label), None)
     try:
@@ -4745,7 +4771,7 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--game', type=Path, default=lab.cargo_target() / f'fast/sunrise-client{EXE}')
+    parser.add_argument('--game', type=Path, default=lab.cargo_target() / f'fast/sunrise-official{EXE}')
     parser.add_argument('--ctl', type=Path, default=lab.cargo_target() / f'fast/sunrise-ctl{EXE}')
     parser.add_argument('--resources', type=Path, default=ROOT / '.local/sunrise-client/26.3')
     parser.add_argument('--only', nargs='*', choices=sorted(CASES), help='run only these cases')

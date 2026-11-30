@@ -16,7 +16,7 @@ Wherever the game has a random stream a mod may draw from, you get a `&mut dyn R
 | The tree-grow hook's random | The tree's own random |
 | `GoalContext::random` | The mob's own random |
 | `host.with_random(\|rng\| ...)` on a restricted level host | The hook's live level stream |
-| `level.with_random(host, \|rng\| ...)` on a `LevelRef` | The named server level's live stream, even when parked |
+| `level.with_random(host, \|rng\| ...)` on a `LevelRef` | The named level's live stream (`ServerHost`, `ClientHost`, or `HostSide`) |
 
 A draw moves the game's own stream, in vanilla's order, so your draws shift vanilla's later ones
 exactly as a Java mod's would. You need no import to call these methods on a `dyn RandomSource`.
@@ -30,7 +30,7 @@ In a hook with a `LevelRandomHost`, `HitHost` or `LevelWriteHost`, draw from tha
 let level_roll = host.with_random(|rng| rng.next_int_bound(bound));
 ```
 
-With a `LevelRef` and a mutable `ServerHost`, draw from the named level:
+With a `LevelRef` and a mutable `ServerHost`, `ClientHost`, or `HostSide`, draw from the named level:
 
 ```rust,ignore
 let named_roll = level.with_random(host, |rng| rng.next_int_bound(bound));

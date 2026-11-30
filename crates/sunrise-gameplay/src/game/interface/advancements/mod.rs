@@ -159,7 +159,7 @@ impl adv::World for View<'_, '_> {
     }
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         let tags = TagSources {
-            pack_tags: self.0.server.world_tables.0.as_ref().map(|t| &t.pack_tags),
+            pack_tags: self.0.server.world_tables.0.as_ref().map(|t| &*t.pack_tags),
             items: self.0.items(),
             mob_data: self.0.res.mob_data(),
             damage: &self.0.health_resources.damage,
@@ -330,9 +330,10 @@ impl crate::game::ServerGame<'_> {
             Target::Player => self.player_entity(),
             Target::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| self.mob_entity(m))
                 .unwrap_or_default(),
             // A server's player: what its last `ServerboundPlayerInputPacket`
@@ -432,15 +433,16 @@ impl crate::game::ServerGame<'_> {
     ) -> EntityView {
         self.entity_view_asking(t, adv::facts_asked_in(predicate))
     }
-    /// [`Self::entity_view_asked`] with the holder's live scoreboard scores,
-    /// which `entity_scores` reads.
+    /// [`Self::entity_view_asked`] with the holder's live scoreboard scores for
+    /// `entity_scores`. A target without a holder name has an empty score map;
+    /// reading it does not assign an identity.
     pub(in crate::game::server_side) fn entity_view_scored(
-        &mut self,
+        &self,
         t: super::commands::Target,
         predicate: &Value,
     ) -> EntityView {
         let mut view = self.entity_view_asked(t, predicate);
-        view.scores = self.holder_name(t).map(|holder| {
+        let scores = self.existing_holder_name(t).map(|holder| {
             self.common
                 .score
                 .board
@@ -449,6 +451,7 @@ impl crate::game::ServerGame<'_> {
                 .map(|(objective, value)| (objective.name.clone(), value))
                 .collect()
         });
+        view.scores = Some(scores.unwrap_or_default());
         view
     }
     /// [`Self::entity_view_of`] with the player's records `asked` names.
@@ -622,15 +625,17 @@ impl crate::game::ServerGame<'_> {
         }
         let vehicle = state.riding.and_then(|id| {
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| Box::new(self.mob_entity(m)))
                 .or_else(|| {
                     self.common
+                        .entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
+                        .find(|b| b.core.id == id)
                         .map(|b| Box::new(self.boat_entity(b)))
                 })
         });
@@ -699,15 +704,16 @@ impl crate::game::ServerGame<'_> {
     ) -> EntityView {
         EntityView {
             kind: b.entity_type(),
-            position: [b.position.x, b.position.y, b.position.z],
+            position: [b.core.position.x, b.core.position.y, b.core.position.z],
             on_ground: b.ground.on_ground,
             passengers: self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .filter(|m| m.extra.mount == Some(b.id))
+                .filter(|m| m.extra.mount == Some(b.core.id))
                 .map(|m| self.mob_entity(m))
-                .chain(self.rider_entity(b.id))
+                .chain(self.rider_entity(b.core.id))
                 .collect(),
             ..Default::default()
         }
@@ -719,7 +725,7 @@ impl crate::game::ServerGame<'_> {
     ) -> EntityView {
         EntityView {
             kind: "minecraft:item".into(),
-            position: [e.position.x, e.position.y, e.position.z],
+            position: [e.core.position.x, e.core.position.y, e.core.position.z],
             on_ground: e.ground.on_ground,
             on_fire: e.fire_ticks > 0,
             ..Default::default()
@@ -759,21 +765,22 @@ impl crate::game::ServerGame<'_> {
 
         let passengers: Vec<EntityView> = self
             .common
+            .entities
             .mobs
             .iter()
-            .filter(|r| r.extra.mount == Some(m.id))
+            .filter(|r| r.extra.mount == Some(m.core.id))
             .map(|r| self.mob_entity(r))
-            .chain(self.rider_entity(m.id))
+            .chain(self.rider_entity(m.core.id))
             .collect();
         let nbt = self.common.adv.tree.tests_nbt().then(|| {
             let uuid = self
                 .common
                 .persist
                 .uuids
-                .get(&m.id)
+                .get(&m.core.id)
                 .copied()
                 .unwrap_or_default();
-            let raw = self.common.persist.raw.get(&m.id);
+            let raw = self.common.persist.raw.get(&m.core.id);
             let registry = Some(self.common.pack.assets.registry);
             let mut tag = sunrise_sim::entity_nbt::mob_to_nbt(
                 m,
@@ -790,21 +797,21 @@ impl crate::game::ServerGame<'_> {
         });
         let movement = (m.extra.mount.is_none()
             && m.rider.is_none()
-            && self.common.riding != Some(m.id)
+            && self.common.riding != Some(m.core.id)
             && self.server.lan.as_ref().is_none_or(|host| {
                 host.hub
                     .guests
                     .iter()
-                    .all(|guest| guest.vehicle != Some(m.id))
+                    .all(|guest| guest.vehicle != Some(m.core.id))
             }))
         .then_some(adv::MovementView {
-            per_tick: [m.velocity.x, m.velocity.y, m.velocity.z],
+            per_tick: [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z],
             fall_distance: m.fall_distance,
         });
         EntityView {
             movement,
             kind: m.kind.id.clone(),
-            position: [m.position.x, m.position.y, m.position.z],
+            position: [m.core.position.x, m.core.position.y, m.core.position.z],
             on_fire: m.fire_ticks > 0 && !m.mod_fire_immune,
             baby: m.is_baby(),
             on_ground: m.ground.on_ground,
@@ -1219,6 +1226,30 @@ impl crate::game::ServerGame<'_> {
         }
         self.recipe_unlocked(&rewards);
     }
+    /// `AdvancementRewards.loot` is a `HolderSet<LootTable>`: the tables a grant rolls, in order,
+    /// with a `#tag` entry resolved to its members in their order (a tag that is not bound
+    /// refused the advancement when the tree loaded). The grant and `ServerHost::advancement`
+    /// read the same list.
+    pub(in crate::game::server_side) fn reward_loot_tables(
+        &self,
+        rewards: &adv::Rewards,
+    ) -> Vec<String> {
+        let loot = self.server.server_loot.0.get();
+        rewards
+            .loot
+            .iter()
+            .flat_map(|entry| match entry.strip_prefix('#') {
+                Some(tag) => loot
+                    .as_ref()
+                    .and_then(|loot| loot.registry_tags("loot_table")?.get(&*adv::full(tag)))
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<String>>(),
+                None => vec![entry.clone()],
+            })
+            .collect()
+    }
     /// `AdvancementRewards.grant`: the experience, recipes, loot and function of
     /// a finished advancement, and the recipes it unlocked for the
     /// `recipe_unlocked` trigger, which the caller runs after its toast and
@@ -1242,24 +1273,7 @@ impl crate::game::ServerGame<'_> {
             .level
             .recipe_book
             .add_recipes(&server_world_stations!(self).recipe_index, &rewards);
-        // `AdvancementRewards.loot` is a `HolderSet<LootTable>`: ids, or a tag's members in order
-        // (a tag that is not bound refused the advancement when the tree loaded).
-        let loot = self.server.server_loot.0.get();
-        let tables: Vec<String> = a
-            .rewards
-            .loot
-            .iter()
-            .flat_map(|entry| match entry.strip_prefix('#') {
-                Some(tag) => loot
-                    .as_ref()
-                    .and_then(|loot| loot.registry_tags("loot_table")?.get(&*adv::full(tag)))
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect::<Vec<String>>(),
-                None => vec![entry.clone()],
-            })
-            .collect();
+        let tables = self.reward_loot_tables(&a.rewards);
         for table in &tables {
             // `LootContextParamSets.ADVANCEMENT_REWARD`: the rewarded player is
             // THIS_ENTITY and their position the ORIGIN.
@@ -1597,7 +1611,7 @@ impl crate::game::ServerGame<'_> {
         let lava = self
             .common
             .riding
-            .and_then(|id| self.common.mobs.iter().find(|m| m.id == id))
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
             .is_some_and(|m| m.fluids.in_lava);
         match (falling, self.common.adv.marks.fall) {
             (true, None) => {
@@ -1878,13 +1892,13 @@ impl crate::game::ServerGame<'_> {
                 Vec3::new(hi[0], hi[1], hi[2]),
             )
         };
-        for f in self.common.item_frames.iter() {
+        for f in self.common.entities.item_frames.iter() {
             offer(Some(Target::Frame(f.id)), aabb(f.bounds()));
         }
-        for p in self.common.paintings.iter() {
+        for p in self.common.entities.paintings.iter() {
             offer(Some(Target::Painting(p.id)), aabb(p.bounds()));
         }
-        for c in self.common.crystals.iter() {
+        for c in self.common.entities.crystals.iter() {
             offer(Some(Target::Crystal(c.id)), c.bounds());
         }
         let (t, _) = best?;
@@ -1899,8 +1913,16 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         Some(match t {
-            Target::Mob(id) => self.mob_entity(self.common.mobs.iter().find(|m| m.id == id)?),
-            Target::Boat(id) => self.boat_entity(self.common.boats.iter().find(|b| b.id == id)?),
+            Target::Mob(id) => {
+                self.mob_entity(self.common.entities.mobs.iter().find(|m| m.core.id == id)?)
+            }
+            Target::Boat(id) => self.boat_entity(
+                self.common
+                    .entities
+                    .boats
+                    .iter()
+                    .find(|b| b.core.id == id)?,
+            ),
             other => self.entity_view_of(other),
         })
     }
@@ -2017,7 +2039,7 @@ impl crate::game::ServerGame<'_> {
             self.trigger_item_entity("minecraft:thrown_item_picked_up_by_entity", stack, &me);
             me
         } else if let Some(id) = self.mob_by_uuid(thrower) {
-            let Some(m) = self.common.mobs.iter().find(|m| m.id == id) else {
+            let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
                 return;
             };
             self.mob_entity(m)
@@ -2418,9 +2440,10 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn trigger_started_riding(&mut self, vehicle: u32) {
         let mounts: Vec<(u32, Option<u32>)> = self
             .common
+            .entities
             .mobs
             .iter()
-            .map(|m| (m.id, m.extra.mount))
+            .map(|m| (m.core.id, m.extra.mount))
             .collect();
         let aboard = super::boarding::passenger_vehicles(vehicle, &mounts);
         self.for_each_player(|g| {

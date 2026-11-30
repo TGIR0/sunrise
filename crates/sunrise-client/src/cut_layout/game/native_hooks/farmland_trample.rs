@@ -317,8 +317,7 @@ pub(crate) mod tests {
                     player.place(start);
                     player.first_good = start;
                     let mut body =
-                        PlayerMotion::new(game.motion, Vec3::new(start[0], start[1], start[2]))
-                            .unwrap();
+                        PlayerMotion::new(game.motion, Vec3::new(start[0], start[1], start[2]));
                     body.fall_distance = 6.0;
                     player.motion = Some(Box::new(body));
                     let health = player.health;
@@ -367,9 +366,9 @@ pub(crate) mod tests {
                         }
                     }
                     mob.fall_distance = 6.0;
-                    mob.velocity.y = -0.5;
+                    mob.core.velocity.y = -0.5;
                     let health = mob.health;
-                    game.mobs.push(mob);
+                    game.entities.mobs.push(mob);
                     game.entity_section_joined(LANDING, [1.5, 64.125, 1.5]);
                     health
                 };
@@ -381,10 +380,10 @@ pub(crate) mod tests {
                         0.0,
                     );
                     other.no_ai = true;
-                    game.mobs.push(other);
+                    game.entities.mobs.push(other);
                     game.entity_section_joined(id, [x, LANDING_Y, 1.5]);
                 }
-                let drops = game.dropped.len();
+                let drops = game.entities.dropped.len();
                 if player {
                     game.tick_lan_packets();
                     let guest = game.server.lan.as_ref().unwrap().hub.guest(1).unwrap();
@@ -408,14 +407,14 @@ pub(crate) mod tests {
                     game.tick_creature_entities().unwrap();
                 }
                 if choice == Choice::Cancel {
-                    assert_eq!(game.dropped.len(), drops);
+                    assert_eq!(game.entities.dropped.len(), drops);
                 } else if choice == Choice::CancelAndBreakCrop {
                     assert!(
-                        game.dropped.len() > drops,
+                        game.entities.dropped.len() > drops,
                         "destroying the crop in a cancelling trample listener spawns its drops"
                     );
                     assert!(
-                        game.dropped[drops..]
+                        game.entities.dropped[drops..]
                             .iter()
                             .any(|item| item.stack.item.as_ref() == "minecraft:wheat_seeds")
                     );
@@ -425,7 +424,7 @@ pub(crate) mod tests {
                     (g.position[1], g.health)
                 } else {
                     let m = game.mob_object(LANDING).unwrap();
-                    (m.position.y, m.health)
+                    (m.core.position.y, m.health)
                 };
                 let stone = reg.default_state("minecraft:stone").unwrap();
                 let floor = if converted {
@@ -463,8 +462,8 @@ pub(crate) mod tests {
                     );
                 }
                 assert_eq!(landing_y, y_after);
-                assert_eq!(game.mob_object(OTHER).unwrap().position.y, y_after);
-                assert_eq!(game.mob_object(OUTSIDE).unwrap().position.y, LANDING_Y);
+                assert_eq!(game.mob_object(OTHER).unwrap().core.position.y, y_after);
+                assert_eq!(game.mob_object(OUTSIDE).unwrap().core.position.y, LANDING_Y);
                 assert_eq!(
                     health,
                     initial_health - damage,
@@ -804,9 +803,9 @@ pub(crate) mod tests {
                         mob.ai.goals = Default::default();
                         mob.ai.targets = Default::default();
                         mob.fall_distance = 6.0;
-                        mob.velocity.y = -0.5;
+                        mob.core.velocity.y = -0.5;
                         let initial_health = mob.health;
-                        game.mobs.push(mob);
+                        game.entities.mobs.push(mob);
                         game.entity_section_joined(LANDING, [1.5, 64.125, 1.5]);
 
                         game.tick_creature_entities().unwrap();
@@ -831,7 +830,7 @@ pub(crate) mod tests {
                         let [wx, wy, wz] = LISTENER_WRITE;
                         assert_eq!(game.world.block(wx, wy, wz), stone);
                         let landed = game.mob_object(LANDING).unwrap();
-                        assert_eq!(landed.position.y, 64.0);
+                        assert_eq!(landed.core.position.y, 64.0);
                         assert_eq!(landed.health, initial_health - 3.0);
                     })
                 })

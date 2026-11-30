@@ -1,6 +1,11 @@
 pub use crate::game_facade::*;
+
+#[cfg(feature = "parity-fixtures")]
+include!(concat!(env!("OUT_DIR"), "/parity_fixtures.rs"));
 #[cfg(test)]
-pub(crate) use resource_load::{load_resources, load_resources_skip_lang, load_resources_uncached};
+pub(crate) use resource_load::load_resources_skip_lang;
+#[cfg(any(test, feature = "parity-fixtures"))]
+pub(crate) use resource_load::{load_resources, load_resources_uncached};
 #[cfg(all(test, feature = "client"))]
 pub(crate) use sunrise_client_gameplay::game::client_side::test_key_codes::{
     drop_held_behind_dialog, gameplay_has_keyboard, glfw_button, glfw_modifiers, keyboard_button,
@@ -30,6 +35,9 @@ mod native_player_post_effects_tests;
 #[cfg(all(test, feature = "client"))]
 #[path = "game/interface/pack_layer_frame_tests.rs"]
 mod pack_layer_frame_tests;
+#[cfg(all(test, feature = "client"))]
+#[path = "game/interface/pack_tag_id_frame_tests.rs"]
+mod pack_tag_id_frame_tests;
 #[cfg(test)]
 #[path = "game/modding/quiet_write_tests.rs"]
 mod quiet_write_tests;
@@ -86,7 +94,7 @@ mod attachment_instruction_bench;
 #[cfg(test)]
 #[path = "game/modding/baked_model_keys_tests.rs"]
 mod baked_model_keys_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "game/blocks/block_entity_reach_draw_tests.rs"]
 pub(crate) mod block_entity_reach_draw_tests;
 #[cfg(test)]
@@ -131,6 +139,9 @@ mod crop_grow_tests;
 #[cfg(test)]
 #[path = "game/entities/cushion_refind_tests.rs"]
 mod cushion_refind_tests;
+#[cfg(test)]
+#[path = "game/modding/data_map_daily_proofs_tests.rs"]
+mod data_map_daily_proofs_tests;
 #[cfg(test)]
 #[path = "game/modding/declared_vegetation_tests.rs"]
 mod declared_vegetation_tests;
@@ -221,7 +232,7 @@ mod lightning_item_tests;
 #[cfg(test)]
 #[path = "game/entities/mannequin_save_tests.rs"]
 mod mannequin_save_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "game/mobs/mob_discard_tests.rs"]
 mod mob_discard_tests;
 #[cfg(test)]
@@ -370,6 +381,9 @@ mod orb_merge_tests;
 #[path = "game/entities/orb_score_store_tests.rs"]
 mod orb_score_store_tests;
 #[cfg(test)]
+#[path = "game/modding/payload_bundle_end_to_end_tests.rs"]
+mod payload_bundle_end_to_end_tests;
+#[cfg(test)]
 #[path = "game/items/player_destroy_item_tests.rs"]
 mod player_destroy_item_tests;
 #[cfg(test)]
@@ -411,7 +425,7 @@ mod spawn_yaw_tests;
 #[cfg(test)]
 #[path = "game/interface/stand_equipment_change_tests.rs"]
 mod stand_equipment_change_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "game/entities/stand_low_health_tests.rs"]
 mod stand_low_health_tests;
 #[cfg(test)]
@@ -579,7 +593,9 @@ pub(crate) fn run_with(
                 log::error!("Sunrise: {error}");
                 #[cfg(feature = "client")]
                 {
-                    let settings = Settings::load(&sunrise_gameplay_common::game::options_path());
+                    let mut settings =
+                        Settings::load(&sunrise_gameplay_common::game::options_path());
+                    settings.apply_render_override_gate(false);
                     return no_resources::show(&vanilla_root, &settings);
                 }
             }
@@ -597,6 +613,11 @@ pub(crate) fn run_with(
     options
         .mods
         .select(&std::env::current_dir()?, &early_settings.mods.enabled);
+    // Reconcile again once selected content packages are known so content dependents also keep
+    // their required built-ins enabled during startup admission.
+    options
+        .mods
+        .capture_code_switches(&early_settings.mods.disabled);
     mods::validate_startup_packages(&options.mods)?;
     let jar_store = sunrise_level::logging::game_home().join("jars");
     let admission = options.mods.admit_startup_packages(&jar_store)?;
@@ -704,6 +725,11 @@ pub(crate) fn run_with(
         #[cfg(feature = "client")]
         mods_client::register_particles(options.execution_role)?;
         mods::freeze_declarations();
+    }
+    #[cfg(feature = "client")]
+    if options.execution_role.is_client() {
+        let render_overrides = mods_client::register_render_controls(options.execution_role);
+        early_settings.apply_render_override_gate(render_overrides);
     }
     // Minecraft.<init>: read the last start's flag, then mark this one as not
     // finished until onGameLoadFinished. A dedicated server has no options.txt.
@@ -870,6 +896,15 @@ pub(crate) fn run_with(
     )
 }
 
+#[cfg(all(test, feature = "client", not(feature = "test-support")))]
+#[path = "game/modding/native_item_places_test_support.rs"]
+pub(crate) mod native_item_places_test_support;
+
+#[cfg(all(feature = "test-support", feature = "client"))]
+#[path = "game/modding/native_item_places_test_support.rs"]
+#[doc(hidden)]
+pub mod native_item_places_test_support;
+
 #[path = "game/server_side.rs"]
 #[doc(hidden)]
 pub mod server_side;
@@ -886,11 +921,11 @@ pub(crate) use server_side::{
 #[doc(hidden)]
 pub mod transactions;
 
-#[cfg(all(test, feature = "client"))]
+#[cfg(all(any(test, feature = "parity-fixtures"), feature = "client"))]
 #[path = "game/runtime/resource_load.rs"]
 #[doc(hidden)]
 pub mod resource_load;
-#[cfg(all(test, not(feature = "client")))]
+#[cfg(all(any(test, feature = "parity-fixtures"), not(feature = "client")))]
 #[path = "game/runtime/resource_load_server_tests.rs"]
 #[doc(hidden)]
 pub mod resource_load;
@@ -1058,7 +1093,7 @@ pub mod fireworks;
 #[doc(hidden)]
 pub mod closest_space;
 
-#[cfg(all(test, feature = "client"))]
+#[cfg(all(any(test, feature = "parity-fixtures"), feature = "client"))]
 #[path = "game/client_side.rs"]
 #[doc(hidden)]
 pub mod client_side;

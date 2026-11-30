@@ -547,9 +547,8 @@ impl crate::game::ClientGame<'_> {
     ) -> (i32, i32, i32, i32) {
         (width as i32 / 2 - 100, height as i32 - 40, 200, 20)
     }
-    /// The Leave Bed button's draws. It registers as a button
-    /// (`widgets::record`), so the pad's and the keyboard's focus reach it (the
-    /// pad's starts on it) and `sunrise-ctl click-button` finds it.
+    /// The Leave Bed button's draws; `screen_draw::button` registers it as a button so
+    /// keyboard focus and `sunrise-ctl click-button` reach it.
     pub(in crate::game::client_side) fn leave_bed_draws(
         m: &Measure,
         mouse: (i32, i32),
@@ -559,11 +558,6 @@ impl crate::game::ClientGame<'_> {
             "multiplayer.stopSleeping",
             "Leave Bed",
         ));
-        sunrise_client::widgets::record(
-            &label.plain(),
-            [x as f32, y as f32, w as f32, h as f32],
-            true,
-        );
         let mut button = Vec::new();
         sunrise_client::screen_draw::button(
             &mut button,
@@ -602,6 +596,45 @@ impl crate::game::ClientGame<'_> {
         } else {
             self.local_chat_line(text, Some(SYSTEM_INDICATOR), ChatSource::Client);
         }
+    }
+    /// `chat_line` for a line the calling mod keeps under `tag` (its own keys): a line it added
+    /// under `tag` takes `text` in place, keeping its position, and is logged and counted for
+    /// the control socket like a new line; otherwise the line is added as `chat_line` adds it.
+    /// Outside a mod's call it is a plain `chat_line`. (The Chat option never hides it:
+    /// `ChatAbilities::shows` lets the client's own lines through.)
+    pub(in crate::game) fn chat_line_tagged(&mut self, tag: &str, text: Text) {
+        let Some(owner) = mod_api::content::crash::current_native_mod() else {
+            self.chat_line(text);
+            return;
+        };
+        let ticks = self.visual_ticks();
+        let focused = self.client.screen == Screen::Chat;
+        let plain = text.plain();
+        if self.client.chat_ui.chat.replace_keyed(
+            &self.client.gui.atlas,
+            owner,
+            tag,
+            text.clone(),
+            ticks,
+            focused,
+        ) {
+            self.record_received_chat(plain);
+            return;
+        }
+        self.client.chat_ui.chat.set_next_key(owner, tag);
+        self.chat_line(text);
+        self.client.chat_ui.chat.clear_next_key();
+    }
+    /// Removes the calling mod's lines kept under `tag` from the chat and its history; how many
+    /// went. Another mod's lines are never touched.
+    pub(in crate::game) fn chat_remove_tagged(&mut self, tag: &str) -> usize {
+        let Some(owner) = mod_api::content::crash::current_native_mod() else {
+            return 0;
+        };
+        self.client
+            .chat_ui
+            .chat
+            .remove_keyed(&self.client.gui.atlas, owner, tag)
     }
     /// A client-side system message written directly to `ui.chat`.
     pub fn client_system_message(&mut self, text: Text) {
@@ -851,6 +884,42 @@ impl crate::game::ClientGame<'_> {
         let amount = amount.clamp(-1.0, 1.0) * if shift { 1.0 } else { 7.0 };
         self.client.chat_ui.chat.scroll_by(amount as i32, true);
     }
+    pub(in crate::game) fn chat_press_child(
+        &mut self,
+        tag: u64,
+        mapped_cursor: (f32, f32),
+    ) -> bool {
+        match tag {
+            1 => {
+                if self.client.chat_ui.in_bed_chat && self.common.sleeping.is_some() {
+                    self.remote_stop_sleeping();
+                    true
+                } else {
+                    false
+                }
+            }
+            0 => {
+                let m = Measure(&self.client.gui.atlas.font);
+                let c = Commands {
+                    dispatcher: chat_tree(&self.client.remote),
+                    registries: &self.common.ui.registries,
+                };
+                let Some(screen) = self.client.chat_ui.chat_screen.as_mut() else {
+                    return false;
+                };
+                let (x, y) = (f64::from(mapped_cursor.0), f64::from(mapped_cursor.1));
+                let double_click = screen.live_double_click(x, y);
+                if screen.click(&m, &c, x, y, double_click) {
+                    self.notify_chat_suggestion_completion();
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
     pub fn chat_click(&mut self) -> bool {
         let cursor = self.client.cursor;
         let height = self.client.renderer.0.as_ref().map_or(720.0, |r| {
@@ -1099,8 +1168,7 @@ impl crate::game::ClientGame<'_> {
         let (w, h) = (batch.width, batch.height);
         sunrise_client::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
         let labels = prompt.button_keys().map(|key| Text::translate(key, &[]));
-        let mut layout = self.link_prompt_layout(prompt, (w, h));
-        layout.declare_no(2);
+        let layout = self.link_prompt_layout(prompt, (w, h));
         layout.draw(batch, atlas, self.client.cursor, &labels);
         self.draw_overlay_mounted_widgets(batch, "link_prompt");
     }
@@ -1113,6 +1181,22 @@ impl crate::game::ClientGame<'_> {
         if yes {
             super::packs::open_uri(&prompt.url);
         }
+    }
+    pub(in crate::game) fn link_prompt_press_child(&mut self, tag: u64) -> bool {
+        let Some(prompt) = self.client.link_prompt.clone() else {
+            return false;
+        };
+        let button = tag as usize;
+        if button > 2 {
+            return false;
+        }
+        self.play_audio_button_click();
+        if button == LINK_COPY {
+            use sunrise_client::clipboard::Clipboard;
+            self.client.clipboard.0.set(&prompt.url);
+        }
+        self.answer_link_prompt(button == LINK_YES);
+        true
     }
     pub(in crate::game::client_side) fn link_prompt_click(&mut self) -> bool {
         let Some(prompt) = self.client.link_prompt.clone() else {
@@ -1300,14 +1384,18 @@ impl crate::game::ClientGame<'_> {
             .map_or(0, |t| t.elapsed().as_millis() as u64);
         let draws = screen.draw(&m, mouse, blink, background);
         self.client.chat_ui.chat_screen = Some(screen);
-        let tooltip = sunrise_client::screen_draw::paint(batch, &self.client.gui.atlas, &draws);
+        let tooltip = sunrise_client::widgets::with_native_action(0, || {
+            sunrise_client::screen_draw::paint(batch, &self.client.gui.atlas, &draws)
+        });
         if in_bed {
             let (w, h) = (batch.width, batch.height);
             let rect = self
                 .built_chat(w, h)
                 .map_or_else(|| Self::leave_bed_button(w, h), |l| l.leave_bed);
             let button = Self::leave_bed_draws(&m, mouse, rect);
-            let _ = sunrise_client::screen_draw::paint(batch, &self.client.gui.atlas, &button);
+            let _ = sunrise_client::widgets::with_native_action(1, || {
+                sunrise_client::screen_draw::paint(batch, &self.client.gui.atlas, &button)
+            });
         }
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Foreground);
         sunrise_client::screen_draw::paint_tooltip(batch, &self.client.gui.atlas, &draws, tooltip);
@@ -2116,8 +2204,8 @@ pub(in crate::game) mod tests {
         use super::super::key_focus;
         use std::collections::HashMap;
         use sunrise_client::{
+            focus_nav::{FocusDir, focus_step_strict},
             font::Font,
-            gamepad::{Button, focus_step_strict},
             widgets::Kind,
         };
         // The missing-glyph metrics measure without game assets.
@@ -2158,6 +2246,15 @@ pub(in crate::game) mod tests {
         crate::game::ClientGame::leave_bed_draws(&m, (0, 0), (x, y, w, h));
         sunrise_client::widgets::end_frame(u64::MAX);
 
+        let bed_rect = [x as f32, y as f32, w as f32, h as f32];
+        assert_eq!(
+            sunrise_client::widgets::last()
+                .iter()
+                .filter(|w| [w.x, w.y, w.w, w.h] == bed_rect)
+                .count(),
+            1,
+            "Leave Bed is recorded exactly once through screen_draw::button"
+        );
         let targets = key_focus::drawn_targets();
         let bed = targets
             .iter()
@@ -2172,10 +2269,9 @@ pub(in crate::game) mod tests {
             .find(|t| t.kind == Kind::Field)
             .expect("the chat box is a focus target");
         let rects: Vec<_> = targets.iter().map(|t| t.rect).collect();
-        let step =
-            |from: [f32; 4], button| focus_step_strict(from, button, &rects).map(|i| targets[i]);
-        assert_eq!(step(field.rect, Button::DPadUp), Some(bed));
-        assert_eq!(step(bed.rect, Button::DPadDown), Some(field));
+        let step = |from: [f32; 4], dir| focus_step_strict(from, dir, &rects).map(|i| targets[i]);
+        assert_eq!(step(field.rect, FocusDir::Up), Some(bed));
+        assert_eq!(step(bed.rect, FocusDir::Down), Some(field));
     }
 }
 

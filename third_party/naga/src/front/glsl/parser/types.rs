@@ -11,8 +11,47 @@ use crate::{
         Error, ErrorKind, Frontend, Result,
     },
     proc::LayoutErrorInner,
-    AddressSpace, ArraySize, Handle, Span, Type, TypeInner,
+    AddressSpace, ArraySize, Handle, Span, StructMember, Type, TypeInner,
 };
+
+impl Frontend {
+    /// How deeply `ty` nests arrays and structs: 0 for a type with neither, one more than its
+    /// base for an array, one more than its deepest member for a struct. A type not registered
+    /// with [`Self::set_type_depth`] has none of either.
+    pub(in crate::front::glsl) fn type_depth(&self, ty: Handle<Type>) -> u32 {
+        self.type_depths.get(&ty).copied().unwrap_or(0)
+    }
+
+    /// Records `ty`'s nesting depth, refusing a type deeper than
+    /// [`MAX_RECURSION_DEPTH`](super::super::MAX_RECURSION_DEPTH) with
+    /// [`ErrorKind::RecursionLimitExceeded`] at `meta`. Every type that is built from another
+    /// goes through here, so the recursions over a resolved type are bounded by that depth.
+    pub(in crate::front::glsl) fn set_type_depth(
+        &mut self,
+        ty: Handle<Type>,
+        depth: u32,
+        meta: Span,
+    ) -> Result<()> {
+        if depth > super::super::MAX_RECURSION_DEPTH {
+            return Err(Error {
+                kind: ErrorKind::RecursionLimitExceeded,
+                meta,
+            });
+        }
+        self.type_depths.insert(ty, depth);
+        Ok(())
+    }
+
+    /// The nesting depth of a struct made of `members`.
+    pub(in crate::front::glsl) fn struct_depth(&self, members: &[StructMember]) -> u32 {
+        members
+            .iter()
+            .map(|m| self.type_depth(m.ty))
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+}
 
 /// Lays out the module's types not laid out yet. A type that can't be (one larger than
 /// [`MAX_TYPE_SIZE`](crate::valid::MAX_TYPE_SIZE)) is an error at that type's span.
@@ -70,6 +109,7 @@ impl ParsingContext<'_> {
 
             lay_out(frontend, ctx)?;
             let stride = frontend.layouter[*ty].to_stride();
+            let depth = frontend.type_depth(*ty) + 1;
             *ty = ctx.module.types.insert(
                 Type {
                     name: None,
@@ -81,6 +121,7 @@ impl ParsingContext<'_> {
                 },
                 *span,
             );
+            frontend.set_type_depth(*ty, depth, *span)?;
             // Lay the new array out now, so one too large to lay out is refused where it is
             // declared rather than at the next array specifier.
             lay_out(frontend, ctx)?;
@@ -107,14 +148,17 @@ impl ParsingContext<'_> {
                 let mut members = Vec::new();
                 // Std430 strides match those of array types declared outside a struct, so
                 // `S(float[2](a, b))` composes; uniform blocks lay out their own members.
-                let span = self.parse_struct_declaration_list(
-                    frontend,
-                    ctx,
-                    &mut members,
-                    StructLayout::Std430,
-                )?;
+                let span = self.track_recursion(meta, |this| {
+                    this.parse_struct_declaration_list(
+                        frontend,
+                        ctx,
+                        &mut members,
+                        StructLayout::Std430,
+                    )
+                })?;
                 let end_meta = self.expect(frontend, TokenValue::RightBrace)?.meta;
                 meta.subsume(end_meta);
+                let depth = frontend.struct_depth(&members);
                 let ty = ctx.module.types.insert(
                     Type {
                         name: Some(ty_name.clone()),
@@ -122,6 +166,7 @@ impl ParsingContext<'_> {
                     },
                     meta,
                 );
+                frontend.set_type_depth(ty, depth, meta)?;
                 frontend.lookup_type.insert(ty_name, ty);
                 ty
             }

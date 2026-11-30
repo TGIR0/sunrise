@@ -145,8 +145,7 @@ fn with_probe(
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
             let mark = mark.lock().unwrap().clone().expect("probe:mark registered");
-            game.player =
-                Some(PlayerMotion::new(game.motion, Vec3::new(40.0, 70.0, 40.0)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(40.0, 70.0, 40.0)));
             bind_local_player(game, 7, 7);
             game.set_game_mode(GameMode::Survival);
             test(game, &seen, &mark);
@@ -216,16 +215,28 @@ fn blast(
 /// A projectile of `kind` owned by `owner`, at the origin.
 fn shot(kind: ProjectileKind, owner: Who) -> Projectile {
     let mut p = Projectile::new(kind, Vec3::new(0.5, 70.0, 0.5), Some(owner));
-    p.id = 912;
+    p.core.id = 912;
     p
 }
 
 fn mob_at(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> Vec3 {
-    game.mobs.iter().find(|m| m.id == id).unwrap().position
+    game.entities
+        .mobs
+        .iter()
+        .find(|m| m.core.id == id)
+        .unwrap()
+        .core
+        .position
 }
 
 fn move_mob(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, to: Vec3) {
-    game.mobs.iter_mut().find(|m| m.id == id).unwrap().position = to;
+    game.entities
+        .mobs
+        .iter_mut()
+        .find(|m| m.core.id == id)
+        .unwrap()
+        .core
+        .position = to;
 }
 
 fn projectile(game: &mut sunrise_gameplay::game::ServerGame<'_>, seen: &Mutex<Vec<Seen>>) {
@@ -280,9 +291,10 @@ fn sting(game: &mut sunrise_gameplay::game::ServerGame<'_>, seen: &Mutex<Vec<See
     game.player.as_mut().unwrap().position = Vec3::new(3.5, 70.0, 3.5);
     let fish = summon_mob(game, "minecraft:pufferfish", "{NoAI:1b}");
     let cow = summon_mob(game, "minecraft:cow", "{NoAI:1b}");
-    game.mobs
+    game.entities
+        .mobs
         .iter_mut()
-        .find(|m| m.id == fish)
+        .find(|m| m.core.id == fish)
         .unwrap()
         .extra
         .size = 2;
@@ -370,7 +382,7 @@ fn trident(
     assert!(game.run_command("forceload add 0 0"));
     game.player.as_mut().unwrap().position = Vec3::new(0.5, 64.0, 8.5);
     let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-    game.mobs.push(sunrise_sim::mobs::Mob::new(
+    game.entities.mobs.push(sunrise_sim::mobs::Mob::new(
         72,
         kind,
         Vec3::new(3.0, 64.0, 0.5),
@@ -378,11 +390,11 @@ fn trident(
     ));
     let mut t =
         sunrise_gameplay::trident::ThrownTrident::remote(71, Vec3::new(0.5, 64.5, 0.5), 0.0, 0.0);
-    t.velocity = Vec3::new(4.0, 0.0, 0.0);
+    t.core.velocity = Vec3::new(4.0, 0.0, 0.0);
     t.owner = 7;
     t.owner_uuid = Some(sunrise_sim::lan::playerdata::uuid_ints(7));
     t.left_owner = true;
-    game.tridents.push(t);
+    game.entities.tridents.push(t);
     mark.set(game, Holder::Player(7), 9).unwrap();
     game.tick_tridents();
     assert_caused(seen, 72, 7, 20.0, Some(9));
@@ -431,7 +443,12 @@ fn guest_post(
     mark: &AttachmentKey<i32>,
 ) {
     let pig = summon_mob(game, "minecraft:pig", "{NoAI:1b}");
-    game.mobs.iter_mut().find(|m| m.id == pig).unwrap().health = 0.5;
+    game.entities
+        .mobs
+        .iter_mut()
+        .find(|m| m.core.id == pig)
+        .unwrap()
+        .health = 0.5;
     mark.set(game, Holder::Player(12), 5).unwrap();
     blast(game, [1.5, 70.0, 0.5], 12, true, Some(12));
     let posts = calls(seen, "post", pig);

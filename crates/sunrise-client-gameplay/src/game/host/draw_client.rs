@@ -141,6 +141,33 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_, '_> {
             .native_draw_item(&mut *self.surface, &stack, display, owner_yaw, seed)
     }
     #[inline]
+    fn item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        if argb >> 24 == 0 {
+            return false;
+        }
+        let Ok(stack) = sunrise_gameplay_common::game::api_values::stack_value(stack) else {
+            return false;
+        };
+        let Ok(display) = display.try_into_engine(GameItems::items(self.game)) else {
+            return false;
+        };
+        self.game.native_draw_item_tinted(
+            &mut *self.surface,
+            &stack,
+            display,
+            owner_yaw,
+            seed,
+            argb,
+        )
+    }
+    #[inline]
     fn spin(&mut self, axis: [f32; 3], pivot: [f32; 3], degrees_per_tick: f32, phase: f32) {
         self.game
             .native_draw_spin(&mut *self.surface, axis, pivot, degrees_per_tick, phase)
@@ -331,6 +358,16 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
     ) -> Result<f32, DrawError> {
         self.game
             .native_world_text(&mut *self.surface, origin, pose, text, options)
+    }
+    fn draw_text_mesh(
+        &mut self,
+        mesh: TextMeshRef,
+        origin: [f64; 3],
+        pose: [f32; 12],
+        argb: u32,
+    ) -> Result<f32, DrawError> {
+        self.game
+            .native_draw_text_mesh(&mut *self.surface, mesh, origin, pose, argb)
     }
     fn text_width(&self, text: &Text) -> f32 {
         let text = sunrise_sim::api_text::to_engine_inprocess(text);

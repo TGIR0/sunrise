@@ -51,11 +51,15 @@ impl crate::game::ClientGame<'_> {
         self.client.screen == Screen::Inventory && self.client.mount_menu.open.is_some()
     }
     pub(in crate::game::client_side) fn mount_mob_index(&self, id: u32) -> Option<usize> {
-        self.common.mobs.iter().position(|m| m.id == id)
+        self.common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
     }
     /// `AbstractHorse.openCustomInventoryScreen` for a tamed adult mount.
     pub fn open_mount_menu(&mut self, index: usize) {
-        let m = &self.common.mobs[index];
+        let m = &self.common.entities.mobs[index];
         let species = m.species();
         if !has_mount_menu(species) {
             return;
@@ -64,7 +68,7 @@ impl crate::game::ClientGame<'_> {
         items.resize(CHEST_SIZE, None);
         let show_armor = shows_body(species);
         self.client.mount_menu.open = Some(Open {
-            mob: m.id,
+            mob: m.core.id,
             species,
             columns: mount_columns(m),
             saddle: m.saddle_item(),
@@ -113,7 +117,7 @@ impl crate::game::ClientGame<'_> {
         self.common
             .riding
             .and_then(|id| self.mount_mob_index(id))
-            .is_some_and(|i| has_mount_menu(self.common.mobs[i].species()))
+            .is_some_and(|i| has_mount_menu(self.common.entities.mobs[i].species()))
     }
     /// A server closed its window: the screen's copy goes.
     pub(in crate::game::client_side) fn mount_menu_reset(&mut self) {
@@ -122,7 +126,12 @@ impl crate::game::ClientGame<'_> {
     /// The entity type of the open mount menu's mount (`minecraft:horse`).
     pub(in crate::game::client_side) fn mount_menu_entity(&self) -> Option<String> {
         let open = self.client.mount_menu.open.as_ref()?;
-        let m = self.common.mobs.iter().find(|m| m.id == open.mob)?;
+        let m = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == open.mob)?;
         Some(m.kind.id.to_string())
     }
     /// The chest columns of the open mount menu (the server's window's).
@@ -144,9 +153,12 @@ impl crate::game::ClientGame<'_> {
             return;
         };
         let mob = open.mob;
-        let mount = self
-            .mount_mob_index(mob)
-            .map(|i| (self.common.mobs[i].alive(), self.common.mobs[i].bounds()));
+        let mount = self.mount_mob_index(mob).map(|i| {
+            (
+                self.common.entities.mobs[i].alive(),
+                self.common.entities.mobs[i].bounds(),
+            )
+        });
         let valid = match mount {
             Some((true, bounds)) => self.common.within_entity_interaction_range(&bounds, 4.0),
             _ => false,
@@ -377,7 +389,13 @@ impl crate::game::ClientGame<'_> {
             batch.sprite(atlas, sprite, ox + 8.0, oy + 36.0);
         }
         let grey = rgba(64, 64, 64, 255);
-        let title = match self.common.mobs.iter().find(|m| m.id == open.mob) {
+        let title = match self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == open.mob)
+        {
             Some(m) => m.custom_name.clone().unwrap_or_else(|| {
                 let key = format!(
                     "entity.minecraft.{}",
@@ -391,7 +409,13 @@ impl crate::game::ClientGame<'_> {
         batch.text(atlas, &title, ox + 8.0, oy + 6.0, grey, false);
         let inventory = self.translate_with_fallback("container.inventory", "Inventory");
         batch.text(atlas, &inventory, ox + 8.0, oy + 72.0, grey, false);
-        if let Some(m) = self.common.mobs.iter().find(|m| m.id == open.mob) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == open.mob)
+        {
             self.draw_mob_preview(
                 batch,
                 m,
@@ -422,7 +446,7 @@ impl crate::game::ClientGame<'_> {
         let x_angle = ((cx - self.client.cursor.0) / 40.0).atan();
         let y_angle = ((cy - self.client.cursor.1) / 40.0).atan();
         let mut m = mob.clone();
-        m.previous = m.position;
+        m.previous = m.core.position;
         m.body_yaw = 180.0 + x_angle * 20.0;
         m.previous_body_yaw = m.body_yaw;
         m.head_yaw = m.body_yaw + x_angle * 20.0;
@@ -431,7 +455,7 @@ impl crate::game::ClientGame<'_> {
         m.previous_head_pitch = m.head_pitch;
         m.hurt_time = 0;
         m.death_time = 0;
-        let camera = glam::DVec3::new(m.position.x, m.position.y, m.position.z);
+        let camera = glam::DVec3::new(m.core.position.x, m.core.position.y, m.core.position.z);
         let atlas = &self.client.gui.atlas;
         let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let mut verts = Vec::new();
@@ -524,13 +548,13 @@ pub(in crate::game) mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn vanilla_body_armour_still_fits_its_mobs() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/sunrise-client")
-            .join(sunrise_core::VANILLA_VERSION);
-        if !root.join("items.json").exists() {
-            return;
-        }
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "items.json",
+            "registries.json",
+            "data/minecraft/tags",
+        ]]);
         let defaults = sunrise_world::item_defaults::read(&root).unwrap();
         let items = sunrise_items::items::Items::catalog(
             &root,

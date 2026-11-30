@@ -616,7 +616,7 @@ mod tests {
             lap: false,
             name,
             ms,
-            cpu_ms,
+            cpu_ms: Some(cpu_ms),
             depth: 1,
         };
         let samples = [

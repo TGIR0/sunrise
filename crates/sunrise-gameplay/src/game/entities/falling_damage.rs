@@ -24,9 +24,13 @@ impl crate::game::ServerGame<'_> {
                     sunrise_sim::mobs::DamageKind::FallingBlock
                 };
                 let attack = sunrise_sim::health::Attack {
-                    attacker: block.id as i32,
-                    direct: Some(block.id as i32),
-                    position: Some([block.position.x, block.position.y, block.position.z]),
+                    attacker: block.core.id as i32,
+                    direct: Some(block.core.id as i32),
+                    position: Some([
+                        block.core.position.x,
+                        block.core.position.y,
+                        block.core.position.z,
+                    ]),
                     ..Default::default()
                 };
                 // FallingBlockEntity.causeFallDamage selects the entities first, then hurts
@@ -34,30 +38,31 @@ impl crate::game::ServerGame<'_> {
                 let bounds = block.bounds();
                 let victims: Vec<_> = self
                     .common
+                    .entities
                     .mobs
                     .iter()
                     .filter(|mob| mob.alive() && !mob.removed && bounds.intersects(mob.bounds()))
-                    .map(|mob| mob.join)
+                    .map(|mob| mob.core.join)
                     .collect();
                 let source = sunrise_sim::mobs::Damage {
                     from: attack.position,
                     ..sunrise_sim::mobs::Damage::of(mob_kind)
                 };
                 for join in victims {
-                    let Some(index) = self.common.mobs.locate(join) else {
+                    let Some(index) = self.common.entities.mobs.locate(join) else {
                         continue;
                     };
-                    if self.common.mobs[index].removed {
+                    if self.common.entities.mobs[index].removed {
                         continue;
                     }
-                    let mob_id = self.common.mobs[index].id;
+                    let mob_id = self.common.entities.mobs[index].core.id;
                     let plan = self.prepare_knockback_credit(
                         mob_id as i32,
                         None,
                         self.server.combat.0.attack(),
                     );
                     let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-                    self.common.mobs[index].damage(
+                    self.common.entities.mobs[index].damage(
                         crate::game::server_side::entity_server::damage_level_of!(
                             self,
                             &attack,
@@ -81,7 +86,13 @@ impl crate::game::ServerGame<'_> {
                     "minecraft:falling_block"
                 };
                 let bounds = block.bounds();
-                self.falling_hurt_player(block.id, block.position, bounds, impact.amount, kind);
+                self.falling_hurt_player(
+                    block.core.id,
+                    block.core.position,
+                    bounds,
+                    impact.amount,
+                    kind,
+                );
                 if let Some(host) = self.server.lan.as_ref() {
                     let conns = host
                         .hub
@@ -100,8 +111,8 @@ impl crate::game::ServerGame<'_> {
                     for conn in conns {
                         self.guest_hit_by(conn, |g| {
                             g.falling_hurt_player(
-                                block.id,
-                                block.position,
+                                block.core.id,
+                                block.core.position,
                                 bounds,
                                 impact.amount,
                                 kind,
@@ -227,11 +238,11 @@ impl crate::game::ServerGame<'_> {
         // FallingBlockEntity.tick: the players tracking the entity are told to
         // show the block for a moment, after the block update.
         if let Landing::Placed(state) = landing
-            && block.id != 0
+            && block.core.id != 0
             && let Some(host) = &self.server.lan
         {
             host.hub.send_to_tracking(
-                block.id as i32,
+                block.core.id as i32,
                 &sunrise_protocol::packets::play::Clientbound::AddTransientBlock(
                     sunrise_protocol::packets::play::AddTransientBlock {
                         pos,
@@ -258,7 +269,7 @@ impl crate::game::ServerGame<'_> {
             }
             // FallingBlockEntity.tick: spawnAtLocation, from where the entity
             // came to rest (on top of a turtle egg, not inside its cell).
-            self.drop_falling_block(block.state, block.position);
+            self.drop_falling_block(block.state, block.core.position);
         }
         None
     }

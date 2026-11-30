@@ -8,6 +8,7 @@ pub(in crate::game) struct LandedPlayerArrow {
 use super::piston_push::Lid;
 #[allow(unused_imports)]
 use super::{Dim, InteractTarget, view_vector};
+use crate::game::server_side::lan_entities::commit_next_entity_id;
 use crate::game::server_side::native_projectiles::{
     Impact, PendingImpact, ProjectileHit, projectile_impact_event,
 };
@@ -39,7 +40,7 @@ use sunrise_gameplay_common::game::creatures::from_loot;
 use sunrise_gameplay_common::game::creatures::killed_by_mob;
 use sunrise_gameplay_common::game::creatures::mob_effect_instance;
 use sunrise_gameplay_common::game::creatures::projectile_targets::{
-    NonMobHit, ProjectileHitInfo, TargetQuery, is_pickable_projectile,
+    NonMobHit, ProjectileHitInfo, TargetQuery,
 };
 use sunrise_gameplay_common::game::creatures::seen;
 use sunrise_gameplay_common::game::creatures::to_loot;
@@ -112,7 +113,7 @@ pub(in crate::game) struct ProjectileHandBack {
 
 impl ProjectileHandBack {
     pub(in crate::game) fn new(projectiles: &[Projectile]) -> Box<Self> {
-        let slots: Vec<u32> = projectiles.iter().map(|p| p.id).collect();
+        let slots: Vec<u32> = projectiles.iter().map(|p| p.core.id).collect();
         Box::new(Self {
             rows: slots.clone(),
             slots,
@@ -136,9 +137,9 @@ impl ProjectileHandBack {
         keep: &mut Vec<bool>,
         impacts: &mut [Impact],
     ) {
-        let places = super::native_ticks::places_of(projectiles.iter().map(|p| p.id));
+        let places = super::native_ticks::places_of(projectiles.iter().map(|p| p.core.id));
         for impact in impacts {
-            impact.index = places.get(&impact.before.id).copied();
+            impact.index = places.get(&impact.before.core.id).copied();
         }
         let kept: sunrise_level::fast_hash::FxHashMap<u32, bool> = self
             .rows
@@ -147,7 +148,7 @@ impl ProjectileHandBack {
             .zip(keep.iter().copied())
             .collect();
         self.rows.clear();
-        self.rows.extend(projectiles.iter().map(|p| p.id));
+        self.rows.extend(projectiles.iter().map(|p| p.core.id));
         keep.clear();
         keep.extend(
             self.rows
@@ -184,7 +185,7 @@ fn a_hand_egg_checks_and_spawns_the_type_named_by_its_component() {
         game.common.inventory[game.common.selected] = Some(egg.clone());
         assert!(game.use_spawn_egg(&egg).unwrap());
         assert!(game.server.use_failed);
-        assert!(game.mobs.is_empty());
+        assert!(game.entities.mobs.is_empty());
         assert_eq!(game.held().unwrap().count, 1);
 
         game.server.use_failed = false;
@@ -192,8 +193,8 @@ fn a_hand_egg_checks_and_spawns_the_type_named_by_its_component() {
         assert!(game.use_spawn_egg(&egg).unwrap());
         assert!(!game.server.use_failed);
         assert!(game.held().is_none());
-        assert_eq!(game.mobs.len(), 1);
-        assert_eq!(game.mobs[0].kind.id, peaceful_tests::TRADER);
+        assert_eq!(game.entities.mobs.len(), 1);
+        assert_eq!(game.entities.mobs[0].kind.id, peaceful_tests::TRADER);
 
         let mut egg = egg;
         egg.data_mut().set_other(
@@ -226,14 +227,16 @@ impl crate::game::ServerGame<'_> {
     /// Adds a projectile, giving it an id from the entity counter
     /// (`Entity.id`, the same counter as the rest) when it has none. Its id.
     pub fn add_projectile(&mut self, mut p: sunrise_sim::projectiles::Projectile) -> u32 {
-        if p.id == 0 {
-            self.server.next_entity += 1;
-            p.id = self.server.next_entity;
+        if p.core.id == 0 {
+            p.core.id = commit_next_entity_id(&mut self.server.next_entity);
         }
         // The UUID its own random made, unless it already has one (a client
         // copy's from the spawn packet).
         if let Some(uuid) = p.uuid.take() {
-            self.common.persist.uuids.get_or_insert_with(p.id, || uuid);
+            self.common
+                .persist
+                .uuids
+                .get_or_insert_with(p.core.id, || uuid);
         }
         // Projectile.setOwner: the acting player's or the mob's UUID, which
         // its save keeps even once the owner is gone.
@@ -244,15 +247,15 @@ impl crate::game::ServerGame<'_> {
                 None => None,
             };
         }
-        let id = p.id;
+        let id = p.core.id;
         if let Some(a) = p.arrow.as_mut()
             && !p.stuck
         {
-            a.spawn_pos = Some(p.position);
-            a.spawn_velocity = Some(p.velocity);
+            a.spawn_pos = Some(p.core.position);
+            a.spawn_velocity = Some(p.core.velocity);
             a.spawn_rot = Some((p.pitch, p.yaw));
         }
-        self.common.creatures.projectiles.push(p);
+        self.common.entities.projectiles.push(p);
         id
     }
     pub fn add_fresh_projectile(&mut self, mut projectile: Projectile) -> Option<u32> {
@@ -261,7 +264,7 @@ impl crate::game::ServerGame<'_> {
         }
         let id = self.add_projectile(projectile);
         let row = sunrise_gameplay_common::game::entity::EntityHandle::Projectile(
-            self.common.creatures.projectiles.len() - 1,
+            self.common.entities.projectiles.len() - 1,
         );
         self.announce_fresh_join(row, id).then_some(id)
     }
@@ -347,7 +350,9 @@ impl crate::game::ServerGame<'_> {
             _ => None,
         };
         self.server.combat.0.projectile_direct = match who {
-            Who::Player => Some(self.target_name(super::commands::Target::Projectile(arrow.id))),
+            Who::Player => {
+                Some(self.target_name(super::commands::Target::Projectile(arrow.core.id)))
+            }
             Who::Mob(_) => None,
         };
         if let Who::Mob(id) = who
@@ -356,7 +361,12 @@ impl crate::game::ServerGame<'_> {
             return Ok(self.special_arrow_hit(arrow, id, amount));
         }
         if let Who::Mob(id) = who {
-            let was_stand = self.common.armor_stands.iter().any(|a| a.id == id);
+            let was_stand = self
+                .common
+                .entities
+                .armor_stands
+                .iter()
+                .any(|a| a.core.id == id);
             let ignite = arrow
                 .arrow
                 .as_ref()
@@ -384,10 +394,11 @@ impl crate::game::ServerGame<'_> {
         let attacker_species = match arrow.owner {
             Some(Who::Mob(id)) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map(|m| m.species()),
+                .find(|m| m.core.id == id)
+                .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species())),
             _ => None,
         };
         let source = Damage {
@@ -396,20 +407,25 @@ impl crate::game::ServerGame<'_> {
             from: Some([arrow.previous.x, arrow.previous.y, arrow.previous.z]),
             attacker_species,
             direct: Some(arrow.entity_type()),
+            // `SulfurCube.hurtServer` primes for a burning arrow-type direct entity (#6475).
+            direct_on_fire: arrow.arrow.as_ref().is_some_and(|a| a.on_fire()),
         };
         let aim = self.attacker_aim(source.attacker);
         let player_fire = self.common.player.as_ref().map(|pl| pl.fire_ticks);
         let mob_fire = match who {
             Who::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map(|m| (m.join, m.fire_ticks)),
+                .find(|m| m.core.id == id)
+                .map(|m| (m.core.join, m.fire_ticks)),
             Who::Player => None,
         };
         let same_target = |mob: &Mob, id| {
-            mob.id == id && !mob.removed && mob_fire.is_some_and(|(join, _)| mob.join == join)
+            mob.core.id == id
+                && !mob.removed
+                && mob_fire.is_some_and(|(join, _)| mob.core.join == join)
         };
         let mut dodged = false;
         if arrow.arrow.as_ref().is_some_and(|a| a.on_fire()) {
@@ -430,12 +446,20 @@ impl crate::game::ServerGame<'_> {
                 dodged = !hurt
                     && self
                         .common
+                        .entities
                         .mobs
                         .iter()
                         .find(|m| same_target(m, id))
                         .is_some_and(|m| m.species() == Species::Enderman);
                 if arrow.owner == Some(Who::Player) {
-                    if hurt && let Some(m) = self.common.mobs.iter().find(|m| same_target(m, id)) {
+                    if hurt
+                        && let Some(m) = self
+                            .common
+                            .entities
+                            .mobs
+                            .iter()
+                            .find(|m| same_target(m, id))
+                    {
                         let victim = self.mob_entity(m);
                         let direct = sunrise_sim::advancements::EntityView {
                             kind: if arrow.is_spectral_arrow() {
@@ -444,12 +468,23 @@ impl crate::game::ServerGame<'_> {
                                 "minecraft:arrow"
                             }
                             .into(),
-                            position: [arrow.position.x, arrow.position.y, arrow.position.z],
+                            position: [
+                                arrow.core.position.x,
+                                arrow.core.position.y,
+                                arrow.core.position.z,
+                            ],
                             ..Default::default()
                         };
                         self.player_hit(&victim, "minecraft:arrow", Some(direct), amount);
                     }
-                    if hurt && let Some(m) = self.common.mobs.iter().find(|m| same_target(m, id)) {
+                    if hurt
+                        && let Some(m) = self
+                            .common
+                            .entities
+                            .mobs
+                            .iter()
+                            .find(|m| same_target(m, id))
+                    {
                         let dead = !m.alive();
                         let victim = self.mob_entity(m);
                         let piercing = arrow.arrow.as_ref().is_some_and(|a| (a.pierce as i8) > 0);
@@ -481,13 +516,11 @@ impl crate::game::ServerGame<'_> {
         };
         let target_present = match who {
             Who::Player => self.common.player.is_some(),
-            Who::Mob(id) => self.common.mobs.iter().any(|m| same_target(m, id)),
+            Who::Mob(id) => self.common.entities.mobs.iter().any(|m| same_target(m, id)),
         };
-        if target_present {
-            self.burning_arrow_primes(arrow, who);
-        }
-        let horizontal_len =
-            (arrow.velocity.x * arrow.velocity.x + arrow.velocity.z * arrow.velocity.z).sqrt();
+        let horizontal_len = (arrow.core.velocity.x * arrow.core.velocity.x
+            + arrow.core.velocity.z * arrow.core.velocity.z)
+            .sqrt();
         let resistance = match who {
             Who::Player => self
                 .common
@@ -497,9 +530,10 @@ impl crate::game::ServerGame<'_> {
                 .unwrap_or(0.0),
             Who::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map_or(0.0, |m| m.knockback_resistance()),
         };
         let knockback = if !hurt || !target_present {
@@ -514,9 +548,10 @@ impl crate::game::ServerGame<'_> {
                 Who::Mob(id) => (
                     id,
                     self.common
+                        .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .map_or_else(String::new, |m| m.kind.id.clone()),
                 ),
             };
@@ -530,8 +565,8 @@ impl crate::game::ServerGame<'_> {
         // AbstractArrow.doKnockback: normalize horizontal velocity (`len >= 1e-5f`), scale, check > 0.
         let push = f64::from(knockback) * 0.6 * (1.0 - resistance).max(0.0);
         if hurt && push > 0.0 && horizontal_len >= f64::from(1.0e-5_f32) {
-            let mx = (arrow.velocity.x / horizontal_len) * push;
-            let mz = (arrow.velocity.z / horizontal_len) * push;
+            let mx = (arrow.core.velocity.x / horizontal_len) * push;
+            let mz = (arrow.core.velocity.z / horizontal_len) * push;
             if mx * mx + mz * mz > 0.0 {
                 self.handle_mob_events(vec![MobEvent::Push {
                     target: who,
@@ -568,9 +603,10 @@ impl crate::game::ServerGame<'_> {
                     if let Some((join, ticks)) = mob_fire
                         && let Some(m) = self
                             .common
+                            .entities
                             .mobs
                             .iter_mut()
-                            .find(|m| m.id == id && m.join == join && !m.removed)
+                            .find(|m| m.core.id == id && m.core.join == join && !m.removed)
                     {
                         m.fire_ticks = ticks;
                     }
@@ -603,7 +639,13 @@ impl crate::game::ServerGame<'_> {
         );
         if at_tick_boundary {
             for (id, other) in [(parent, partner), (partner, parent)] {
-                if let Some(mob) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(mob) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     sunrise_sim::mobs::animal_brain::forget_breed_target(mob, other);
                 }
             }
@@ -623,8 +665,20 @@ impl crate::game::ServerGame<'_> {
         experience: sunrise_sim::mobs::BreedExperience,
         at_tick_boundary: bool,
     ) -> Option<u32> {
-        let p = self.common.mobs.iter().find(|m| m.id == parent).cloned()?;
-        let q = self.common.mobs.iter().find(|m| m.id == partner).cloned();
+        let p = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == parent)
+            .cloned()?;
+        let q = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == partner)
+            .cloned();
         if p.species() == Species::Sniffer {
             self.finalize_breeding(&p, partner, None, OrbOrder::BeforeChild, false);
             self.lay_sniffer_egg(&p);
@@ -632,14 +686,22 @@ impl crate::game::ServerGame<'_> {
         }
         if matches!(p.species(), Species::Turtle | Species::Frog) {
             self.finalize_breeding(&p, partner, None, OrbOrder::BeforeChild, false);
-            self.award_breeding_experience(parent, [p.position.x, p.position.y, p.position.z]);
+            self.award_breeding_experience(
+                parent,
+                [p.core.position.x, p.core.position.y, p.core.position.z],
+            );
             return None;
         }
         let coin = if sunrise_sim::mobs::draws_parent_variant(p.species()) {
             match parent_variant {
                 Some(choice) => choice,
                 None => {
-                    let parent = self.common.mobs.iter_mut().find(|m| m.id == parent)?;
+                    let parent = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == parent)?;
                     parent.random.next_boolean()
                 }
             }
@@ -650,9 +712,10 @@ impl crate::game::ServerGame<'_> {
         let axolotl = if p.species() == Species::Axolotl {
             let other = q.as_ref().map_or(p.extra.variant, |q| q.extra.variant);
             self.common
+                .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == parent)
+                .find(|m| m.core.id == parent)
                 .map(|m| {
                     if m.random.next_int_bound(1200).unwrap_or(1) == 0 {
                         let _ = m.random.next_int_bound(1);
@@ -670,9 +733,10 @@ impl crate::game::ServerGame<'_> {
             let mate = q.as_ref().map_or(p.extra.variant, |q| q.extra.variant);
             let own = p.extra.variant;
             self.common
+                .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == parent)
+                .find(|m| m.core.id == parent)
                 .map(|m| {
                     if own == mate && m.random.next_int_bound(1024).unwrap_or(1) == 0 {
                         if own == 1 { 0 } else { 1 }
@@ -693,7 +757,7 @@ impl crate::game::ServerGame<'_> {
         };
         let mut child = self.create_mob_reason(
             &kind,
-            [p.position.x, p.position.y, p.position.z],
+            [p.core.position.x, p.core.position.y, p.core.position.z],
             true,
             SpawnSite::Raw,
             Some(0.0),
@@ -868,7 +932,13 @@ impl crate::game::ServerGame<'_> {
                 super::pending_births::BreedOutcome::Cancelled => {
                     breeding_credit(&mut self.server.love_cause, parent, partner);
                     for id in [parent, partner] {
-                        if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+                        if let Some(m) = self
+                            .common
+                            .entities
+                            .mobs
+                            .iter_mut()
+                            .find(|m| m.core.id == id)
+                        {
                             sunrise_sim::mobs::finalize::set_age(m, 6000, None);
                             m.extra.in_love = 0;
                         }
@@ -883,9 +953,10 @@ impl crate::game::ServerGame<'_> {
         let child = &mut pending.mob;
         let live_parent = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == parent)
+            .find(|m| m.core.id == parent)
             .cloned()
             .unwrap_or(p);
         let fox = live_parent.species() == Species::Fox;
@@ -921,7 +992,7 @@ impl crate::game::ServerGame<'_> {
             );
         }
         sunrise_sim::mobs::finalize::set_baby(child, true);
-        sunrise_sim::mobs::living::teleports::snap_to(child, live_parent.position);
+        sunrise_sim::mobs::living::teleports::snap_to(child, live_parent.core.position);
         child.yaw = 0.0;
         child.previous_yaw = 0.0;
         child.body_yaw = 0.0;
@@ -940,9 +1011,9 @@ impl crate::game::ServerGame<'_> {
             );
         }
         let at = [
-            live_parent.position.x,
-            live_parent.position.y,
-            live_parent.position.z,
+            live_parent.core.position.x,
+            live_parent.core.position.y,
+            live_parent.core.position.z,
         ];
         if order == OrbOrder::BeforeChild {
             self.breeding_orb(parent, at, experience);
@@ -963,8 +1034,8 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<(usize, bool)> {
         use sunrise_sim::{health::HitLend, mobs::MobHurtAction};
 
-        let victim = self.common.mobs.get(index)?;
-        let (id, join) = (victim.id, victim.join);
+        let victim = self.common.entities.mobs.get(index)?;
+        let (id, join) = (victim.core.id, victim.core.join);
         while self
             .server
             .paused_mob_hurt
@@ -979,7 +1050,7 @@ impl crate::game::ServerGame<'_> {
                 .take()
                 .expect("matching paused hit");
             // Nested hits from this callback are independent of the suspended hit.
-            self.common.mobs[index].release_hurt_pause();
+            self.common.entities.mobs[index].release_hurt_pause();
             match paused.action {
                 MobHurtAction::Wake => self.wake_villager(id),
                 MobHurtAction::AwardResistance { player, tenths } => {
@@ -990,12 +1061,15 @@ impl crate::game::ServerGame<'_> {
             index = self
                 .common
                 .mob_index
-                .find(&self.common.mobs, id)
-                .filter(|&i| self.common.mobs[i].join == join && !self.common.mobs[i].removed)?;
+                .find(&self.common.entities.mobs, id)
+                .filter(|&i| {
+                    self.common.entities.mobs[i].core.join == join
+                        && !self.common.entities.mobs[i].removed
+                })?;
             let attack = std::mem::take(&mut paused.attack);
             let plan = self.prepare_knockback_credit(id as i32, paused.attacker(), &attack);
             let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-            let kind = self.common.mobs[index].kind.id.clone();
+            let kind = self.common.entities.mobs[index].kind.id.clone();
             let mut breach = super::mace::breach_modifier(
                 weapon,
                 &kind,
@@ -1004,19 +1078,22 @@ impl crate::game::ServerGame<'_> {
                 &server_world_stations!(self).enchantments,
             );
             // The paused hit carries its setup's decision: an attacker id only if it was lent then.
-            let lent_index = paused
-                .lent_attacker
-                .and_then(|id| self.common.mob_index.find(&self.common.mobs, id as u32));
+            let lent_index = paused.lent_attacker.and_then(|id| {
+                self.common
+                    .mob_index
+                    .find(&self.common.entities.mobs, id as u32)
+            });
             let (mob, lend) = if let Some(other) = lent_index.filter(|&i| i != index) {
                 let [mob, attacker] = self
                     .common
+                    .entities
                     .mobs
                     .get_disjoint_mut([index, other])
                     .expect("distinct hit and attacker");
                 (mob, HitLend::mob(attacker))
             } else {
                 (
-                    &mut self.common.mobs[index],
+                    &mut self.common.entities.mobs[index],
                     paused.lent_attacker.and_then(|id| {
                         HitLend::attacking_player(
                             self.common.player.as_mut(),
@@ -1055,12 +1132,18 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<u32> {
         // Tick conversions can have been removed from the tick list before
         // their queued event is handled. Restore them until Post has returned.
-        match self.common.mobs.iter_mut().find(|m| m.id == from.id) {
+        match self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == from.core.id)
+        {
             Some(old) => old.removed = false,
             None => {
                 let mut old = from.clone();
                 old.removed = false;
-                self.common.mobs.push(old);
+                self.common.entities.mobs.push(old);
             }
         }
         let t = self.common.res.mob_types().get(kind).cloned()?;
@@ -1069,21 +1152,31 @@ impl crate::game::ServerGame<'_> {
             || mod_api::__private::listened(mod_api::HookId::LivingConversionPost))
         .then(|| sunrise_gameplay_common::game::native_hooks::mob_kind(from));
         if !pre_checked && let Some(from_kind) = &from_kind {
-            self.native_living_conversion_pre(from.id, from_kind, kind, &mut cancel);
+            self.native_living_conversion_pre(from.core.id, from_kind, kind, &mut cancel);
         }
         if cancel {
             return None;
         }
-        let mut from = self.common.mobs.iter().find(|m| m.id == from.id)?.clone();
+        let mut from = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == from.core.id)?
+            .clone();
         if let Some(at) = at_conversion {
             sunrise_sim::mobs::conversion::motion_at(&mut from, at);
         }
-        self.server.next_entity += 1;
-        let mut mob = Mob::new(self.server.next_entity, t, from.position, from.yaw);
+        commit_next_entity_id(&mut self.server.next_entity);
+        let mut mob = Mob::new(self.server.next_entity, t, from.core.position, from.yaw);
         sunrise_sim::mobs::conversion::single(&from, &mut mob, params);
-        self.transfer_conversion_identity(from.id, mob.id);
+        self.transfer_conversion_identity(from.core.id, mob.core.id);
         if matches!(from.species(), Species::Zombie | Species::Husk) {
-            let at = [from.position.x, from.position.y, from.position.z];
+            let at = [
+                from.core.position.x,
+                from.core.position.y,
+                from.core.position.z,
+            ];
             let special = self.common.local_difficulty(at).special();
             sunrise_sim::mobs::finalize::zombie_attributes(
                 &mut mob,
@@ -1095,13 +1188,18 @@ impl crate::game::ServerGame<'_> {
         match (from.species(), kind) {
             (Species::Tadpole, "minecraft:frog") | (Species::Villager, "minecraft:witch") => {
                 if !self.finalize_with(&mut mob, SpawnReason::Conversion, None) {
-                    self.forget_entity(mob.id);
+                    self.forget_entity(mob.core.id);
                     return None;
                 }
                 mob.persistent = true;
             }
             (Species::Pig, "minecraft:zombified_piglin") => {
-                let old = self.common.mobs.iter_mut().find(|m| m.id == from.id)?;
+                let old = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == from.core.id)?;
                 sunrise_sim::mobs::conversion::pig_thunder_hit(old, &mut mob);
             }
             (Species::Hoglin, "minecraft:zoglin")
@@ -1111,12 +1209,12 @@ impl crate::game::ServerGame<'_> {
             _ => {}
         }
         after(self, &mut mob);
-        let id = mob.id;
-        self.common.mobs.push(mob);
+        let id = mob.core.id;
+        self.common.entities.mobs.push(mob);
         // ConversionType.SINGLE: `to.startRiding(vehicle, false, false)`.
         self.seat_mob(id);
-        self.copy_conversion_attachments(from.id, id, kind);
-        self.admit_new_mobs(self.common.mobs.len() - 1);
+        self.copy_conversion_attachments(from.core.id, id, kind);
+        self.admit_new_mobs(self.common.entities.mobs.len() - 1);
         if nauseous {
             // `Hoglin.finishConversion` / `AbstractPiglin.finishConversion` call the hooked
             // `LivingEntity.addEffect` on the converted mob, now that it is resident.
@@ -1126,18 +1224,24 @@ impl crate::game::ServerGame<'_> {
                 None,
             );
         }
-        let transformed = self.common.mobs.iter().find(|m| m.id == id)?;
+        let transformed = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         let transformed_kind = from_kind.as_ref().map(|_| transformed.kind.id.clone());
         // Only move passengers once the new mob's join has succeeded.
-        for rider in self.common.mobs.iter_mut() {
-            if rider.extra.mount == Some(from.id) {
+        for rider in self.common.entities.mobs.iter_mut() {
+            if rider.extra.mount == Some(from.core.id) {
                 rider.extra.mount = Some(id);
             }
         }
         if let (Some(from_kind), Some(transformed_kind)) = (from_kind, transformed_kind) {
-            self.native_living_conversion_post(from.id, &from_kind, id, &transformed_kind);
+            self.native_living_conversion_post(from.core.id, &from_kind, id, &transformed_kind);
         }
-        if let Some(old) = self.common.mobs.iter_mut().find(|m| m.id == from.id) {
+        if let Some(old) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == from.core.id)
+        {
             old.removed = true;
         }
         Some(id)
@@ -1156,7 +1260,7 @@ impl crate::game::ServerGame<'_> {
             format!("minecraft:{kind}")
         };
         let t = self.common.res.mob_types().get(&kind).cloned()?;
-        self.server.next_entity += 1;
+        commit_next_entity_id(&mut self.server.next_entity);
         // Yaw belongs to the vanilla creation path, independently of whether
         // the fork's SpawnSite allows finalizeSpawn (and its hook).
         let yaw = match (fixed_yaw, site) {
@@ -1180,23 +1284,25 @@ impl crate::game::ServerGame<'_> {
             own,
         );
         // `EntityType.create` constructs the mob before `finalizeSpawn`.
-        self.common.persist.uuids.insert(mob.id, uuid);
-        self.initialize_unpublished_mob(mob.id, &kind);
+        self.common.persist.uuids.insert(mob.core.id, uuid);
+        self.initialize_unpublished_mob(mob.core.id, &kind);
         self.flush_unjoined_mob_parts(&mut mob);
         mob.persistent = persistent;
         match site {
             SpawnSite::Raw => return Some(mob),
             SpawnSite::Finalizing(reason) => {
                 if !self.finalize_with(&mut mob, reason, None) {
-                    return self.discard_unjoined_mob(mob.id);
+                    return self.discard_unjoined_mob(mob.core.id);
                 }
             }
             // A plain spawn finalizes as a summoned one (vanilla's /summon
             // and egg path): its few reason-gated arms behave the same.
             SpawnSite::Plain => {
-                let difficulty =
-                    self.common
-                        .local_difficulty([mob.position.x, mob.position.y, mob.position.z]);
+                let difficulty = self.common.local_difficulty([
+                    mob.core.position.x,
+                    mob.core.position.y,
+                    mob.core.position.z,
+                ]);
                 self.finalize_plain(
                     &mut mob,
                     &difficulty,
@@ -1221,9 +1327,10 @@ impl crate::game::ServerGame<'_> {
         let loot = self.server.server_loot.0.get();
         let this = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == mob)
+            .find(|m| m.core.id == mob)
             .map(|m| drops::loot_entity_with_variants(m, None, Some(self.world_variants())));
         let stacks = match (loot, this) {
             (Some(loot), Some(this)) if loot.has_table(table) => {
@@ -1316,13 +1423,13 @@ impl crate::game::ServerGame<'_> {
     /// simulation distance: the chunks whose entities are on `ServerLevel`'s entity tick list
     /// (`Visibility.fromFullChunkStatus`), so they check despawning.
     pub fn entity_tick_listed_area(&self) -> impl Fn(i32, i32) -> bool + use<> {
-        let levels = self.server.tickets.0.levels();
+        let levels = self.server.chunk_ticking.tickets.levels();
         move |x, z| levels.loaded_entity_ticking(x >> 4, z >> 4)
     }
     /// `DistanceManager.inEntityTickingRange` in an entity-ticking chunk
     /// (block coordinates), from every player's tickets (`update_chunk_tickets`).
     pub fn entity_ticking_area(&self) -> impl Fn(i32, i32) -> bool + use<> {
-        let levels = self.server.tickets.0.levels();
+        let levels = self.server.chunk_ticking.tickets.levels();
         move |x, z| levels.entity_ticking_at(x, z)
     }
     /// Complete `AbstractArrow.stepMoveAndHit` for any non-trident arrow entity hit batch.
@@ -1349,9 +1456,10 @@ impl crate::game::ServerGame<'_> {
                 if let Who::Mob(id) = hit_who
                     && self
                         .common
+                        .entities
                         .mobs
                         .iter()
-                        .any(|m| m.id == id && m.alive() && m.species() == Species::Breeze)
+                        .any(|m| m.core.id == id && m.alive() && m.species() == Species::Breeze)
                 {
                     if arrow.last_deflected_by != Some(id) {
                         super::wind::reverse(&mut arrow);
@@ -1370,7 +1478,7 @@ impl crate::game::ServerGame<'_> {
                 }
                 if let Who::Mob(id) = hit_who {
                     if save_lease.is_none() && self.common.is_crystal_id(id) {
-                        save_lease = self.common.creatures.projectiles.visibility_lease();
+                        save_lease = self.common.entities.projectiles.visibility_lease();
                     }
                     self.redirect_projectile(id, arrow.owner, arrow.owner_uuid, arrow.guest, None);
                 }
@@ -1380,7 +1488,7 @@ impl crate::game::ServerGame<'_> {
                 let rounded = arrow.arrow_damage_rounded(base);
                 if !sunrise_sim::entities::arrows::record_pierce_hit(&mut arrow, hit_who) {
                     self.projectile_landed_event(
-                        arrow.id,
+                        arrow.core.id,
                         arrow.owner,
                         [hit_at.x, hit_at.y, hit_at.z],
                     );
@@ -1409,7 +1517,7 @@ impl crate::game::ServerGame<'_> {
                             .and_then(|host| host.hub.guest(shooter_conn))
                             .is_some_and(|guest| guest.participates_online())
                         && let Who::Mob(id) = hit_who
-                        && self.common.mobs.iter().any(|m| m.id == id)
+                        && self.common.entities.mobs.iter().any(|m| m.core.id == id)
                         && let Some(host) = self.server.lan.as_mut()
                     {
                         host.mob_players.insert(id, shooter_conn);
@@ -1427,7 +1535,11 @@ impl crate::game::ServerGame<'_> {
                     self.settle_mob_hurt(id);
                 }
                 self.settle_hurt_teleports()?;
-                self.projectile_landed_event(arrow.id, arrow.owner, [hit_at.x, hit_at.y, hit_at.z]);
+                self.projectile_landed_event(
+                    arrow.core.id,
+                    arrow.owner,
+                    [hit_at.x, hit_at.y, hit_at.z],
+                );
                 if arrow.arrow.as_ref().is_none_or(|a| a.removed) {
                     break;
                 }
@@ -1478,14 +1590,14 @@ impl crate::game::ServerGame<'_> {
             if hears && next_hit != Hit::None {
                 let saved = arrow.clone();
                 let target = self.native_impact_target(next_hit);
-                self.common.creatures.projectiles.push(arrow);
+                self.common.entities.projectiles.push(arrow);
                 let canceled = self.native_projectile_impact_canceled(&saved, next_hit);
-                let Some(idx) = self.common.creatures.projectiles.locate(saved.join) else {
+                let Some(idx) = self.common.entities.projectiles.locate(saved.core.join) else {
                     return Ok(());
                 };
-                arrow = self.common.creatures.projectiles.remove(idx);
+                arrow = self.common.entities.projectiles.remove(idx);
                 if canceled
-                    || self.projectile_removal_pending(arrow.id)
+                    || self.projectile_removal_pending(arrow.core.id)
                     || arrow != saved
                     || target.is_none()
                     || target != self.native_impact_target(next_hit)
@@ -1514,7 +1626,7 @@ impl crate::game::ServerGame<'_> {
                         self.projectile_breaks_block(&arrow, pos);
                         self.target_block_hit(&ProjectileHitter::of(&arrow), pos, ba, face);
                     }
-                    self.projectile_block_landed_event(arrow.id, arrow.owner, pos);
+                    self.projectile_block_landed_event(arrow.core.id, arrow.owner, pos);
                     break;
                 }
                 Hit::None => break,
@@ -1527,53 +1639,62 @@ impl crate::game::ServerGame<'_> {
         self.flush_arrow_events(&mut arrow);
         if keep {
             self.sweep_projectile_inside(&mut arrow, None);
-            let (aid, from, to) = (arrow.id, arrow.previous, arrow.position);
+            let (aid, from, to) = (arrow.core.id, arrow.previous, arrow.core.position);
             self.common.reinsert_continuing_projectile(arrow);
             self.entity_section_step(aid, from.components(), to.components());
         } else if save_lease.is_some()
             && self
                 .common
-                .creatures
+                .entities
                 .projectiles
-                .locate(arrow.join)
+                .locate(arrow.core.join)
                 .is_none()
         {
             self.common
-                .creatures
+                .entities
                 .projectiles
-                .retire_extracted(arrow.id, arrow.join);
+                .retire_extracted(arrow.core.id, arrow.core.join);
+            crate::game::record_departure!(
+                self.common.dim,
+                arrow.core.id,
+                arrow.entity_type(),
+                Some("discarded")
+            );
         }
         Ok(())
     }
     pub(in crate::game) fn flush_mob_death_protection(&mut self, id: u32) {
-        let Some(index) = self.common.mob_index.find(&self.common.mobs, id) else {
+        let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id) else {
             return;
         };
-        let mob = &mut self.common.mobs[index];
+        let mob = &mut self.common.entities.mobs[index];
         let Some(mut hit) = mob.take_protected_hurt() else {
             return;
         };
-        let join = mob.join;
+        let join = mob.core.join;
         let same_mob = |game: &mut Self| {
             game.common
                 .mob_index
-                .find(&game.common.mobs, id)
-                .filter(|&i| game.common.mobs[i].join == join && !game.common.mobs[i].removed)
+                .find(&game.common.entities.mobs, id)
+                .filter(|&i| {
+                    game.common.entities.mobs[i].core.join == join
+                        && !game.common.entities.mobs[i].removed
+                })
         };
         self.apply_mob_death_protection_effects(id, &hit.stack, &hit.effects);
         let Some(i) = same_mob(self) else {
             return;
         };
-        let at = self.common.mobs[i].position.components();
+        let at = self.common.entities.mobs[i].core.position.components();
         self.lan_entity_event(id as i32, 35, at);
         let variants = world_variants!(self);
-        hit.before_post(&mut self.common.mobs[i], Some(variants));
+        hit.before_post(&mut self.common.entities.mobs[i], Some(variants));
         if let Some(post) = hit.post.take() {
-            let kind = self.common.mobs[i].kind.clone();
+            let kind = self.common.entities.mobs[i].kind.clone();
             self.finish_damage_post(id as i32, &kind.id, post);
         }
         if let Some(i) = same_mob(self) {
-            hit.after_post(&mut self.common.mobs[i]);
+            hit.after_post(&mut self.common.entities.mobs[i]);
         }
     }
     /// Settle a hit while its damage owner still has the level in place.
@@ -1582,18 +1703,18 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         self.settle_villager_hurt(index);
-        let Some(mob) = self.common.mobs.get_mut(index) else {
+        let Some(mob) = self.common.entities.mobs.get_mut(index) else {
             return;
         };
         if mob.has_protected_hurt() {
-            let id = mob.id;
+            let id = mob.core.id;
             self.flush_mob_death_protection(id);
             return;
         }
         let Some(hit) = mob.damage_completion.take() else {
             return;
         };
-        let id = mob.id;
+        let id = mob.core.id;
         // Keep the hit apart from the body: the death hooks may remove or revive it.
         let kind = hit.post.as_ref().map(|_| mob.kind.clone());
         if self.server.died.insert(id) {
@@ -1679,9 +1800,10 @@ impl crate::game::ServerGame<'_> {
                             .bool_at(sunrise_game_data::gamerules::vanilla::MOB_GRIEFING)
                         && let Some(area) = self
                             .common
+                            .entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == mob && m.species() == Species::Ravager)
+                            .find(|m| m.core.id == mob && m.species() == Species::Ravager)
                             .map(|m| m.bounds().inflate(Vec3::new(4.0, 4.0, 4.0)))
                     {
                         self.roar_pushes_armor_stands(area, at);
@@ -1771,8 +1893,9 @@ impl crate::game::ServerGame<'_> {
                 MobEvent::GameEvent {
                     event, at, source, ..
                 } if event == "minecraft:flap"
-                    && self.common.mobs.iter().any(|m| {
-                        m.id == source && matches!(m.species(), Species::Chicken | Species::Parrot)
+                    && self.common.entities.mobs.iter().any(|m| {
+                        m.core.id == source
+                            && matches!(m.species(), Species::Chicken | Species::Parrot)
                     }) =>
                 {
                     let ctx = self.who_context(Some(Who::Mob(source)), None);
@@ -1890,8 +2013,14 @@ impl crate::game::ServerGame<'_> {
                             }
                         }
                         Who::Mob(id) => {
-                            if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) {
-                                m.velocity = v;
+                            if let Some(m) = self
+                                .common
+                                .entities
+                                .mobs
+                                .iter_mut()
+                                .find(|m| m.core.id == id)
+                            {
+                                m.core.velocity = v;
                             }
                         }
                     }
@@ -1903,9 +2032,10 @@ impl crate::game::ServerGame<'_> {
                     // next tick's deaths, so it dies here first.
                     if let Some(m) = self
                         .common
+                        .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == target && !m.alive() && !m.removed)
+                        .find(|m| m.core.id == target && !m.alive() && !m.removed)
                         .cloned()
                     {
                         if self.server.died.insert(target) {
@@ -1923,15 +2053,21 @@ impl crate::game::ServerGame<'_> {
                             }
                         }
                         Who::Mob(id) => {
-                            if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) {
-                                m.velocity = m.velocity.add_vector(v);
+                            if let Some(m) = self
+                                .common
+                                .entities
+                                .mobs
+                                .iter_mut()
+                                .find(|m| m.core.id == id)
+                            {
+                                m.core.velocity = m.core.velocity.add_vector(v);
                             }
                         }
                     }
                 }
                 MobEvent::PushJoined { id, join, velocity } => {
-                    if let Some(mob) = self.mob_object_mut(id).filter(|mob| mob.join == join) {
-                        mob.velocity = mob.velocity.add_vector(Vec3::new(
+                    if let Some(mob) = self.mob_object_mut(id).filter(|mob| mob.core.join == join) {
+                        mob.core.velocity = mob.core.velocity.add_vector(Vec3::new(
                             velocity[0],
                             velocity[1],
                             velocity[2],
@@ -1955,7 +2091,13 @@ impl crate::game::ServerGame<'_> {
                     delta,
                 } => self.server_shulker_lid_push(shulker, area, delta),
                 MobEvent::Wololo { mob } => {
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         // DyeColor.RED.
                         m.extra.color = 14;
                     }
@@ -1984,27 +2126,23 @@ impl crate::game::ServerGame<'_> {
                         self.server.combat.0.charged_exploders.push(mob);
                     }
                 }
-                MobEvent::LingeringCloud {
-                    at,
-                    effects,
-                    hidden,
-                    ambient,
-                    color,
-                } => {
-                    self.spawn_creeper_cloud(at, effects, hidden, ambient, color);
+                MobEvent::LingeringCloud { at, effects } => {
+                    self.spawn_creeper_cloud(at, effects);
                 }
                 MobEvent::Explode(at, radius, species, silent) => {
                     // The exploding mob causes the damage (Creeper.explodeCreeper).
                     let noted = self.server.combat.0.explosion_source.is_some();
                     let source_mob = self.server.combat.0.explosion_source.or_else(|| {
                         self.common
+                            .entities
                             .mobs
                             .iter()
                             .filter(|m| {
-                                (m.position.x - at[0]).powi(2) + (m.position.z - at[2]).powi(2)
+                                (m.core.position.x - at[0]).powi(2)
+                                    + (m.core.position.z - at[2]).powi(2)
                                     < 1.0
                             })
-                            .map(|m| m.id)
+                            .map(|m| m.core.id)
                             .next()
                     });
                     self.server.combat.0.explosion_source = source_mob;
@@ -2013,6 +2151,7 @@ impl crate::game::ServerGame<'_> {
                         && source_mob.is_some_and(|id| {
                             self.server
                                 .portals
+                                .level
                                 .entities
                                 .get(&id)
                                 .is_some_and(|p| p.cooldown > 0)
@@ -2153,7 +2292,12 @@ impl crate::game::ServerGame<'_> {
                         "minecraft:mob_attack",
                         KnownCause::Entity(cube),
                         false,
-                    ) && let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == cube)
+                    ) && let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == cube)
                     {
                         let pitch = (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0;
                         let at = m.center();
@@ -2178,7 +2322,12 @@ impl crate::game::ServerGame<'_> {
                     // Entity.playSound is then skipped) only follows a hit
                     // that landed.
                     if self.mob_hits_mob(target, amount, source)
-                        && let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == cube)
+                        && let Some(m) = self
+                            .common
+                            .entities
+                            .mobs
+                            .iter_mut()
+                            .find(|m| m.core.id == cube)
                     {
                         let pitch = (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0;
                         let at = m.center();
@@ -2219,15 +2368,19 @@ impl crate::game::ServerGame<'_> {
                                 kind: DamageKind::SonicBoom,
                                 attacker: Some(Who::Mob(attacker)),
                                 from: Some(from),
-                                attacker_species: Some(Species::Warden),
+                                direct_on_fire: false,
+                                attacker_species: Some(sunrise_sim::mobs::species::vanilla_id(
+                                    Species::Warden,
+                                )),
                                 direct: None,
                             };
                             let hurt = self.mob_hits_mob(id, 10.0, source);
                             let resistance = self
                                 .common
+                                .entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == id)
+                                .find(|m| m.core.id == id)
                                 .map_or(0.0, Mob::knockback_resistance);
                             (hurt, resistance)
                         }
@@ -2245,7 +2398,7 @@ impl crate::game::ServerGame<'_> {
                 }
                 MobEvent::FinishAdmiring { mob } => self.finish_admiring(mob),
                 MobEvent::Hiss { mob } => {
-                    if let Some(m) = self.common.mobs.iter().find(|m| m.id == mob) {
+                    if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == mob) {
                         let at = m.center();
                         let sound = sunrise_sim::mobs::ai::cat_sound(
                             m,
@@ -2303,9 +2456,10 @@ impl crate::game::ServerGame<'_> {
                             }),
                             Who::Mob(id) => self
                                 .common
+                                .entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == id)
+                                .find(|m| m.core.id == id)
                                 .map_or(0.0, Mob::knockback_resistance),
                         };
                         let up = f64::from(0.4f32) * (1.0 - resistance).max(0.0);
@@ -2316,8 +2470,14 @@ impl crate::game::ServerGame<'_> {
                                 }
                             }
                             Who::Mob(id) => {
-                                if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) {
-                                    m.velocity.y += up;
+                                if let Some(m) = self
+                                    .common
+                                    .entities
+                                    .mobs
+                                    .iter_mut()
+                                    .find(|m| m.core.id == id)
+                                {
+                                    m.core.velocity.y += up;
                                 }
                             }
                         }
@@ -2358,8 +2518,9 @@ impl crate::game::ServerGame<'_> {
                         self.server.combat.0.attack(),
                     );
                     let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-                    if let Some(index) = self.common.mob_index.find(&self.common.mobs, mob) {
-                        self.common.mobs[index].damage(
+                    if let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, mob)
+                    {
+                        self.common.entities.mobs[index].damage(
                             crate::game::server_side::entity_server::damage_level_of!(
                                 self,
                                 self.server.combat.0.attack(),
@@ -2389,7 +2550,13 @@ impl crate::game::ServerGame<'_> {
                 } => self.hoglin_attack_target(mob, target, player),
                 MobEvent::HuntHoglin { mob, target, ticks } => {
                     let mut acquire = false;
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         m.extra.ints[0] = ticks;
                         acquire = m.ai.target.is_none();
                     }
@@ -2419,9 +2586,9 @@ impl crate::game::ServerGame<'_> {
                 MobEvent::CrossbowShot { ammo, mut arrow } => {
                     if &*ammo.item == "minecraft:firework_rocket" {
                         // `CrossbowItem.createProjectile`: a rocket, from 0.15 under the eyes.
-                        let mut at = arrow.position;
+                        let mut at = arrow.core.position;
                         at.y -= f64::from(0.15f32) - 0.1;
-                        self.launch_angled_rocket(at, &ammo, arrow.owner, |_| arrow.velocity);
+                        self.launch_angled_rocket(at, &ammo, arrow.owner, |_| arrow.core.velocity);
                     } else {
                         Self::arrow_from_ammo(&ammo, &mut arrow);
                         self.launch_mob_projectile(arrow);
@@ -2443,10 +2610,9 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
                 MobEvent::Spawn(mut m) => {
-                    self.server.next_entity += 1;
-                    m.id = self.server.next_entity;
-                    self.common.mobs.push(*m);
-                    self.admit_new_mobs(self.common.mobs.len() - 1);
+                    m.core.id = commit_next_entity_id(&mut self.server.next_entity);
+                    self.common.entities.mobs.push(*m);
+                    self.admit_new_mobs(self.common.entities.mobs.len() - 1);
                 }
                 MobEvent::SpawnKind { kind, at, setup } => {
                     if let Some(id) = self.spawn_mob(
@@ -2492,9 +2658,10 @@ impl crate::game::ServerGame<'_> {
                 MobEvent::DropInventory { mob, at } => {
                     let stacks = self
                         .common
+                        .entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == mob)
+                        .find(|m| m.core.id == mob)
                         .map(|m| std::mem::take(&mut m.extra.inventory))
                         .unwrap_or_default();
                     for stack in stacks.into_iter().filter(|stack| stack.count > 0) {
@@ -2603,7 +2770,13 @@ impl crate::game::ServerGame<'_> {
                     {
                         let air = self.common.world.air;
                         self.level_set(pos, air)?;
-                    } else if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    } else if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         m.extra.carried = None;
                     }
                 }
@@ -2624,7 +2797,13 @@ impl crate::game::ServerGame<'_> {
                     });
                 }
                 MobEvent::Jump { mob } => {
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         m.ai.jumping = true;
                     }
                 }
@@ -2636,9 +2815,10 @@ impl crate::game::ServerGame<'_> {
                     // and 2001 with the state that is there now.
                     let kind = self
                         .common
+                        .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == mob)
+                        .find(|m| m.core.id == mob)
                         .map(sunrise_gameplay_common::game::native_hooks::mob_kind)
                         .unwrap_or_default();
                     let air = self.common.world.air;
@@ -2687,9 +2867,10 @@ impl crate::game::ServerGame<'_> {
                         if let Some(mob) = mob
                             && let Some(kind) = self
                                 .common
+                                .entities
                                 .mobs
                                 .iter()
-                                .find(|m| m.id == mob)
+                                .find(|m| m.core.id == mob)
                                 .map(|m| m.kind.id.clone())
                         {
                             let from = self.common.world.block(pos[0], pos[1], pos[2]);
@@ -2708,7 +2889,8 @@ impl crate::game::ServerGame<'_> {
                         if !cancel {
                             self.level_set_with_flags(pos, state, flags)?;
                             if let Some(mob) = mob
-                                && let Some(m) = self.common.mobs.iter().find(|m| m.id == mob)
+                                && let Some(m) =
+                                    self.common.entities.mobs.iter().find(|m| m.core.id == mob)
                             {
                                 let kind = m.kind.id.clone();
                                 self.native_entity_change_block(mob, &kind, pos, &old_name, name);
@@ -2922,17 +3104,26 @@ impl crate::game::ServerGame<'_> {
                         .retain(|e| e.id != "mining_fatigue");
                     let source = self
                         .common
+                        .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == mob)
+                        .find(|m| m.core.id == mob)
                         .map(|m| self.mob_entity(m));
                     self.trigger_effects_changed_by(source);
                 }
                 MobEvent::DolphinTreasure { mob } => {
                     // ServerLevel.findNearestMapStructure(#dolphin_located, 50).
-                    let Some(at) = self.common.mobs.iter().find(|m| m.id == mob).map(|m| {
-                        [m.position.x, m.position.y, m.position.z].map(|v| v.floor() as i32)
-                    }) else {
+                    let Some(at) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == mob)
+                        .map(|m| {
+                            [m.core.position.x, m.core.position.y, m.core.position.z]
+                                .map(|v| v.floor() as i32)
+                        })
+                    else {
                         continue;
                     };
                     let names = self.structure_tag("minecraft:dolphin_located");
@@ -2942,7 +3133,13 @@ impl crate::game::ServerGame<'_> {
                         .locator()
                         .filter(|_| !names.is_empty())
                         .and_then(|t| t.locate(&names, at, 50));
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         m.extra.home = found.as_ref().map(|(_, p)| *p);
                     }
                     // DolphinSwimToTreasureGoal.start: entity event 38 once it has a treasure.
@@ -2979,23 +3176,41 @@ impl crate::game::ServerGame<'_> {
                 MobEvent::ZombieIgnite(..) => {}
                 event @ MobEvent::Breed { .. } => self.deliver_breed(event, false),
                 MobEvent::LockGaze { mob, partner } => {
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         sunrise_sim::mobs::animal_brain::lock_gaze(m, partner);
                     }
                 }
                 MobEvent::BreedTarget { mob, partner } => {
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         sunrise_sim::mobs::animal_brain::set_breed_partner(m, partner);
                     }
                 }
                 MobEvent::Retreat { mob, from, at } => {
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         sunrise_sim::mobs::piglin::receive_retreat(m, from, at);
                     }
                 }
                 MobEvent::StartRiding { rider, vehicle } => {
                     if sunrise_sim::mobs::riders::start_riding(
-                        &mut self.common.mobs,
+                        &mut self.common.entities.mobs,
                         rider,
                         vehicle,
                     ) {
@@ -3014,7 +3229,13 @@ impl crate::game::ServerGame<'_> {
                     self.tick_break_leash(mob, drop, sound)
                 }
                 MobEvent::NotifyLeashHolder { holder } => {
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == holder) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == holder)
+                    {
                         sunrise_sim::mobs::happy_ghast::notify_leash_holder(m);
                     }
                 }
@@ -3042,7 +3263,13 @@ impl crate::game::ServerGame<'_> {
                 MobEvent::VillagerMeet { mob, other } => self.villager_meet(mob, other),
                 MobEvent::VillagerTrade { mob, player } => self.villager_traded_by(mob, player),
                 MobEvent::VillagerOffers { mob } => {
-                    if let Some(i) = self.common.mobs.iter().position(|m| m.id == mob) {
+                    if let Some(i) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter()
+                        .position(|m| m.core.id == mob)
+                    {
                         self.ensure_offers(i);
                     }
                 }
@@ -3060,7 +3287,13 @@ impl crate::game::ServerGame<'_> {
                 }
                 MobEvent::ThrowGift { table, from, to } => self.throw_gift(&table, from, to),
                 MobEvent::PatrolTarget { mob, target } => {
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         sunrise_sim::mobs::raider::set_patrol_target(m, target);
                     }
                 }
@@ -3076,7 +3309,13 @@ impl crate::game::ServerGame<'_> {
                         .and_then(|host| host.mob_players.get(&mob).copied())
                         .or(self.server.lan_acting);
                     self.set_event_ai_target(mob, Some(target), player);
-                    if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == mob) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    {
                         m.ai.aggressive |= aggressive;
                     }
                 }
@@ -3191,16 +3430,18 @@ impl crate::game::ServerGame<'_> {
                 .filter(|_| !projectile && damage_type != "minecraft:player_attack")
                 .and_then(|from| {
                     self.common
+                        .entities
                         .mobs
                         .iter()
                         .filter(|m| m.alive())
                         .min_by(|a, b| {
                             let d = |m: &sunrise_sim::mobs::Mob| {
-                                (m.position.x - from[0]).powi(2) + (m.position.z - from[2]).powi(2)
+                                (m.core.position.x - from[0]).powi(2)
+                                    + (m.core.position.z - from[2]).powi(2)
                             };
                             d(a).total_cmp(&d(b))
                         })
-                        .map(|m| m.id)
+                        .map(|m| m.core.id)
                 }),
         };
         let mut attack = match attacker.or(owner) {
@@ -3310,7 +3551,7 @@ impl crate::game::ServerGame<'_> {
         if outcome.hurt || outcome.sound {
             let source = attacker
                 .or(owner)
-                .and_then(|id| self.common.mob_index.get(&self.common.mobs, id))
+                .and_then(|id| self.common.mob_index.get(&self.common.entities.mobs, id))
                 .map(|m| self.mob_entity(m));
             self.trigger_entity_hurt_player(&sunrise_sim::advancements::DamageView {
                 kind: damage_type.to_owned(),
@@ -3373,24 +3614,30 @@ impl crate::game::ServerGame<'_> {
             return Ok(false);
         };
         // CamelHusk.interact: any click on it keeps it (`setPersistenceRequired`).
-        sunrise_sim::mobs::camel::keep_on_interact(&mut self.common.mobs[index]);
+        sunrise_sim::mobs::camel::keep_on_interact(&mut self.common.entities.mobs[index]);
         // PlayerInteractTrigger: the name tag as it was before it named the mob.
         let used = self.common.held().cloned();
         if self.name_mob(index) {
             if let Some(stack) = &used {
-                let target = self.mob_entity(&self.common.mobs[index]);
+                let target = self.mob_entity(&self.common.entities.mobs[index]);
                 self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
             }
             return Ok(true);
         }
         // Shears ask the mob's entity parts first, then fire `player_shear_entity`.
         if self.held_shears(ability::SHEARS_HARVEST) {
-            let id = self.common.mobs[index].id;
+            let id = self.common.entities.mobs[index].core.id;
             if let Some(consumed) = self.player_shear(index) {
                 return Ok(consumed);
             }
             // The shear hook may have moved the list: the mob by its id.
-            match self.common.mobs.iter().position(|m| m.id == id) {
+            match self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+            {
                 Some(now) => index = now,
                 None => return Ok(true),
             }
@@ -3414,7 +3661,7 @@ impl crate::game::ServerGame<'_> {
                     }
                 };
                 if let Some(stack) = &used {
-                    let target = self.mob_entity(&self.common.mobs[index]);
+                    let target = self.mob_entity(&self.common.entities.mobs[index]);
                     self.trigger_item_entity(
                         "minecraft:player_interacted_with_entity",
                         stack,
@@ -3434,23 +3681,23 @@ impl crate::game::ServerGame<'_> {
         // Bucketable.bucketMobPickup: a water bucket scoops up a fish, a
         // tadpole or an axolotl, with the data its bucket carries.
         if item == "minecraft:water_bucket"
-            && self.common.mobs[index].alive()
-            && let Some((bucket, sound)) = bucketable(self.common.mobs[index].species())
+            && self.common.entities.mobs[index].alive()
+            && let Some((bucket, sound)) = bucketable(self.common.entities.mobs[index].species())
         {
             let mut filled = ItemStack::new(bucket, 1);
             filled.extra = Some(Box::new(sunrise_sim::entity_nbt::bucket_components(
-                &self.common.mobs[index],
+                &self.common.entities.mobs[index],
             )));
-            let center = self.common.mobs[index].center();
+            let center = self.common.entities.mobs[index].center();
             self.server_play_sound(sound, center, 1.0, 1.0);
             self.trigger_item("minecraft:filled_bucket", &filled);
             // PlayerInteractTrigger: the water bucket as it was, and the mob picked up.
             if let Some(stack) = &held {
-                let target = self.mob_entity(&self.common.mobs[index]);
+                let target = self.mob_entity(&self.common.entities.mobs[index]);
                 self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
             }
             let species = bucket.trim_end_matches("_bucket").to_owned();
-            let id = self.common.mobs[index].id as i32;
+            let id = self.common.entities.mobs[index].core.id as i32;
             // Leashable.dropLeash, then discard.
             self.break_leash(id as u32, true, false);
             self.remove_mob_now(id as u32, false);
@@ -3477,8 +3724,10 @@ impl crate::game::ServerGame<'_> {
         }
         // AgeableMob.mobInteract: a golden dandelion on a baby freezes its
         // growth, or lets it grow again.
-        if self.common.mobs[index].alive() && self.age_lock_takes(&self.common.mobs[index], &item) {
-            let entity_id = self.common.mobs[index].id;
+        if self.common.entities.mobs[index].alive()
+            && self.age_lock_takes(&self.common.entities.mobs[index], &item)
+        {
+            let entity_id = self.common.entities.mobs[index].core.id;
             self.set_age_locked(index);
             if let (Some(player), Some(name)) = (
                 self.server.lan_acting_uuid,
@@ -3488,11 +3737,11 @@ impl crate::game::ServerGame<'_> {
                     player,
                     &name,
                     entity_id,
-                    self.common.mobs[index].extra.age_locked,
+                    self.common.entities.mobs[index].extra.age_locked,
                 );
             }
             if let Some(stack) = &held {
-                let target = self.mob_entity(&self.common.mobs[index]);
+                let target = self.mob_entity(&self.common.entities.mobs[index]);
                 self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
             }
             self.swing_arm();
@@ -3502,7 +3751,9 @@ impl crate::game::ServerGame<'_> {
         // The hand's slot (Player.interactOn passes the hand).
         let selected = self.common.held_slot();
         // Panda.mobInteract: bamboo, or a click on a panda lying on its back.
-        if self.common.mobs[index].species() == Species::Panda && self.common.mobs[index].alive() {
+        if self.common.entities.mobs[index].species() == Species::Panda
+            && self.common.entities.mobs[index].alive()
+        {
             let taken = self.interact_panda(index, &item);
             if taken {
                 self.swing_arm();
@@ -3516,12 +3767,12 @@ impl crate::game::ServerGame<'_> {
             self.swing_arm();
             return Ok(true);
         }
-        if !self.common.mobs[index].kind.food.contains(&item)
+        if !self.common.entities.mobs[index].kind.food.contains(&item)
             && self.server_interact_sheep_dye(index, self.common.hand)
         {
             // PlayerInteractTrigger: the dye as it was before it coloured the sheep.
             if let Some(stack) = &held {
-                let target = self.mob_entity(&self.common.mobs[index]);
+                let target = self.mob_entity(&self.common.entities.mobs[index]);
                 self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
             }
             self.swing_arm();
@@ -3533,7 +3784,7 @@ impl crate::game::ServerGame<'_> {
         }
         if self.interact_sulfur_cube(index, &item) {
             if let Some(stack) = &held {
-                let target = self.mob_entity(&self.common.mobs[index]);
+                let target = self.mob_entity(&self.common.entities.mobs[index]);
                 self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
             }
             self.swing_arm();
@@ -3541,7 +3792,7 @@ impl crate::game::ServerGame<'_> {
         }
         if self.interact_armadillo(index, &item) {
             if let Some(stack) = &held {
-                let target = self.mob_entity(&self.common.mobs[index]);
+                let target = self.mob_entity(&self.common.entities.mobs[index]);
                 self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
             }
             self.swing_arm();
@@ -3567,7 +3818,7 @@ impl crate::game::ServerGame<'_> {
             return Ok(true);
         }
         // PiglinAi.mobInteract: hand over barter currency to admire.
-        if self.common.mobs[index].alive()
+        if self.common.entities.mobs[index].alive()
             && held.as_ref().is_some_and(|h| self.give_piglin(index, h))
         {
             self.swing_arm();
@@ -3630,13 +3881,13 @@ impl crate::game::ServerGame<'_> {
             ..Default::default()
         };
         let credit_plan = self.prepare_knockback_credit(
-            self.common.mobs[index].id as i32,
+            self.common.entities.mobs[index].core.id as i32,
             Some(Who::Player),
             &feeder,
         );
-        let removes_armor = self.common.mobs[index].species() == Species::Wolf
+        let removes_armor = self.common.entities.mobs[index].species() == Species::Wolf
             && self.held_shears(ability::SHEARS_REMOVE_ARMOR);
-        let m = &mut self.common.mobs[index];
+        let m = &mut self.common.entities.mobs[index];
         if !m.alive() {
             return Ok(false);
         }
@@ -3651,7 +3902,7 @@ impl crate::game::ServerGame<'_> {
         // Sounds played as vanilla plays them: (event, volume, pitch) at the feet.
         let mut eat: Option<(Cow<'static, str>, f32, f32)> = None;
         let mut shear = None;
-        let feet = [m.position.x, m.position.y, m.position.z];
+        let feet = [m.core.position.x, m.core.position.y, m.core.position.z];
         let mut handled = true;
         let mut ignited_creeper = false;
         let mut clear_wolf_target = false;
@@ -3659,7 +3910,7 @@ impl crate::game::ServerGame<'_> {
         // The shearing table rolled, for the mods.
         let mut drops_table = String::new();
         let mob = (
-            m.id,
+            m.core.id,
             sunrise_gameplay_common::game::native_hooks::mob_kind(m),
         );
         // `Sheep.shear` adds a spread on top of the ItemEntity's own motion.
@@ -3730,7 +3981,7 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Species::Sheep if shears && !m.extra.sheared && !m.is_baby() => {
-                shear = Some((m.id, m.silent));
+                shear = Some((m.core.id, m.silent));
                 m.extra.sheared = true;
                 let color = sunrise_level::dyes::DYE_NAMES[m.extra.color as usize & 15];
                 drops_table = format!("minecraft:shearing/sheep/{color}");
@@ -3850,8 +4101,8 @@ impl crate::game::ServerGame<'_> {
                 m.nav_stop();
                 clear_wolf_target = true;
                 self.common.world.modified.insert((
-                    m.position.x.floor() as i32 >> 4,
-                    m.position.z.floor() as i32 >> 4,
+                    m.core.position.x.floor() as i32 >> 4,
+                    m.core.position.z.floor() as i32 >> 4,
                 ));
             }
             Species::Wolf
@@ -3863,7 +4114,7 @@ impl crate::game::ServerGame<'_> {
                 let rolled = m.random.next_int_bound(3).unwrap_or(1) == 0;
                 let tamed =
                     rolled && !self.animal_tame_cancelled(index, acting_id, acting_entity_id);
-                let m = &mut self.common.mobs[index];
+                let m = &mut self.common.entities.mobs[index];
                 if tamed {
                     sunrise_sim::mobs::tame::set_tame(m, true);
                     m.extra.owner = Some(acting);
@@ -3873,16 +4124,19 @@ impl crate::game::ServerGame<'_> {
                     m.extra.sitting = true;
                 }
                 // TamableAnimal.spawnTamingParticles (entity event 7 or 6).
-                self.mob_event_particles(self.common.mobs[index].id, if tamed { 7 } else { 6 });
+                self.mob_event_particles(
+                    self.common.entities.mobs[index].core.id,
+                    if tamed { 7 } else { 6 },
+                );
                 if tamed {
-                    let view = self.mob_entity(&self.common.mobs[index]);
+                    let view = self.mob_entity(&self.common.entities.mobs[index]);
                     self.trigger_entity("minecraft:tame_animal", "entity", &view);
                     self.pet_tamed(index);
                 }
-                let m = &self.common.mobs[index];
+                let m = &self.common.entities.mobs[index];
                 self.common.world.modified.insert((
-                    m.position.x.floor() as i32 >> 4,
-                    m.position.z.floor() as i32 >> 4,
+                    m.core.position.x.floor() as i32 >> 4,
+                    m.core.position.z.floor() as i32 >> 4,
                 ));
             }
             // Cat.mobInteract: dye, heal or sit when tame; fish may tame a wild one.
@@ -3942,8 +4196,8 @@ impl crate::game::ServerGame<'_> {
             {
                 m.extra.sitting = !m.extra.sitting;
                 self.common.world.modified.insert((
-                    m.position.x.floor() as i32 >> 4,
-                    m.position.z.floor() as i32 >> 4,
+                    m.core.position.x.floor() as i32 >> 4,
+                    m.core.position.z.floor() as i32 >> 4,
                 ));
             }
             // Parrot.mobInteract: the owner makes a tame parrot on the ground
@@ -3956,8 +4210,8 @@ impl crate::game::ServerGame<'_> {
             {
                 m.extra.sitting = !m.extra.sitting;
                 self.common.world.modified.insert((
-                    m.position.x.floor() as i32 >> 4,
-                    m.position.z.floor() as i32 >> 4,
+                    m.core.position.x.floor() as i32 >> 4,
+                    m.core.position.z.floor() as i32 >> 4,
                 ));
             }
             Species::Cat if !m.extra.tame && is_food => {
@@ -3966,7 +4220,7 @@ impl crate::game::ServerGame<'_> {
                 let rolled = m.random.next_int_bound(3).unwrap_or(1) == 0;
                 let tamed =
                     rolled && !self.animal_tame_cancelled(index, acting_id, acting_entity_id);
-                let m = &mut self.common.mobs[index];
+                let m = &mut self.common.entities.mobs[index];
                 if tamed {
                     m.extra.tame = true;
                     m.extra.owner = Some(acting);
@@ -3975,16 +4229,19 @@ impl crate::game::ServerGame<'_> {
                 let variants = world_variants!(self);
                 eat = eating_sound_with_variants(m, &mut self.common.world.random, Some(variants));
                 // TamableAnimal.spawnTamingParticles (entity event 7 or 6).
-                self.mob_event_particles(self.common.mobs[index].id, if tamed { 7 } else { 6 });
+                self.mob_event_particles(
+                    self.common.entities.mobs[index].core.id,
+                    if tamed { 7 } else { 6 },
+                );
                 if tamed {
-                    let view = self.mob_entity(&self.common.mobs[index]);
+                    let view = self.mob_entity(&self.common.entities.mobs[index]);
                     self.trigger_entity("minecraft:tame_animal", "entity", &view);
                     self.pet_tamed(index);
                 }
-                let m = &self.common.mobs[index];
+                let m = &self.common.entities.mobs[index];
                 self.common.world.modified.insert((
-                    m.position.x.floor() as i32 >> 4,
-                    m.position.z.floor() as i32 >> 4,
+                    m.core.position.x.floor() as i32 >> 4,
+                    m.core.position.z.floor() as i32 >> 4,
                 ));
             }
             // IronGolem.mobInteract: an iron ingot repairs 25 health.
@@ -4033,18 +4290,18 @@ impl crate::game::ServerGame<'_> {
                     .is_some_and(|t| t.contains(&*item)) =>
             {
                 consume = true;
-                let id = m.id;
-                let join = m.join;
+                let id = m.core.id;
+                let join = m.core.join;
                 self.add_mob_effect(
                     id,
                     sunrise_level::effects::EffectInstance::new("poison", 900, 0),
                     None,
                 );
-                if let Some(index) = self.common.mob_index.find(&self.common.mobs, id)
-                    && self.common.mobs[index].join == join
-                    && !self.common.mobs[index].removed
+                if let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id)
+                    && self.common.entities.mobs[index].core.join == join
+                    && !self.common.entities.mobs[index].removed
                 {
-                    let hurt = self.common.mobs[index].damage(
+                    let hurt = self.common.entities.mobs[index].damage(
                         crate::game::server_side::entity_server::damage_level_of!(
                             self,
                             &sunrise_sim::health::NO_ATTACK,
@@ -4074,15 +4331,18 @@ impl crate::game::ServerGame<'_> {
                 let rolled = m.random.next_int_bound(10).unwrap_or(1) == 0;
                 let tamed =
                     rolled && !self.animal_tame_cancelled(index, acting_id, acting_entity_id);
-                let m = &mut self.common.mobs[index];
+                let m = &mut self.common.entities.mobs[index];
                 if tamed {
                     m.extra.tame = true;
                     m.extra.owner = Some(acting);
                 }
                 // TamableAnimal.spawnTamingParticles (entity event 7 or 6).
-                self.mob_event_particles(self.common.mobs[index].id, if tamed { 7 } else { 6 });
+                self.mob_event_particles(
+                    self.common.entities.mobs[index].core.id,
+                    if tamed { 7 } else { 6 },
+                );
                 if tamed {
-                    let view = self.mob_entity(&self.common.mobs[index]);
+                    let view = self.mob_entity(&self.common.entities.mobs[index]);
                     self.trigger_entity("minecraft:tame_animal", "entity", &view);
                     self.pet_tamed(index);
                 }
@@ -4107,7 +4367,7 @@ impl crate::game::ServerGame<'_> {
                 m.extra.age += ((left / 20) as f32 * 0.1) as i32 * 20;
                 // One happy villager particle at rest about the body.
                 self.common.particles_around_mob(
-                    self.common.mobs[index].id,
+                    self.common.entities.mobs[index].core.id,
                     "happy_villager",
                     sunrise_level::particle_options::Burst::HORSE_EATING,
                 );
@@ -4121,7 +4381,7 @@ impl crate::game::ServerGame<'_> {
                         "minecraft:wither_rose" | "minecraft:open_eyeblossom"
                     ) =>
             {
-                let id = m.id;
+                let id = m.core.id;
                 let effect = if &*item == "minecraft:wither_rose" {
                     sunrise_level::effects::EffectInstance::new("wither", 40, 0)
                 } else {
@@ -4140,9 +4400,9 @@ impl crate::game::ServerGame<'_> {
                     && m.ai.goals.is_running("OcelotTemptGoal")
                     && player_feet.is_some_and(|p| {
                         let d = [
-                            p[0] - m.position.x,
-                            p[1] - m.position.y,
-                            p[2] - m.position.z,
+                            p[0] - m.core.position.x,
+                            p[1] - m.core.position.y,
+                            p[2] - m.core.position.z,
                         ];
                         d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 9.0
                     }) =>
@@ -4180,10 +4440,10 @@ impl crate::game::ServerGame<'_> {
                         }
                         // Animal.setInLove: entity event 18 (a baby that
                         // only grew is not in love).
-                        if self.common.mobs[index].extra.in_love > 0 {
-                            let id = self.common.mobs[index].id;
+                        if self.common.entities.mobs[index].extra.in_love > 0 {
+                            let id = self.common.entities.mobs[index].core.id;
                             self.server.love_cause.insert(id, self.server.lan_acting);
-                            let kind = self.common.mobs[index].kind.id.clone();
+                            let kind = self.common.entities.mobs[index].kind.id.clone();
                             self.native_entity_enter_love_mode(
                                 id,
                                 &kind,
@@ -4207,14 +4467,17 @@ impl crate::game::ServerGame<'_> {
         }
         if ignited_creeper {
             self.native_creeper_ignite(
-                self.common.mobs[index].id,
+                self.common.entities.mobs[index].core.id,
                 sunrise_sim::lan::playerdata::ints_uuid(acting),
                 &item,
             );
         }
         if let Some(trusts) = ocelot_trust {
             // `spawnTrustingParticles` on the clients: entity event 41 (hearts) or 40 (smoke).
-            self.mob_event_particles(self.common.mobs[index].id, if trusts { 41 } else { 40 });
+            self.mob_event_particles(
+                self.common.entities.mobs[index].core.id,
+                if trusts { 41 } else { 40 },
+            );
         }
         if let Some(fresh) = stew_particles {
             // `SpellParticleOption.create(EFFECT, -1, 1)` is the plain white
@@ -4241,13 +4504,13 @@ impl crate::game::ServerGame<'_> {
         }
         // PlayerInteractTrigger: the item used on the mob, once the interaction took.
         if let Some(stack) = &held {
-            let target = self.mob_entity(&self.common.mobs[index]);
+            let target = self.mob_entity(&self.common.entities.mobs[index]);
             self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
         }
         // Turtle.ageBoundaryReached: food that finishes a baby's growth.
-        if baby_turtle && !self.common.mobs[index].is_baby() {
+        if baby_turtle && !self.common.entities.mobs[index].is_baby() {
             self.handle_mob_events(vec![MobEvent::GiftLoot {
-                mob: self.mobs[index].id,
+                mob: self.entities.mobs[index].core.id,
                 table: "minecraft:gameplay/turtle_grow",
                 at: feet,
             }])?;
@@ -4261,7 +4524,7 @@ impl crate::game::ServerGame<'_> {
             // so every player gets it.
             Some((s @ ("entity.sheep.shear" | "item.dye.use"), volume, pitch)) => {
                 let name = full_id(s);
-                let id = self.common.mobs[index].id;
+                let id = self.common.entities.mobs[index].core.id;
                 let sound =
                     LevelSound::new(&name, feet, volume, pitch).in_source(SoundSource::Players);
                 self.play_bound_sound(sound, id, None);
@@ -4284,7 +4547,7 @@ impl crate::game::ServerGame<'_> {
         if let Some((s, volume, pitch)) = eat {
             let name = full_id(&s);
             if eating_sound_is_bound(species) {
-                let id = self.common.mobs[index].id;
+                let id = self.common.entities.mobs[index].core.id;
                 let sound =
                     LevelSound::new(&name, feet, volume, pitch).in_source(SoundSource::Neutral);
                 self.play_bound_sound(sound, id, None);
@@ -4314,13 +4577,13 @@ impl crate::game::ServerGame<'_> {
         }
         if let Some(stack) = armor_drop {
             // Mob.shearItem: PLAYER_SHEARED_EQUIPMENT with the armor and the wolf.
-            let target = self.mob_entity(&self.common.mobs[index]);
+            let target = self.mob_entity(&self.common.entities.mobs[index]);
             self.trigger_item_entity("minecraft:player_sheared_equipment", &stack, &target);
             self.spawn_item(stack, [center[0], center[1] + 0.5, center[2]], [0.0; 3], 10);
         }
         if let Some(equip) = equip_event {
-            let id = self.common.mobs[index].id;
-            let pos = self.common.mobs[index].position;
+            let id = self.common.entities.mobs[index].core.id;
+            let pos = self.common.entities.mobs[index].core.position;
             self.mob_equip_event(id, [pos.x, pos.y, pos.z], equip);
         }
         let mut drops: Vec<ItemStack> = drops
@@ -4367,7 +4630,8 @@ impl crate::game::ServerGame<'_> {
                     if wool { 10 } else { 0 },
                 );
                 if let Some(e) = self.just_spawned_item() {
-                    e.velocity = e
+                    e.core.velocity = e
+                        .core
                         .velocity
                         .add_vector(Vec3::new(spread[0], spread[1], spread[2]));
                 }
@@ -4390,8 +4654,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// A mob's projectile enters the level.
     pub fn launch_mob_projectile(&mut self, mut p: Projectile) {
-        self.server.next_entity += 1;
-        p.id = self.server.next_entity;
+        p.core.id = commit_next_entity_id(&mut self.server.next_entity);
         self.spawn_mob_projectile(p);
     }
     /// `LivingEntity.die` / `dropAllDeathLoot`. Does not finish a hurt.
@@ -4402,7 +4665,7 @@ impl crate::game::ServerGame<'_> {
         let killer = self
             .server
             .last_hurt_by_player
-            .get(&m.id)
+            .get(&m.core.id)
             .copied()
             .filter(|_| m.ai.last_hurt_by_player > 0)
             .and_then(|credit| self.resolve_player_credit(credit));
@@ -4411,13 +4674,13 @@ impl crate::game::ServerGame<'_> {
         }
         // LivingEntity.die: a sleeper gets up, and its bed is free again.
         if let Some(bed) = sunrise_sim::mobs::villager::sleeping_pos(m) {
-            self.wake_villager(m.id);
+            self.wake_villager(m.core.id);
             // The body may be gone already.
             self.set_bed_occupied(bed, false);
         }
         // TamableAnimal.die, before the rest of LivingEntity.die.
         self.tell_owner_pet_died(m, killer);
-        self.server.love_cause.remove(&m.id);
+        self.server.love_cause.remove(&m.core.id);
         let by_player = m.ai.last_hurt_by_player > 0;
         let mut dying = m.clone();
         // LivingEntity.die: the death is heard, and a sculk catalyst nearby
@@ -4426,8 +4689,9 @@ impl crate::game::ServerGame<'_> {
         // never dropped, so living_experience_drop does not hear of it.
         self.sculk_mob_died(m);
         let mut catalyst_xp = 0;
-        let consumed =
-            self.catalyst_takes_experience([m.position.x, m.position.y, m.position.z], |game| {
+        let consumed = self.catalyst_takes_experience(
+            [m.core.position.x, m.core.position.y, m.core.position.z],
+            |game| {
                 let base = sunrise_sim::mobs::drops::base_experience(&mut dying);
                 let reward = game.mob_kill_experience(&mut dying, base);
                 catalyst_xp = if sunrise_sim::mobs::drops::drops_experience(&dying) {
@@ -4436,7 +4700,8 @@ impl crate::game::ServerGame<'_> {
                     0
                 };
                 catalyst_xp
-            });
+            },
+        );
         // CatalystListener: with experience to take, the player who last hurt
         // the mob gets KILL_MOB_NEAR_SCULK_CATALYST.
         if consumed && catalyst_xp > 0 {
@@ -4481,7 +4746,11 @@ impl crate::game::ServerGame<'_> {
         let slain_by_player = by_player && !killed_by_mob(m);
         self.raider_died(m, slain_by_player, killer.flatten());
         self.villager_murdered(m, slain_by_player, killer.flatten());
-        let pos = [m.position.x, m.position.y + 0.5, m.position.z];
+        let pos = [
+            m.core.position.x,
+            m.core.position.y + 0.5,
+            m.core.position.z,
+        ];
         let killer_entity = self.killer_loot_entity(killer.flatten());
         // LAST_DAMAGE_PLAYER only while the player is still in the world and
         // the hurt memory lasts (LivingEntity.dropFromLootTable). Experience
@@ -4493,7 +4762,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(player) = player.filter(|_| m.extra.leash.is_some()) {
             self.server
                 .lead_killers
-                .insert(m.id, (player, self.common.dim));
+                .insert(m.core.id, (player, self.common.dim));
         }
         self.drop_death_loot(
             &mut dying,
@@ -4510,23 +4779,23 @@ impl crate::game::ServerGame<'_> {
     /// `AbstractCubeMob.remove` and `LivingEntity.remove`: split, run removal effects,
     /// then retire the body. A failed callback cannot queue the removal for another tick.
     fn complete_mob_removal(&mut self, join: JoinSeq, split: bool) {
-        let Some(index) = self.mobs.locate(join) else {
+        let Some(index) = self.entities.mobs.locate(join) else {
             return;
         };
         let removal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut random = if split {
-                let mut dying = self.mobs[index].clone();
+                let mut dying = self.entities.mobs[index].clone();
                 self.split_cube_children(&mut dying);
                 dying.random
             } else {
-                self.mobs[index].random.clone()
+                self.entities.mobs[index].random.clone()
             };
             // LivingEntity.remove sees the body's current effects and pose, after the split
             // and child join listeners have had a chance to edit it. Keep the split's draws.
-            let Some(index) = self.mobs.locate(join) else {
+            let Some(index) = self.entities.mobs.locate(join) else {
                 return;
             };
-            let parent = &self.mobs[index];
+            let parent = &self.entities.mobs[index];
             if !parent.extra.effects.is_empty() {
                 let names: Vec<_> = parent
                     .extra
@@ -4538,19 +4807,19 @@ impl crate::game::ServerGame<'_> {
                     &names,
                     parent.bounds(),
                     parent.silent,
-                    Some(parent.id),
+                    Some(parent.core.id),
                     Some(&mut random),
                 );
             }
         }));
-        if let Some(index) = self.common.mobs.locate(join) {
-            let mob = &self.common.mobs[index];
-            let id = mob.id;
+        if let Some(index) = self.common.entities.mobs.locate(join) {
+            let mob = &self.common.entities.mobs[index];
+            let id = mob.core.id;
             if !mob.removed && (mob.extra.mount.is_some() || self.has_seated_passengers(id)) {
                 self.finish_mob_removal(id);
             }
-            if let Some(index) = self.common.mobs.locate(join) {
-                self.common.mobs.remove(index);
+            if let Some(index) = self.common.entities.mobs.locate(join) {
+                self.common.entities.mobs.remove(index);
             }
             self.server.last_hurt_by_player.remove(&id);
         }
@@ -4563,6 +4832,8 @@ impl crate::game::ServerGame<'_> {
         self.complete_mob_removal(join, split);
     }
 
+    /// Settle `Mob.doHurtTarget` after the borrowed tick, or `LivingEntity.stabAttack` at the
+    /// attacker's `Pause::Stab`, before its `aiStep`.
     fn mob_weapon_attack(&mut self, hit: sunrise_sim::mobs::WeaponHit) -> bool {
         use sunrise_sim::mobs::{WeaponAttack, WeaponHit};
         let WeaponHit {
@@ -4626,8 +4897,8 @@ impl crate::game::ServerGame<'_> {
                 if let Some(Who::Mob(id)) = source.attacker
                     && let Some(attacker) = game.mob_object_mut(id)
                 {
-                    attacker.velocity.x *= 0.6;
-                    attacker.velocity.z *= 0.6;
+                    attacker.core.velocity.x *= 0.6;
+                    attacker.core.velocity.z *= 0.6;
                 }
             }
         };
@@ -4706,7 +4977,13 @@ impl crate::game::ServerGame<'_> {
                 let plan =
                     self.prepare_knockback_credit(id as i32, None, self.server.combat.0.attack());
                 let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-                if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     m.attacker_aim = aim;
                     let level = crate::game::entity_server::damage_level_of!(
                         self,
@@ -4728,10 +5005,11 @@ impl crate::game::ServerGame<'_> {
         {
             source.attacker_species = self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map(|m| m.species());
+                .find(|m| m.core.id == id)
+                .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species()));
         }
         let mut killed = false;
         let mut settle = false;
@@ -4745,11 +5023,21 @@ impl crate::game::ServerGame<'_> {
         let attack = self.attack_of_who(source.attacker);
         let plan = self.prepare_knockback_credit(target as i32, source.attacker, &attack);
         let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-        let mut target_index = self.common.mobs.iter().position(|m| m.id == target);
+        let mut target_index = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == target);
         // One subscription decision for the hit's attacker loan.
         let listened = sunrise_sim::health::hit_host_listened();
         let attacker_index = match source.attacker {
-            Some(Who::Mob(id)) if listened => self.common.mobs.iter().position(|m| m.id == id),
+            Some(Who::Mob(id)) if listened => self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id),
             _ => None,
         };
         if let Some(ti) = target_index {
@@ -4759,13 +5047,14 @@ impl crate::game::ServerGame<'_> {
                 Some(ai) => {
                     let [t, a] = self
                         .common
+                        .entities
                         .mobs
                         .get_disjoint_mut([ti, ai])
                         .expect("two different mobs");
                     (t, sunrise_sim::health::HitLend::mob(a))
                 }
                 None => (
-                    &mut self.common.mobs[ti],
+                    &mut self.common.entities.mobs[ti],
                     listened
                         .then(|| {
                             sunrise_sim::health::HitLend::attacking_player(
@@ -4794,7 +5083,7 @@ impl crate::game::ServerGame<'_> {
                 return false;
             };
             target_index = Some(ti);
-            let t = &mut self.common.mobs[ti];
+            let t = &mut self.common.entities.mobs[ti];
             hurt = hit;
             // Squid.hurtServer can report false after its superclass accepted a lethal hit.
             settle = t.damage_completion.is_some() || t.has_protected_hurt();
@@ -4828,9 +5117,10 @@ impl crate::game::ServerGame<'_> {
             self.finish_mob_damage_at(index);
             killed &= self
                 .common
+                .entities
                 .mobs
                 .get(index)
-                .is_some_and(|m| m.id == target && !m.alive());
+                .is_some_and(|m| m.core.id == target && !m.alive());
         }
         for (at, velocities) in infested {
             self.spawn_infested(at, velocities);
@@ -4839,11 +5129,12 @@ impl crate::game::ServerGame<'_> {
             && let Some(Who::Mob(attacker)) = source.attacker
             && let Some(m) = self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == attacker && m.species() == Species::Axolotl)
+                .find(|m| m.core.id == attacker && m.species() == Species::Axolotl)
         {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             self.server_play_sound("minecraft:entity.axolotl.attack", at, 1.0, 1.0);
         }
         if killed && let Some(Who::Mob(killer)) = source.attacker {
@@ -4886,7 +5177,16 @@ impl crate::game::ServerGame<'_> {
         let id = u32::try_from(self.common.player.as_ref()?.entity_id).ok()?;
         Some((uuid, id))
     }
+    #[inline(always)]
     pub fn player_view(&self) -> Option<PlayerView> {
+        self.player_view_body()
+    }
+
+    #[expect(
+        clippy::needless_arbitrary_self_type,
+        reason = "Exclude the helper from replacement without forcing inlining"
+    )]
+    fn player_view_body(self: &Self) -> Option<PlayerView> {
         if self.server.lan_acting_fake {
             return None;
         }
@@ -4954,28 +5254,47 @@ impl crate::game::ServerGame<'_> {
             sleep_timer: self.common.sleep_timer,
             passenger: self.common.riding.is_some(),
             riding_vehicle: self.common.riding,
-            vehicle: self.common.riding.and_then(|id| {
-                if let Some(b) = self.common.boats.iter().find(|b| b.id == id) {
-                    // A boat's box: 1.375 wide and 0.5625 high around its position.
-                    let w = 0.6875;
-                    return Some(sunrise_sim::mobs::Vehicle {
-                        nautilus: false,
-                        bounds: Aabb::new(
-                            Vec3::new(b.position.x - w, b.position.y, b.position.z - w),
-                            Vec3::new(b.position.x + w, b.position.y + 0.5625, b.position.z + w),
-                        ),
-                        velocity: b.velocity,
-                    });
-                }
-                let m = self.common.mobs.iter().find(|m| m.id == id)?;
-                matches!(m.species(), Species::Nautilus | Species::ZombieNautilus).then(|| {
-                    sunrise_sim::mobs::Vehicle {
-                        nautilus: true,
-                        bounds: m.bounds(),
-                        velocity: m.velocity,
-                    }
-                })
-            }),
+            vehicle: self
+                .common
+                .riding
+                .and_then(|id| self.mob_player_vehicle(id)),
+        })
+    }
+    #[expect(
+        clippy::needless_arbitrary_self_type,
+        reason = "Exclude the helper from replacement without forcing inlining"
+    )]
+    pub(in crate::game) fn mob_player_vehicle(
+        self: &Self,
+        id: u32,
+    ) -> Option<sunrise_sim::mobs::Vehicle> {
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
+            // A boat's box: 1.375 wide and 0.5625 high around its position.
+            let w = 0.6875;
+            return Some(sunrise_sim::mobs::Vehicle {
+                nautilus: false,
+                bounds: Aabb::new(
+                    Vec3::new(
+                        b.core.position.x - w,
+                        b.core.position.y,
+                        b.core.position.z - w,
+                    ),
+                    Vec3::new(
+                        b.core.position.x + w,
+                        b.core.position.y + 0.5625,
+                        b.core.position.z + w,
+                    ),
+                ),
+                velocity: b.core.velocity,
+            });
+        }
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
+        matches!(m.species(), Species::Nautilus | Species::ZombieNautilus).then(|| {
+            sunrise_sim::mobs::Vehicle {
+                nautilus: true,
+                bounds: m.bounds(),
+                velocity: m.core.velocity,
+            }
         })
     }
     pub(in crate::game) fn projectile_hit_landed(
@@ -4999,7 +5318,7 @@ impl crate::game::ServerGame<'_> {
         self.server.combat.0.projectile_direct = match hit {
             Hit::Entity {
                 who: Who::Player, ..
-            } => Some(self.target_name(super::commands::Target::Projectile(p.id))),
+            } => Some(self.target_name(super::commands::Target::Projectile(p.core.id))),
             _ => None,
         };
         let at = match hit {
@@ -5029,9 +5348,10 @@ impl crate::game::ServerGame<'_> {
             && !wind
             && self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && m.alive() && m.species() == Species::Breeze)
+                .any(|m| m.core.id == id && m.alive() && m.species() == Species::Breeze)
         {
             let mut deflected = p.clone();
             if deflected.deflect_by(id, sunrise_sim::projectiles::Turn::Reverse, [1.0; 3]) {
@@ -5048,7 +5368,11 @@ impl crate::game::ServerGame<'_> {
             if deflected.arrow.is_some() {
                 self.finish_arrow_hit(deflected, EntityHit::Deflected);
             } else {
-                let (pid, from, to) = (deflected.id, deflected.previous, deflected.position);
+                let (pid, from, to) = (
+                    deflected.core.id,
+                    deflected.previous,
+                    deflected.core.position,
+                );
                 self.common.reinsert_continuing_projectile(deflected);
                 self.entity_section_step(pid, from.components(), to.components());
             }
@@ -5060,7 +5384,7 @@ impl crate::game::ServerGame<'_> {
         } = hit
         {
             let momentum =
-                matches!(p.kind, ProjectileKind::ShulkerBullet { .. }).then_some(p.velocity);
+                matches!(p.kind, ProjectileKind::ShulkerBullet { .. }).then_some(p.core.velocity);
             self.redirect_projectile(id, p.owner, p.owner_uuid, p.guest, momentum);
         }
         if let Hit::Entity {
@@ -5088,7 +5412,7 @@ impl crate::game::ServerGame<'_> {
             let resolved_owner = self.resolved_projectile_owner(p.owner, p.guest);
             let damage_type = self.projectile_damage_type(p);
             if matches!(p.kind, ProjectileKind::LlamaSpit) && resolved_owner.is_none() {
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 return Ok(());
             }
             if p.arrow.is_some() {
@@ -5098,10 +5422,10 @@ impl crate::game::ServerGame<'_> {
                 let _save_lease = self
                     .common
                     .is_crystal_id(id)
-                    .then(|| self.common.creatures.projectiles.visibility_lease());
+                    .then(|| self.common.entities.projectiles.visibility_lease());
                 let outcome = self.special_arrow_hit(&mut trident, id, amount);
                 self.finish_arrow_hit(trident, outcome);
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 return Ok(());
             }
             let amount = match p.kind {
@@ -5131,7 +5455,7 @@ impl crate::game::ServerGame<'_> {
             };
             if id >= SPECIAL
                 && mod_api::__private::enabled_listened(mod_api::HookId::LivingDeath)
-                && self.server.combat.0.attack().projectile != Some(p.id as i32)
+                && self.server.combat.0.attack().projectile != Some(p.core.id as i32)
             {
                 let attack = self.projectile_attack(p);
                 self.with_attack(attack, hit_special);
@@ -5146,13 +5470,13 @@ impl crate::game::ServerGame<'_> {
                     | ProjectileKind::Thrown(_)
                     | ProjectileKind::LargeFireball { .. }
             ) {
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 if matches!(p.kind, ProjectileKind::ShulkerBullet { .. }) {
                     // ShulkerBullet.onHit calls destroy(), which posts ENTITY_DAMAGE at its position.
                     self.entity_event_by(
                         "minecraft:entity_damage",
-                        [p.position.x, p.position.y, p.position.z],
-                        Some(super::commands::Target::Projectile(p.id)),
+                        [p.core.position.x, p.core.position.y, p.core.position.z],
+                        Some(super::commands::Target::Projectile(p.core.id)),
                     );
                 }
                 return Ok(());
@@ -5162,10 +5486,11 @@ impl crate::game::ServerGame<'_> {
         let attacker_species = match p.owner {
             Some(Who::Mob(id)) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map(|m| m.species()),
+                .find(|m| m.core.id == id)
+                .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species())),
             _ => None,
         };
         let source = Damage {
@@ -5174,6 +5499,8 @@ impl crate::game::ServerGame<'_> {
             from: Some([p.previous.x, p.previous.y, p.previous.z]),
             attacker_species,
             direct: Some(p.entity_type()),
+            // `SulfurCube.hurtServer` primes for a burning arrow-type direct entity (#6475).
+            direct_on_fire: p.arrow.as_ref().is_some_and(|a| a.on_fire()),
         };
         let aim = self.attacker_aim(source.attacker);
         match (&p.kind, hit) {
@@ -5194,7 +5521,12 @@ impl crate::game::ServerGame<'_> {
                         )
                     }
                     Who::Mob(id) => {
-                        let was_stand = self.common.armor_stands.iter().any(|a| a.id == id);
+                        let was_stand = self
+                            .common
+                            .entities
+                            .armor_stands
+                            .iter()
+                            .any(|a| a.core.id == id);
                         let info = ProjectileHitInfo::from_projectile(
                             &trident,
                             self.projectile_damage_type(p),
@@ -5214,9 +5546,10 @@ impl crate::game::ServerGame<'_> {
                                 dodged = !hurt
                                     && self
                                         .common
+                                        .entities
                                         .mobs
                                         .iter()
-                                        .find(|m| m.id == id)
+                                        .find(|m| m.core.id == id)
                                         .is_some_and(|m| m.species() == Species::Enderman);
                                 hurt
                             }
@@ -5231,10 +5564,9 @@ impl crate::game::ServerGame<'_> {
                 } else {
                     arrow_miss(dodged)
                 };
-                self.burning_arrow_primes(p, who);
                 self.finish_arrow_hit(trident, outcome);
                 self.settle_hurt_teleports()?;
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
             }
             (ProjectileKind::Trident | ProjectileKind::Arrow { .. }, Hit::Block { pos, .. }) => {
                 let weapon = p.arrow.as_ref().and_then(|arrow| {
@@ -5255,13 +5587,13 @@ impl crate::game::ServerGame<'_> {
                     self.hit_block_enchantment_effects(
                         weapon,
                         holder,
-                        p.id,
+                        p.core.id,
                         p.entity_type(),
                         at,
                         pos,
                     );
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
             }
             (ProjectileKind::Snowball, hit) => {
                 if let Hit::Entity {
@@ -5276,10 +5608,10 @@ impl crate::game::ServerGame<'_> {
                 } else if let Hit::Entity {
                     who: Who::Mob(id), ..
                 } = hit
-                    && let Some(i) = self.common.mob_index.find(&self.common.mobs, id)
+                    && let Some(i) = self.common.mob_index.find(&self.common.entities.mobs, id)
                 {
                     // Snowball.onHitEntity: 3 damage to blazes, 0 otherwise.
-                    let amount = if self.common.mobs[i].species() == Species::Blaze {
+                    let amount = if self.common.entities.mobs[i].species() == Species::Blaze {
                         3.0
                     } else {
                         0.0
@@ -5299,8 +5631,8 @@ impl crate::game::ServerGame<'_> {
                     );
                     let _ = self.projectile_hurts_non_mob(&info, id);
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
-                self.thrown_break_event(p.id, atp);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
+                self.thrown_break_event(p.core.id, atp);
             }
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
@@ -5308,16 +5640,26 @@ impl crate::game::ServerGame<'_> {
                     Hit::Entity {
                         who: Who::Mob(id), ..
                     } => {
-                        if self.common.mob_index.find(&self.common.mobs, id).is_some() {
+                        if self
+                            .common
+                            .mob_index
+                            .find(&self.common.entities.mobs, id)
+                            .is_some()
+                        {
                             // LivingEntity.hurtServer: PLAYER_HURT_ENTITY.
                             if self.damage_projectile_with_weapon(p, id, t.damage, source, aim)
                                 && p.owner == Some(Who::Player)
-                                && let Some(m) = self.common.mobs.iter().find(|m| m.id == id)
+                                && let Some(m) =
+                                    self.common.entities.mobs.iter().find(|m| m.core.id == id)
                             {
                                 let victim = self.mob_entity(m);
                                 let direct = sunrise_sim::advancements::EntityView {
                                     kind: t.id.into(),
-                                    position: [p.position.x, p.position.y, p.position.z],
+                                    position: [
+                                        p.core.position.x,
+                                        p.core.position.y,
+                                        p.core.position.z,
+                                    ],
                                     ..Default::default()
                                 };
                                 self.player_hit(
@@ -5346,8 +5688,8 @@ impl crate::game::ServerGame<'_> {
                     }
                     _ => {}
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
-                self.thrown_break_event(p.id, atp);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
+                self.thrown_break_event(p.core.id, atp);
             }
             (ProjectileKind::Egg, hit) => {
                 if let Hit::Entity {
@@ -5362,7 +5704,11 @@ impl crate::game::ServerGame<'_> {
                 } else if let Hit::Entity {
                     who: Who::Mob(id), ..
                 } = hit
-                    && self.common.mob_index.find(&self.common.mobs, id).is_some()
+                    && self
+                        .common
+                        .mob_index
+                        .find(&self.common.entities.mobs, id)
+                        .is_some()
                 {
                     if self.damage_projectile_with_weapon(p, id, 0.0, source, aim) {
                         self.thrown_hurt_mob(p, id, "minecraft:egg", 0.0);
@@ -5379,7 +5725,7 @@ impl crate::game::ServerGame<'_> {
                     );
                     let _ = self.projectile_hurts_non_mob(&info, id);
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 // ThrownEgg.onHit: 1/8 chance of a chick, 1/32 of four.
                 if self.common.world.random.next_int_bound(8).unwrap_or(1) == 0 {
                     let n = if self.common.world.random.next_int_bound(32).unwrap_or(1) == 0 {
@@ -5398,14 +5744,19 @@ impl crate::game::ServerGame<'_> {
                         });
                     for _ in 0..n {
                         if let Some(id) = self.spawn_mob_raw("minecraft:chicken", atp, true)
-                            && let Some(c) = self.common.mobs.iter_mut().find(|m| m.id == id)
+                            && let Some(c) = self
+                                .common
+                                .entities
+                                .mobs
+                                .iter_mut()
+                                .find(|m| m.core.id == id)
                         {
                             c.extra.age = -24000;
                             c.extra.chicken_variant = chicken_variant;
                         }
                     }
                 }
-                self.thrown_break_event(p.id, atp);
+                self.thrown_break_event(p.core.id, atp);
             }
             (ProjectileKind::EnderPearl, hit) => {
                 if let Hit::Entity {
@@ -5420,7 +5771,11 @@ impl crate::game::ServerGame<'_> {
                 } else if let Hit::Entity {
                     who: Who::Mob(id), ..
                 } = hit
-                    && self.common.mob_index.find(&self.common.mobs, id).is_some()
+                    && self
+                        .common
+                        .mob_index
+                        .find(&self.common.entities.mobs, id)
+                        .is_some()
                 {
                     if self.damage_projectile_with_weapon(p, id, 0.0, source, aim) {
                         self.thrown_hurt_mob(p, id, "minecraft:ender_pearl", 0.0);
@@ -5437,7 +5792,7 @@ impl crate::game::ServerGame<'_> {
                     );
                     let _ = self.projectile_hurts_non_mob(&info, id);
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 let mut to = p.previous;
                 let mut damage = 5.0;
                 let mut cancel = false;
@@ -5448,7 +5803,7 @@ impl crate::game::ServerGame<'_> {
                     let dimension = self.common.dim;
                     let target;
                     (target, damage, cancel) =
-                        self.native_pearl_teleport(owner, p.id, from, to, damage, hit);
+                        self.native_pearl_teleport(owner, p.core.id, from, to, damage, hit);
                     cancel |= self.common.dim != dimension
                         || self
                             .common
@@ -5515,20 +5870,22 @@ impl crate::game::ServerGame<'_> {
                             }
                         }
                         Who::Mob(id) => {
-                            if let Some(i) = self.common.mob_index.find(&self.common.mobs, id) {
-                                let m = &mut self.common.mobs[i];
-                                let (join, remaining) = (m.join, m.fire_ticks);
+                            if let Some(i) =
+                                self.common.mob_index.find(&self.common.entities.mobs, id)
+                            {
+                                let m = &mut self.common.entities.mobs[i];
+                                let (join, remaining) = (m.core.join, m.fire_ticks);
                                 if !m.fire_immune() {
                                     m.ignite_for_ticks(100);
                                 }
                                 if self.damage_projectile_with_weapon(p, id, 5.0, source, aim) {
                                     self.shot_post_attack(p, who, "minecraft:fireball");
                                 } else if let Some(i) =
-                                    self.common.mob_index.find(&self.common.mobs, id)
-                                    && self.common.mobs[i].join == join
-                                    && !self.common.mobs[i].removed
+                                    self.common.mob_index.find(&self.common.entities.mobs, id)
+                                    && self.common.entities.mobs[i].core.join == join
+                                    && !self.common.entities.mobs[i].removed
                                 {
-                                    self.common.mobs[i].fire_ticks = remaining;
+                                    self.common.entities.mobs[i].fire_ticks = remaining;
                                 }
                             } else {
                                 let info = ProjectileHitInfo::from_projectile(
@@ -5563,7 +5920,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     Hit::None => {}
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
             }
             (ProjectileKind::LargeFireball { power }, hit) => {
                 let owner = match p.owner {
@@ -5582,7 +5939,12 @@ impl crate::game::ServerGame<'_> {
                             self.shot_post_attack(p, who, "minecraft:fireball");
                         }
                         Who::Mob(id) => {
-                            if self.common.mob_index.find(&self.common.mobs, id).is_some() {
+                            if self
+                                .common
+                                .mob_index
+                                .find(&self.common.entities.mobs, id)
+                                .is_some()
+                            {
                                 self.damage_projectile_with_weapon(p, id, 6.0, source, aim);
                                 self.shot_post_attack(p, who, "minecraft:fireball");
                             } else {
@@ -5595,20 +5957,20 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 self.server.combat.0.explosion_owner = owner;
                 self.server.combat.0.explosion_in_water = p.touching_water;
                 self.set_blast_by_player(p.owner == Some(Who::Player));
                 let fire = self.large_fireball_fire(p.owner, p.guest);
-                self.server.combat.0.explosion_direct = Some((p.id, p.entity_type()));
+                self.server.combat.0.explosion_direct = Some((p.core.id, p.entity_type()));
                 let result = self.explode_mob(
                     atp,
                     *power as f32,
                     fire,
                     super::explosion::ExplosionSource::default()
-                        .with_silence(self.entity_silent(p.id))
+                        .with_silence(self.entity_silent(p.core.id))
                         .with_entity(
-                            p.id,
+                            p.core.id,
                             "minecraft:fireball",
                             sunrise_sim::health::DirectEntity::LargeFireball,
                         ),
@@ -5620,7 +5982,7 @@ impl crate::game::ServerGame<'_> {
                 result?;
             }
             (kind @ (ProjectileKind::Potion(..) | ProjectileKind::ExperienceBottle), hit) => {
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 let bottle;
                 let stack = match kind {
                     ProjectileKind::Potion(stack, _) => stack,
@@ -5648,10 +6010,11 @@ impl crate::game::ServerGame<'_> {
                         who: Who::Mob(id), ..
                     } => self
                         .common
+                        .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
-                        .map(|m| m.position),
+                        .find(|m| m.core.id == id)
+                        .map(|m| m.core.position),
                     _ => None,
                 };
                 let owner = self.potion_owner(p.owner);
@@ -5662,10 +6025,10 @@ impl crate::game::ServerGame<'_> {
                     mob,
                     block,
                     p.age,
-                    p.id,
+                    p.core.id,
                     &owner,
-                    self.entity_silent(p.id),
-                    p.velocity,
+                    self.entity_silent(p.core.id),
+                    p.core.velocity,
                 );
                 if stack.item.as_ref() != "minecraft:experience_bottle" {
                     self.native_potion_splash(&item, [at.x, at.y, at.z]);
@@ -5675,7 +6038,7 @@ impl crate::game::ServerGame<'_> {
             (ProjectileKind::LlamaSpit, Hit::Entity { .. })
                 if self.resolved_projectile_owner(p.owner, p.guest).is_none() =>
             {
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
             }
             (ProjectileKind::LlamaSpit, Hit::Entity { who, .. }) => {
                 match who {
@@ -5689,7 +6052,12 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                     Who::Mob(id) => {
-                        if self.common.mob_index.find(&self.common.mobs, id).is_some() {
+                        if self
+                            .common
+                            .mob_index
+                            .find(&self.common.entities.mobs, id)
+                            .is_some()
+                        {
                             if self.damage_projectile_with_weapon(p, id, 1.0, source, aim) {
                                 self.shot_post_attack(p, who, "minecraft:spit");
                             }
@@ -5704,7 +6072,7 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
             }
             // ShulkerBullet.onHitEntity: 4 damage, then levitation for 10 s.
             (ProjectileKind::ShulkerBullet { .. }, Hit::Entity { who, .. }) => {
@@ -5716,7 +6084,7 @@ impl crate::game::ServerGame<'_> {
                         .and_then(|player| self.entity(player.entity_id as u32)),
                     None => None,
                 }
-                .or_else(|| self.entity(p.id));
+                .or_else(|| self.entity(p.core.id));
                 match who {
                     Who::Player => {
                         if self.mob_hits_player(
@@ -5734,12 +6102,19 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                     Who::Mob(id) => {
-                        if let Some(index) = self.common.mob_index.find(&self.common.mobs, id) {
-                            let join = self.common.mobs[index].join;
-                            let same_target = |m: &Mob| m.id == id && m.join == join && !m.removed;
+                        if let Some(index) =
+                            self.common.mob_index.find(&self.common.entities.mobs, id)
+                        {
+                            let join = self.common.entities.mobs[index].core.join;
+                            let same_target =
+                                |m: &Mob| m.core.id == id && m.core.join == join && !m.removed;
                             if self.damage_projectile_with_weapon(p, id, 4.0, source, aim) {
-                                if let Some(m) =
-                                    self.common.mobs.iter_mut().find(|m| same_target(m))
+                                if let Some(m) = self
+                                    .common
+                                    .entities
+                                    .mobs
+                                    .iter_mut()
+                                    .find(|m| same_target(m))
                                 {
                                     sunrise_sim::mobs::shulker::hit_by_bullet(m);
                                 }
@@ -5768,15 +6143,15 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 self.entity_event_by(
                     "minecraft:entity_damage",
-                    [p.position.x, p.position.y, p.position.z],
-                    Some(super::commands::Target::Projectile(p.id)),
+                    [p.core.position.x, p.core.position.y, p.core.position.z],
+                    Some(super::commands::Target::Projectile(p.core.id)),
                 );
             }
             (ProjectileKind::DragonFireball, _) => {
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 self.dragon_fireball_on_hit(at);
             }
             (ProjectileKind::WitherSkull { .. }, hit) => {
@@ -5801,15 +6176,15 @@ impl crate::game::ServerGame<'_> {
                         );
                     }
                 }
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
                 self.entity_event_by(
                     "minecraft:entity_damage",
-                    [p.position.x, p.position.y, p.position.z],
-                    Some(super::commands::Target::Projectile(p.id)),
+                    [p.core.position.x, p.core.position.y, p.core.position.z],
+                    Some(super::commands::Target::Projectile(p.core.id)),
                 );
             }
             _ => {
-                self.projectile_hit_landed_event(p.id, p.owner, hit);
+                self.projectile_hit_landed_event(p.core.id, p.owner, hit);
             }
         }
         Ok(())
@@ -5866,7 +6241,13 @@ impl crate::game::ServerGame<'_> {
             self.server.combat.0.attack(),
         );
         let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-        if let Some(mob) = self.common.mobs.iter_mut().find(|mob| mob.id == victim) {
+        if let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|mob| mob.core.id == victim)
+        {
             sunrise_sim::health::KnockbackCredit::accepted_mob_hit(&mut credit, mob);
         }
     }
@@ -5875,27 +6256,27 @@ impl crate::game::ServerGame<'_> {
     /// used up; a locked mob stays (`setPersistenceRequired`), and the lock's
     /// use or unuse sound plays at its block for everyone near.
     pub(in crate::game) fn set_age_locked(&mut self, index: usize) {
-        let m = &mut self.common.mobs[index];
+        let m = &mut self.common.entities.mobs[index];
         if m.species() == Species::Tadpole {
             sunrise_sim::mobs::aquatic::set_age_locked_data(m);
         } else {
             sunrise_sim::mobs::ai::set_age_locked_data(m);
         }
         self.consume_held();
-        let m = &mut self.common.mobs[index];
+        let m = &mut self.common.entities.mobs[index];
         let locked = m.extra.age_locked;
         if locked {
             m.persistent = true;
         }
         // Level.playSound(null, blockPosition, ..): the middle of the block.
         let at = [
-            m.position.x.floor() + 0.5,
-            m.position.y.floor() + 0.5,
-            m.position.z.floor() + 0.5,
+            m.core.position.x.floor() + 0.5,
+            m.core.position.y.floor() + 0.5,
+            m.core.position.z.floor() + 0.5,
         ];
         let chunk = (
-            m.position.x.floor() as i32 >> 4,
-            m.position.z.floor() as i32 >> 4,
+            m.core.position.x.floor() as i32 >> 4,
+            m.core.position.z.floor() as i32 >> 4,
         );
         self.common.world.modified.insert(chunk);
         let sound = if locked {
@@ -5988,13 +6369,14 @@ impl crate::game::ServerGame<'_> {
         // state changes before the mob ticks.
         let killed: Vec<Mob> = self
             .common
+            .entities
             .mobs
             .iter()
-            .filter(|m| !m.alive() && !m.removed && !self.server.died.contains(&m.id))
+            .filter(|m| !m.alive() && !m.removed && !self.server.died.contains(&m.core.id))
             .cloned()
             .collect();
         for m in killed {
-            self.server.died.insert(m.id);
+            self.server.died.insert(m.core.id);
             self.mob_die(&m);
         }
         // Their victims have been looted and mourned: no charged creeper is
@@ -6009,9 +6391,13 @@ impl crate::game::ServerGame<'_> {
         if !round.pre() && sleeping {
             let ticking = self.entity_ticking_area();
             let mut i = 0;
-            while let Some(m) = self.common.mobs.get(i) {
-                let (x, z) = (m.position.x.floor() as i32, m.position.z.floor() as i32);
-                if !blocked.contains(&m.id) && self.common.world.loaded(x, z) && ticking(x, z) {
+            while let Some(m) = self.common.entities.mobs.get(i) {
+                let (x, z) = (
+                    m.core.position.x.floor() as i32,
+                    m.core.position.z.floor() as i32,
+                );
+                if !blocked.contains(&m.core.id) && self.common.world.loaded(x, z) && ticking(x, z)
+                {
                     self.sync_sleeping_mob(i);
                 }
                 i += 1;
@@ -6022,38 +6408,45 @@ impl crate::game::ServerGame<'_> {
         // LivingEntity.isPushable reads onClimbable live; a mob's cached one
         // is only refreshed by its own push step, so one that has not ticked
         // yet (the first tick after a load, a fresh spawn) or has moved since
-        // would be pushed out of a ladder or scaffolding. Refreshed here, from
-        // where each mob stands now, before the snapshot others push it by.
-        let climbing: Vec<bool> = {
-            let w = self.mob_world_base(&[]);
-            self.common
-                .mobs
-                .iter()
-                .map(|m| m.on_climbable(&w))
-                .collect()
-        };
+        // would be pushed out of a ladder or scaffolding. Refreshed in place
+        // from the world and block tables, without building a duplicate MobWorld.
         let inactive_equipment = if self.common.is_logical_server() {
             Some((
                 self.entity_ticking_area(),
                 world_items!(self),
-                &self.common.motion.attributes,
+                self.common.motion.attributes(),
             ))
         } else {
             None
         };
-        for (m, climbing) in self.common.mobs.iter_mut().zip(climbing) {
-            m.on_climbable = climbing;
+        let world = &self.common.world;
+        let registry = self.common.pack.assets.registry;
+        let facts = self.common.res.facts();
+        let block_tag_flags = world_items!(self).block_tag_flags.bits();
+        let loop_context = &self.common.loop_context;
+        for m in self.common.entities.mobs.iter_mut() {
+            m.on_climbable =
+                m.on_climbable_in(world, registry, facts, block_tag_flags, loop_context);
             if let Some((ticking, items, catalog)) = &inactive_equipment
                 && !m.removed
                 && (!m.extra.equipment.is_empty() || m.extra.live.has_worn())
-                && !ticking(m.position.x.floor() as i32, m.position.z.floor() as i32)
+                && !ticking(
+                    m.core.position.x.floor() as i32,
+                    m.core.position.z.floor() as i32,
+                )
             {
                 super::living_attributes::collect_equipment(catalog, items, m);
             }
         }
         self.flush_pending_mob_parts();
         let mut snapshot = std::mem::take(&mut self.common.creatures.seen_buf);
-        snapshot.extend(self.common.mobs.iter().map(|m| seen(m, uuid, self.items())));
+        snapshot.extend(
+            self.common
+                .entities
+                .mobs
+                .iter()
+                .map(|m| seen(m, uuid, self.items())),
+        );
         let mut events = std::mem::take(&mut self.common.creatures.event_buf);
         events.clear();
         let passenger_objects = self.retained_passenger_snapshot(uuid);
@@ -6064,105 +6457,133 @@ impl crate::game::ServerGame<'_> {
             .remove(level_id)
             .unwrap_or_default();
         let primable = self.sulfur_cubes_adopted_explosive();
-        let mut mobs = self.common.mobs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let mut dead = Vec::new();
-        let mut died = std::mem::take(&mut self.server.died);
-        let mut ticked = std::mem::take(&mut self.common.creatures.ticked);
-        ticked.clear();
-        // With guests on, each mob sees its nearest player (game/network/lan_mobs.rs).
-        let mut guests = self.lan_guest_views();
-        // What stands in a guest's slot while a mob holds that guest's view for
-        // its tick (see `lent` below).
-        let mut spare = guests.first().map(|g| g.1.clone());
-        let mut bindings = match self.server.lan.as_mut() {
-            Some(host) if !guests.is_empty() => std::mem::take(&mut host.mob_players),
-            _ => Default::default(),
-        };
-        // The guests' entity ids by connection, for the shulker bullets fired
-        // at the guest a mob sees.
-        let mut guest_ids: Vec<(u32, u32)> = match self.server.lan.as_ref() {
-            Some(host) if !guests.is_empty() => host
-                .hub
-                .guests
-                .iter()
-                .map(|g| (g.conn, g.entity_id as u32))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let mut guest_events = Vec::new();
-        let mut player_credit = std::mem::take(&mut self.server.last_hurt_by_player);
-        // The block writes since the last tick: mobs re-path around them.
-        let mut path_writes =
-            std::mem::take(self.common.world.path_writes.get_or_insert_with(Vec::new));
-        // The mobs whose bodies go this tick: (id, feet, width, height, split).
-        // 🤖 Agent: the last field is the grown slime, magma cube or sulfur
-        // cube the body leaves behind (`AbstractCubeMob.remove`), captured as
-        // the body goes because it has left the list by the time it splits.
-        let mut gone = Vec::new();
-        let mut restocks = Vec::new();
-        // The level's random and attachments, lent to the mobs (brain behaviours draw from
-        // the random, and a hit's damage hooks get both) and taken back after their ticks.
-        let lent = sunrise_sim::health::LentLevel::take(&mut self.common.world);
-        let mut stand_result = Ok(());
-        let (lent, dispatch_panic) = self.tick_borrowed_creatures(borrowed_tick::BorrowedMobTick {
-            mobs: &mut mobs,
-            snapshot: &mut snapshot,
-            passenger_objects: &passenger_objects,
-            blocked: &blocked,
-            events: &mut events,
-            restocks: &mut restocks,
-            pushes: &mut pending.pushes,
-            dead: &mut dead,
-            died: &mut died,
-            ticked: &mut ticked,
-            guests: &mut guests,
-            spare: &mut spare,
-            bindings: &mut bindings,
-            guest_ids: &mut guest_ids,
-            guest_events: &mut guest_events,
-            player_credit: &mut player_credit,
-            path_writes: &mut path_writes,
-            gone: &mut gone,
-            lent,
-            laps: &mut laps,
-            uuid,
-            level_id,
-            round: &mut round,
-            stand_result: &mut stand_result,
-        });
-        let aborted = dispatch_panic.is_some() || stand_result.is_err();
-        if aborted {
-            // The aborted pass never applies retention, including previously
-            // finished despawn answers. Do not carry those into the retry.
-            for m in &mut mobs {
-                m.despawn = mod_api::Despawn::default();
-            }
-        }
-        lent.give_back(&mut self.common.world);
-        self.server.last_hurt_by_player = player_credit;
-        if let Some(host) = self.server.lan.as_mut()
-            && !guests.is_empty()
-        {
-            // A set: a scan of every mob for each binding is quadratic, and a
-            // server's loaded mobs run into the thousands.
-            let live: sunrise_level::fast_hash::FxHashSet<u32> =
-                mobs.iter().map(|m| m.id).collect();
-            bindings.retain(|id, _| live.contains(id));
-            host.mob_players = bindings;
-        }
-        // The mobs added during the tick (into the emptied `self.mobs`) come
-        // first, as `append` put them; with none, the ticked list goes back
-        // as it is instead of being copied into a new one, every mob a tick.
-        self.common
-            .mobs
-            .restore(mobs, sunrise_sim::join_seq::RestoreOrder::SpawnsFirst);
+        // Nested spawns precede ticked survivors on restore.
+        let (
+            aborted,
+            dead,
+            mut died,
+            ticked,
+            mut guest_events,
+            path_writes,
+            gone,
+            restocks,
+            dispatch_panic,
+            stand_result,
+            _retained,
+        ) = self.with_lifted_mobs(
+            sunrise_sim::join_seq::RestoreOrder::SpawnsFirst,
+            |game, mobs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let mut dead = Vec::new();
+                let mut died = std::mem::take(&mut game.server.died);
+                let mut ticked = std::mem::take(&mut game.common.creatures.ticked);
+                ticked.clear();
+                // With guests on, each mob sees its nearest player (game/network/lan_mobs.rs).
+                let mut guests = game.lan_guest_views();
+                // What stands in a guest's slot while a mob holds that guest's view for
+                // its tick (see `lent` below).
+                let mut spare = guests.first().map(|g| g.1.clone());
+                let mut bindings = match game.server.lan.as_mut() {
+                    Some(host) if !guests.is_empty() => std::mem::take(&mut host.mob_players),
+                    _ => Default::default(),
+                };
+                // The guests' entity ids by connection, for the shulker bullets fired
+                // at the guest a mob sees.
+                let mut guest_ids: Vec<(u32, u32)> = match game.server.lan.as_ref() {
+                    Some(host) if !guests.is_empty() => host
+                        .hub
+                        .guests
+                        .iter()
+                        .map(|g| (g.conn, g.entity_id as u32))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let mut guest_events = Vec::new();
+                let mut player_credit = std::mem::take(&mut game.server.last_hurt_by_player);
+                // The block writes since the last tick: mobs re-path around them.
+                let mut path_writes =
+                    std::mem::take(game.common.world.path_writes.get_or_insert_with(Vec::new));
+                // The mobs whose bodies go this tick: (id, feet, width, height, split).
+                // 🤖 Agent: the last field is the grown slime, magma cube or sulfur
+                // cube the body leaves behind (`AbstractCubeMob.remove`), captured as
+                // the body goes because it has left the list by the time it splits.
+                let mut gone = Vec::new();
+                let mut restocks = Vec::new();
+                // The level's random and attachments, lent to the mobs (brain behaviours draw from
+                // the random, and a hit's damage hooks get both) and taken back after their ticks.
+                let lent = sunrise_sim::health::LentLevel::take(&mut game.common.world);
+                let mut stand_result = Ok(());
+                let (lent, dispatch_panic) =
+                    game.tick_borrowed_creatures(borrowed_tick::BorrowedMobTick {
+                        mobs,
+                        snapshot: &mut snapshot,
+                        passenger_objects: &passenger_objects,
+                        blocked: &blocked,
+                        events: &mut events,
+                        restocks: &mut restocks,
+                        pushes: &mut pending.pushes,
+                        dead: &mut dead,
+                        died: &mut died,
+                        ticked: &mut ticked,
+                        guests: &mut guests,
+                        spare: &mut spare,
+                        bindings: &mut bindings,
+                        guest_ids: &mut guest_ids,
+                        guest_events: &mut guest_events,
+                        player_credit: &mut player_credit,
+                        path_writes: &mut path_writes,
+                        gone: &mut gone,
+                        lent,
+                        laps: &mut laps,
+                        uuid,
+                        level_id,
+                        round: &mut round,
+                        stand_result: &mut stand_result,
+                    });
+                let aborted = dispatch_panic.is_some() || stand_result.is_err();
+                if aborted {
+                    // The aborted pass never applies retention, including previously
+                    // finished despawn answers. Do not carry those into the retry.
+                    for m in mobs.iter_mut() {
+                        m.despawn = mod_api::Despawn::default();
+                    }
+                }
+                lent.give_back(&mut game.common.world);
+                game.server.last_hurt_by_player = player_credit;
+                let remaining_bindings = if let Some(host) = game.server.lan.as_mut()
+                    && !guests.is_empty()
+                {
+                    // A set: a scan of every mob for each binding is quadratic, and a
+                    // server's loaded mobs run into the thousands.
+                    let live: sunrise_level::fast_hash::FxHashSet<u32> =
+                        mobs.iter().map(|m| m.core.id).collect();
+                    bindings.retain(|id, _| live.contains(id));
+                    host.mob_players = bindings;
+                    None
+                } else {
+                    Some(bindings)
+                };
+                (
+                    aborted,
+                    dead,
+                    died,
+                    ticked,
+                    guest_events,
+                    path_writes,
+                    gone,
+                    restocks,
+                    dispatch_panic,
+                    stand_result,
+                    (guests, spare, remaining_bindings, guest_ids),
+                )
+            },
+        );
         if aborted {
             // These death callbacks have not run, and the borrowed block writes
             // must still invalidate paths on the next attempted pass.
             for mob in &dead {
-                died.remove(&mob.id);
+                died.remove(&mob.core.id);
             }
             self.common
                 .world
@@ -6224,8 +6645,11 @@ impl crate::game::ServerGame<'_> {
         self.tick_leads();
         // Vanilla's spawning and raids run before ChunkMap.tick.
         self.tick_spawners();
-        let ticked =
-            sunrise_level::spans::time("tick_creature_entities", || self.tick_creature_entities());
+        let ticked = sunrise_level::spans::time("tick_creature_entities", || {
+            crate::rng_count::in_consumer(crate::rng_count::Consumer::MobBatch, || {
+                self.tick_creature_entities()
+            })
+        });
         self.dismount_underwater_mob_riders();
         ticked
     }
@@ -6241,18 +6665,18 @@ impl crate::game::ServerGame<'_> {
     ) -> (sunrise_sim::join_seq::JoinList<Projectile, false>, bool) {
         #[cfg(any(test, feature = "test-support"))]
         PROJECTILE_HANDBACKS.with(|count| count.set(count.get() + 1));
-        let no_spawns = self.common.creatures.projectiles.is_empty();
-        self.common.creatures.projectiles.restore(
+        let no_spawns = self.common.entities.projectiles.is_empty();
+        self.common.entities.projectiles.restore(
             projectiles,
             sunrise_sim::join_seq::RestoreOrder::SpawnsFirst,
         );
-        let restored = self.common.creatures.projectiles.stamp();
+        let restored = self.common.entities.projectiles.stamp();
         tell(self);
-        let same = no_spawns && self.common.creatures.projectiles.stamp() == restored;
-        (self.common.creatures.projectiles.lift(), same)
+        let same = no_spawns && self.common.entities.projectiles.stamp() == restored;
+        (self.common.entities.projectiles.lift(), same)
     }
     pub fn tick_projectiles_now(&mut self) -> Result<()> {
-        if self.common.creatures.projectiles.is_empty() {
+        if self.common.entities.projectiles.is_empty() {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
         }
@@ -6274,7 +6698,7 @@ impl crate::game::ServerGame<'_> {
         if !hear && !told {
             return self.tick_projectiles_live(through, ticking, vanish);
         }
-        let mut projectiles = self.common.creatures.projectiles.lift();
+        let mut projectiles = self.common.entities.projectiles.lift();
         let mut ticked = sunrise_level::fast_hash::FxHashSet::default();
         let mut swept = sunrise_level::fast_hash::FxHashSet::default();
         let mut hits = Vec::new();
@@ -6299,14 +6723,14 @@ impl crate::game::ServerGame<'_> {
                     None => continue,
                 },
             };
-            if projectiles[i].id > through
-                || hear && self.projectile_removal_pending(projectiles[i].id)
+            if projectiles[i].core.id > through
+                || hear && self.projectile_removal_pending(projectiles[i].core.id)
             {
                 continue;
             }
             // ServerLevel.tick: losing an entity-ticking ticket must not
             // advance projectile flags or motion while its chunk unloads.
-            let at = projectiles[i].position;
+            let at = projectiles[i].core.position;
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
                 projectiles.update(i, |p| p.previous = at);
                 continue;
@@ -6314,7 +6738,7 @@ impl crate::game::ServerGame<'_> {
             let i = match hand_back.as_deref_mut() {
                 None => i,
                 Some(back) => {
-                    let (id, kind) = (projectiles[i].id, projectiles[i].entity_type());
+                    let (id, kind) = (projectiles[i].core.id, projectiles[i].entity_type());
                     if !round.pre() {
                         if round.post() {
                             back.told = Some((id, kind));
@@ -6342,11 +6766,11 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
             };
-            if round.canceled(projectiles[i].id) {
+            if round.canceled(projectiles[i].core.id) {
                 continue;
             }
-            ticked.insert(projectiles[i].id);
-            let section_from = projectiles[i].position;
+            ticked.insert(projectiles[i].core.id);
+            let section_from = projectiles[i].core.position;
             let skip_wind = matches!(
                 projectiles[i].kind,
                 ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
@@ -6355,7 +6779,7 @@ impl crate::game::ServerGame<'_> {
             for (j, q) in projectiles.iter().enumerate() {
                 if j != i
                     && keep_flags[j]
-                    && is_pickable_projectile(q)
+                    && self.projectile_is_pickable(q)
                     && (!skip_wind
                         || !matches!(
                             q.kind,
@@ -6363,18 +6787,20 @@ impl crate::game::ServerGame<'_> {
                         ))
                 {
                     winds.push(sunrise_sim::projectiles::TargetCandidate {
-                        who: Who::Mob(q.id),
+                        who: Who::Mob(q.core.id),
                         bounds: q.bounds(),
-                        position: q.position,
+                        position: q.core.position,
                         order: sunrise_sim::projectiles::TargetOrder::entity(
-                            q.position,
-                            q.join.get(),
+                            q.core.position,
+                            q.core.join.get(),
                         ),
                     });
                 }
             }
             {
                 let host_dead = self.player_view().is_some_and(|p| !p.alive);
+                #[cfg(feature = "state-digest")]
+                let dim = self.common.dim;
                 projectiles.update(i, |p| {
                     if vanish
                         && matches!(p.kind, ProjectileKind::EnderPearl)
@@ -6392,6 +6818,7 @@ impl crate::game::ServerGame<'_> {
                         keep_flags[i] = false;
                         return;
                     }
+                    crate::game::record_turn!(dim, p.core.id, p.entity_type(), None);
                     // The projectile as it was, to fly on if a mod cancels its impact.
                     let before = (hear && !p.stuck).then(|| p.clone());
                     let wind_before = vehicle_winds.before(p);
@@ -6431,12 +6858,17 @@ impl crate::game::ServerGame<'_> {
                     {
                         for block in sunrise_sim::powder_snow::contacts(
                             p.previous,
-                            p.position,
+                            p.core.position,
                             p.bounds(),
                             false,
                             |at| live.w.block_name(at.x, at.y, at.z) == "minecraft:powder_snow",
                         ) {
-                            snow_contacts.push((p.id, block, p.position, p.velocity));
+                            snow_contacts.push((
+                                p.core.id,
+                                block,
+                                p.core.position,
+                                p.core.velocity,
+                            ));
                         }
                     }
                     if shooter.is_some() {
@@ -6447,18 +6879,18 @@ impl crate::game::ServerGame<'_> {
                     }
                     water_splashes.append(&mut p.water_splashes);
                     if let Some((hurt_at, is_lava)) = p.take_bullet_hurt() {
-                        swept.insert(p.id);
-                        let silent = self.entity_silent(p.id);
+                        swept.insert(p.core.id);
+                        let silent = self.entity_silent(p.core.id);
                         let ctx = sunrise_level::sculk::Context {
                             owner: p.owner,
                             owner_uuid: p.owner_uuid,
-                            ..self.entity_event_context(p.id, None)
+                            ..self.entity_event_context(p.core.id, None)
                         };
                         bullet_hurts.push((hurt_at.components(), is_lava, silent, ctx));
                     }
                     // ThrownEnderpearl.onAboveBubbleColumn / onInsideBubbleColumn.
                     if keep && hit == Hit::None && matches!(p.kind, ProjectileKind::EnderPearl) {
-                        let (at, h) = (p.position, 0.125);
+                        let (at, h) = (p.core.position, 0.125);
                         sunrise_sim::motion::bubble_column_push_over(
                             live.w.world,
                             live.w.registry,
@@ -6468,7 +6900,7 @@ impl crate::game::ServerGame<'_> {
                                 Vec3::new(at.x - h, at.y, at.z - h),
                                 Vec3::new(at.x + h, at.y + 2.0 * h, at.z + h),
                             ),
-                            &mut p.velocity,
+                            &mut p.core.velocity,
                             |pos| bubble_tops.push(pos),
                         );
                     }
@@ -6480,10 +6912,14 @@ impl crate::game::ServerGame<'_> {
                                 if matches!(hit, Hit::Block { .. }) {
                                     shot_after_hit = true;
                                 } else {
-                                    shoot_events.push((p.owner, p.guest, p.position.components()));
+                                    shoot_events.push((
+                                        p.owner,
+                                        p.guest,
+                                        p.core.position.components(),
+                                    ));
                                 }
                             } else {
-                                arrow_events.push((p.id, p.position, event));
+                                arrow_events.push((p.core.id, p.core.position, event));
                             }
                         }
                     }
@@ -6496,7 +6932,7 @@ impl crate::game::ServerGame<'_> {
                         && keep
                         && let Some(hit) = self.wind_ceiling_contact(p)
                     {
-                        swept.insert(p.id);
+                        swept.insert(p.core.id);
                         hits.push(ProjectileHit {
                             projectile: p.clone(),
                             hit,
@@ -6550,7 +6986,7 @@ impl crate::game::ServerGame<'_> {
             {
                 if ticked.contains(&id)
                     && !swept.contains(&id)
-                    && let Some(pos) = projectiles.iter().position(|p| p.id == id)
+                    && let Some(pos) = projectiles.iter().position(|p| p.core.id == id)
                 {
                     swept.insert(id);
                     let mut destroyed = false;
@@ -6561,12 +6997,12 @@ impl crate::game::ServerGame<'_> {
                                 .iter()
                                 .chain(after)
                                 .find(|p| {
-                                    p.id == src_id && crate::game::entity_server::shot_alive(p)
+                                    p.core.id == src_id && crate::game::entity_server::shot_alive(p)
                                 })
                                 .map(|p| {
                                     (
                                         crate::game::commands::Target::Projectile(src_id),
-                                        p.position.components(),
+                                        p.core.position.components(),
                                     )
                                 })
                         };
@@ -6576,7 +7012,7 @@ impl crate::game::ServerGame<'_> {
                     });
                     if let Some(row) = swept_row {
                         for h in &mut hits {
-                            if h.projectile.join == row.join {
+                            if h.projectile.core.join == row.core.join {
                                 h.projectile.clone_from(&row);
                             }
                         }
@@ -6605,10 +7041,23 @@ impl crate::game::ServerGame<'_> {
                 }
             }
         }
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            for (p, &keep) in projectiles.iter().zip(keep_flags.iter()) {
+                if !keep {
+                    crate::game::state_transcript::record_departure(
+                        self.common.dim,
+                        p.core.id,
+                        p.entity_type(),
+                        Some("discarded"),
+                    );
+                }
+            }
+        }
         let mut flags = keep_flags.into_iter();
         projectiles.retain(|_| flags.next().unwrap());
         for i in 0..projectiles.len() {
-            let id = projectiles[i].id;
+            let id = projectiles[i].core.id;
             if !ticked.contains(&id)
                 || swept.contains(&id)
                 || hear && self.projectile_removal_pending(id)
@@ -6621,11 +7070,11 @@ impl crate::game::ServerGame<'_> {
                     before
                         .iter()
                         .chain(after)
-                        .find(|p| p.id == src_id && crate::game::entity_server::shot_alive(p))
+                        .find(|p| p.core.id == src_id && crate::game::entity_server::shot_alive(p))
                         .map(|p| {
                             (
                                 crate::game::commands::Target::Projectile(src_id),
-                                p.position.components(),
+                                p.core.position.components(),
                             )
                         })
                 };
@@ -6634,11 +7083,11 @@ impl crate::game::ServerGame<'_> {
         }
         for h in &mut hits {
             let shot = &mut h.projectile;
-            if hear && self.projectile_removal_pending(shot.id) {
+            if hear && self.projectile_removal_pending(shot.core.id) {
                 continue;
             }
-            if swept.contains(&shot.id) {
-                if let Some(row) = projectiles.iter().find(|p| p.join == shot.join) {
+            if swept.contains(&shot.core.id) {
+                if let Some(row) = projectiles.iter().find(|p| p.core.join == shot.core.join) {
                     shot.clone_from(row);
                 }
                 continue;
@@ -6649,11 +7098,11 @@ impl crate::game::ServerGame<'_> {
             let sources = |src_id| {
                 projectiles
                     .iter()
-                    .find(|p| p.id == src_id && crate::game::entity_server::shot_alive(p))
+                    .find(|p| p.core.id == src_id && crate::game::entity_server::shot_alive(p))
                     .map(|p| {
                         (
                             crate::game::commands::Target::Projectile(src_id),
-                            p.position.components(),
+                            p.core.position.components(),
                         )
                     })
             };
@@ -6662,19 +7111,19 @@ impl crate::game::ServerGame<'_> {
         let mut destroyed_ids = sunrise_level::fast_hash::FxHashSet::default();
         for p in projectiles.iter() {
             if p.destroyed {
-                destroyed_ids.insert(p.id);
+                destroyed_ids.insert(p.core.id);
             }
         }
         for h in &hits {
             if h.projectile.destroyed {
-                destroyed_ids.insert(h.projectile.id);
+                destroyed_ids.insert(h.projectile.core.id);
             }
         }
         if !destroyed_ids.is_empty() {
             let mut hit_remap: Vec<Option<usize>> = Vec::with_capacity(hits.len());
             let mut next_slot = 0usize;
             hits.retain(|h| {
-                if h.projectile.destroyed || destroyed_ids.contains(&h.projectile.id) {
+                if h.projectile.destroyed || destroyed_ids.contains(&h.projectile.core.id) {
                     hit_remap.push(None);
                     false
                 } else {
@@ -6684,7 +7133,7 @@ impl crate::game::ServerGame<'_> {
                 }
             });
             impacts.retain_mut(|impact| {
-                if destroyed_ids.contains(&impact.before.id) {
+                if destroyed_ids.contains(&impact.before.core.id) {
                     return false;
                 }
                 let Some(slot) = hit_remap.get(impact.hit_slot).copied().flatten() else {
@@ -6693,7 +7142,7 @@ impl crate::game::ServerGame<'_> {
                 impact.hit_slot = slot;
                 true
             });
-            projectiles.retain(|p| !p.destroyed && !destroyed_ids.contains(&p.id));
+            projectiles.retain(|p| !p.destroyed && !destroyed_ids.contains(&p.core.id));
         }
         self.common.creatures.bounced_followers.clear();
         for ProjectileHit {
@@ -6701,20 +7150,20 @@ impl crate::game::ServerGame<'_> {
         } in &hits
         {
             if matches!(hit, Hit::Entity { .. })
-                && let Some(i) = projectiles.iter().position(|q| q.id == p.id)
+                && let Some(i) = projectiles.iter().position(|q| q.core.id == p.core.id)
             {
                 let followers = (i + 1..projectiles.len())
                     .filter(|&j| {
                         impacts
                             .iter()
-                            .all(|imp| imp.before.join != projectiles[j].join || imp.keep)
+                            .all(|imp| imp.before.core.join != projectiles[j].core.join || imp.keep)
                     })
-                    .map(|j| projectiles[j].id)
+                    .map(|j| projectiles[j].core.id)
                     .collect();
                 self.common
                     .creatures
                     .bounced_followers
-                    .push((p.id, followers));
+                    .push((p.core.id, followers));
             }
         }
         let hears_impact = !impacts.is_empty();
@@ -6766,7 +7215,7 @@ impl crate::game::ServerGame<'_> {
                 game.server_arrow_event(at, event);
             }
         }
-        game.common.creatures.projectiles.restore(
+        game.common.entities.projectiles.restore(
             projectiles,
             sunrise_sim::join_seq::RestoreOrder::SpawnsFirst,
         );
@@ -6797,41 +7246,43 @@ impl crate::game::ServerGame<'_> {
         )
         .inflate(Vec3::new(1.0, 0.5, 1.0));
         let creative = self.common.creative;
-        let mut projectiles = self.common.creatures.projectiles.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        projectiles.retain(|shot| {
-            let Some(a) = shot.arrow.as_ref().filter(|a| !a.removed) else {
-                return true;
-            };
-            let at = shot.position;
-            let bounds = Aabb::new(
-                Vec3::new(at.x - 0.25, at.y, at.z - 0.25),
-                Vec3::new(at.x + 0.25, at.y + 0.5, at.z + 0.25),
-            );
-            if !bounds.intersects(reach) {
-                return true;
-            }
-            let taken = match a.player_touch(creative) {
-                Touch::Ignore => false,
-                Touch::Take => true,
-                Touch::Give(stack) => self.add_stack_to_inventory(stack).is_none() || creative,
-            };
-            if taken {
-                let r = &mut self.common.world.random;
-                let pitch = (r.next_float() - r.next_float()) * 1.4 + 2.0;
-                self.server_play_sound(
-                    "minecraft:entity.item.pickup",
-                    [at.x, at.y, at.z],
-                    0.2,
-                    pitch,
-                );
-            }
-            !taken
-        });
-        self.common.creatures.projectiles.restore(
-            projectiles,
+        self.with_lifted_projectiles(
             sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, projectiles| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                projectiles.retain(|shot| {
+                    let Some(a) = shot.arrow.as_ref().filter(|a| !a.removed) else {
+                        return true;
+                    };
+                    let at = shot.core.position;
+                    let bounds = Aabb::new(
+                        Vec3::new(at.x - 0.25, at.y, at.z - 0.25),
+                        Vec3::new(at.x + 0.25, at.y + 0.5, at.z + 0.25),
+                    );
+                    if !bounds.intersects(reach) {
+                        return true;
+                    }
+                    let taken = match a.player_touch(creative) {
+                        Touch::Ignore => false,
+                        Touch::Take => true,
+                        Touch::Give(stack) => {
+                            game.add_stack_to_inventory(stack).is_none() || creative
+                        }
+                    };
+                    if taken {
+                        let r = &mut game.common.world.random;
+                        let pitch = (r.next_float() - r.next_float()) * 1.4 + 2.0;
+                        game.server_play_sound(
+                            "minecraft:entity.item.pickup",
+                            [at.x, at.y, at.z],
+                            0.2,
+                            pitch,
+                        );
+                    }
+                    !taken
+                });
+            },
         );
     }
     /// `SpawnEggItem.useOn` for a block, or `use` for a fluid source.
@@ -6909,7 +7360,13 @@ impl crate::game::ServerGame<'_> {
             || self.common.res.variants(),
             |tables| tables.variants.as_ref(),
         );
-        if let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             sunrise_sim::entity_nbt::apply_item_components(m, stack);
             sunrise_sim::entity_nbt::apply_item_variant_components(m, stack, variants);
         }
@@ -6944,7 +7401,7 @@ impl crate::game::ServerGame<'_> {
         laps.lap("creature_systems");
         // Hurt and death sounds of damage dealt outside the mob ticks.
         let mut queued = Vec::new();
-        for m in &mut self.common.mobs {
+        for m in &mut self.common.entities.mobs {
             queued.append(&mut m.outbox);
         }
         self.handle_mob_events(queued)?;
@@ -7088,12 +7545,16 @@ impl crate::game::ServerGame<'_> {
         let Some(owner) = self.entity(id) else { return };
         let Some(from) = self
             .common
+            .entities
             .mobs
             .iter()
             .find(|m| {
-                m.id == id && m.alive() && !m.removed && !sunrise_sim::mobs::villager::sleeping(m)
+                m.core.id == id
+                    && m.alive()
+                    && !m.removed
+                    && !sunrise_sim::mobs::villager::sleeping(m)
             })
-            .map(|m| m.position)
+            .map(|m| m.core.position)
         else {
             return;
         };
@@ -7101,18 +7562,18 @@ impl crate::game::ServerGame<'_> {
         let failures = mod_api::runtime::isolated_failures();
         let _: std::result::Result<(), ()> = self.storage_transaction(|game, _| {
             let (mut target, _, cancel) =
-                game.native_pearl_teleport(owner, pearl.id, from, pearl.previous, 0.0, hit);
+                game.native_pearl_teleport(owner, pearl.core.id, from, pearl.previous, 0.0, hit);
             if mod_api::runtime::isolated_failures() != failures {
                 return Err(());
             }
             if cancel
                 || game.dim != dimension
                 || game.entity(id) != Some(owner)
-                || !game.mobs.iter().any(|m| {
-                    m.id == id
+                || !game.entities.mobs.iter().any(|m| {
+                    m.core.id == id
                         && m.alive()
                         && !m.removed
-                        && m.position == from
+                        && m.core.position == from
                         && !sunrise_sim::mobs::villager::sleeping(m)
                 })
             {
@@ -7131,7 +7592,7 @@ impl crate::game::ServerGame<'_> {
                 [false; 3],
                 true,
             );
-            if let Some(m) = game.mobs.iter_mut().find(|m| m.id == id) {
+            if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
                 m.fall_distance = 0.0;
                 m.previous_yaw = m.yaw;
                 m.previous_head_pitch = m.head_pitch;
@@ -7211,7 +7672,7 @@ impl crate::game::ServerGame<'_> {
         }
         // Not persistent, as `spawn_mob_spawned`'s mob.
         let mut mob = self.create_mob_reason(kind, at, false, site, rotation.map(|r| r[0]))?;
-        mob.velocity = velocity;
+        mob.core.velocity = velocity;
         if let Some([_, pitch]) = rotation {
             (mob.head_pitch, mob.previous_head_pitch) = (pitch, pitch);
         }
@@ -7219,10 +7680,10 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn insert_spawned_mob(&mut self, mob: Mob) -> Option<u32> {
-        let id = mob.id;
-        self.common.mobs.push(mob);
-        self.admit_new_mobs(self.common.mobs.len() - 1);
-        if !self.common.mobs.iter().any(|m| m.id == id) {
+        let id = mob.core.id;
+        self.common.entities.mobs.push(mob);
+        self.admit_new_mobs(self.common.entities.mobs.len() - 1);
+        if !self.common.entities.mobs.iter().any(|m| m.core.id == id) {
             return None;
         }
         Some(id)
@@ -7234,7 +7695,7 @@ impl crate::game::ServerGame<'_> {
     /// the break event.
     pub fn wear_sun_protection(&mut self, id: u32) {
         use sunrise_core::equipment_slot::EquipmentSlot;
-        let Some(m) = self.common.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return;
         };
         let slot = m.sun_protection_slot();
@@ -7245,8 +7706,14 @@ impl crate::game::ServerGame<'_> {
         if !sunrise_sim::stations::is_damageable(self.common.res.items(), &stack) {
             return;
         }
-        let at = [m.position.x, m.position.y, m.position.z];
-        let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) else {
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
         let amount = m.random.next_int_bound(2).unwrap_or(0) as u32;
@@ -7254,7 +7721,13 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         let (updated, broken) = self.damage_living_stack(&stack, amount, id);
-        let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
         if m.item_by_slot(slot).as_ref() != Some(&stack) {
@@ -7274,9 +7747,10 @@ impl crate::game::ServerGame<'_> {
     pub fn wear_mob_glider(&mut self, id: u32, slot: sunrise_core::equipment_slot::EquipmentSlot) {
         let Some(stack) = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .and_then(|m| sunrise_sim::mobs::finalize::equipment_stack(m, slot))
         else {
             return;
@@ -7285,10 +7759,16 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         let (updated, broken) = self.damage_living_stack(&stack, 1, id);
-        let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         m.set_equipment_stack(slot as usize, updated);
         if broken.is_some() {
             let event = sunrise_sim::mobs::item_break::equipment_break_event(slot);
@@ -7309,10 +7789,10 @@ impl crate::game::ServerGame<'_> {
         if damage <= 0.0 {
             return;
         }
-        let Some(m) = self.common.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return;
         };
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         let amount = ((damage / 4.0) as u32).max(1);
         let name = source.damage_type;
         // A piece's maximum, or none when it may not lose durability at all.
@@ -7335,9 +7815,10 @@ impl crate::game::ServerGame<'_> {
         };
         let Some(body) = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .and_then(|m| m.item_by_slot(EquipmentSlot::Body))
         else {
             return;
@@ -7352,9 +7833,10 @@ impl crate::game::ServerGame<'_> {
         {
             let kind = self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(sunrise_gameplay_common::game::native_hooks::mob_kind)
                 .unwrap_or_default();
             let mut entries = vec![mod_api::ArmorHurt {
@@ -7376,9 +7858,10 @@ impl crate::game::ServerGame<'_> {
             // A mod may have swapped the piece: it is not worn by this hit.
             if self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(|m| m.item_by_slot(EquipmentSlot::Body))
                 != Some(body.clone())
             {
@@ -7386,7 +7869,13 @@ impl crate::game::ServerGame<'_> {
             }
         }
         let (updated, broken) = self.damage_living_stack(&body, amount, id);
-        let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
         if m.item_by_slot(EquipmentSlot::Body).as_ref() != Some(&body) {
@@ -7432,7 +7921,14 @@ impl crate::game::ServerGame<'_> {
         let id = self
             .spawn_mob_spawned(kind, at, SpawnSite::Finalizing(SpawnReason::Command))
             .ok_or_else(|| format!("unknown or unsupported mob {kind}"))?;
-        if baby && let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+        if baby
+            && let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+        {
             m.extra.age = if m.species() == Species::Sniffer {
                 sunrise_sim::mobs::sniffer::BABY_START_AGE
             } else {
@@ -7478,7 +7974,11 @@ impl crate::game::ServerGame<'_> {
         sunrise_sim::mobs::finalize::SpawnEvent,
         spawning::LocalDifficulty,
     ) {
-        let at = [mob.position.x, mob.position.y, mob.position.z];
+        let at = [
+            mob.core.position.x,
+            mob.core.position.y,
+            mob.core.position.z,
+        ];
         let difficulty = self.common.local_difficulty(at);
         self.finalize_spawn_with_difficulty(mob, reason, spawner, difficulty, group)
     }
@@ -7496,7 +7996,7 @@ impl crate::game::ServerGame<'_> {
         if !mod_api::__private::listened(mod_api::HookId::FinalizeSpawn) {
             return (Default::default(), difficulty);
         }
-        let at = mob.position.components();
+        let at = mob.core.position.components();
         let kind = mob.kind.id.clone();
         self.finalize_spawn_lent(&kind, at, reason, spawner, difficulty, Some(mob), group)
     }
@@ -7659,7 +8159,7 @@ impl crate::game::ServerGame<'_> {
                     .into();
             }
             if !pending.pushes.is_empty() {
-                for mob in &mut self.common.mobs {
+                for mob in &mut self.common.entities.mobs {
                     sunrise_sim::mobs::apply_mob_pushes(mob, &mut pending.pushes);
                 }
                 // As in the producer's successful final sweep, removed targets
@@ -7711,7 +8211,7 @@ impl crate::game::ServerGame<'_> {
             self.award_stat("killed", &m.kind.id, 1);
         }
         self.award_custom_stat("mob_kills", 1);
-        self.score_player_killed(crate::game::commands::Target::Mob(m.id));
+        self.score_player_killed(crate::game::commands::Target::Mob(m.core.id));
         let view = self.mob_entity(m);
         let blow = self.last_blow(m);
         self.trigger_killed(&view, blow.as_ref());
@@ -7745,9 +8245,10 @@ impl crate::game::ServerGame<'_> {
             ])),
             Some(Who::Mob(id)) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|o| o.id == id)
+                .find(|o| o.core.id == id)
                 .map(|o| self.mob_entity(o)),
             None => None,
         };
@@ -7879,8 +8380,8 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn settle_mob_hurt(&mut self, id: u32) {
         use sunrise_sim::mobs::{creaking, warden};
 
-        let Some(index) = self.common.mobs.iter().position(|m| {
-            m.id == id
+        let Some(index) = self.common.entities.mobs.iter().position(|m| {
+            m.core.id == id
                 && (creaking::has_pending_hurt(m)
                     || m.extra
                         .warden
@@ -7889,7 +8390,7 @@ impl crate::game::ServerGame<'_> {
         }) else {
             return;
         };
-        if self.common.mobs[index].species() == Species::Creaking {
+        if self.common.entities.mobs[index].species() == Species::Creaking {
             self.finish_creaking_hurt(index);
             return;
         }
@@ -7897,19 +8398,20 @@ impl crate::game::ServerGame<'_> {
         let uuid = self.common.level.player_uuid;
         let others: Vec<_> = self
             .common
+            .entities
             .mobs
             .iter()
             .map(|m| seen(m, uuid, self.items()))
             .collect();
-        let mut mob = self.common.mobs.swap_remove(index);
+        let mut mob = self.common.entities.mobs.swap_remove(index);
         {
             let world = self.mob_world_base(&others);
             warden::handle_hurt(&mut mob, &world, &mut events);
         }
-        self.common.mobs.push(mob);
-        let last = self.common.mobs.len() - 1;
+        self.common.entities.mobs.push(mob);
+        let last = self.common.entities.mobs.len() - 1;
         if index < last {
-            self.common.mobs.swap(index, last);
+            self.common.entities.mobs.swap(index, last);
         }
         if !events.is_empty() {
             let _ = self.handle_mob_events(events);
@@ -7917,16 +8419,16 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn settle_creaking_hurt(&mut self, id: u32) {
-        if let Some(index) = self.common.mob_index.find(&self.common.mobs, id)
-            && sunrise_sim::mobs::creaking::has_pending_hurt(&self.common.mobs[index])
+        if let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id)
+            && sunrise_sim::mobs::creaking::has_pending_hurt(&self.common.entities.mobs[index])
         {
             self.finish_creaking_hurt(index);
         }
     }
 
     pub(in crate::game) fn finish_creaking_hurt(&mut self, index: usize) {
-        let mob = &mut self.common.mobs[index];
-        let (id, join) = (mob.id, mob.join);
+        let mob = &mut self.common.entities.mobs[index];
+        let (id, join) = (mob.core.id, mob.core.join);
         let mut events = Vec::new();
         let reaction = sunrise_sim::mobs::creaking::take_hurt(mob, &mut events);
         let _ = self.handle_mob_events(events);
@@ -7934,7 +8436,7 @@ impl crate::game::ServerGame<'_> {
             && self
                 .common
                 .mob_object(id)
-                .is_some_and(|mob| mob.join == join && !mob.removed)
+                .is_some_and(|mob| mob.core.join == join && !mob.removed)
         {
             self.creaking_hurt(home, id, by_player);
         }
@@ -7986,7 +8488,12 @@ impl crate::game::ServerGame<'_> {
                 f64::from(pos[2]) + 0.3,
             ];
             if let Some(id) = self.spawn_mob_raw("minecraft:turtle", at, true)
-                && let Some(m) = self.common.mobs.iter_mut().find(|m| m.id == id)
+                && let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
             {
                 m.extra.age = -24000;
                 m.extra.home = Some(pos);
@@ -8007,9 +8514,10 @@ impl crate::game::ServerGame<'_> {
             .bool_at(sunrise_game_data::gamerules::vanilla::MOB_DROPS);
         if let Some(amount) = self
             .common
+            .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == parent)
+            .find(|m| m.core.id == parent)
             .and_then(|m| sunrise_sim::mobs::breeding_experience(m, mob_drops))
         {
             self.add_orb(at, amount);
@@ -8059,18 +8567,25 @@ impl crate::game::ServerGame<'_> {
         };
         let ids: Vec<u32> = self
             .common
+            .entities
             .mobs
             .iter()
             .filter(|m| {
-                host.mob_players.get(&m.id).copied() == conn
+                host.mob_players.get(&m.core.id).copied() == conn
                     && m.bounds().intersects(area)
                     && sunrise_sim::mobs::ai::forgives_dead_player(m)
             })
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .collect();
         for id in ids {
             let Some(epoch) = self.common.native_lifecycle.epoch() else {
-                if let Some(mob) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(mob) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     sunrise_sim::mobs::ai::forgive_dead_player(mob);
                 }
                 continue;
@@ -8083,7 +8598,13 @@ impl crate::game::ServerGame<'_> {
                     sunrise_sim::mobs::TargetChange::Keep,
                     sunrise_sim::mobs::TargetChange::Set,
                 );
-            if let Some(mob) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+            if let Some(mob) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            {
                 sunrise_sim::mobs::ai::forgive_dead_player_with_change(mob, change);
             }
         }
@@ -8150,35 +8671,29 @@ impl crate::game::ServerGame<'_> {
     ) -> Result<()> {
         let cohort: Vec<JoinSeq> = self
             .common
-            .creatures
+            .entities
             .projectiles
             .iter()
-            .filter(|p| p.id <= through)
-            .map(|p| p.join)
+            .filter(|p| p.core.id <= through)
+            .map(|p| p.core.join)
             .collect();
         for join in cohort {
-            let Some(pos) = self.common.creatures.projectiles.locate(join) else {
+            let Some(pos) = self.common.entities.projectiles.locate(join) else {
                 continue;
             };
-            let at = self.common.creatures.projectiles[pos].position;
+            let at = self.common.entities.projectiles[pos].core.position;
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
                 self.common
-                    .creatures
+                    .entities
                     .projectiles
                     .update(pos, |p| p.previous = at);
                 continue;
             }
-            let mut _save_lease = Some(
-                self.common
-                    .creatures
-                    .projectiles
-                    .visibility_lease()
-                    .ok_or_else(sunrise_sim::join_seq::visibility::PassLease::enter),
-            );
-            let Some(mut p) = self.common.creatures.projectiles.extract(join) else {
+            let mut _save_lease = Some(self.common.entities.projectiles.extraction_lease());
+            let Some(mut p) = self.common.entities.projectiles.extract(join) else {
                 continue;
             };
-            let pid = p.id;
+            let pid = p.core.id;
             if vanish
                 && matches!(p.kind, ProjectileKind::EnderPearl)
                 && p.owner == Some(Who::Player)
@@ -8192,13 +8707,17 @@ impl crate::game::ServerGame<'_> {
                     None => self.player_view().is_some_and(|pv| !pv.alive),
                 }
             {
-                self.common
-                    .creatures
-                    .projectiles
-                    .retire_extracted(pid, join);
+                self.common.entities.projectiles.retire_extracted(pid, join);
+                crate::game::record_departure!(
+                    self.common.dim,
+                    pid,
+                    p.entity_type(),
+                    Some("discarded")
+                );
                 continue;
             }
-            let section_from = p.position;
+            crate::game::record_turn!(self.common.dim, pid, p.entity_type(), None);
+            let section_from = p.core.position;
             let before = (self.native_hears_impacts() && !p.stuck).then(|| p.clone());
             let mob_shot = !matches!(p.owner, Some(Who::Player));
             let pvp = !mob_shot && crate::game::lan_pvp::meets_players(&p.kind);
@@ -8236,17 +8755,17 @@ impl crate::game::ServerGame<'_> {
                 {
                     for block in sunrise_sim::powder_snow::contacts(
                         p.previous,
-                        p.position,
+                        p.core.position,
                         p.bounds(),
                         false,
                         |at| live.w.block_name(at.x, at.y, at.z) == "minecraft:powder_snow",
                     ) {
-                        snow.push((block, p.position, p.velocity));
+                        snow.push((block, p.core.position, p.core.velocity));
                     }
                 }
                 let mut bubbles = Vec::new();
                 if keep && hit == Hit::None && matches!(p.kind, ProjectileKind::EnderPearl) {
-                    let (at, h) = (p.position, 0.125);
+                    let (at, h) = (p.core.position, 0.125);
                     sunrise_sim::motion::bubble_column_push_over(
                         live.w.world,
                         live.w.registry,
@@ -8256,7 +8775,7 @@ impl crate::game::ServerGame<'_> {
                             Vec3::new(at.x - h, at.y, at.z - h),
                             Vec3::new(at.x + h, at.y + 2.0 * h, at.z + h),
                         ),
-                        &mut p.velocity,
+                        &mut p.core.velocity,
                         |bpos| bubbles.push(bpos),
                     );
                 }
@@ -8272,23 +8791,17 @@ impl crate::game::ServerGame<'_> {
                 let snapshot = p.clone();
                 let target = self.native_impact_target(hit);
                 drop(_save_lease.take());
-                let place = pos.min(self.common.creatures.projectiles.len());
-                self.common.creatures.projectiles.put_back(place, p);
+                let place = pos.min(self.common.entities.projectiles.len());
+                self.common.entities.projectiles.put_back(place, p);
                 let canceled = self.native_projectile_impact_canceled(&snapshot, hit);
-                _save_lease = Some(
-                    self.common
-                        .creatures
-                        .projectiles
-                        .visibility_lease()
-                        .ok_or_else(sunrise_sim::join_seq::visibility::PassLease::enter),
-                );
+                _save_lease = Some(self.common.entities.projectiles.extraction_lease());
                 let unchanged = !self.projectile_removal_pending(pid)
                     && self
                         .common
-                        .creatures
+                        .entities
                         .projectiles
                         .locate(join)
-                        .is_some_and(|i| self.common.creatures.projectiles[i] == snapshot)
+                        .is_some_and(|i| self.common.entities.projectiles[i] == snapshot)
                     && target.is_some()
                     && target == self.native_impact_target(hit);
                 if !unchanged {
@@ -8301,18 +8814,15 @@ impl crate::game::ServerGame<'_> {
                         arrow.has_been_shot = shot.has_been_shot;
                     }
                     let (flown, flies, events) = self.native_projectile_through(before);
-                    let (owner, guest, to) = (flown.owner, flown.guest, flown.position);
-                    if let Some(i) = self.common.creatures.projectiles.locate(join) {
+                    let (owner, guest, to) = (flown.owner, flown.guest, flown.core.position);
+                    if let Some(i) = self.common.entities.projectiles.locate(join) {
                         if flies {
-                            self.common.creatures.projectiles.store_back(i, flown);
-                            if !keep
-                                && let Some(row) = self.common.creatures.projectiles.extract(join)
-                            {
-                                let end = self.common.creatures.projectiles.len();
-                                self.common.creatures.projectiles.put_back(end, row);
+                            self.common.entities.projectiles.store_back(i, flown);
+                            if !keep {
+                                self.common.entities.projectiles.reposition_to_end(join);
                             }
                         } else {
-                            self.common.creatures.projectiles.remove(i);
+                            self.common.entities.projectiles.remove(i);
                         }
                     }
                     drop(_save_lease.take());
@@ -8330,7 +8840,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     continue;
                 }
-                let Some(row) = self.common.creatures.projectiles.extract(join) else {
+                let Some(row) = self.common.entities.projectiles.extract(join) else {
                     drop(_save_lease.take());
                     continue;
                 };
@@ -8354,10 +8864,13 @@ impl crate::game::ServerGame<'_> {
                     ..self.entity_event_context(pid, None)
                 };
                 self.shulker_bullet_hurt(at, silent);
-                self.common
-                    .creatures
-                    .projectiles
-                    .retire_extracted(pid, join);
+                crate::game::record_departure!(
+                    self.common.dim,
+                    pid,
+                    p.entity_type(),
+                    Some("killed")
+                );
+                self.common.entities.projectiles.retire_extracted(pid, join);
                 drop(_save_lease.take());
                 self.post_game_event("minecraft:entity_damage", at, ctx);
                 if is_lava && !silent {
@@ -8377,7 +8890,11 @@ impl crate::game::ServerGame<'_> {
                         if matches!(hit, Hit::Block { .. }) {
                             shot_after_hit = true;
                         } else {
-                            self.projectile_shoot_event(p.owner, p.guest, p.position.components());
+                            self.projectile_shoot_event(
+                                p.owner,
+                                p.guest,
+                                p.core.position.components(),
+                            );
                         }
                     } else {
                         pending_arrow_events.push(event);
@@ -8385,7 +8902,7 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             for event in pending_arrow_events {
-                self.server_arrow_event(p.position, event);
+                self.server_arrow_event(p.core.position, event);
             }
             let wind = matches!(
                 p.kind,
@@ -8395,10 +8912,13 @@ impl crate::game::ServerGame<'_> {
                 && keep
                 && let Some(ceiling) = self.wind_ceiling_contact(&p)
             {
-                self.common
-                    .creatures
-                    .projectiles
-                    .retire_extracted(pid, join);
+                crate::game::record_departure!(
+                    self.common.dim,
+                    pid,
+                    p.entity_type(),
+                    Some("discarded")
+                );
+                self.common.entities.projectiles.retire_extracted(pid, join);
                 drop(_save_lease.take());
                 self.apply_projectile_hit(&p, ceiling)?;
                 continue;
@@ -8406,21 +8926,24 @@ impl crate::game::ServerGame<'_> {
             if keep || hit != Hit::None && p.arrow.is_none() {
                 self.sweep_projectile_inside(&mut p, None);
                 if p.destroyed {
-                    self.common
-                        .creatures
-                        .projectiles
-                        .retire_extracted(pid, join);
+                    crate::game::record_departure!(
+                        self.common.dim,
+                        pid,
+                        p.entity_type(),
+                        Some("discarded")
+                    );
+                    self.common.entities.projectiles.retire_extracted(pid, join);
                     continue;
                 }
             }
             if matches!(hit, Hit::Entity { .. }) && (!keep || p.arrow.is_some()) {
                 let followers: Vec<u32> = self
                     .common
-                    .creatures
+                    .entities
                     .projectiles
                     .iter()
-                    .skip(pos.min(self.common.creatures.projectiles.len()))
-                    .map(|q| q.id)
+                    .skip(pos.min(self.common.entities.projectiles.len()))
+                    .map(|q| q.core.id)
                     .collect();
                 self.common
                     .creatures
@@ -8428,16 +8951,16 @@ impl crate::game::ServerGame<'_> {
                     .push((pid, followers));
             }
             if keep {
-                let to = p.position;
-                let place = pos.min(self.common.creatures.projectiles.len());
+                let to = p.core.position;
+                let place = pos.min(self.common.entities.projectiles.len());
                 if hit == Hit::None {
-                    self.common.creatures.projectiles.put_back(place, p);
+                    self.common.entities.projectiles.put_back(place, p);
                     drop(_save_lease.take());
                     self.entity_section_step(pid, section_from.components(), to.components());
                     continue;
                 }
                 let hit_snapshot = p.clone();
-                self.common.creatures.projectiles.put_back(place, p);
+                self.common.entities.projectiles.put_back(place, p);
                 drop(_save_lease.take());
                 self.entity_section_step(pid, section_from.components(), to.components());
                 let result = self.apply_projectile_hit(&hit_snapshot, hit);
@@ -8445,7 +8968,7 @@ impl crate::game::ServerGame<'_> {
                     self.projectile_shoot_event(
                         hit_snapshot.owner,
                         hit_snapshot.guest,
-                        hit_snapshot.position.components(),
+                        hit_snapshot.core.position.components(),
                     );
                 }
                 self.common.creatures.bounced_followers.clear();
@@ -8453,28 +8976,34 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             if hit == Hit::None {
-                self.common
-                    .creatures
-                    .projectiles
-                    .retire_extracted(pid, join);
+                crate::game::record_departure!(
+                    self.common.dim,
+                    pid,
+                    p.entity_type(),
+                    Some("discarded")
+                );
+                self.common.entities.projectiles.retire_extracted(pid, join);
                 continue;
             }
             let result = self.apply_projectile_hit(&p, hit);
-            if let Some(re_idx) = self.common.creatures.projectiles.locate(join) {
-                self.common.creatures.projectiles.update(re_idx, |live| {
+            if let Some(re_idx) = self.common.entities.projectiles.locate(join) {
+                self.common.entities.projectiles.update(re_idx, |live| {
                     if !live.attachment_lifetime.is_bound() {
                         std::mem::swap(&mut live.attachment_lifetime, &mut p.attachment_lifetime);
                     }
                 });
             } else {
-                self.common
-                    .creatures
-                    .projectiles
-                    .retire_extracted(pid, join);
+                crate::game::record_departure!(
+                    self.common.dim,
+                    pid,
+                    p.entity_type(),
+                    Some("discarded")
+                );
+                self.common.entities.projectiles.retire_extracted(pid, join);
             }
             drop(_save_lease.take());
             if result.is_ok() && shot_after_hit {
-                self.projectile_shoot_event(p.owner, p.guest, p.position.components());
+                self.projectile_shoot_event(p.owner, p.guest, p.core.position.components());
             }
             self.common.creatures.bounced_followers.clear();
             result?;
@@ -8496,7 +9025,7 @@ impl crate::game::ServerGame<'_> {
             shot_after_hit,
         } in hits
         {
-            let (id, join) = (p.id, p.join);
+            let (id, join) = (p.core.id, p.core.join);
             if hears_impact && self.projectile_removal_pending(id) {
                 continue;
             }
@@ -8512,14 +9041,14 @@ impl crate::game::ServerGame<'_> {
                     .apply_captured_impact(p, hit, contact)
                     .map(|p| (p, hit)),
                 (None, Some(before)) if self.wind_vehicle_broken(hit) => {
-                    let from = before.position;
+                    let from = before.core.position;
                     let (mut p, keep, hit) = self.broken_vehicle_retick(before);
                     if keep {
                         if let Some(ceiling) = self.wind_ceiling_contact(&p) {
                             Some((p, ceiling))
                         } else {
                             self.sweep_projectile_inside(&mut p, None);
-                            let (pid, to) = (p.id, p.position);
+                            let (pid, to) = (p.core.id, p.core.position);
                             self.common.reinsert_continuing_projectile(p);
                             self.entity_section_step(pid, from.components(), to.components());
                             None
@@ -8532,13 +9061,13 @@ impl crate::game::ServerGame<'_> {
             };
             if let Some((p, hit)) = landed {
                 if let Err(error) = self.apply_projectile_hit(&p, hit) {
-                    if self.common.creatures.projectiles.locate(join).is_none() {
-                        self.common.creatures.projectiles.retire_extracted(id, join);
+                    if self.common.entities.projectiles.locate(join).is_none() {
+                        self.common.entities.projectiles.retire_extracted(id, join);
                     }
                     return Err(error);
                 }
                 if shot_after_hit {
-                    self.projectile_shoot_event(p.owner, p.guest, p.position.components());
+                    self.projectile_shoot_event(p.owner, p.guest, p.core.position.components());
                 }
             }
             if deferred_arrow {
@@ -8578,15 +9107,15 @@ impl crate::game::ServerGame<'_> {
         // its pre-hit movement, scaled by drag and affected by gravity.
         if p.kind == ProjectileKind::LlamaSpit
             && matches!(hit, Hit::Entity { .. })
-            && !self.projectile_removal_pending(p.id)
-            && let Some(i) = self.common.creatures.projectiles.locate(p.join)
+            && !self.projectile_removal_pending(p.core.id)
+            && let Some(i) = self.common.entities.projectiles.locate(p.core.join)
         {
-            let (from, to) = self.common.creatures.projectiles.update(i, |spit| {
-                let from = spit.position;
-                spit.finish_spit_motion(p.velocity);
-                (from, spit.position)
+            let (from, to) = self.common.entities.projectiles.update(i, |spit| {
+                let from = spit.core.position;
+                spit.finish_spit_motion(p.core.velocity);
+                (from, spit.core.position)
             });
-            self.entity_section_step(p.id, from.components(), to.components());
+            self.entity_section_step(p.core.id, from.components(), to.components());
         }
         Ok(())
     }
@@ -8601,12 +9130,12 @@ impl crate::game::ServerGame<'_> {
         amount: f32,
     ) {
         if p.owner == Some(Who::Player)
-            && let Some(m) = self.common.mobs.iter().find(|m| m.id == id)
+            && let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id)
         {
             let victim = self.mob_entity(m);
             let direct = sunrise_sim::advancements::EntityView {
                 kind: kind.into(),
-                position: [p.position.x, p.position.y, p.position.z],
+                position: [p.core.position.x, p.core.position.y, p.core.position.z],
                 ..Default::default()
             };
             self.player_hit(&victim, "minecraft:thrown", Some(direct), amount);
@@ -8632,7 +9161,7 @@ impl crate::game::ServerGame<'_> {
             && let Hit::Entity {
                 who: Who::Mob(id), ..
             } = hit
-            && self.common.mobs.iter().any(|m| m.id == id)
+            && self.common.entities.mobs.iter().any(|m| m.core.id == id)
             && let Some(host) = self.server.lan.as_mut()
         {
             host.mob_players.insert(id, conn);
@@ -8784,7 +9313,7 @@ impl crate::game::ServerGame<'_> {
         let state = self.common.world.block(pos[0], pos[1], pos[2]);
         let at = BlockPos::new(pos[0], pos[1], pos[2]);
         // `destroyBlock(pos, true, projectile)`; a speleothem's names no entity.
-        let mut entity = Some(p.id);
+        let mut entity = Some(p.core.id);
         match &*self.common.res.facts().get(state).name {
             "minecraft:chorus_flower"
                 if matches!(
@@ -8794,7 +9323,7 @@ impl crate::game::ServerGame<'_> {
             {
                 // `ChorusFlowerBlock.onProjectileHit` supplies the projectile,
                 // even when it has no owner, as the direct block's loot entity.
-                let _ = self.destroy_block_by(pos, Some(p.id));
+                let _ = self.destroy_block_by(pos, Some(p.core.id));
                 return;
             }
             "minecraft:chorus_flower" => {}
@@ -8830,11 +9359,15 @@ impl crate::game::ServerGame<'_> {
         let (events, item) = (std::mem::take(&mut a.events), a.pickup_item.clone());
         for event in events {
             if event == sunrise_sim::entities::arrows::ArrowEvent::Drop {
-                self.spawn_at_location(arrow.position, f64::from(0.1f32), item.clone());
+                self.spawn_at_location(arrow.core.position, f64::from(0.1f32), item.clone());
             } else if event == sunrise_sim::entities::arrows::ArrowEvent::ShootEvent {
-                self.projectile_shoot_event(arrow.owner, arrow.guest, arrow.position.components());
+                self.projectile_shoot_event(
+                    arrow.owner,
+                    arrow.guest,
+                    arrow.core.position.components(),
+                );
             } else {
-                self.server_arrow_event(arrow.position, event);
+                self.server_arrow_event(arrow.core.position, event);
             }
         }
     }
@@ -8854,15 +9387,21 @@ impl crate::game::ServerGame<'_> {
             self.common.reinsert_continuing_projectile(arrow);
         } else if self
             .common
-            .creatures
+            .entities
             .projectiles
-            .locate(arrow.join)
+            .locate(arrow.core.join)
             .is_none()
         {
             self.common
-                .creatures
+                .entities
                 .projectiles
-                .retire_extracted(arrow.id, arrow.join);
+                .retire_extracted(arrow.core.id, arrow.core.join);
+            crate::game::record_departure!(
+                self.common.dim,
+                arrow.core.id,
+                arrow.entity_type(),
+                Some("discarded")
+            );
         }
     }
 
@@ -8879,7 +9418,7 @@ impl crate::game::ServerGame<'_> {
         // EndCrystal.hurtServer can push this arrow before its next hit or deflection.
         // Lend the contact state to the level walk, as for an impact callback.
         let crystal = self.common.is_crystal_id(id);
-        let join = arrow.join;
+        let join = arrow.core.join;
         if crystal {
             let mut contact = arrow.clone();
             std::mem::swap(
@@ -8891,9 +9430,9 @@ impl crate::game::ServerGame<'_> {
                 .creatures
                 .bounced_followers
                 .iter()
-                .find(|(id, _)| *id == arrow.id)
+                .find(|(id, _)| *id == arrow.core.id)
                 .map_or(&[][..], |(_, followers)| followers.as_slice());
-            let projectiles = &mut self.common.creatures.projectiles;
+            let projectiles = &mut self.common.entities.projectiles;
             let index = bounced_place(projectiles, followers);
             projectiles.put_back(index, contact);
         }
@@ -8911,7 +9450,7 @@ impl crate::game::ServerGame<'_> {
         let hurt = if !crystal
             && id >= SPECIAL
             && mod_api::__private::enabled_listened(mod_api::HookId::LivingDeath)
-            && self.server.combat.0.attack().projectile != Some(arrow.id as i32)
+            && self.server.combat.0.attack().projectile != Some(arrow.core.id as i32)
         {
             let attack = self.projectile_attack(arrow);
             self.with_attack(attack, hit)
@@ -8919,8 +9458,8 @@ impl crate::game::ServerGame<'_> {
             hit(self)
         };
         if crystal {
-            if !self.projectile_removal_pending(arrow.id)
-                && let Some(live) = self.common.creatures.projectiles.extract(join)
+            if !self.projectile_removal_pending(arrow.core.id)
+                && let Some(live) = self.common.entities.projectiles.extract(join)
             {
                 *arrow = live;
             } else if let Some(a) = arrow.arrow.as_mut() {
@@ -8966,14 +9505,20 @@ impl crate::game::ServerGame<'_> {
                 };
                 match owner {
                     crate::game::commands::Target::Stand(id) => {
-                        if let Some(stand) =
-                            self.common.armor_stands.iter_mut().find(|s| s.id == id)
+                        if let Some(stand) = self
+                            .common
+                            .entities
+                            .armor_stands
+                            .iter_mut()
+                            .find(|s| s.core.id == id)
                         {
                             stand.last_hurt_mob = target.map(|id| (id, stand.tick_count));
                         }
                     }
                     crate::game::commands::Target::Dragon(id) => {
-                        if let Some(dragon) = self.common.dragon.as_mut().filter(|d| d.id == id) {
+                        if let Some(dragon) =
+                            self.common.entities.dragon.as_mut().filter(|d| d.id == id)
+                        {
                             dragon.last_hurt_mob = target.map(|id| (id, dragon.ticks));
                         }
                     }
@@ -9036,7 +9581,7 @@ impl crate::game::ServerGame<'_> {
     /// pumpkin or the mushrooms come off (the shearing loot table), the shear
     /// game event is posted and the tool takes one damage.
     pub(in crate::game) fn interact_shear_mob(&mut self, index: usize, shears: bool) -> bool {
-        let m = &self.common.mobs[index];
+        let m = &self.common.entities.mobs[index];
         if !shears || !m.alive() || m.extra.sheared {
             return false;
         }
@@ -9053,9 +9598,9 @@ impl crate::game::ServerGame<'_> {
             ),
             _ => return false,
         };
-        let at = m.position;
+        let at = m.core.position;
         let mob = (
-            m.id,
+            m.core.id,
             sunrise_gameplay_common::game::native_hooks::mob_kind(m),
         );
         let tool = self.common.held().cloned();
@@ -9063,7 +9608,7 @@ impl crate::game::ServerGame<'_> {
         let shear =
             LevelSound::new(sound, [at.x, at.y, at.z], 1.0, 1.0).in_source(SoundSource::Players);
         self.play_bound_sound(shear, mob.0, None);
-        self.common.mobs[index].extra.sheared = true;
+        self.common.entities.mobs[index].extra.sheared = true;
         let mut stacks = self.sequence_loot(table, table, tool.as_ref());
         let origin = [at.x, at.y, at.z];
         let player = Some(self.native_acting_id());
@@ -9096,7 +9641,7 @@ impl crate::game::ServerGame<'_> {
         let Some(stack) = self.common.held().cloned() else {
             return false;
         };
-        let parent = &self.common.mobs[index];
+        let parent = &self.common.entities.mobs[index];
         if !parent.alive()
             || !stack.item.ends_with("_spawn_egg")
             || sunrise_sim::block_entity_item::item_entity_data(&stack, self.common.res.items())
@@ -9111,7 +9656,11 @@ impl crate::game::ServerGame<'_> {
         }
         let (kind, at) = (
             parent.kind.id.clone(),
-            [parent.position.x, parent.position.y, parent.position.z],
+            [
+                parent.core.position.x,
+                parent.core.position.y,
+                parent.core.position.z,
+            ],
         );
         let (species, variant, color) =
             (parent.species(), parent.extra.variant, parent.extra.color);
@@ -9126,7 +9675,7 @@ impl crate::game::ServerGame<'_> {
         // flip, and every other roll spends the coin flip that can only pick
         // that same colour again. Both come from the parent's own random.
         let variant = if species == Species::Mooshroom {
-            let random = &mut self.common.mobs[index].random;
+            let random = &mut self.common.entities.mobs[index].random;
             if random.next_int_bound(1024).unwrap_or(1) == 0 {
                 if variant == 1 { 0 } else { 1 }
             } else {
@@ -9136,7 +9685,7 @@ impl crate::game::ServerGame<'_> {
         } else {
             variant
         };
-        let target = self.mob_entity(&self.common.mobs[index]);
+        let target = self.mob_entity(&self.common.entities.mobs[index]);
         // SpawnEggItem.spawnOffspringFromSpawnEgg: `type.create(level, SPAWN_ITEM_USE)`
         // creates the baby without finalizeSpawn, and `snapTo(pos, 0, 0)` faces
         // it south without a level-random draw.
@@ -9147,7 +9696,13 @@ impl crate::game::ServerGame<'_> {
         let Some(id) = self.insert_spawned_mob(child) else {
             return false;
         };
-        if let Some(child) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(child) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             sunrise_sim::mobs::finalize::spawn_egg_offspring(child, species, variant, color);
             child.extra.wolf_variant = wolf_variant;
             child.extra.pig_variant = pig_variant;
@@ -9159,7 +9714,13 @@ impl crate::game::ServerGame<'_> {
         // who used the egg (a fox egg used on a block trusts nobody).
         if species == Species::Fox {
             let spawner = self.acting_player_uuid();
-            if let Some(child) = self.common.mobs.iter_mut().find(|m| m.id == id) {
+            if let Some(child) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            {
                 sunrise_sim::mobs::fox::add_trusted_entity(child, spawner);
             }
         }
@@ -9199,9 +9760,10 @@ impl crate::game::ServerGame<'_> {
         }
         let Some(i) = self
             .common
+            .entities
             .mobs
             .iter()
-            .position(|m| m.id == id && m.kind.id == data.kind)
+            .position(|m| m.core.id == id && m.kind.id == data.kind)
         else {
             return;
         };
@@ -9282,6 +9844,10 @@ pub mod pending_birth_matrix_tests;
 #[path = "death_loot_context_tests_server.rs"]
 pub(in crate::game) mod death_loot_context_tests;
 
+#[cfg(test)]
+#[path = "vehicle_loot_tests.rs"]
+pub(in crate::game) mod vehicle_loot_tests;
+
 #[cfg(any(test, feature = "test-support"))]
 #[path = "projectile_targets_tests_server.rs"]
 pub mod projectile_targets_tests;
@@ -9329,4 +9895,4 @@ thread_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use borrowed_tick::BORROWED_MOB_YIELDS;
+pub use borrowed_tick::{BORROWED_MOB_REFRESHES, BORROWED_MOB_YIELDS, FORCE_LEGACY_MOB_REFRESH};

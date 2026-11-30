@@ -37,8 +37,6 @@ struct WorkspaceCrate {
 
 impl OutsideSeam {
     pub(crate) fn read(root: &Path) -> Result<Self, String> {
-        let workspace_manifest = root.join("Cargo.toml");
-        crate::rerun_if_changed(&workspace_manifest.display());
         let manifest = crate::replace::manifest(root)?;
         let workspace_members = manifest
             .get("workspace")
@@ -53,12 +51,48 @@ impl OutsideSeam {
         let mut indexed = Vec::new();
         let mut packages = HashMap::new();
         let mut member_manifests = Vec::new();
+        let excluded: HashSet<&str> = manifest
+            .get("workspace")
+            .and_then(|workspace| workspace.get("exclude"))
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        let mut expanded_members = Vec::new();
         for member in workspace_members {
             let member = member
                 .as_str()
                 .ok_or("Cargo.toml: workspace member is not a path")?;
+            if let Some(prefix) = member.strip_suffix("/*") {
+                let parent = root.join(prefix);
+                if parent.is_dir() {
+                    let mut children: Vec<String> = std::fs::read_dir(&parent)
+                        .map_err(|e| format!("{}: {e}", parent.display()))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| format!("{}: {e}", parent.display()))?
+                        .into_iter()
+                        .filter_map(|entry| {
+                            let path = entry.path();
+                            if path.is_dir() && path.join("Cargo.toml").is_file() {
+                                let name = entry.file_name().to_str()?.to_owned();
+                                let rel = format!("{prefix}/{name}");
+                                (!excluded.contains(rel.as_str())).then_some(rel)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    children.sort();
+                    expanded_members.extend(children);
+                }
+            } else if !excluded.contains(member) {
+                expanded_members.push(member.to_owned());
+            }
+        }
+        for member in &expanded_members {
+            let member = member.as_str();
             let package_path = root.join(member);
-            crate::rerun_if_changed(&package_path.join("Cargo.toml").display());
             let package = crate::replace::manifest(&package_path)?;
             let package_name = package
                 .get("package")

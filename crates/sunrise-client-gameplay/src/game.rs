@@ -268,7 +268,17 @@ impl ClientGame<'_> {
         self.client.mod_gpu.as_ref()
     }
 
-    pub fn set_renderer(&mut self, renderer: Box<Renderer>) {
+    /// Installs `renderer`. On another device than the last renderer's (`Renderer::device_id`: a
+    /// device recovery, any newly opened device), a pack refused before is tried again
+    /// (`native_shaders::follow_device`).
+    pub fn set_renderer(&mut self, mut renderer: Box<Renderer>) {
+        // The old renderer's pack builds still running: the new one waits for them, so the swap
+        // doesn't.
+        if let Some(old) = &mut self.client.renderer.0 {
+            renderer.adopt_pack_builds(old.take_pack_builds());
+            renderer.continue_pack_generation(old.pack_generation());
+        }
+        client_side::native_shaders::follow_device(renderer.device_id());
         let gpu = renderer.mod_gpu();
         if let Some(previous) = &self.client.mod_gpu {
             gpu.continue_ids_from(previous);
@@ -462,6 +472,9 @@ pub(in crate::game) use client_side::native_book_receive;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::native_claimed_items;
+#[cfg(feature = "client")]
+#[allow(unused_imports)]
+pub(in crate::game) use client_side::native_client_input;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::native_client_particles;
@@ -700,18 +713,6 @@ pub(in crate::game) use client_side::pack_clouds_frame_tests;
 pub(in crate::game) use client_side::pack_sources_tests;
 #[allow(unused_imports)]
 pub use client_side::packs;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_actions;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_craft;
-#[cfg(feature = "client")]
-#[allow(unused_imports)]
-pub(in crate::game) use client_side::pad_menu;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
 pub(in crate::game) use client_side::paintings_client;
@@ -1143,7 +1144,6 @@ pub(in crate::game) struct WrappedClientInit {
     lent_level_random: client_side::ClientOnly<
         Option<std::rc::Rc<std::cell::RefCell<mod_api::LegacyRandomSource>>>,
     >,
-    pad: client_side::ClientShared<pad::Pads>,
     live_scenes: client_side::ClientOnly<std::cell::RefCell<native_scene_live::LiveScenes>>,
     debug_renderers:
         client_side::ClientOnly<Vec<sunrise_client::debug_entries::ActiveDebugRenderer>>,
@@ -1205,7 +1205,6 @@ impl<const NO_SLOT: bool> ConstructInit<NO_SLOT> {
             window: client_side::ClientShared::new(None),
             skin_models: client_side::ClientOnly::new(Default::default()),
             lent_level_random: client_side::ClientOnly::new(None),
-            pad: client_side::ClientShared::new(Default::default()),
             live_scenes: client_side::ClientOnly::new(Default::default()),
             debug_renderers: client_side::ClientOnly::new(Vec::new()),
             pickups: client_side::ClientOnly::new(Default::default()),
@@ -1497,6 +1496,12 @@ impl mod_api::AttachmentHost for ClientGame<'_> {
     ) -> std::result::Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachments(
             self, holder, access,
+        )
+    }
+
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(
+            self,
         )
     }
 }
