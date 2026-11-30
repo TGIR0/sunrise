@@ -381,9 +381,12 @@ def main():
         except (IndexError, ValueError, OSError) as error:
             raise SystemExit(str(error)) from error
         print(json.dumps(report, indent=2))
-        if (not report['equal_ledger'] or not report['equal_level_visit_order']
-                or any(report['missing_samples'].values()) or report['different_digest_groups']
-                or not report['equal_saved_world_hash']):
+        exclusions = report['parent_findings']
+        if (not report['equal_ledger']
+                or (not report['equal_level_visit_order'] and 'level_visit_order' not in exclusions)
+                or any(report['missing_samples'].values()) or set(report['different_digest_groups']) - exclusions.keys()
+                or any(entry['change'] not in {'region_framing', 'gzip_framing', 'wall_clock_metadata'}
+                       for entry in report['saved_differences'].values())):
             raise SystemExit(1)
         return
     if sys.argv[1] == '--compare':

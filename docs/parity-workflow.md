@@ -236,10 +236,21 @@ counts require their own source witnesses. The final invocation drains an explic
 Read `result.json` for exact counts and individual results. A missed barrier, a wrong clock delta or a
 wrong count invalidates the run.
 
+The stored scene pre-generates the route areas. Scene preparation runs one frozen invocation to load
+generated End crystals, then retires the unrelated fight and clears its crystals. Replay checks placement
+ages, pins entity counters at the join boundaries and creates fixture carts at a held boundary after warming.
+Proof rejects a newly saved terrain coordinate absent from the template.
+
 Proof keeps the route barrier transcript, level digests and full TCP payloads at the proxy. The ordered
-comparison of those payloads is pending #7642. Compare two runs of the parent first. The comparison
-reports differing digest fields and a whole-save hash. A whole-save difference does not locate the record
-or distinguish container metadata from record payloads.
+packet comparison is pending #7642. Compare two runs of the parent first. Digest samples pair by tick
+and level, with server-wide fields paired by tick. The report keeps visit order and the first difference
+in each field. A documented exclusion identifies the exact parent binary and cause. Any other differing
+digest field fails.
+
+Saved-file comparison reports the file path and coordinates for changed, added or removed region records.
+Region record payloads are compared as decompressed named NBT bytes. Region framing and the known
+wall-clock stamps in level metadata and advancement criteria are reported separately. Changes to any
+other saved payload fail.
 
 Timing skips packet capture and state digests and reports the stepped window and built-in rolling tick
 query. The scene gate inserts ping fences and bypasses normal pacing, so the stepped window includes

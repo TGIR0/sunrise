@@ -1,7 +1,9 @@
 import copy
 import json
 from pathlib import Path
+import struct
 import tempfile
+import zlib
 import unittest
 
 from tools import route_tapes as rt
@@ -79,6 +81,40 @@ class LedgerTest(unittest.TestCase):
         self.ledger.record('one', 'refused', 'fixture rejection')
         with self.assertRaisesRegex(ValueError, 'wrong counts'):
             self.ledger.finish()
+
+
+class ComparisonTest(unittest.TestCase):
+    def test_server_fields_belong_to_tick_not_emitter(self):
+        a = {(1, 'nether'): {'server_thrown_eyes': '-'}, (1, 'end'): {'server_thrown_eyes': '0:hash'}}
+        b = {(1, 'end'): {'server_thrown_eyes': '-'}, (1, 'nether'): {'server_thrown_eyes': '0:hash'}}
+        self.assertEqual(rt.digest_fields(a), rt.digest_fields(b))
+
+    def test_saved_records_and_framing_report_separately(self):
+        a = {'r.0.0.mca': {'bytes': 'a', 'records': {'0,0': '1', '0,1': '2'}}}
+        b = {'r.0.0.mca': {'bytes': 'b', 'records': {'0,0': '1', '0,1': '2'}}}
+        self.assertEqual(rt.saved_differences(a, b)['r.0.0.mca']['change'], 'region_framing')
+        b['r.0.0.mca']['records'] = {'0,0': '2', '1,1': '3'}
+        self.assertEqual(rt.saved_differences(a, b)['r.0.0.mca']['records'],
+                         {'0,0': 'payload', '0,1': 'only_left', '1,1': 'only_right'})
+
+    def test_saved_index_decodes_absolute_region_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            world = Path(directory)
+            region = world / 'region'
+            region.mkdir()
+            record = b'\x0a\0\0\0'
+            compressed = zlib.compress(record)
+            header = bytearray(8192)
+            header[0:4] = b'\0\0\x02\x01'
+            (region / 'r.-1.1.mca').write_bytes(header + struct.pack('>IB', len(compressed) + 1, 2) + compressed)
+            index = rt.saved_files(world)
+            self.assertEqual(rt.terrain_keys(index), {('region/r.-1.1.mca', '-32,32')})
+
+    def test_advancement_metadata_keeps_every_other_byte(self):
+        a = b'{"root":{"criteria":{"entered":"2026-11-30 23:00:00 +0000"},"done":true}}'
+        b = a.replace(b'23:00:00', b'23:10:00')
+        self.assertEqual(rt.advancement_content(a), rt.advancement_content(b))
+        self.assertNotEqual(rt.advancement_content(a), rt.advancement_content(b.replace(b'true', b'false')))
 
 
 if __name__ == '__main__':
