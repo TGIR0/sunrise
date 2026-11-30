@@ -116,6 +116,8 @@ sunrise-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline m
                          registry id, count), to test what a server takes
   --click X,Y,Z:SLOT:BUTTON:MODE  3 s after joining, open the block at X,Y,Z (a chest), then a second later
                          click SLOT of its window (ServerboundContainerClickPacket), to test what a server takes
+  --scene-ticks          send --raw packets at numbered odd scene fences (first fence is 1).
+  --scene-interact TICK:UUID,...  interact with a uniquely tracked entity at a scene fence
   --raw TICK:ID:HEX,...  raw serverbound play packets (id, body in hex) sent TICK ticks after joining,
                          to test what a server takes
   --report FILE          a JSON summary at the end (- prints it after the per-second lines)
@@ -176,6 +178,8 @@ struct Options {
     join_every: f64,
     seconds: u64,
     controlled: bool,
+    scene_ticks: bool,
+    scene_interactions: Vec<(u64, u128)>,
     view_distance: i8,
     seed: u64,
     explore_speed: f64,
@@ -223,6 +227,8 @@ fn options() -> Result<Options, String> {
         join_every: 1.0,
         seconds: 60,
         controlled: false,
+        scene_ticks: false,
+        scene_interactions: Vec::new(),
         view_distance: 10,
         seed: 12345,
         explore_speed: 22.0,
@@ -269,6 +275,10 @@ fn options() -> Result<Options, String> {
         }
         if arg == "--no-loaded" {
             o.no_loaded = true;
+            continue;
+        }
+        if arg == "--scene-ticks" {
+            o.scene_ticks = true;
             continue;
         }
         if arg == "--controlled" {
@@ -354,6 +364,19 @@ fn options() -> Result<Options, String> {
                 let parse = |s: &str| s.parse::<i32>().map_err(|_| bad());
                 o.click = Some((at, parse(slot)? as i16, parse(button)? as i8, parse(mode)?));
             }
+            "--scene-interact" => {
+                for part in value.split(',') {
+                    let bad = || number("TICK:UUID (32 hex digits)");
+                    let (tick, uuid) = part.split_once(':').ok_or_else(bad)?;
+                    if uuid.len() != 32 {
+                        return Err(bad());
+                    }
+                    o.scene_interactions.push((
+                        tick.parse().map_err(|_| bad())?,
+                        u128::from_str_radix(uuid, 16).map_err(|_| bad())?,
+                    ));
+                }
+            }
             "--raw" => {
                 for part in value.split(',') {
                     let bad = || number("TICK:ID:HEX");
@@ -409,6 +432,9 @@ fn options() -> Result<Options, String> {
         return Err(
             "--join-every must be finite and nonnegative and --bots must be positive".into(),
         );
+    }
+    if !o.scene_ticks && !o.scene_interactions.is_empty() {
+        return Err("--scene-interact requires --scene-ticks".into());
     }
     Ok(o)
 }
@@ -1194,7 +1220,7 @@ fn read(
     track: bool,
     observer: bool,
     ack_rate: Option<f32>,
-    mut capture: Option<Capture>,
+    (mut capture, scene): (Option<Capture>, Option<&Options>),
 ) {
     use ids::play::clientbound as cb;
     use ids::play::serverbound as sb;
@@ -1202,6 +1228,10 @@ fn read(
     let mut seen = HashSet::new();
     let mut batch = sunrise_protocol::chunk_batch::ChunkBatchSize::default();
     let mut teleports = 0u64;
+    let mut scene_fence = 0;
+    let mut scene_has_acted = false;
+    let mut scene_player = None;
+    let mut scene_seat = None;
     loop {
         if bot.deaf.load(Ordering::Relaxed) {
             while bot.online.load(Ordering::SeqCst) {
@@ -1232,7 +1262,62 @@ fn read(
                 Err(_) => Ok(()),
             },
             cb::PING => match r.i32() {
-                Ok(v) => send(raw(sb::PONG, |w| w.i32(v))),
+                Ok(v) => (|| {
+                    if let Some(scene) = scene
+                        && v < 0
+                        && v & 1 == 1
+                    {
+                        scene_fence += 1;
+                        for (_, id, body) in
+                            scene.raw.iter().filter(|(tick, _, _)| *tick == scene_fence)
+                        {
+                            scene_has_acted = true;
+                            send(raw(*id, |w| w.bytes(body)))?;
+                            println!("scene input {scene_fence} {id}");
+                        }
+                        for (_, uuid) in scene
+                            .scene_interactions
+                            .iter()
+                            .filter(|(tick, _)| *tick == scene_fence)
+                        {
+                            scene_has_acted = true;
+                            let id = lock(&bot.target)
+                                .iter()
+                                .find(|target| target.0 == *uuid)
+                                .and_then(|target| target.1);
+                            if let Some(id) = id {
+                                send(
+                                    play::Serverbound::Interact(play::Interact {
+                                        id,
+                                        hand: 0,
+                                        location: [0.0; 3],
+                                        secondary: false,
+                                    })
+                                    .encode(),
+                                )?;
+                                println!("scene input {scene_fence} {}", sb::INTERACT);
+                            } else {
+                                eprintln!(
+                                    "scene fence {scene_fence}: entity {uuid:032x} is not tracked"
+                                );
+                            }
+                        }
+                        let position = lock(&bot.position).acknowledged;
+                        if !scene_has_acted && let Some([x, y, z]) = position {
+                            send(
+                                play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+                                    x,
+                                    y,
+                                    z,
+                                    flags: 1,
+                                })
+                                .encode(),
+                            )?;
+                        }
+                        send(raw(sb::CLIENT_TICK_END, |_| {}))?;
+                    }
+                    send(raw(sb::PONG, |w| w.i32(v)))
+                })(),
                 Err(_) => Ok(()),
             },
             cb::LEVEL_CHUNK_WITH_LIGHT => {
@@ -1313,7 +1398,13 @@ fn read(
                         at.acknowledged = Some(pos);
                         at.pending = Some(pos);
                     }
-                    result
+                    result.and_then(|()| {
+                        if scene.is_some() {
+                            send(raw(sb::PLAYER_LOADED, |_| {}))
+                        } else {
+                            Ok(())
+                        }
+                    })
                 }
                 _ => Ok(()),
             },
@@ -1335,6 +1426,51 @@ fn read(
                         .and_then(|tick| tick.parse::<i64>().ok())
                     {
                         println!("{}", json!({"game_tick": tick}));
+                    }
+                }
+                Ok(())
+            }
+            cb::LOGIN if scene.is_some() => {
+                scene_player = r.i32().ok();
+                Ok(())
+            }
+            cb::SET_PASSENGERS if scene.is_some() => {
+                if let Ok(play::Clientbound::SetPassengers(p)) =
+                    play::Clientbound::decode(id, &body)
+                {
+                    let targets = lock(&bot.target);
+                    if let Some((uuid, _)) = targets.iter().find(|(_, id)| *id == Some(p.vehicle)) {
+                        let occupied =
+                            scene_player.is_some_and(|player| p.passengers.contains(&player));
+                        if occupied && scene_seat != Some(*uuid) {
+                            scene_seat = Some(*uuid);
+                            println!("scene seat {uuid:032x}");
+                        } else if !occupied && scene_seat == Some(*uuid) {
+                            scene_seat = None;
+                            println!("scene seat clear");
+                        }
+                    }
+                }
+                Ok(())
+            }
+            cb::RESPAWN if scene.is_some() => {
+                println!("scene transition");
+                if scene_seat.take().is_some() {
+                    println!("scene seat clear");
+                }
+                for target in lock(&bot.target).iter_mut() {
+                    target.1 = None;
+                }
+                Ok(())
+            }
+            cb::REMOVE_ENTITIES if scene.is_some() => {
+                if let Ok(play::Clientbound::RemoveEntities(p)) =
+                    play::Clientbound::decode(id, &body)
+                {
+                    for target in lock(&bot.target).iter_mut() {
+                        if target.1.is_some_and(|id| p.ids.contains(&id)) {
+                            target.1 = None;
+                        }
                     }
                 }
                 Ok(())
@@ -1402,6 +1538,7 @@ fn run_bot(
         .iter()
         .flat_map(|names| names.split(','))
         .map(|name| (target_uuid(name), None))
+        .chain(o.scene_interactions.iter().map(|(_, uuid)| (*uuid, None)))
         .collect();
     bot.online.store(true, Ordering::SeqCst);
     {
@@ -1410,9 +1547,25 @@ fn run_bot(
         let capture = (index == 0)
             .then(|| o.capture.as_deref().and_then(Capture::create))
             .flatten();
-        let ack_rate = o.ack_rate;
+        let ack_rate = if o.scene_ticks { Some(9.0) } else { o.ack_rate };
         let observer = o.controlled && index == 0;
-        thread::spawn(move || read(reader, writer, bot, track, observer, ack_rate, capture));
+        let options = o.clone();
+        let receiver = thread::spawn(move || {
+            let scene = options.scene_ticks.then_some(options.as_ref());
+            read(
+                reader,
+                writer,
+                bot,
+                track,
+                observer,
+                ack_rate,
+                (capture, scene),
+            );
+        });
+        if o.scene_ticks {
+            let _ = receiver.join();
+            return;
+        }
     }
     use ids::play::serverbound as sb;
     // Wait for the spawn position.
@@ -2272,7 +2425,7 @@ mod tests {
                 false,
                 false,
                 ack_rate,
-                None,
+                (None, None),
             )
         });
         for (nonce, size) in [0, 1, 5].into_iter().enumerate() {

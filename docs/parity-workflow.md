@@ -211,6 +211,45 @@ A build with `--features sunrise-client/state-digest` (with `-p sunrise-game`, o
 - `tools/state_digest_compare.py A/digest.txt B/digest.txt` names the first differing step per group, the game time (`tick`) and the level (`dim`) of each step included. Compare runs from one toolchain: the hashes are not stable across Rust versions.
 - Keep the measured window free of chunk loading, generation and lighting, and of trial spawners, ominous item spawners and `/item modify` (clock-seeded UUIDs and loot random).
 
+### Fixed TCP route tapes
+
+Use a dedicated 26.3 binary built with state digest and the scene tick gate, plus the bot binary from this branch.
+The fixture under `tools/fixtures/route-tapes/` pins setup, player names and starting levels, server invocations,
+actions, barrier deadlines and expected operation counts. Generate the scene once per fixture and reuse that
+saved world for every arm. Use a new output directory for each invocation.
+
+```sh
+driver=tools/state_digest_players.py
+tape=tools/fixtures/route-tapes/end-arrival.jsonl
+python3 "$driver" --tape "$tape" --binary "$server" --resources "$resources" --out "$scene" --generate
+python3 "$driver" --tape "$tape" --binary "$server" --resources "$resources" --bots "$bots" \
+  --template "$scene" --out "$proof" --mode proof
+python3 "$driver" --tape "$tape" --binary "$server" --resources "$resources" --bots "$bots" \
+  --template "$scene" --out "$timing" --mode timing
+python3 "$driver" --compare-tapes "$proof_a" "$proof_b"
+```
+
+The scene gate releases numbered server invocations. The bot sends a scripted action before the preceding
+odd pong. The runner checks its send receipt and a command or receive-side result. These receipts and
+terminal effects are the observable admission evidence. Handler-entry, ticket-refresh and internal save
+counts require their own source witnesses. The final invocation drains an explicit closing marker.
+Read `result.json` for exact counts and individual results. A missed barrier, a wrong clock delta or a
+wrong count invalidates the run.
+
+Proof keeps the route barrier transcript, level digests and full TCP payloads at the proxy. The ordered
+comparison of those payloads is pending #7642. Compare two runs of the parent first. The comparison
+reports differing digest fields and a whole-save hash. A whole-save difference does not locate the record
+or distinguish container metadata from record payloads.
+
+Timing skips packet capture and state digests and reports the stepped window and built-in rolling tick
+query. The scene gate inserts ping fences and bypasses normal pacing, so the stepped window includes
+fixture latency. Qualify release-default timing separately.
+
+The harness accepts `--control zero`, `suppress`, `repeat-input` and `skip-transfer` for negative cases.
+The first two keep the positive ledger expectations. Use `skip-transfer` with the mixed-level fixture.
+The empty, frozen and paused variants exercise their own clock expectations. Keep the same saved template
+for control and positive runs.
+
 ### Fuzzing scenarios
 
 `tools/parity_fuzz.py` runs generated scenarios in vanilla and Sunrise and reports each divergence group with a shrunk reproduction. A batch of scenarios runs as one command-exec script (`test_command_exec_parity.py --groups-file`). It is a separate tool: `parity.py` never selects it.

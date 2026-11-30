@@ -370,6 +370,22 @@ def integrated_state(command, host):
 
 
 def main():
+    if sys.argv[1:2] == ['--tape']:
+        from tools import route_tapes
+        route_tapes.main(sys.argv[2:])
+        return
+    if sys.argv[1:2] == ['--compare-tapes']:
+        from tools.route_tapes import compare_runs
+        try:
+            report = compare_runs(Path(sys.argv[2]), Path(sys.argv[3]))
+        except (IndexError, ValueError, OSError) as error:
+            raise SystemExit(str(error)) from error
+        print(json.dumps(report, indent=2))
+        if (not report['equal_ledger'] or not report['equal_level_visit_order']
+                or any(report['missing_samples'].values()) or report['different_digest_groups']
+                or not report['equal_saved_world_hash']):
+            raise SystemExit(1)
+        return
     if sys.argv[1] == '--compare':
         raise SystemExit(compare(Path(sys.argv[2]), Path(sys.argv[3])))
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
