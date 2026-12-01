@@ -2,6 +2,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 use flate2::write::GzDecoder;
+use prost::Message;
 
 use crate::v1::{Side, Stop, StopReason, Warning, WarningCode};
 use crate::{FORMAT, Field};
@@ -11,6 +12,7 @@ const FORMAT_TAG: u64 = 1 << 3;
 const LEN_WIRE: u64 = 2;
 /// `Capture.stop`'s number.
 const STOP_FIELD: u64 = 23;
+const WARNING_FIELD: u64 = 8;
 /// Every per-side message's `side` tag: field 1, varint.
 const SIDE_TAG: u64 = 1 << 3;
 
@@ -70,6 +72,7 @@ pub struct PartMerger {
     pending: Vec<u8>,
     yielded: bool,
     stopped: bool,
+    samples_missing: bool,
 }
 
 impl Default for PartMerger {
@@ -89,7 +92,13 @@ impl PartMerger {
             pending: Vec::new(),
             yielded: false,
             stopped: false,
+            samples_missing: false,
         }
+    }
+
+    /// Whether the transferred side declared that its sample table could not be saved.
+    pub fn samples_missing(&self) -> bool {
+        self.samples_missing
     }
 
     /// What closes a file whose part stopped arriving `t` seconds into the capture: the part's `Stop` if it began but never ended, and the warning on the client side.
@@ -135,8 +144,9 @@ impl PartMerger {
                         return Err(MergeError::NotServerSide { field });
                     }
                     self.yielded = true;
-                    self.stopped |= is_stop(&self.pending[at..at + end]);
-                    out.extend_from_slice(&self.pending[at..at + end]);
+                    self.stopped |= is_stop(field);
+                    self.samples_missing |= missing_sample_warning(field);
+                    out.extend_from_slice(field);
                 }
             }
             at += end;
@@ -158,6 +168,20 @@ impl PartMerger {
             Err(MergeError::Corrupt("the part ends inside a field".into()))
         }
     }
+}
+
+fn missing_sample_warning(field: &[u8]) -> bool {
+    let Ok(Some((tag, tag_bytes))) = varint(field) else {
+        return false;
+    };
+    if tag != (WARNING_FIELD << 3) | LEN_WIRE {
+        return false;
+    }
+    let Ok(Some((_, len_bytes))) = varint(&field[tag_bytes..]) else {
+        return false;
+    };
+    Warning::decode(&field[tag_bytes + len_bytes..])
+        .is_ok_and(|warning| warning.code() == WarningCode::SampleTableUnavailable)
 }
 
 /// The inflated bytes not yet taken, refusing more than the part may inflate to.

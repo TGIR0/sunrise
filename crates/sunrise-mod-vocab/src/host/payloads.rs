@@ -3,6 +3,8 @@
 use crate::*;
 
 /// Player-targeted sends, exposed naturally through [`PlayerRef::send_payload`].
+// hidden: a handle's backend, reached through `BackendMut`; mods call the handle, never this trait
+#[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait PayloadsBackendMut {
     /// Side: server.
@@ -16,9 +18,25 @@ pub trait PayloadsBackendMut {
         id: &PayloadId,
         bytes: PayloadBytes,
     ) -> Result<PayloadAccepted, PayloadSendError>;
+    /// Side: server.
+    /// Queue `bundle` as one vanilla play bundle (`ClientboundBundlePacket`) for this live
+    /// player's connection. Vanilla delivers the entries in order inside one bundle.
+    ///
+    /// Each entry receives the same checks as [`PlayerRef::send_payload`] (token, declaration,
+    /// negotiation, direction, raw-channel size and whole-packet framing). Empty bundles are
+    /// allowed and sent as an empty vanilla bundle. Bundles with more than
+    /// [`PAYLOAD_BUNDLE_LIMIT`] entries return [`PayloadSendError::BundleTooLarge`]; sends
+    /// outside play return [`PayloadSendError::WrongProtocol`]; `Droppable` channels return
+    /// [`PayloadSendError::DroppableInBundle`]. A bundle is never sent in part. Publication
+    /// waits for root commit; abort publishes nothing.
+    fn player_send_bundled_payloads(
+        &mut self,
+        player: PlayerRef,
+        bundle: &PayloadBundle,
+    ) -> Result<PayloadAccepted, PayloadSendError>;
 }
 
-/// The group send, a method of the server host: no one player is its receiver.
+/// The group sends, methods of the server host: no one player is their receiver.
 #[sunrise_mod_api_macros::host_area]
 pub trait PayloadsServerHost {
     /// Side: server.
@@ -34,6 +52,20 @@ pub trait PayloadsServerHost {
         id: &PayloadId,
         bytes: PayloadBytes,
     ) -> u32;
+    /// Side: server.
+    /// Queue `bundle` as one vanilla play bundle (`ClientboundBundlePacket`) on each of
+    /// `players`' connections, following [`PlayerRef::send_bundled_payloads`]'s per-connection
+    /// rules. Validates [`PAYLOAD_BUNDLE_LIMIT`], `Droppable` channel refusal, and all typed
+    /// tokens once at the engine boundary before queuing to any player: a refusal returns `Err`
+    /// without sending to anyone. Each player whose send fails any per-entry or per-connection
+    /// check is skipped for the whole bundle and not counted. Returns how many players accepted
+    /// the bundle, which is `Ok(0)` for an empty list after validation succeeds; a player listed
+    /// twice is sent to twice. Publication waits for root commit; abort publishes nothing.
+    fn send_bundled_payloads(
+        &mut self,
+        players: &[PlayerRef],
+        bundle: &PayloadBundle,
+    ) -> Result<u32, PayloadSendError>;
 }
 
 /// Client connection sends, available during configuration as well as play.
@@ -57,4 +89,14 @@ pub trait PayloadsClientHost {
     /// False with no connection, for a channel declared for the other phase or direction, and
     /// for an optional channel the server did not negotiate.
     fn has_channel(&self, id: &PayloadId) -> bool;
+    /// Side: client.
+    /// Whether the connected server completed Sunrise's `sunrise:payloads` negotiation
+    /// (`ConnectionType::Sunrise`) or did not (`ConnectionType::Other`), mirroring NeoForge's
+    /// `ICommonPacketListener.getConnectionType()`.
+    ///
+    /// `Sunrise` is returned only when Sunrise's negotiation ran and matched — never from the
+    /// server's brand string alone. Returns `None` with no connection or before the first
+    /// negotiation finishes. Kept across reconfiguration until a new negotiation completes,
+    /// and kept for disconnect callbacks (`client_player_logging_out`).
+    fn server_connection_type(&self) -> Option<ConnectionType>;
 }

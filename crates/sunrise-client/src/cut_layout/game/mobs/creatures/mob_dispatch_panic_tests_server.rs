@@ -98,8 +98,9 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                 dimension: game.dim.key(),
                 kind: Kind::Mob,
             };
-            game.mobs
-                .bind_residency(&journal, owner, |mob| (mob.id, mob.join));
+            game.entities
+                .mobs
+                .bind_residency(&journal, owner, |mob| (mob.core.id, mob.core.join));
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             for id in [71, 72, 73, 74] {
                 let unloaded = id == 71 && case == Case::UnloadedRow;
@@ -127,9 +128,14 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                     mob.health = 0.0;
                     game.server.died.insert(id);
                 }
-                game.mobs.push(mob);
+                game.entities.mobs.push(mob);
             }
-            let joined: Vec<_> = game.mobs.iter().map(|mob| (mob.id, mob.join)).collect();
+            let joined: Vec<_> = game
+                .entities
+                .mobs
+                .iter()
+                .map(|mob| (mob.core.id, mob.core.join))
+                .collect();
             let (removed, expected) = joined.split_at(match case {
                 Case::UnloadedRow => 1,
                 Case::NormalRemoval => joined.len(),
@@ -196,7 +202,10 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                 );
             }
             if case == Case::PendingDeath {
-                assert!(!game.mobs[0].alive(), "real burning death was not reached");
+                assert!(
+                    !game.entities.mobs[0].alive(),
+                    "real burning death was not reached"
+                );
                 assert!(
                     game.creatures.ticked.contains(&71),
                     "prior real tick was lost"
@@ -222,9 +231,10 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
             assert!(lifts > 0, "actual lifting boundary was not observed");
             assert_eq!(depth, 0, "mob listener abandoned the real lifted pass");
             assert_eq!(
-                game.mobs
+                game.entities
+                    .mobs
                     .iter()
-                    .map(|mob| (mob.id, mob.join))
+                    .map(|mob| (mob.core.id, mob.core.join))
                     .collect::<Vec<_>>(),
                 expected,
                 "mob listener lost or reordered original rows"
@@ -233,10 +243,10 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
             assert_resident_mobs(game, &mut table, &owner, expected);
             for &(id, _) in removed {
                 let found = table.entity_lookup(&owner.dimension, id, |at| {
-                    let mob = &game.mobs[game.mobs.locate(at.join)?];
+                    let mob = &game.entities.mobs[game.entities.mobs.locate(at.join)?];
                     Some(SourceEntity {
-                        id: mob.id,
-                        value: (mob.id, mob.join),
+                        id: mob.core.id,
+                        value: (mob.core.id, mob.core.join),
                     })
                 });
                 assert!(matches!(found, EntityLookup::Missing));
@@ -247,9 +257,10 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
             }
             assert!(take_hook_panics().is_empty());
             assert_eq!(
-                game.mobs
+                game.entities
+                    .mobs
                     .iter()
-                    .map(|mob| (mob.id, mob.join))
+                    .map(|mob| (mob.core.id, mob.core.join))
                     .collect::<Vec<_>>(),
                 expected,
                 "failed listener answer leaked into the next despawn check"

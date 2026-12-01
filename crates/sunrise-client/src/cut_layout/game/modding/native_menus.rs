@@ -69,6 +69,7 @@ pub(crate) mod tests {
                             .guests
                             .update(0, |g| g.ender_items[0] = Some(stack.clone()));
                         host.hub.open_container(
+                            &game.common.world,
                             1,
                             "minecraft:generic_9x3",
                             sunrise_core::nbt::Tag::String("ender".into()),
@@ -378,7 +379,7 @@ pub(crate) mod tests {
             );
             assert!(events.lock().unwrap().is_empty());
             if case == "mount" {
-                game.common.mobs.push(sunrise_sim::mobs::Mob::new(
+                game.common.entities.mobs.push(sunrise_sim::mobs::Mob::new(
                     31,
                     game.common
                         .res
@@ -816,16 +817,16 @@ pub(crate) mod tests {
                     g.inventory[0] = Some(ItemStack::new("minecraft:stone", 62));
                     g.carried = Some(ItemStack::new("minecraft:stone", 4));
                 });
-                let dropped = game.dropped.len();
+                let dropped = game.entities.dropped.len();
                 game.as_guest(2, |game| {
                     game.as_guest(1, |game| open(game, 1, "new", MenuReplace::CloseFirst))
                         .unwrap();
                 })
                 .unwrap();
                 assert_eq!(*heard.lock().unwrap(), ["drop", "close", "open"]);
-                assert_eq!(game.dropped.len(), dropped + 1);
+                assert_eq!(game.entities.dropped.len(), dropped + 1);
                 assert_eq!(
-                    game.dropped[dropped].stack,
+                    game.entities.dropped[dropped].stack,
                     ItemStack::new("minecraft:stone", 2)
                 );
                 let guests = &game.server.lan.as_ref().unwrap().hub.guests;
@@ -1209,6 +1210,7 @@ pub(crate) mod tests {
                 let new_chest = game.world.block_entities.get(&CELL).unwrap();
                 assert!(new_chest.slots().iter().all(Option::is_none));
                 let dropped: u32 = game
+                    .entities
                     .dropped
                     .iter()
                     .filter(|entity| &*entity.stack.item == CONTENT)
@@ -1459,11 +1461,12 @@ pub(crate) mod tests {
                 unreachable!()
             };
             assert_eq!(
-                sunrise_protocol::menu_extra::decode(&payload.data).unwrap(),
+                sunrise_protocol::menu_extra::decode(&payload.data, 1).unwrap(),
                 sunrise_protocol::menu_extra::Message {
                     window,
                     pos: None,
-                    data: bytes
+                    data: bytes,
+                    opening: None,
                 }
             );
             assert_eq!(
@@ -1524,6 +1527,7 @@ pub(crate) mod tests {
             let conn = game.server.lan.as_ref().unwrap().hub.guests[0].conn;
             assert_eq!(
                 game.server.lan.as_mut().unwrap().hub.open_menu_window(
+                    &game.common.world,
                     conn,
                     MOD_MENU,
                     sunrise_core::nbt::Tag::String("oversize".into()),
@@ -1569,11 +1573,12 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             assert_eq!(
-                sunrise_protocol::menu_extra::decode(large_payload).unwrap(),
+                sunrise_protocol::menu_extra::decode(large_payload, 1).unwrap(),
                 sunrise_protocol::menu_extra::Message {
                     window: large_window,
                     pos: None,
                     data: large,
+                    opening: None,
                 }
             );
 

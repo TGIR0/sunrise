@@ -395,7 +395,9 @@ impl Kept {
             )),
             health: (!has("health")).then_some((
                 g.health,
-                g.saved_absorption,
+                g.motion
+                    .as_deref()
+                    .map_or(g.saved_absorption, |body| Some(body.health.absorption())),
                 g.food,
                 g.saturation,
             )),
@@ -416,7 +418,7 @@ impl Kept {
             )),
             spawn: (!has("spawn_point")).then(|| (g.spawn, g.respawn_elsewhere.clone())),
             recipes: (!has("recipe_book")).then(|| g.recipe_book.clone()),
-            body: g.loaded_body,
+            body: g.motion.as_deref().map(SavedBody::of).or(g.loaded_body),
             other: (!all).then(|| {
                 (
                     g.saved.clone(),
@@ -514,12 +516,14 @@ impl Kept {
 /// guest is touched only once everything is known to be well. It refuses everything once
 /// the server has begun to stop.
 /// `attributes`: the game's attribute catalog, whose bounds the record's values are checked
-/// against.
+/// against. `in_place`: the level in place, which a recentring import asks readiness against
+/// before it moves the view (`Hub::send_arrival_state`); None when the player's level isn't it.
 pub fn import_player(
     hub: &mut Hub,
     attributes: &Catalog,
     uuid: u128,
     request: &Value,
+    in_place: Option<super::hub::LevelNow<'_>>,
 ) -> Result<Imported, String> {
     if hub.transfers.as_ref().is_some_and(|t| t.stopping) {
         return Err(super::arrivals::STOPPING.into());
@@ -575,7 +579,10 @@ pub fn import_player(
     // for a player loaded into an empty guest and wrong here: the held player holds what its
     // own file gave it on this server, and an imported inventory REPLACES that, a slot the
     // record leaves empty being empty afterwards.
+    let whole = request.parts.len() == PARTS.len();
     hub.guests.update(i, |g| {
+        let previous_effects =
+            (!whole && request.parts.contains(&"effects")).then(|| std::mem::take(&mut g.effects));
         if request.parts.contains(&"inventory") {
             g.inventory.iter_mut().for_each(|slot| *slot = None);
             g.armor = Default::default();
@@ -605,10 +612,28 @@ pub fn import_player(
         {
             body.velocity = velocity;
         }
+        if let Some(previous) = previous_effects
+            && let Some(body) = g.motion.as_mut()
+        {
+            for effect in previous.list {
+                body.write_effect_modifiers(effect.registry_index, None);
+            }
+            for effect in &g.effects.list {
+                body.write_effect_modifiers(effect.registry_index, Some(effect.amplifier));
+            }
+        }
+        if whole && let Some(body) = g.motion.as_mut() {
+            body.attributes.reset_to_supplier();
+        }
+        g.apply_loaded_motion(whole);
+        if whole && let Some(body) = g.motion.as_mut() {
+            // Before confirmation, save the clamped health of the replacement record.
+            g.health = body.health.health();
+        }
     });
     // Everything the import changed reaches the client now, so that a proxy sees the
     // player as it will be; the player stays held until it is placed or dropped.
-    let recentered = hub.send_arrival_state(i);
+    let recentered = hub.send_arrival_state(i, in_place);
     let recentered = hub.guests.update(i, |g| {
         // A retry of this hand-over's import finds the view already moved: it still answers that
         // the chunks around the new place are on their way, as the first reply did.

@@ -243,6 +243,8 @@ pub struct SoundInstance {
     pub relative: bool,
     /// How the mixer shapes it (`SoundPlay::effects`): none unless a mod asks.
     pub effects: mod_api::SoundEffects,
+    /// Optional seed used to initialize `random` (`RandomSource.create(seed)`), if seeded.
+    pub seed: Option<i64>,
     pub random: LegacyRandom,
     pub can_start_silent: bool,
     pub ticking: Ticking,
@@ -285,6 +287,7 @@ impl SoundInstance {
             attenuation,
             relative,
             effects: mod_api::SoundEffects::NONE,
+            seed: None,
             random,
             can_start_silent: false,
             ticking: Ticking::No,

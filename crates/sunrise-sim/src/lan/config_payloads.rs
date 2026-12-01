@@ -59,6 +59,8 @@ pub(super) struct EngineChannels {
     pub viewed_levels: super::viewed_levels::capability::Capability,
     /// Its `sunrise:menu_extra` revision answer.
     pub menu_extra_rev: super::menu_extra_rev::Capability,
+    /// Its `sunrise:data_map_known_reply` answer, if received during configuration.
+    pub known_data_maps: Option<crate::data_map_net::KnownDataMaps>,
 }
 impl EngineChannels {
     /// Whether `payload` was one of these channels' and is taken, or the reason that closes the
@@ -294,5 +296,24 @@ impl Drop for ConfigIo<'_> {
                 sender.writer.shutdown();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_channels_ignores_unsolicited_known_data_maps_reply() {
+        let mut channels = EngineChannels::default();
+        let payload = cfg::CustomPayload {
+            channel: crate::data_map_net::KNOWN_REPLY_CHANNEL.into(),
+            data: crate::data_map_net::encode_known_reply(
+                &crate::data_map_net::KnownDataMaps::new(),
+            )
+            .unwrap(),
+        };
+        assert_eq!(channels.receive(&payload), Ok(false));
+        assert!(channels.known_data_maps.is_none());
     }
 }

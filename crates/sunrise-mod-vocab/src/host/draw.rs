@@ -159,7 +159,9 @@ pub trait DrawContext {
     /// a clock the scene owns, kept per calling mod and clock id. A scene of blocks
     /// alone keeps no state. Refused by name ([`SceneError`]): over a cap (16
     /// entities, 512 live particles, 4 animating scenes a frame), an entity
-    /// `entity` would refuse, or input that isn't drawable.
+    /// `entity` would refuse, or input that isn't drawable. A nonpositive or nonfinite scale
+    /// is `BadView` before anything else happens: it keeps no scene, advances no clock and
+    /// spends none of the frame's animation budget.
     /// API @API:scenes_in_screens@.
     fn draw_scene(
         &mut self,
@@ -230,6 +232,93 @@ pub trait DrawContext {
     fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
         unimplemented!("DrawContext::draw_menu_background")
     }
+    /// [`draw_menu_background`](Self::draw_menu_background), then - when `piping` - vanilla's list
+    /// header and footer separators, as `BackgroundWithPipingWidget` draws them: a two-pixel
+    /// header immediately above `rect` and a two-pixel footer immediately below it, both as wide
+    /// as `rect`, in the same in-world or menu style. `piping` false draws exactly what
+    /// `draw_menu_background` does. A negative or non-finite rectangle draws nothing when piping.
+    fn draw_menu_background_with_piping(&mut self, rect: [f32; 4], in_world: bool, piping: bool) {
+        self.draw_menu_background(rect, in_world);
+        if piping && rect.iter().all(|v| v.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0 {
+            self.fill([rect[0], rect[1] - 2.0, rect[2], 2.0], 0xFF000000);
+            self.fill([rect[0], rect[1] + rect[3], rect[2], 2.0], 0xFF000000);
+        }
+    }
+    /// `GuiGraphics.drawScrollingString`: `text` centred in `rect` (`[x, y, w, h]` in GUI
+    /// pixels, as [`fill`](Self::fill) takes it) when it fits, in `argb`; when it is wider than
+    /// the rectangle, its left edge is pinned to `rect` and the line slides back and forth on the
+    /// GUI clock inside a clip to `rect`, as vanilla's `ActiveTextCollector.defaultScrollingHelper`
+    /// does. A zero or negative width or height draws nothing. [`TextFormError`] when the text's
+    /// component metadata cannot be represented.
+    fn scrolling_text(
+        &mut self,
+        text: &Text,
+        rect: [f32; 4],
+        argb: u32,
+    ) -> Result<(), TextFormError> {
+        let _ = (text, rect, argb);
+        unimplemented!("DrawContext::scrolling_text")
+    }
+    /// `IFontExtension.ellipsize`: `text` when it fits `width` GUI pixels, else its longest start
+    /// that fits with `"..."` after it. When even the ellipsis is at least as wide as `width`,
+    /// the text is trimmed without one, so the result stays inside `width` where a character
+    /// allows. The styles of the kept spans are kept, and the ellipsis is unstyled. A non-finite
+    /// or negative width returns empty text. [`TextFormError`] when the text's component metadata
+    /// cannot be represented.
+    fn ellipsize(&self, text: &Text, width: f32) -> Result<Text, TextFormError> {
+        let _ = (text, width);
+        unimplemented!("DrawContext::ellipsize")
+    }
+    /// `GuiGraphicsExtractor.textWithWordWrap`'s layout: `text` split into lines no wider than
+    /// `width` GUI pixels, breaking at spaces where possible and inside a word only when it is
+    /// wider than the line. The width is floored to whole GUI pixels first, so a fractional width
+    /// gives the same layout as its floor. A single glyph wider than the whole width is kept on
+    /// its own line rather than split (vanilla `StringSplitter`'s exception), so that line can be
+    /// wider than `width`. Each line keeps the component styles it was built from, and an empty
+    /// or non-finite width, or text with no characters, returns an empty list. A line break
+    /// consumes the space it broke at. [`TextFormError`] when the text's component metadata cannot
+    /// be represented.
+    fn wrap_text(&self, text: &Text, width: f32) -> Result<Vec<Text>, TextFormError> {
+        let _ = (text, width);
+        unimplemented!("DrawContext::wrap_text")
+    }
+    /// `Font.width(Component)`: the width of styled `text` in GUI pixels, as the default font
+    /// measures it (component styles and children included). 0 for text with no drawn glyphs.
+    fn text_width_styled(&self, text: &Text) -> f32 {
+        let _ = text;
+        0.0
+    }
+    /// `GuiGraphicsExtractorExtension.blitInscribed`: sprite `name` at its largest size that keeps
+    /// its aspect ratio inside `rect` (`[x, y, w, h]` in GUI pixels), centred in it. False when
+    /// the sprite is unknown or the rectangle has no area.
+    fn sprite_inscribed(&mut self, name: &str, rect: [f32; 4]) -> bool {
+        let _ = (name, rect);
+        unimplemented!("DrawContext::sprite_inscribed")
+    }
+    /// `GuiGraphics.blitSprite` of the whole sprite `name` into `dst` (`[x, y, w, h]` in GUI
+    /// pixels), honouring the sprite's `gui.scaling`: nine-sliced, tiled, or stretched when it
+    /// has none. Every texel is multiplied by `tint` (`0xAARRGGBB`) when there is one. False when
+    /// the sprite is unknown or the rectangle has no area. Use [`Self::sprite_region`] for a raw
+    /// stretched sub-region instead of the metadata-aware whole sprite.
+    fn sprite_whole(&mut self, name: &str, dst: [f32; 4], tint: Option<u32>) -> bool {
+        let _ = (name, dst, tint);
+        unimplemented!("DrawContext::sprite_whole")
+    }
+    /// A raw stretched sub-region of sprite `name`: `src` (`[x, y, w, h]` in sprite pixels) drawn
+    /// into `dst` (`[x, y, w, h]` in GUI pixels), every texel multiplied by `tint`
+    /// (`0xAARRGGBB`) when there is one. Unlike [`Self::sprite_whole`] this ignores the sprite's
+    /// `gui.scaling`, so it is the right primitive for a texture region a widget resizes itself.
+    /// False when the sprite is unknown or either rectangle has no area.
+    fn sprite_region(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        tint: Option<u32>,
+    ) -> bool {
+        let _ = (name, src, dst, tint);
+        unimplemented!("DrawContext::sprite_region")
+    }
     /// Repeats sprite `sprite` across `rect` (`[x, y, w, h]` in GUI pixels) with each tile
     /// sized `size` GUI pixels square, tinted by `argb`. False when the sprite is not in the HUD atlas.
     /// API @API:screen_transparent_background@.
@@ -268,7 +357,11 @@ pub trait BlockEntityDrawContext {
     }
     /// Keeps what this call drew, with neither `block_entity_submit` nor
     /// `block_entity_render_bounding_box` called until its state, block entity,
-    /// light or resource packs change. Parts marked with `spin` keep turning on the
+    /// light, resource packs or the font's glyph cache change. A kept draw not drawn
+    /// for 100 ticks is dropped, and the next frame that draws the block submits it
+    /// again. A draw that fills the frame's entity quad batch is not kept (it may have
+    /// been cut short; a later frame with room extracts it again), even when it fits
+    /// exactly. Parts marked with `spin` keep turning on the
     /// animation clock (`animation_time`); other geometry stays as submitted. Do not bake frame-dependent
     /// values into kept vertices: item glint and time-dependent item models stop
     /// where they were, and neighboring blocks do not invalidate the cache.
@@ -367,7 +460,10 @@ pub trait BlockEntityDrawContext {
     /// from its front), textured with the `uv` rectangle (u0, v0, u1, v1 in
     /// texels of 16 per side) of `sprite` (`mymod:entity/screen`,
     /// `mymod:block/casing`, `block/stone`) times the 0xRRGGBB `tint`
-    /// (0xFFFFFF for none). False for an unknown sprite. Its UVs are texels of 16; those of
+    /// (0xFFFFFF for none). True when the quad's four vertices are appended to the current
+    /// draw; false, with nothing appended, for an unknown sprite, a transformed position or UV
+    /// that is not finite, or a quad the frame's batch has no room for, as
+    /// [`Self::textured_quad`] answers. Its UVs are texels of 16; those of
     /// [`Self::textured_quad`] are unit.
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_quad")
@@ -396,9 +492,11 @@ pub trait BlockEntityDrawContext {
     /// It takes only a dynamic texture id: a render type made for any other id, such as a
     /// texture in the resource packs, draws nothing and returns false.
     ///
-    /// Returns false, appending nothing, when `render_type` is not one of the three
-    /// texture-taking built-ins or is stale, when no dynamic texture named by it is live, when a
-    /// corner or UV is not finite, or in a first-person hand draw. It never panics.
+    /// Returns true when the quad's four vertices are appended to the current draw. Returns
+    /// false, appending nothing, when `render_type` is not one of the three texture-taking
+    /// built-ins or is stale, when no dynamic texture named by it is live, when a corner or UV
+    /// is not finite, when the frame's batch has no room for the quad, or in a first-person hand
+    /// or arm draw (`render_hand`, `render_arm`). It never panics.
     fn textured_quad(
         &mut self,
         render_type: RenderTypeRef,
@@ -454,6 +552,33 @@ pub trait BlockEntityDrawContext {
         seed: i32,
     ) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_item")
+    }
+    /// [`Self::item`] with every vertex it draws, tinted layers included, multiplied by the
+    /// straight-alpha `0xAARRGGBB` `argb`, as a buffer source that multiplies each vertex colour
+    /// draws it: an item fading in or out, a ghost item, a tinted display. The display transform,
+    /// owner, seed and light are [`Self::item`]'s. `0xFFFFFFFF` draws exactly what [`Self::item`]
+    /// draws.
+    ///
+    /// Below an alpha of 255, the item's quads draw as `RenderTypes.entityTranslucent` blends:
+    /// alpha blended with depth writes, in the entity pass before banner patterns and the
+    /// glint overlay, so a patterned shield keeps its base, patterns and glint in order. They are
+    /// drawn in submission order, not sorted, and stay in that pass with improved transparency on
+    /// too. Each pixel's coverage is the asked alpha times the texture's: an enchanted item's
+    /// glint draws after it at the same depth, adding light as vanilla's glint render types do,
+    /// at its own strength and without raising that coverage.
+    ///
+    /// A zero alpha (`argb >> 24 == 0`) draws nothing and returns false: the stack is not
+    /// resolved, so its model hooks do not run for that call. Otherwise false as [`Self::item`]
+    /// answers.
+    fn item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        unimplemented!("BlockEntityDrawContext::draw_item_tinted")
     }
     /// What is drawn next turns by itself: `degrees_per_tick` degrees each tick of the
     /// animation clock (`animation_time`; a shaft at `rpm` turns `rpm * 0.3`), about `axis`
@@ -769,6 +894,20 @@ pub trait WorldDrawContext {
     fn text_width(&self, text: &Text) -> f32 {
         unimplemented!("WorldDrawContext::text_width")
     }
+    /// Draws a mesh laid out by
+    /// [`ClientTextClientHost::prepare_text`](crate::prelude::ClientTextClientHost::prepare_text)
+    /// under `pose` at `origin`, as [`Self::text`] draws its text with its options, each vertex's
+    /// colour multiplied by `0xAARRGGBB` `argb` (a fade): with `0xFFFFFFFF`, exactly the
+    /// vertices [`Self::text`] draws. Returns the width drawn, in font pixels. Refuses what
+    /// [`Self::text`] refuses ([`DrawError::NonFinite`]) and a stale mesh
+    /// ([`DrawError::StaleTextMesh`]); on `Err` nothing is drawn.
+    fn draw_text_mesh(
+        &mut self,
+        mesh: TextMeshRef,
+        origin: [f64; 3],
+        pose: [f32; 12],
+        argb: u32,
+    ) -> Result<f32, DrawError>;
     /// Draw every valid visible copy in `instances` of the resolved `model`.
     ///
     /// One batch per model. The engine uploads only the instance records on the opaque
@@ -964,7 +1103,10 @@ pub trait RenderLevelStageContext {
 /// pass runs in the compiled frame graph. Self-sampling the pass's own target returns
 /// [`PipelineDrawError::TargetReadWriteHazard`].
 pub trait OffscreenDrawContext {
-    /// Record a retained GPU [`MeshRef`] draw into this offscreen pass.
+    /// Record a retained GPU [`MeshRef`] draw into this offscreen pass. Checked as
+    /// [`WorldDrawContext::draw_mesh`] checks it: [`PipelineDrawError::InvalidRange`] for a
+    /// range outside the mesh, and for a `Quads`, `Lines` or `TriangleFan` draw whose generated
+    /// indices would not fit the device's largest buffer. A refused draw records nothing.
     fn draw_mesh(
         &mut self,
         pipeline: RenderPipelineRef,
@@ -976,7 +1118,11 @@ pub trait OffscreenDrawContext {
         Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
     }
 
-    /// Record a transient per-frame vertex/index draw into this offscreen pass.
+    /// Record a transient per-frame vertex/index draw into this offscreen pass. Checked as
+    /// [`WorldDrawContext::draw_vertices`] checks it: [`PipelineDrawError::InvalidRange`] for an
+    /// index that, after `base_vertex`, addresses a record below 0 or past the shortest
+    /// vertex-step slice, for an instance range past an instance-step slice, and for generated
+    /// indices too large for the device's largest buffer. A refused draw records nothing.
     fn draw_vertices(
         &mut self,
         pipeline: RenderPipelineRef,

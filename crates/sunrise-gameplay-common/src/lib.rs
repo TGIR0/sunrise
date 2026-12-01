@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
-#[used]
-static KEEP_TEST_PLATFORM: fn() = mod_platform::__private::test_platform::keep;
+mod_platform::__install_engine_test_platform!();
+
 pub mod brushing;
 pub mod cauldron_contents;
 pub mod chests;
@@ -48,3 +48,22 @@ pub mod worn_boots;
 
 extern crate self as sunrise_gameplay_common;
 pub mod game;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../../sunrise-core/src/prepared_test_root.rs"]
+pub(crate) mod prepared_test_root;
+#[cfg(any(test, feature = "parity-fixtures"))]
+mod test_game_dir;
+
+#[cfg(any(test, feature = "parity-fixtures"))]
+#[path = "game/parity_fixtures.rs"]
+#[doc(hidden)]
+pub mod parity_fixture_cli;
+
+#[cfg(feature = "parity-fixtures")]
+include!(concat!(env!("OUT_DIR"), "/parity_fixtures.rs"));
+
+/// Fixtures available to the parity dispatcher in this build.
+#[cfg(feature = "parity-fixtures")]
+pub fn parity_fixtures() -> &'static [(&'static str, fn())] {
+    PARITY_FIXTURES
+}

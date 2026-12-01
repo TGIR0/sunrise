@@ -40,7 +40,7 @@ impl crate::game::ServerGame<'_> {
             // MinecartCommandBase.createCommandSourceStack: cart position/rotation at game master level.
             let source = Source {
                 entity: Some(Target::Cart(id)),
-                pos: [c.position.x, c.position.y, c.position.z],
+                pos: [c.core.position.x, c.core.position.y, c.core.position.z],
                 rot: [c.yaw, 0.0],
                 eyes: false,
                 silent: false,
@@ -121,7 +121,7 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        let allowed = g.creative() && g.permission >= 2;
+        let allowed = g.abilities.instabuild && g.permission >= 2;
         self.as_guest_messaged(conn, |game| {
             if allowed {
                 game.apply_cart_command(p.entity as u32, p.command, p.track_output);

@@ -14,3 +14,17 @@ impl crate::game::ClientGame<'_> {
         true
     }
 }
+
+#[cfg(test)]
+mod piping_tests {
+    use super::piping_rects;
+
+    #[test]
+    fn separators_sit_immediately_above_and_below_an_offset_panel() {
+        let [list, header, footer] = piping_rects([40.0, 60.0, 120.0, 80.0]).unwrap();
+        assert_eq!(list, [40.0, 60.0, 120.0, 80.0]);
+        assert_eq!(header, [40.0, 58.0, 120.0, 2.0]);
+        assert_eq!(footer, [40.0, 140.0, 120.0, 2.0]);
+        assert_eq!(piping_rects([0.0, 0.0, 0.0, 80.0]), None);
+    }
+}

@@ -38,9 +38,8 @@ impl ClientGame<'_> {
     /// `ToastManager.extractRenderState`: F1 hides the draw, not the update.
     pub fn draw_every_toast(&mut self, batch: &mut HudBatch) {
         let clock = ToastClock::of(self.common.clock.still());
-        let replay = self.client.replay.playing();
-        let hidden = self.client.chat_ui.player_hides_gui || replay;
-        let diagnostic_hidden = replay || self.overlay_holds_view();
+        let hidden = self.client.chat_ui.player_hides_gui;
+        let diagnostic_hidden = self.overlay_holds_view();
         self.admit_mod_toasts();
         self.add_server_report_toasts();
         self.add_hook_panic_toasts();
@@ -60,9 +59,10 @@ impl ClientGame<'_> {
             self.play_audio("minecraft:ui.toast.challenge_complete", None, 1.0, 1.0);
         }
         let atlas = &self.client.gui.atlas;
+        let mut drawn = Vec::with_capacity(self.client.toast_manager.visible.len());
         for entry in &self.client.toast_manager.visible {
             let y = entry.slot as f32 * 32.0;
-            match &entry.toast {
+            let rect = match &entry.toast {
                 Toast::Diagnostic {
                     toast,
                     hide_with_f1,
@@ -77,10 +77,12 @@ impl ClientGame<'_> {
                 Toast::Tutorial(t) if !hidden => t.draw(atlas, batch, y),
                 Toast::System(_, t) if !hidden => t.draw(atlas, batch, y),
                 Toast::Mod(t) if !hidden => self.draw_mod_toast(batch, t, entry.slot),
-                _ => {}
-            }
+                _ => continue,
+            };
+            drawn.push(rect);
         }
-        self.draw_controller_notice(batch, clock);
+        // `ScreensClientHost::visible_toasts` reads where this draw put them.
+        self.client.toast_manager.drawn = drawn;
         self.draw_music_toast(batch, hidden, clock);
     }
 }

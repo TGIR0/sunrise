@@ -13,6 +13,8 @@ pub mod heap_census;
 #[cfg(target_os = "linux")]
 pub mod heap_sample;
 pub mod jobs;
+#[cfg(windows)]
+pub mod junction;
 pub mod process_memory;
 #[cfg(target_os = "linux")]
 pub mod profile;
@@ -42,8 +44,7 @@ pub const GAME_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// can only disagree with the pools already started. `SUNRISE_WORKER_THREADS`
 /// sets it instead, to cap every pool on a machine whose OS reports more cores
 /// than a run should take; a value that isn't a positive number is ignored.
-/// Each pool keeps its own share of the count (the streaming pool all but one,
-/// far decoration a third of it).
+/// Each pool keeps its own share of the count.
 pub fn worker_count() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| {
@@ -285,6 +286,29 @@ fn favour() -> bool {
     false
 }
 
+/// Calibrate the Windows cycle counter before starting an interval that measures thread CPU time.
+pub fn prepare_thread_cpu_clock() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    windows_cpu_rate();
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn windows_cpu_rate() -> f64 {
+    use std::{
+        sync::OnceLock,
+        time::{Duration, Instant},
+    };
+    // Time-stamp counter cycles per nanosecond.
+    static RATE: OnceLock<f64> = OnceLock::new();
+    *RATE.get_or_init(|| {
+        // SAFETY: RDTSC has no preconditions on x86_64.
+        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+        let (wall, start) = (Instant::now(), tsc());
+        std::thread::sleep(Duration::from_millis(20));
+        (tsc() - start) as f64 / wall.elapsed().as_nanos() as f64
+    })
+}
+
 /// The CPU time the calling thread has used, where only an OS call gives it
 /// precisely. Windows counts it exactly only in cycles of the time-stamp
 /// counter (`QueryThreadCycleTime`; `GetThreadTimes` moves in scheduler ticks
@@ -293,22 +317,11 @@ fn favour() -> bool {
 /// `CLOCK_THREAD_CPUTIME_ID` themselves.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn thread_cpu() -> Option<std::time::Duration> {
-    use std::{
-        sync::OnceLock,
-        time::{Duration, Instant},
-    };
+    use std::time::Duration;
     use windows_sys::Win32::System::{
         Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime,
     };
-    // Time-stamp counter cycles per nanosecond.
-    static RATE: OnceLock<f64> = OnceLock::new();
-    let rate = *RATE.get_or_init(|| {
-        // SAFETY: RDTSC has no preconditions on x86_64.
-        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
-        let (wall, start) = (Instant::now(), tsc());
-        std::thread::sleep(Duration::from_millis(20));
-        (tsc() - start) as f64 / wall.elapsed().as_nanos() as f64
-    });
+    let rate = windows_cpu_rate();
     let mut cycles = 0;
     // SAFETY: GetCurrentThread's pseudo handle needs no closing; a valid out pointer.
     if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) } == 0 {
@@ -377,70 +390,6 @@ fn behind() -> bool {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn behind() -> bool {
     false
-}
-
-/// Called by a far terrain thread as it starts (sampling, meshing and decorating
-/// distant tiles): work the near chunks, the ticks and the frames must never
-/// wait behind. On Linux and Android that is `behind_server`. On macOS and
-/// Windows, where `behind_server` changes nothing, the thread lowers itself one
-/// step: utility quality of service on macOS (background would throttle it to a
-/// crawl on battery) and below-normal priority on Windows, so the helpers that
-/// mesh and light the chunks around the player go first. Whether the OS took it.
-pub fn far_terrain_current() -> bool {
-    far()
-}
-
-#[cfg(not(any(target_vendor = "apple", windows)))]
-fn far() -> bool {
-    behind_server()
-}
-
-#[cfg(target_vendor = "apple")]
-fn far() -> bool {
-    // SAFETY: sets the calling thread's own QoS class; no pointers.
-    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) == 0 }
-}
-
-#[cfg(windows)]
-fn far() -> bool {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
-    // SAFETY: GetCurrentThread's pseudo handle needs no closing.
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) != 0 }
-}
-
-/// For a far terrain thread that `far_terrain_current` lowered: behind the
-/// near terrain while it loads (`behind`), and back to the default once it
-/// is in. Kept at utility quality of service for good, macOS ran the far
-/// terrain on the efficiency cores long after the near chunks were in, and
-/// it took minutes to settle. On Linux and Android an unprivileged thread
-/// can't raise its priority again: it stays behind (`behind_server`), as it
-/// always has there, and this changes nothing. Whether the OS took it.
-#[cfg(any(target_vendor = "apple", windows))]
-pub fn far_terrain_behind(behind: bool) -> bool {
-    // Both set the class or priority outright: calling again is harmless.
-    if behind { far() } else { far_back() }
-}
-
-#[cfg(not(any(target_vendor = "apple", windows)))]
-pub fn far_terrain_behind(_behind: bool) -> bool {
-    false
-}
-
-#[cfg(target_vendor = "apple")]
-fn far_back() -> bool {
-    // SAFETY: sets the calling thread's own QoS class; no pointers.
-    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_DEFAULT, 0) == 0 }
-}
-
-#[cfg(windows)]
-fn far_back() -> bool {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL,
-    };
-    // SAFETY: GetCurrentThread's pseudo handle needs no closing.
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) != 0 }
 }
 
 /// Run the calling thread only on a core nothing else wants: work that may
@@ -653,78 +602,6 @@ fn release() {
 #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_vendor = "apple")))]
 fn release() {}
 
-/// The REPARSE_DATA_BUFFER of a mount point naming `name` (UTF-16, `\??\` prefixed). The length
-/// fields are 16 bits: a name too long for them is an error, so the caller copies instead.
-#[cfg(windows)]
-fn mount_point_buffer(name: &[u16]) -> std::io::Result<Vec<u8>> {
-    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
-    let too_long = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
-    let name_bytes = u16::try_from(name.len() * 2).map_err(|_| too_long())?;
-    // Substitute name, its NUL, then an empty print name and its NUL.
-    let print_offset = name_bytes.checked_add(2).ok_or_else(too_long)?;
-    let data_len = name_bytes.checked_add(12).ok_or_else(too_long)?;
-    let mut buffer = Vec::with_capacity(16 + name.len() * 2 + 4);
-    buffer.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
-    buffer.extend(data_len.to_le_bytes());
-    buffer.extend(0u16.to_le_bytes());
-    buffer.extend(0u16.to_le_bytes());
-    buffer.extend(name_bytes.to_le_bytes());
-    buffer.extend(print_offset.to_le_bytes());
-    buffer.extend(0u16.to_le_bytes());
-    buffer.extend(name.iter().flat_map(|c| c.to_le_bytes()));
-    buffer.extend([0; 4]);
-    Ok(buffer)
-}
-
-/// A directory junction, which Windows creates without privileges (a directory symlink needs
-/// developer mode): the resource pack overlay links its untouched directories with them.
-#[cfg(windows)]
-pub fn junction(target: &std::path::Path, at: &std::path::Path) -> std::io::Result<()> {
-    // What `mklink /J` does, without its ~100 ms `cmd` process per directory: an empty
-    // directory given a mount point reparse point (REPARSE_DATA_BUFFER) naming the target.
-    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
-    let target = std::path::absolute(target)?;
-    let target = target.as_os_str().to_string_lossy();
-    let target = target.strip_prefix(r"\\?\").unwrap_or(&target);
-    let name: Vec<u16> = std::ffi::OsStr::new(&format!(r"\??\{target}"))
-        .encode_wide()
-        .collect();
-    let buffer = mount_point_buffer(&name)?;
-    std::fs::create_dir(at)?;
-    let set = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(at)
-        .and_then(|dir| {
-            let mut returned = 0;
-            // SAFETY: a live directory handle, and `buffer` outlives the call.
-            let ok = unsafe {
-                windows_sys::Win32::System::IO::DeviceIoControl(
-                    dir.as_raw_handle(),
-                    FSCTL_SET_REPARSE_POINT,
-                    buffer.as_ptr().cast(),
-                    buffer.len() as u32,
-                    std::ptr::null_mut(),
-                    0,
-                    &mut returned,
-                    std::ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    if set.is_err() {
-        let _ = std::fs::remove_dir(at);
-    }
-    set
-}
-
 /// Keep this process's standard handles out of the processes it starts. Windows hands a child
 /// every inheritable handle of its parent, not only the three standard handles it is given
 /// (CreateProcessW with bInheritHandles, as `std::process::Command` starts it). sunrise-ctl's own
@@ -932,32 +809,5 @@ mod tests {
                 0
             );
         }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod junction_tests {
-    #[test]
-    fn mount_point_buffer_layout() {
-        let name: Vec<u16> = r"\??\C:\a".encode_utf16().collect();
-        let bytes = u16::try_from(name.len() * 2).unwrap();
-        let buffer = super::mount_point_buffer(&name).unwrap();
-        assert_eq!(buffer[..4], 0xA000_0003u32.to_le_bytes());
-        assert_eq!(buffer[4..6], (bytes + 12).to_le_bytes());
-        assert_eq!(buffer[8..10], 0u16.to_le_bytes());
-        assert_eq!(buffer[10..12], bytes.to_le_bytes());
-        assert_eq!(buffer[12..14], (bytes + 2).to_le_bytes());
-        assert_eq!(buffer.len(), 16 + usize::from(bytes) + 4);
-        // Past the 8-byte header, the length field counts the rest of the buffer.
-        assert_eq!(usize::from(bytes) + 12, buffer.len() - 8);
-    }
-
-    #[test]
-    fn names_too_long_for_the_length_fields_are_errors() {
-        // 32764 units is 65528 bytes: the name fits, its length field sums do not.
-        let name = vec![b'a' as u16; 32_764];
-        assert!(super::mount_point_buffer(&name).is_err());
-        assert!(super::mount_point_buffer(&vec![0; 32_768]).is_err());
-        assert!(super::mount_point_buffer(&[0; 100]).is_ok());
     }
 }

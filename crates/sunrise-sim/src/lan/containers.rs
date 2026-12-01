@@ -2,18 +2,19 @@
 //! level events, animations and block containers with their clicks.
 use super::{
     hub::Hub,
-    menu::{self, Menu, NativeMenuEvent, Rules, Slots, View},
+    menu::{self, BlockOpeners, Menu, NativeMenuEvent, Rules, Slots, View},
 };
 use crate::{
     containers::{BlockEntity, ModContainerInsertRule, ModMenuType},
     items::ItemStack,
     world::World,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use sunrise_core::nbt::Tag;
 use sunrise_core::random::RandomSource;
 use sunrise_protocol::{
     item::{Hashed, Stack},
+    menu_extra,
     packets::{
         configuration::CustomPayload,
         play::{self, Clientbound as C},
@@ -387,6 +388,7 @@ impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub fn open_container(
         &mut self,
+        world: &World,
         conn: u32,
         menu_kind: &str,
         title: Tag,
@@ -395,7 +397,16 @@ impl Hub {
         items: Vec<Option<ItemStack>>,
         extra: Option<Vec<u8>>,
     ) {
-        self.open_menu_window(conn, menu_kind, title, Some(pos), slots, items, extra);
+        self.open_menu_window(
+            world,
+            conn,
+            menu_kind,
+            title,
+            Some(pos),
+            slots,
+            items,
+            extra,
+        );
     }
 
     /// Open menu type `menu_kind` for a guest, of a block at `pos` or of none:
@@ -404,6 +415,7 @@ impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub fn open_menu_window(
         &mut self,
+        world: &World,
         conn: u32,
         menu_kind: &str,
         title: Tag,
@@ -421,6 +433,7 @@ impl Hub {
             items,
             extra,
             crate::containers::mod_menu_type(menu_kind),
+            slots.block_openers(world, pos),
         )
     }
 
@@ -437,36 +450,38 @@ impl Hub {
         items: Vec<Option<ItemStack>>,
         extra: Option<Vec<u8>>,
         mod_type: Option<&'static ModMenuType>,
+        block_openers: Option<Arc<BlockOpeners>>,
     ) -> Option<i32> {
         let kind = self.registry_id("minecraft:menu", menu_kind)?;
         let i = self.guests.iter().position(|g| g.conn == conn)?;
-        let encoded_extra = match extra {
-            Some(data) => {
-                let next_window = self.guests[i].next_window % 100 + 1;
-                let message = sunrise_protocol::menu_extra::Message {
-                    window: next_window,
-                    pos: pos.map(|p| [p.0, p.1, p.2]),
-                    data,
-                };
-                match sunrise_protocol::menu_extra::encode(&message) {
-                    Ok(bytes) => Some(bytes),
-                    Err(e) => {
-                        log::error!("Sunrise: {menu_kind}'s extra data refused: {e}");
-                        return None;
-                    }
-                }
-            }
-            None => None,
-        };
+        let revision = self.guests[i].sender.menu_extra_rev;
+        if extra
+            .as_ref()
+            .is_some_and(|data| data.len() > menu_extra::max_data(revision))
+        {
+            log::error!(
+                "Sunrise: {menu_kind}'s extra data exceeds {} bytes",
+                menu_extra::max_data(revision)
+            );
+            return None;
+        }
         self.close_container_at(i);
         let window = self.guests.update(i, |g| {
             let window = g.next_menu_window();
             if slots == Slots::Native {
                 g.native_menu = items.clone();
             }
-            if let Some(data) = encoded_extra {
+            let opening = (revision >= menu_extra::OPENING_REVISION).then_some(g.menu_generation);
+            if opening.is_some() || extra.is_some() {
+                let message = menu_extra::Message {
+                    window,
+                    pos: extra.as_ref().and(pos).map(|(x, y, z)| [x, y, z]),
+                    data: extra.unwrap_or_default(),
+                    opening,
+                };
+                let data = menu_extra::encode(&message, revision).expect("validated menu extra");
                 g.send(&C::CustomPayload(CustomPayload {
-                    channel: sunrise_protocol::menu_extra::CHANNEL.into(),
+                    channel: menu_extra::CHANNEL.into(),
                     data,
                 }));
             }
@@ -475,7 +490,6 @@ impl Hub {
                 menu: kind,
                 title,
             }));
-            let mod_type = mod_type.or_else(|| crate::containers::mod_menu_type(menu_kind));
             let slot_changed_seen = mod_type.map(|t| {
                 let mut seen = items.clone();
                 seen.resize(t.slots, None);
@@ -483,10 +497,12 @@ impl Hub {
             });
             g.menu = Some(Menu {
                 window,
+                active_chest: None,
                 kind,
                 registry_id: menu_kind.into(),
                 pos,
                 slots,
+                block_openers,
                 size: items.len(),
                 state: 0,
                 sent: Vec::new(),
@@ -530,6 +546,7 @@ impl Hub {
             None,
             Slots::Native,
             items,
+            None,
             None,
             None,
         )
@@ -618,8 +635,8 @@ impl Hub {
         let Some(menu) = &self.guests[i].menu else {
             return;
         };
-        for j in 0..menu.player_slots() {
-            items.push(self.guests[i].inventory[player_slot(j)].clone());
+        for j in 0..menu.player_slots() + menu.equipment_slots() {
+            items.push(self.guests[i].menu_slot(menu_player_slot(j)));
         }
         let (window, state) = (menu.window, (menu.state + 1) & 0x7FFF);
         self.send_menu_snapshot(i, window, state, &items);
@@ -629,8 +646,12 @@ impl Hub {
             };
             menu.state = state;
             menu.sent = items;
+            let equipment = menu.equipment_slots() != 0;
             if menu.player_slots() != 0 {
                 g.inventory_told();
+            }
+            if equipment {
+                g.equipment_told();
             }
         });
     }
@@ -913,11 +934,7 @@ impl Hub {
         let g = &self.guests[i];
         match &g.menu {
             Some(m) if slot < m.size => m.slots.get(world, g, slot),
-            Some(m) if slot < m.slot_count() => g
-                .inventory
-                .get(player_slot(slot - m.size))
-                .cloned()
-                .flatten(),
+            Some(m) if slot < m.slot_count() => g.menu_slot(menu_player_slot(slot - m.size)),
             Some(_) => None,
             None => g.menu_slot(slot),
         }
@@ -1249,10 +1266,12 @@ impl Hub {
                     .and_then(|items| items.get_mut(slot))
                     .and_then(Option::as_mut),
                 // setSelectedBundleItemIndex: a slot of the menu only.
-                Some((size, total, _)) if slot < total => g
-                    .inventory
-                    .get_mut(player_slot(slot - size))
-                    .and_then(Option::as_mut),
+                Some((size, total, _)) if slot < total => match menu_player_slot(slot - size) {
+                    s @ 5..=8 => g.armor[s - 5].as_mut(),
+                    s @ 9..=35 => g.inventory.get_mut(s).and_then(Option::as_mut),
+                    s @ 36..=44 => g.inventory.get_mut(s - 36).and_then(Option::as_mut),
+                    _ => g.offhand.as_mut(),
+                },
                 Some(_) => None,
                 None => match slot {
                     9..=35 => g.inventory.get_mut(slot).and_then(Option::as_mut),
@@ -1388,7 +1407,7 @@ impl Hub {
                     .chain(changed.iter().copied())
                     .chain(resend.iter().copied());
                 for slot in settled.filter(|&s| (own..total).contains(&s)) {
-                    g.menu_sent[slot - own + 9] = items[slot].clone();
+                    g.menu_sent[menu_player_slot(slot - own)] = items[slot].clone();
                 }
                 if let Some(m) = g.menu.as_mut() {
                     m.state = state;
@@ -1482,8 +1501,8 @@ impl Hub {
             else {
                 continue;
             };
-            let (total, window, slots) = (menu.slot_count(), menu.window, menu.slots);
-            if !slots.valid(world) {
+            let (total, window) = (menu.slot_count(), menu.window);
+            if !menu.backing_valid(world) {
                 let guest = &self.guests[i];
                 events.push(super::hub::HostEvent::CloseInvalidContainer {
                     conn: guest.conn,
@@ -1527,9 +1546,15 @@ impl Hub {
     }
 }
 
-/// Inventory index of the n-th player slot of a container menu (27 main, then the hotbar).
-fn player_slot(n: usize) -> usize {
-    if n < 27 { 9 + n } else { n - 27 }
+/// The inventory menu's slot (`InventoryMenu`'s numbering) of the n-th player slot of a
+/// container menu: the 27 main slots, the hotbar, then a mod menu type's armour from head to
+/// feet and off hand (`player_equipment`).
+fn menu_player_slot(n: usize) -> usize {
+    match n {
+        0..36 => n + 9,
+        36..40 => n - 31,
+        _ => 45,
+    }
 }
 
 /// `Level.soundSeedGenerator.nextLong` for `ClientboundSoundPacket.seed`.
@@ -1574,8 +1599,190 @@ fn global_level_event_position(pos: [i32; 3], player: [f64; 3], same_level: bool
 
 #[cfg(test)]
 mod tests {
-    use super::{next_sound_seed, within_range};
+    use super::{Slots, Tag, next_sound_seed, within_range};
+    use crate::containers::{mod_menu_type, with_mod_menu_types};
+    use crate::lan::{data::SyncData, hub::tests::hub_with_sync};
     use sunrise_core::random::LegacyRandom;
+    use sunrise_protocol::registry::Ids;
+
+    /// A mod menu type's `player_equipment` slots show the guest's armour from head to feet and
+    /// off hand after the inventory: in the opening snapshot, which also tells the inventory
+    /// menu, and to later reads.
+    #[test]
+    fn a_mod_menus_equipment_slots_show_the_guests_armour_and_off_hand() {
+        const MENU: &str = "test:charger";
+        let kind: &'static crate::containers::ModMenuType =
+            Box::leak(Box::new(crate::containers::ModMenuType {
+                id: MENU,
+                owner: "test",
+                slots: 2,
+                player_inventory: true,
+                player_equipment: true,
+                data_slots: 0,
+                owned_slots: None,
+                results: Vec::new(),
+                inputs: Vec::new(),
+                crafting: None,
+                links: None,
+            }));
+        let mut sync = SyncData::empty();
+        sync.builtin
+            .registries
+            .insert("minecraft:menu".into(), Ids::from_names(vec![MENU.into()]));
+        let (mut hub, _packets) = hub_with_sync(sync);
+        let conn = hub.guests[0].conn;
+        let worn = |item: &str| Some(crate::items::ItemStack::new(item, 1));
+        hub.guests.update(0, |g| {
+            g.inventory[0] = worn("minecraft:stone");
+            g.armor = [
+                worn("minecraft:iron_helmet"),
+                worn("minecraft:iron_chestplate"),
+                worn("minecraft:iron_leggings"),
+                worn("minecraft:iron_boots"),
+            ];
+            g.offhand = worn("minecraft:shield");
+        });
+        hub.open_menu_window_at(
+            conn,
+            MENU,
+            Tag::String("Test".into()),
+            None,
+            Slots::Native,
+            vec![None; 2],
+            None,
+            Some(kind),
+            None,
+        )
+        .unwrap();
+        let world = crate::world::World::new(sunrise_world::registry::BlockStateId(0), 0);
+        // Menu slot 29 is the hotbar's first; 38 to 41 the armour, 42 the off hand.
+        let shown: Vec<_> = [29, 38, 39, 40, 41, 42, 43]
+            .into_iter()
+            .map(|s| hub.view_slot(0, &world, s).map(|s| s.item.to_string()))
+            .collect();
+        let name = |item: &str| Some(item.to_owned());
+        assert_eq!(
+            shown,
+            [
+                name("minecraft:stone"),
+                name("minecraft:iron_helmet"),
+                name("minecraft:iron_chestplate"),
+                name("minecraft:iron_leggings"),
+                name("minecraft:iron_boots"),
+                name("minecraft:shield"),
+                None,
+            ]
+        );
+        let guest = &hub.guests[0];
+        let sent = &guest.menu.as_ref().unwrap().sent;
+        assert_eq!(sent.len(), 43);
+        assert_eq!(sent[38], guest.armor[0]);
+        assert_eq!(sent[42], guest.offhand);
+        // The inventory menu's armour (5 to 8) and off hand (45) were told too.
+        assert_eq!(guest.menu_sent[5], guest.armor[0]);
+        assert_eq!(guest.menu_sent[45], guest.offhand);
+    }
+
+    #[test]
+    fn open_menu_window_at_honors_explicit_mod_type() {
+        const MENU: &str = "test:explicit_menu_type";
+        with_mod_menu_types(
+            [(
+                MENU.into(),
+                "test".into(),
+                9,
+                0,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                true,
+                None,
+            )],
+            || {
+                let kind = mod_menu_type(MENU).unwrap();
+                let mut sync = SyncData::empty();
+                sync.builtin
+                    .registries
+                    .insert("minecraft:menu".into(), Ids::from_names(vec![MENU.into()]));
+                let (mut hub, _packets) = hub_with_sync(sync);
+                let conn = hub.guests[0].conn;
+                let items = vec![None; 9];
+
+                for mod_type in [None, Some(kind)] {
+                    let window = hub
+                        .open_menu_window_at(
+                            conn,
+                            MENU,
+                            Tag::String("Test".into()),
+                            None,
+                            Slots::Native,
+                            items.clone(),
+                            None,
+                            mod_type,
+                            None,
+                        )
+                        .unwrap();
+                    let menu = hub.guest(conn).unwrap().menu.as_ref().unwrap();
+                    assert_eq!(menu.window, window);
+                    assert_eq!(menu.mod_type, mod_type);
+                    assert_eq!(
+                        menu.slot_changed_seen.as_deref(),
+                        mod_type.map(|_| items.as_slice())
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn replacing_either_chest_half_invalidates_the_open_container() {
+        use super::{BlockEntity, World};
+        use sunrise_world::registry::BlockStateId;
+
+        const KIND: &str = "minecraft:generic_9x6";
+        let mut sync = SyncData::empty();
+        sync.builtin
+            .registries
+            .insert("minecraft:menu".into(), Ids::from_names(vec![KIND.into()]));
+        let (mut hub, _packets) = hub_with_sync(sync);
+        let conn = hub.guests[0].conn;
+        let mut world = World::new(BlockStateId(0), 0);
+        let (first, second) = ((0, 64, 0), (1, 64, 0));
+        for replaced in [first, second] {
+            for pos in [first, second] {
+                world
+                    .block_entities
+                    .insert(pos, BlockEntity::Chest(vec![None; 27]));
+            }
+            hub.open_menu_window(
+                &world,
+                conn,
+                KIND,
+                Tag::String("Chest".into()),
+                Some(first),
+                Slots::Double(first, second),
+                vec![None; 54],
+                None,
+            )
+            .unwrap();
+            let menu = hub.guest(conn).unwrap().menu.as_ref().unwrap();
+            assert!(menu.backing_valid(&world));
+            assert_eq!(
+                menu.live_opener_positions(&world).collect::<Vec<_>>(),
+                [first, second]
+            );
+
+            world
+                .block_entities
+                .replace(replaced, BlockEntity::Chest(vec![None; 27]));
+            assert!(!menu.backing_valid(&world));
+            assert_eq!(
+                menu.live_opener_positions(&world).collect::<Vec<_>>(),
+                [if replaced == first { second } else { first }]
+            );
+        }
+    }
 
     #[test]
     fn two_sounds_in_one_tick_get_different_seeds() {

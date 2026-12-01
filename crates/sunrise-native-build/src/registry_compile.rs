@@ -19,6 +19,7 @@ pub struct Options<'a> {
     /// The package identity and internals already checked by `prebuilt::compile`.
     pub sdk: &'a prebuilt::Identity,
     pub catalog: &'a internals::Catalog,
+    pub diagnostics: super::BuildDiagnostics,
 }
 
 fn compiler_plan(
@@ -121,7 +122,7 @@ pub(super) fn stage_and_cargo(
     resolution: &dependencies::Resolution,
     options: Options<'_>,
     check_only: bool,
-) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
+) -> Result<Option<(PathBuf, Vec<PathBuf>, Vec<(PathBuf, PathBuf)>)>, String> {
     let sdk = options.sdk;
     let template = api::template(&game.join(super::api_route::TEMPLATE))?;
     check_log_template(&template, sdk.native_log)?;
@@ -156,16 +157,7 @@ pub(super) fn stage_and_cargo(
         .catalog
         .prepare(projects.iter().map(|project| &project.bundle.manifest))
         .map_err(|e| e.to_string())?;
-    // The last build's staging, kept aside until this one's is written: a file whose bytes didn't
-    // change gets its old modified time back, so cargo's fingerprints reuse what it built from it.
-    let previous = out.with_extension("old");
-    if previous.exists() {
-        fs::remove_dir_all(&previous).map_err(|e| e.to_string())?;
-    }
-    if out.exists() {
-        fs::rename(out, &previous).map_err(|e| e.to_string())?;
-    }
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let previous = rotate_stage(out)?;
     let mut bindings = BTreeMap::new();
     let mut members = Vec::new();
     let mut wrapper_deps = toml::Table::new();
@@ -533,7 +525,10 @@ pub(super) fn stage_and_cargo(
         out.to_path_buf(),
         registry_rustc::Bindings { externs, link_args },
     );
-    if previous.exists() {
+    if existing_owned_stage(&previous)? {
+        if !existing_owned_stage(out)? {
+            return Err(format!("{}: registry stage disappeared", out.display()));
+        }
         keep_unchanged_times(out, &previous).map_err(|e| e.to_string())?;
         fs::remove_dir_all(&previous).map_err(|e| e.to_string())?;
     }
@@ -553,25 +548,23 @@ pub(super) fn stage_and_cargo(
         // Not `json-render-diagnostics`: Cargo would print every diagnostic again on its standard
         // error, at the staged files. The failure shows them from the messages, at the author's.
         .arg("--message-format=json");
-    // Cargo's per-crate timings (`target/cargo-timings/`), for the check that measures where a
-    // registry build's time goes; a player's kept build folder doesn't collect them.
-    if std::env::var_os("SUNRISE_NATIVE_CARGO_TIMINGS").is_some() {
+    // Opt in to Cargo's per-unit timings in the kept target folder.
+    if options.diagnostics.timings == super::Timings::Html {
         command.arg("--timings");
     }
     let wrapper = compiler_plan(rust, game, bindings);
     wrapper.configure(&mut command, &out.join("rustc-plan.json"), options.adapter)?;
     let messages = out.join("cargo-messages.jsonl");
-    let result = super::run_checked(
+    let (result, outputs) = super::run_cargo_messages(
         command,
         if check_only {
             tr("Checking native mod libraries")
         } else {
             tr("Compiling registry mod libraries")
         },
-        Some(fs::File::create(&messages).map_err(|e| e.to_string())?),
-        None,
-    );
-    let outputs = super::registry_runtime::Outputs::read(&messages)?;
+        fs::File::create(&messages).map_err(|e| e.to_string())?,
+        options.diagnostics.stderr,
+    )?;
     if let Some(patch) = &patch {
         patch.log()?;
     }
@@ -618,7 +611,10 @@ pub(super) fn stage_and_cargo(
     }
     let binary = game.join("bin").join(crate::CLIENT);
     let release = target_dir.join(rust.target()).join("release");
-    let mut runtime = prebuilt::runtime_libraries(rust, sdk, game)?;
+    let prebuilt::RuntimeFiles {
+        libraries: mut runtime,
+        packages,
+    } = prebuilt::runtime_files(rust, sdk, game)?;
     for &index in &resolution.order {
         let project = &projects[index];
         let library = release.join(prebuilt::dylib_name(&project.crate_name()));
@@ -663,7 +659,35 @@ pub(super) fn stage_and_cargo(
             runtime.push(library);
         }
     }
-    Ok(Some((binary, runtime)))
+    Ok(Some((binary, runtime, packages)))
+}
+
+fn existing_owned_stage(stage: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(stage) {
+        Ok(_) => {
+            let parent = stage
+                .parent()
+                .ok_or_else(|| format!("{}: no folder above the stage", stage.display()))?;
+            prebuilt::own_folder(parent, stage)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", stage.display())),
+    }
+}
+
+/// Keep the last stage until its unchanged files and folders can supply their old mtimes.
+fn rotate_stage(out: &Path) -> Result<PathBuf, String> {
+    let previous = out.with_extension("old");
+    let current_exists = existing_owned_stage(out)?;
+    if existing_owned_stage(&previous)? {
+        fs::remove_dir_all(&previous).map_err(|e| format!("{}: {e}", previous.display()))?;
+    }
+    if current_exists {
+        fs::rename(out, &previous).map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(previous)
 }
 
 /// Gives each file under `staged` whose bytes equal the file at the same place under `previous`
@@ -677,23 +701,26 @@ fn keep_unchanged_times(staged: &Path, previous: &Path) -> std::io::Result<()> {
         let kind = entry.file_type()?;
         let old = previous.join(entry.file_name());
         names.push(entry.file_name());
-        if kind.is_dir() {
-            if old.is_dir() {
-                keep_unchanged_times(&entry.path(), &old)?;
-            }
-        } else if kind.is_file() {
-            let Ok(meta) = fs::symlink_metadata(&old) else {
-                continue;
-            };
-            if meta.is_file()
-                && meta.len() == entry.metadata()?.len()
-                && fs::read(&old)? == fs::read(entry.path())?
-            {
-                fs::File::options()
-                    .write(true)
-                    .open(entry.path())?
-                    .set_modified(meta.modified()?)?;
-            }
+        let Ok(meta) = fs::symlink_metadata(&old) else {
+            continue;
+        };
+        // The file and directory checks below already exclude symlinks; Windows junctions
+        // can still report themselves as directories.
+        #[cfg(windows)]
+        if super::crates::is_link_or_junction(&meta) {
+            continue;
+        }
+        if kind.is_dir() && meta.is_dir() {
+            keep_unchanged_times(&entry.path(), &old)?;
+        } else if kind.is_file()
+            && meta.is_file()
+            && meta.len() == entry.metadata()?.len()
+            && fs::read(&old)? == fs::read(entry.path())?
+        {
+            fs::File::options()
+                .write(true)
+                .open(entry.path())?
+                .set_modified(meta.modified()?)?;
         }
     }
     let mut old_names = fs::read_dir(previous)?
@@ -713,6 +740,62 @@ fn keep_unchanged_times(staged: &Path, previous: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn rotation_refuses_linked_current_and_previous_stages_before_mutating_either() {
+        use std::os::unix::fs::symlink;
+        for link_current in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let stage = root.path().join("stage");
+            let previous = stage.with_extension("old");
+            let outside = root.path().join("outside");
+            let (linked, real) = if link_current {
+                (&stage, &previous)
+            } else {
+                (&previous, &stage)
+            };
+            fs::create_dir(real).unwrap();
+            fs::write(real.join("keep"), "stage").unwrap();
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("keep"), "outside").unwrap();
+            symlink(&outside, linked).unwrap();
+
+            let error = rotate_stage(&stage).unwrap_err();
+            assert!(
+                error.contains(&format!("{}: not a folder of its own", linked.display())),
+                "{error}"
+            );
+            assert_eq!(fs::read_link(linked).unwrap(), outside);
+            assert_eq!(fs::read_to_string(real.join("keep")).unwrap(), "stage");
+            assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "outside");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timestamps_are_not_reused_through_a_linked_prior_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("stage.old");
+        let new = root.path().join("stage");
+        let outside = root.path().join("outside");
+        for folder in [&old, &new.join("src"), &outside] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let file = new.join("src/lib.rs");
+        fs::write(&file, "same").unwrap();
+        fs::write(outside.join("lib.rs"), "same").unwrap();
+        let then = filetime::FileTime::from_unix_time(1_000_000, 0);
+        filetime::set_file_mtime(outside.join("lib.rs"), then).unwrap();
+        filetime::set_file_mtime(&outside, then).unwrap();
+        std::os::unix::fs::symlink(&outside, old.join("src")).unwrap();
+        let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        let before = (modified(&new.join("src")), modified(&file));
+
+        keep_unchanged_times(&new, &old).unwrap();
+
+        assert_eq!((modified(&new.join("src")), modified(&file)), before);
+    }
+
     /// A restaged file whose bytes didn't change keeps its old modified time, so cargo reuses
     /// what it built from it; a changed or new file keeps its new one.
     #[test]
@@ -813,7 +896,7 @@ mod tests {
             // A second's gap, so a folder written again is newer than the last run even where
             // the filesystem keeps whole seconds.
             std::thread::sleep(std::time::Duration::from_secs(1));
-            fs::rename(&stage, &previous).unwrap();
+            assert_eq!(rotate_stage(&stage).unwrap(), previous);
             write_stage();
             keep_unchanged_times(&stage, &previous).unwrap();
             fs::remove_dir_all(&previous).unwrap();
@@ -1217,11 +1300,12 @@ mod tests {
                 mixins: &crate::MixinsIdentity::resolve([&bundle], None).unwrap(),
                 sdk: &sdk,
                 catalog: &catalog,
+                diagnostics: super::super::BuildDiagnostics::default().with_env(),
             },
             false,
         );
         if approve {
-            let (binary, _) = result.unwrap().unwrap();
+            let (binary, _, _) = result.unwrap().unwrap();
             assert!(binary.is_file());
             eprintln!("compiled wrapper {}", binary.display());
         } else {

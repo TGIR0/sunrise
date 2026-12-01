@@ -11,7 +11,7 @@ pub use living_draw::LivingFrame;
 pub mod player_loot_entity;
 pub mod projectile_targets;
 #[allow(unused_imports)]
-pub use projectile_targets::{NonMobHit, ProjectileHitInfo, TargetQuery, is_pickable_projectile};
+pub use projectile_targets::{NonMobHit, ProjectileHitInfo, TargetQuery};
 #[allow(unused_imports)]
 pub use sunrise_gameplay_common::projectile_world::ProjWorld;
 pub mod pufferfish_player;
@@ -199,7 +199,6 @@ impl<T> Drop for RemainingActions<'_, T> {
 /// Mob-system state owned by the game.
 #[derive(Default)]
 pub struct Creatures {
-    pub projectiles: sunrise_sim::join_seq::JoinList<Projectile, false>,
     /// Reusable kind-name buffer for `native_other_tick_alone`.
     pub tick_hooks: super::native_ticks::TickBuffers,
     /// The guests (by connection) whose `ServerPlayer.tick` a mod's Pre canceled this tick:
@@ -210,6 +209,11 @@ pub struct Creatures {
     pub seen_buf: Vec<Seen>,
     /// Per-tick scratch retained between creature ticks.
     pub event_buf: Vec<MobEvent>,
+    pub keep_buf: Vec<bool>,
+    pub seen_grid: sunrise_sim::mobs::seen_grid::SeenGrid,
+    pub seen_index: sunrise_level::fast_hash::FxHashMap<u32, u32>,
+    pub villager_slots_buf: Vec<u32>,
+    pub solid_slots_buf: Vec<u32>,
     pub pickable_projectile_targets: Vec<sunrise_sim::projectiles::TargetCandidate>,
     pub arrow_hit_scratch: sunrise_sim::entities::arrows::ArrowHitScratch,
     /// For each arrow an entity hit in this projectile tick, the projectiles
@@ -256,16 +260,22 @@ pub fn pickable_projectile_hitboxes_into(
     projectiles: &[Projectile],
     alive: &[bool],
     skip: usize,
+    tags: &sunrise_items::items::EntityTypeTags,
     out: &mut Vec<(Who, Aabb)>,
 ) {
+    let redirectable = |q: &Projectile| {
+        !q.stuck
+            && tags.has_flag(
+                q.entity_type(),
+                sunrise_items::items::EntityTypeTags::REDIRECTABLE_PROJECTILE,
+            )
+    };
     out.clear();
     out.extend(
         projectiles
             .iter()
             .enumerate()
-            .filter(|(j, q)| {
-                *j != skip && alive[*j] && crate::game::deflect_common::redirectable(q)
-            })
+            .filter(|(j, q)| *j != skip && alive[*j] && redirectable(q))
             .map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
     );
 }
@@ -278,7 +288,7 @@ pub fn pickable_projectile_hitboxes_into(
 pub fn bounced_place(projectiles: &[Projectile], followers: &[u32]) -> usize {
     followers
         .iter()
-        .find_map(|id| projectiles.iter().position(|q| q.id == *id))
+        .find_map(|id| projectiles.iter().position(|q| q.core.id == *id))
         .unwrap_or(projectiles.len())
 }
 
@@ -287,15 +297,18 @@ pub fn pickable_projectile_hitboxes(
     projectiles: &[Projectile],
     alive: &[bool],
     skip: usize,
+    tags: &sunrise_items::items::EntityTypeTags,
 ) -> Vec<(Who, Aabb)> {
     let mut out = Vec::new();
-    pickable_projectile_hitboxes_into(projectiles, alive, skip, &mut out);
+    pickable_projectile_hitboxes_into(projectiles, alive, skip, tags, &mut out);
     out
 }
 
+#[inline(always)]
 pub fn seen(m: &Mob, player: Option<[i32; 4]>, items: &Items) -> Seen {
     m.seen(player, items)
 }
+
 /// Whether a mob a packet named may take the click: `mob_hit` skips a mob in
 /// its death animation, the one the player rides (it shares the player's root
 /// vehicle) and the camera entity the pick starts from, so a packet that names
@@ -331,7 +344,7 @@ impl ProjectileHitter {
             guest: p.guest,
             arrow: p.arrow.is_some(),
             kind: p.entity_type(),
-            position: p.position,
+            position: p.core.position,
         }
     }
 }
@@ -345,9 +358,9 @@ pub enum OrbOrder {
 impl crate::game::CommonGame<'_> {
     /// Initializes sulfur cubes' missing attribute maps from defaults and saved attributes before applying body modifiers.
     pub fn init_sulfur_attribute_maps(&mut self) {
-        for m in &mut self.mobs {
+        for m in &mut self.entities.mobs {
             if m.species() == sunrise_sim::mobs::Species::SulfurCube {
-                sunrise_sim::mobs::finalize::attribute_map(m, &self.motion.attributes);
+                sunrise_sim::mobs::finalize::attribute_map(m, self.motion.attributes());
             }
         }
     }
@@ -379,14 +392,14 @@ impl crate::game::CommonGame<'_> {
     }
     pub fn control_mobs_at(&self, radius: f64, center: Vec3) -> serde_json::Value {
         let list: Vec<serde_json::Value> = self
-            .mobs
+            .entities.mobs
             .iter()
             .filter(|m| m.distance_sqr(center) <= radius * radius)
             .map(|m| {
                 let mut state = serde_json::json!({
-                    "id": m.id,
+                    "id": m.core.id,
                     "kind": m.kind.id,
-                    "pos": [m.position.x, m.position.y, m.position.z],
+                    "pos": [m.core.position.x, m.core.position.y, m.core.position.z],
                     "health": m.health,
                     "baby": m.is_baby(),
                     "target": m.ai.target.map(|t| format!("{t:?}")),
@@ -446,7 +459,7 @@ impl crate::game::CommonGame<'_> {
                 state
             })
             .collect();
-        serde_json::json!({ "count": self.mobs.len(), "near": list, "projectiles": self.creatures.projectiles.len() })
+        serde_json::json!({ "count": self.entities.mobs.len(), "near": list, "projectiles": self.entities.projectiles.len() })
     }
     /// Highest motion-blocking (no leaves) block + 1 (Heightmap MOTION_BLOCKING_NO_LEAVES).
     pub fn motion_top(&self, x: i32, z: i32) -> i32 {
@@ -486,7 +499,7 @@ impl crate::game::CommonGame<'_> {
                 }
             }
             Who::Mob(id) => {
-                if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = self.entities.mobs.iter_mut().find(|m| m.core.id == id) {
                     m.ignite_for_ticks(seconds * 20);
                 }
             }
@@ -495,7 +508,7 @@ impl crate::game::CommonGame<'_> {
     }
 
     pub fn apply_setup(&mut self, id: u32, setup: &SpawnSetup) {
-        let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self.entities.mobs.iter_mut().find(|m| m.core.id == id) else {
             return;
         };
         if setup.baby {
@@ -510,7 +523,7 @@ impl crate::game::CommonGame<'_> {
         m.yaw = setup.yaw;
         m.body_yaw = setup.yaw;
         m.head_yaw = setup.yaw;
-        m.velocity = Vec3::new(setup.velocity[0], setup.velocity[1], setup.velocity[2]);
+        m.core.velocity = Vec3::new(setup.velocity[0], setup.velocity[1], setup.velocity[2]);
         if let Some(h) = setup.health {
             m.health = h;
         }
@@ -562,11 +575,11 @@ impl crate::game::CommonGame<'_> {
             .creatures
             .bounced_followers
             .iter()
-            .position(|(id, _)| *id == projectile.id)
+            .position(|(id, _)| *id == projectile.core.id)
             .map(|k| self.creatures.bounced_followers.swap_remove(k).1)
             .unwrap_or_default();
-        let projectiles = &mut self.creatures.projectiles;
-        if let Some(existing) = projectiles.locate(projectile.join) {
+        let projectiles = &mut self.entities.projectiles;
+        if let Some(existing) = projectiles.locate(projectile.core.join) {
             projectiles.store_back(existing, projectile);
             return;
         }
@@ -650,17 +663,19 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             // applies (`mob_hit`): a mob in its death animation is not clicked
             // by either path, so naming one in a packet must not reach the
             // feed, shear, leash or name paths either.
-            Some(t) => crate::game::item_actions::named_entity(&self.mobs, t.id, |m| m.id)
-                .filter(|&i| {
-                    let m = &self.mobs[i];
-                    named_mob_pickable(
-                        m.alive(),
-                        m.id,
-                        self.riding,
-                        self.side_live_remote_camera_id(),
-                    ) && !self.side_is_pick_camera(m.id)
-                })
-                .map(|i| (i, 0.0, [0.0; 3])),
+            Some(t) => {
+                crate::game::item_actions::named_entity(&self.entities.mobs, t.id, |m| m.core.id)
+                    .filter(|&i| {
+                        let m = &self.entities.mobs[i];
+                        named_mob_pickable(
+                            m.alive(),
+                            m.core.id,
+                            self.riding,
+                            self.side_live_remote_camera_id(),
+                        ) && !self.side_is_pick_camera(m.core.id)
+                    })
+                    .map(|i| (i, 0.0, [0.0; 3]))
+            }
             None => self.mob_hit(),
         })?;
         // Only a client's own pick is stopped by a block: the range check passed.

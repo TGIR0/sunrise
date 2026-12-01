@@ -1,15 +1,16 @@
 //! Palette indices packed into padded 64-bit words, not a continuous bitstream.
 
-/// `n / per_word` for `n < MAGIC_LEN` by multiplication: `MAGIC[bits].0 =
-/// ceil(2^20 / (64 / bits))` is exact while `n * (64 / bits) < 2^20`. `.1` is
-/// the bits a word's entries fill (`64 / bits * bits`): looked up, not divided
-/// for, as a division by a run-time value costs tens of cycles on x86.
-pub(crate) const MAGIC: [(u32, u32); 33] = {
-    let mut table = [(0, 0); 33];
+/// `n / per_word` for `n < MAGIC_LEN` by multiplication: `MAGIC[bits - 1].0 =
+/// ceil(2^20 / (64 / bits))` is exact while `n * (64 / bits) < 2^20` for every
+/// width `1..=32` (including powers of two). `.1` is the bits a word's entries
+/// fill (`64 / bits * bits`): looked up, not divided for, as a division by a
+/// run-time value costs tens of cycles on x86.
+pub(crate) const MAGIC: [(u32, u32); 32] = {
+    let mut table = [(0, 0); 32];
     let mut bits = 1;
     while bits <= 32 {
         let per = 64 / bits as u32;
-        table[bits] = ((1u32 << 20).div_ceil(per), per * bits as u32);
+        table[bits - 1] = ((1u32 << 20).div_ceil(per), per * bits as u32);
         bits += 1;
     }
     table
@@ -22,21 +23,23 @@ pub(crate) const MAGIC_LEN: usize = 1 << 14;
 /// reads took 1.5 ms with the division and 2.5 ms with the table (bits 4-16),
 /// so only the x86 targets take the table.
 const MAGIC_BEATS_DIVISION: bool = cfg!(any(target_arch = "x86", target_arch = "x86_64"));
-/// The word and bit shift of entry `i`; exact for `i < MAGIC_LEN`.
-#[inline]
+/// The word and bit shift of entry `i`; exact for `bits` in `1..=32` and
+/// `i < MAGIC_LEN`. Uses the multiply-shift table for all widths so mixed
+/// power-of-two (4-bit) and non-power-of-two (5/6/7-bit) sections never
+/// branch-mispredict.
+#[inline(always)]
 pub(crate) fn locate(bits: u8, i: usize) -> (usize, u32) {
-    if bits.is_power_of_two() {
-        // 64 / bits is a power of two: shifts instead of the multiplication.
-        let log = bits.trailing_zeros();
-        let word = i >> (6 - log);
-        (word, ((i & ((64 >> log) - 1)) as u32) << log)
-    } else {
-        let (magic, filled) = MAGIC[usize::from(bits)];
-        let word = (i as u32 * magic) >> 20;
-        (word as usize, i as u32 * u32::from(bits) - word * filled)
-    }
+    debug_assert!((1..=32).contains(&bits) && i < MAGIC_LEN);
+    let (magic, filled) = MAGIC[usize::from(bits.wrapping_sub(1) & 31)];
+    let i = i as u32;
+    let word = i.wrapping_mul(magic) >> 20;
+    (
+        word as usize,
+        i.wrapping_mul(u32::from(bits))
+            .wrapping_sub(word.wrapping_mul(filled)),
+    )
 }
-#[inline]
+#[inline(always)]
 pub(crate) fn mask(bits: u8) -> u64 {
     (1u64 << bits) - 1
 }

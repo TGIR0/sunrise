@@ -74,8 +74,8 @@ impl CartLerpClientExt for CartLerp {
         self.delay -= 1;
         if self.delay <= 0 {
             self.old = CartStep {
-                position: c.position,
-                movement: c.velocity,
+                position: c.core.position,
+                movement: c.core.velocity,
                 yaw: c.yaw,
                 pitch: c.pitch,
                 weight: 0.0,
@@ -91,8 +91,8 @@ impl CartLerpClientExt for CartLerp {
             return false;
         }
         let (position, movement, yaw, pitch) = self.at(1.0);
-        c.position = position;
-        c.velocity = movement;
+        c.core.position = position;
+        c.core.velocity = movement;
         c.yaw = yaw;
         c.pitch = pitch;
         true
@@ -104,7 +104,14 @@ impl crate::game::ClientGame<'_> {
     /// `ClientPacketListener.handleMinecartAlongTrack`: the steps join the ones
     /// the minecart has queued, if it runs `NewMinecartBehavior`.
     pub(in crate::game) fn remote_move_minecart(&mut self, p: play::MoveMinecartAlongTrack) {
-        if !self.minecart_improvements() || !self.common.carts.iter().any(|c| c.id == p.id as u32) {
+        if !self.minecart_improvements()
+            || !self
+                .common
+                .entities
+                .carts
+                .iter()
+                .any(|c| c.core.id == p.id as u32)
+        {
             return;
         }
         let Some(r) = self.client.remote.as_mut() else {
@@ -138,7 +145,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use sunrise_gameplay_common::game::Screen;
-    use sunrise_gameplay_common::game::minecarts::{CartKind, Minecart, SEAT};
+    use sunrise_gameplay_common::game::minecarts::{CartKind, Minecart, player_cart_seat};
     use sunrise_protocol::connection::Pipe;
     use sunrise_sim::motion::PlayerMotion;
 
@@ -187,8 +194,7 @@ mod tests {
                 game.connect_local(client, "CartCameraTest").unwrap();
                 game.client.remote.as_mut().unwrap().features =
                     Arc::from(["minecraft:minecart_improvements".to_owned()]);
-                game.common.player =
-                    Some(PlayerMotion::new(game.common.motion, Vec3::ZERO).unwrap());
+                game.common.player = Some(PlayerMotion::new(game.common.motion, Vec3::ZERO));
                 game.client.title.0 = None;
                 game.client.screen = Screen::Playing;
                 game.client.camera_type = sunrise_level::camera_math::CameraType::FirstPerson;
@@ -206,7 +212,7 @@ mod tests {
                     weight: 1.0,
                 });
                 assert!(lerp.tick(&mut cart));
-                game.common.carts.push(cart);
+                game.common.entities.carts.push(cart);
                 game.client
                     .remote
                     .as_mut()
@@ -217,7 +223,11 @@ mod tests {
 
                 // A quarter of the way from the old cart position to its first queued step,
                 // plus the seat and the local player's interpolated eye height.
-                let expected = [18.0, (65.0 + SEAT) + 1.0, 28.0];
+                let expected = [
+                    18.0,
+                    player_cart_seat(Vec3::new(18.0, 65.0, 28.0)).y + 1.0,
+                    28.0,
+                ];
                 let (position, _, _, roll) = game.frame_camera(0.75).unwrap();
                 assert_eq!(position.to_array(), expected);
                 assert_eq!(roll, 0.0);

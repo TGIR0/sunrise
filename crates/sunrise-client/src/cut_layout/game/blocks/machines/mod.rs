@@ -226,7 +226,8 @@ pub(crate) mod furnace_fuel_transfer_tests {
             return;
         }
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let hopper = (8, 64, 8);
         let furnace = (9, 64, 8);
         let registry = &game.common.pack.assets.registry;
@@ -383,7 +384,7 @@ pub(crate) mod part_front_tests {
                 c.items[3] = Some(stack("minecraft:oak_planks", 1));
                 c.items[6] = Some(stack("minecraft:oak_planks", 1));
             }
-            let dropped = game.dropped.len();
+            let dropped = game.entities.dropped.len();
             game.dispense_from(BlockPos::new(2, 64, 8), crafter)
                 .unwrap();
             let held = match game.world.block_entities.get(&(2, 64, 8)) {
@@ -396,7 +397,7 @@ pub(crate) mod part_front_tests {
                 _ => panic!("no crafter"),
             };
             assert_eq!(
-                (held, game.dropped.len() - dropped),
+                (held, game.entities.dropped.len() - dropped),
                 (vec![("minecraft:stick".into(), 4)], 0),
                 "a pipe routing output back into the grid must conserve four crafted sticks"
             );
@@ -442,7 +443,7 @@ pub(crate) mod part_front_tests {
             {
                 items[0] = Some(stack("minecraft:stick", 2));
             }
-            let dropped = game.dropped.len();
+            let dropped = game.entities.dropped.len();
             game.dispense_from(BlockPos::new(2, 64, 8), dropper)
                 .unwrap();
             let held = match game.world.block_entities.get(&(2, 64, 8)) {
@@ -452,7 +453,7 @@ pub(crate) mod part_front_tests {
                 _ => panic!("no dropper"),
             };
             assert_eq!(
-                (held, game.dropped.len() - dropped),
+                (held, game.entities.dropped.len() - dropped),
                 (2, 0),
                 "a pipe routing back into the source must conserve its items"
             );
@@ -554,10 +555,10 @@ pub(crate) mod part_front_tests {
                     c.items[0] = Some(stack("minecraft:oak_planks", 1));
                     c.items[3] = Some(stack("minecraft:oak_planks", 1));
                 }
-                let items = game.dropped.len();
+                let items = game.entities.dropped.len();
                 game.dispense_from(BlockPos::new(0, 64, z), crafter)
                     .unwrap();
-                let spawned = game.dropped.len() - items;
+                let spawned = game.entities.dropped.len() - items;
                 assert_eq!(
                     (chest_items(game, z), spawned),
                     if taken { (4, 0) } else { (0, 1) },
@@ -610,7 +611,8 @@ pub(crate) mod hopper_cart_transfer_tests {
             for player in [false, true] {
                 game.server.next_entity += 1;
                 let id = game.server.next_entity;
-                game.boats
+                game.entities
+                    .boats
                     .push(Boat::new(id, "oak".into(), Vec3::new(8.5, 65.0, 8.5), 0.0).with_chest());
                 game.persist.raw.insert(
                     id,
@@ -622,7 +624,7 @@ pub(crate) mod hopper_cart_transfer_tests {
                         ("LootTableSeed", Tag::Long(73)),
                     ]),
                 );
-                let i = game.boats.len() - 1;
+                let i = game.entities.boats.len() - 1;
                 game.as_guest(12, |game| {
                     game.unpack_boat_loot(i, player);
                     assert_eq!(game.adv.progress.done(&game.adv.tree.list[ai]), player);
@@ -668,7 +670,7 @@ pub(crate) mod hopper_cart_transfer_tests {
                         // The menu copy is authoritative, even if the entity is stale.
                         boat.items.fill(None);
                     }
-                    game.boats.push(boat);
+                    game.entities.boats.push(boat);
                     game.persist.raw.insert(
                         id,
                         Tag::compound([
@@ -695,7 +697,7 @@ pub(crate) mod hopper_cart_transfer_tests {
                     );
                     assert!(game.persist.raw[&id].get("LootTable").is_none());
                     assert!(game.persist.raw[&id].get("LootTableSeed").is_none());
-                    assert_eq!(game.boats.last().unwrap().items, items);
+                    assert_eq!(game.entities.boats.last().unwrap().items, items);
                     game.with_entity_container(id, |g, _| {
                         if let Some(BlockEntity::Chest(items)) =
                             g.world.block_entities.get_mut(&key)
@@ -762,16 +764,17 @@ pub(crate) mod hopper_cart_transfer_tests {
             let id = game.server.next_entity;
             let mut cart = Minecart::new(id, CartKind::Hopper, Vec3::new(8.5, 64.0625, 8.5));
             cart.enabled = true;
-            game.carts.push(cart);
+            game.entities.carts.push(cart);
             let count = |game: &sunrise_gameplay::game::ServerGame<'_>| {
                 let in_chest: u32 = match game.world.block_entities.get(&(8, 65, 8)) {
                     Some(BlockEntity::Chest(s)) => s.iter().flatten().map(|s| s.count).sum(),
                     _ => 0,
                 };
                 let in_cart: u32 = game
+                    .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id)
+                    .find(|c| c.core.id == id)
                     .unwrap()
                     .items
                     .iter()
@@ -822,7 +825,8 @@ pub(crate) mod pot_hopper_insertion_tests {
     #[ignore = "daily"]
     fn actual_hopper_ticks_insert_into_the_saved_pot_slot() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.block_ticks
@@ -845,21 +849,21 @@ pub(crate) mod pot_hopper_insertion_tests {
                 "Items:[{Slot:0b,id:\"minecraft:wheat\",count:3,components:{\"minecraft:custom_data\":{h282:1}}}]"
             };
             assert!(game.run_command(&format!("setblock 5 200 {z} {target}{{{content}}}")));
-            assert_eq!(count(&game, (4, 200, z), 0), 40);
-            assert_eq!(count(&game, (4, 200, z), 4), 2);
+            assert_eq!(count(&*game, (4, 200, z), 0), 40);
+            assert_eq!(count(&*game, (4, 200, z), 4), 2);
             if target == "decorated_pot" {
                 assert!(!game.world.block_entities.contains_key(&(5, 200, z)));
                 assert!(
                     game.containers().view((5, 200, z), false).is_none(),
                     "generic discovery stays unchanged"
                 );
-                let (tag, item) = pot(&game, z);
+                let (tag, item) = pot(&*game, z);
                 assert_eq!(item.count, 3);
                 assert_eq!(&*item.item, "minecraft:wheat");
                 initial.push((z, tag, item));
             }
         }
-        assert_eq!(count(&game, (5, 200, 12), 0), 3);
+        assert_eq!(count(&*game, (5, 200, 12), 0), 3);
         let start = game.world.game_time;
         let mut failures = Vec::new();
         for elapsed in 1..=217 {
@@ -870,17 +874,17 @@ pub(crate) mod pot_hopper_insertion_tests {
             if [1, 9, 217].contains(&elapsed) {
                 let n = ((elapsed - 1) / 8 + 1) as u32;
                 assert_eq!(
-                    count(&game, (4, 200, 12), 0),
+                    count(&*game, (4, 200, 12), 0),
                     40 - n,
                     "ordinary hopper cadence"
                 );
-                assert_eq!(count(&game, (5, 200, 12), 0), 3 + n);
-                assert_eq!(count(&game, (4, 200, 8), 0), 40, "different item rejected");
-                assert_eq!(pot(&game, 8).1.count, 3);
+                assert_eq!(count(&*game, (5, 200, 12), 0), 3 + n);
+                assert_eq!(count(&*game, (4, 200, 8), 0), 40, "different item rejected");
+                assert_eq!(pot(&*game, 8).1.count, 3);
                 for z in [4, 8, 12] {
-                    assert_eq!(count(&game, (4, 200, z), 4), 2);
+                    assert_eq!(count(&*game, (4, 200, z), 4), 2);
                 }
-                let (mut saved, item) = pot(&game, 4);
+                let (mut saved, item) = pot(&*game, 4);
                 let mut before = initial[0].1.clone();
                 if let (Tag::Compound(a), Tag::Compound(b)) = (&mut saved, &mut before) {
                     a.remove(&"item".into());
@@ -888,7 +892,7 @@ pub(crate) mod pot_hopper_insertion_tests {
                 }
                 assert_eq!(saved, before, "raw metadata preserved");
                 assert!(item.same_item_same_components(&initial[0].2));
-                let donor = count(&game, (4, 200, 4), 0);
+                let donor = count(&*game, (4, 200, 4), 0);
                 assert_eq!(donor + item.count, 43, "actual conserved inventory");
                 assert!(game.containers().view((5, 200, 4), false).is_none());
                 if donor != 40 - n || item.count != 3 + n {
@@ -906,7 +910,8 @@ pub(crate) mod pot_hopper_insertion_tests {
     #[ignore = "daily"]
     fn actual_hopper_pulls_from_the_saved_pot_slot() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.block_ticks
@@ -954,7 +959,8 @@ pub(crate) mod tests {
     #[ignore = "daily"]
     fn a_container_writing_a_shelf_posts_block_activate() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let key = (2, 4, 3);
         let state = game
             .pack
@@ -1041,15 +1047,13 @@ pub(crate) mod tests {
             "cut_layout::game::server_side::machines::tests::an_idle_hopper_sleeps_and_wakes_for_what_it_could_take",
             || {
                 let mut resources = None;
-                let mut game = server_game(&mut resources);
+                let mut fixture = server_game(&mut resources);
+                let game = fixture.game_mut();
                 game.build_registries();
-                game.player = Some(
-                    sunrise_sim::motion::PlayerMotion::new(
-                        game.motion,
-                        sunrise_core::geometry::Vec3::new(8.5, 65.0, 8.5),
-                    )
-                    .unwrap(),
-                );
+                game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    sunrise_core::geometry::Vec3::new(8.5, 65.0, 8.5),
+                ));
                 game.update_chunk_tickets();
                 assert!(game.block_ticking_area()(1, 1));
                 let start = game.world.game_time;
@@ -1059,16 +1063,16 @@ pub(crate) mod tests {
                 // placed later, so it runs after the receiver's slot.
                 let side_receiver = (1, 64, 1);
                 let side_feeder = (2, 64, 1);
-                place_hopper(&mut game, side_receiver, "down", true, None);
-                tick_block_entities(&mut game, start + 1);
+                place_hopper(game, side_receiver, "down", true, None);
+                tick_block_entities(game, start + 1);
                 assert!(
                     game.world.block_entities.is_hopper_asleep(&side_receiver),
                     "an empty hopper with no source above sleeps"
                 );
-                place_hopper(&mut game, side_feeder, "west", true, stone());
-                tick_block_entities(&mut game, start + 2);
+                place_hopper(game, side_feeder, "west", true, stone());
+                tick_block_entities(game, start + 2);
                 assert_eq!(
-                    hopper_count(&game, side_receiver),
+                    hopper_count(&*game, side_receiver),
                     1,
                     "the side feeder fills the woken receiver"
                 );
@@ -1082,10 +1086,10 @@ pub(crate) mod tests {
                 // decrements the 8 the feeder set, and still ends at 7.
                 let early_feeder = (6, 64, 1);
                 let later_receiver = (5, 64, 1);
-                place_hopper(&mut game, early_feeder, "west", true, stone());
-                place_hopper(&mut game, later_receiver, "down", true, None);
-                tick_block_entities(&mut game, start + 3);
-                assert_eq!(hopper_count(&game, later_receiver), 1);
+                place_hopper(game, early_feeder, "west", true, stone());
+                place_hopper(game, later_receiver, "down", true, None);
+                tick_block_entities(game, start + 3);
+                assert_eq!(hopper_count(&*game, later_receiver), 1);
                 assert_eq!(
                     game.hopper_cooldown(later_receiver),
                     7,
@@ -1096,15 +1100,15 @@ pub(crate) mod tests {
                 // feeder's insert wakes it, after its own slot.
                 let powered = (8, 64, 1);
                 let above_feeder = (8, 65, 1);
-                place_hopper(&mut game, powered, "down", false, None);
-                tick_block_entities(&mut game, start + 4);
+                place_hopper(game, powered, "down", false, None);
+                tick_block_entities(game, start + 4);
                 assert!(
                     game.world.block_entities.is_hopper_asleep(&powered),
                     "a powered hopper sleeps"
                 );
-                place_hopper(&mut game, above_feeder, "down", true, stone());
-                tick_block_entities(&mut game, start + 5);
-                assert_eq!(hopper_count(&game, powered), 1);
+                place_hopper(game, above_feeder, "down", true, stone());
+                tick_block_entities(game, start + 5);
+                assert_eq!(hopper_count(&*game, powered), 1);
                 assert_eq!(
                     game.hopper_cooldown(powered),
                     7,
@@ -1133,7 +1137,8 @@ pub(crate) mod can_take_tests {
     #[ignore = "daily"]
     fn a_full_hopper_cannot_take_a_book_from_a_chiseled_shelf() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let shelf_pos = (2, 4, 3);
         let hopper_pos = (2, 5, 3);
         let shelf_state = game
@@ -1176,7 +1181,7 @@ pub(crate) mod can_take_tests {
                 Direction::Down,
                 &full_hopper,
                 TakeAsk {
-                    game: &game,
+                    game: &*game,
                     attempt: &mut TakeAttempt::default(),
                 },
             ),
@@ -1194,7 +1199,7 @@ pub(crate) mod can_take_tests {
                 Direction::Down,
                 &empty_hopper,
                 TakeAsk {
-                    game: &game,
+                    game: &*game,
                     attempt: &mut TakeAttempt::default(),
                 },
             ),
@@ -1209,7 +1214,8 @@ pub(crate) mod can_take_tests {
     #[ignore = "daily"]
     fn non_container_block_entity_above_hopper_does_not_block_item_suction() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let hopper_pos = (2, 4, 3);
         let sign_pos = (2, 5, 3);
         let hopper_state = game

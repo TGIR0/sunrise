@@ -27,11 +27,14 @@ when the variable is absent and require it to pass when present.
 `#[ignore = "daily"]` in its source, and its row, in a new `daily-PACKAGE-TOPIC.txt` with the rows sorted,
 names its cargo target
 (`lib`, `bin:NAME` or `test:NAME`) and why it is a daily test (`slow`, `game-boot`, `resources`, `child-process`,
-`network`, `gpu`, `windows`, `own-sdk`, or `stable-line` for a check `verify` runs too that a stable release's green
-daily must include). For `gpu` daily rows, a missing adapter fails the test instead of skipping it; these are
-distinct from the existing adapter-gated `gpu` policy rows above. It is not a known failure: it runs every day and must pass, and a row whose test no
-longer runs fails. Its package's shard runs it when that shard builds its target, and the `daily-rows` leg runs
-every other one except the tests run by the Windows or book quickstart jobs.
+`network`, `gpu`, `hardware-gpu`, `windows`, `own-sdk`, or `stable-line` for a check `verify` runs too that a
+stable release's green daily must include). A daily row is not a known failure: when selected, its test must run
+and pass. Its package's shard runs it when that shard builds its target, and the `daily-rows` leg runs every
+other one except the tests run by the Windows or book quickstart jobs. For `gpu` daily rows, a missing adapter
+fails the test instead of skipping it; these are distinct from the adapter-gated `gpu` policy rows above.
+A `hardware-gpu` daily row is selected only if the Vulkan probe reports a non-CPU adapter. It must run and
+pass when selected. On a software-only runner or when the probe finds no adapter, its shard reports it by
+name as skipped in the log and the daily summary, not as passed or missing.
 An `own-sdk` row names an integration test that needs the daily head's SDK. The daily calls
 `book-quickstart.yml` with `own_sdk: true`, and that workflow runs the test by exact name after setting
 `SUNRISE_SDK_BASE`. No generic shard selects it.
@@ -55,6 +58,29 @@ exemptions: a new test or a changed reason needs its own review. Exceptions cove
 private-input checks. Their existing `harness`, `needs`, `gpu` or `manual` rows retain who runs them; these tests
 must not be indiscriminately selected as prepared-resource daily tests. Ordinary prepared-resource tests instead
 use `daily` and one `resources` or `child-process` row here.
+
+A test gets prepared data one way: `prepared_test_root::prepared_root(&[INPUTS])` (`crates/sunrise-core/src/prepared_test_root.rs`,
+included with `#[path]` by each target that reads prepared data, with input lists and stamp checks in
+`sunrise_core::prepared_test_support`). It resolves `SUNRISE_TEST_RESOURCES`, else the checkout's
+`.local/sunrise-client/<version>`, and fails the test naming each required input that is missing or unreadable; it
+returns no `Option` or `Result`. `check_ignored_test_rows.py` fails a test that reaches it unless the test is
+`#[ignore = "daily"]` with its exact row, and fails a path to it that the static check cannot follow. "Reaches" is
+resolved by `sunrise-game-discovery --references` over each target's own source, with no list of helpers: through
+functions, methods, constants, macros, `use` renames and re-exports, so a wrapper is found by what it calls. A helper
+in another crate is that crate's own target and is not followed.
+With `--base SHA` (verify-static passes the PR's base) it also refuses legacy acquisition added since the base: a
+function that newly reaches a read of `SUNRISE_TEST_RESOURCES`, `SUNRISE_RESOURCES`, `SUNRISE_MESH_TEST_RESOURCES` or
+`SUNRISE_FISHING_RESOURCES`, or of a `.local/sunrise-client` path, or calls a name that may, compared by Cargo target (package and target), file (followed through renames), function and what it
+spells, so a file already in debt that another target newly builds inherits no exemption. `--pull-request-merge`
+(verify-static passes it with `--base`, as `check_addresses.py` does) compares with the first parent of CI's
+pull-request merge (`tools/merge_base.py`). The base is read cheaply: one `git diff -M --name-status` gives the
+changed paths; a change with no Rust or `Cargo.toml` file (or vocabulary export fragment) scans and archives
+nothing; otherwise only the targets with a changed file (every legacy target when a manifest changed) are scanned,
+from a `git archive` of their crates and the manifests of the base, listed from its tree without fetching blobs.
+Existing debt stays until its lane migrates it, and a lane deletes its old accessors in the same change. The static
+resolution is approximate (a use inside a function binds for it alone, a name that does not resolve is compared only
+with items visible from where it is spelled, a method call reaches only functions with a `self` receiver); it is name
+resolution over source, not control-flow analysis, and a refusal names the chain to the read.
 
 `python3 tools/ci/ignored_inventory.py` emits the machine-readable inventory with canonical identities and ignore
 reasons. It accepts `SUNRISE_GAME_DISCOVERY=/absolute/path/to/sunrise-game-discovery` to reuse a built helper;
@@ -84,8 +110,8 @@ libraries) still runs every day with `--include-ignored` and must pass, so it ne
 nowhere, so verify-static fails it until it has a row: `daily` to run it in the daily run, or `manual` to say who does.
 
 verify-static fails an un-ignored test that starts a child process (`check_process_tests.py`): it runs a
-`Command`, directly or through a helper of its file or one listed in `tools/ci/process-spawns.txt`. Such a test is a
-`daily` row with reason `child-process`.
+`Command`, directly or through a helper of its file or one listed in `tools/ci/process-spawns.txt` or in a file of `tools/ci/process-spawns/`. Such a test is a
+`daily` row with reason `child-process` unless a more specific requirement governs where it can run.
 
 `verify` times its test binaries (`tools/ci/run_test_binaries.py --time-limits 2,5`): a test over 5 s is rerun once,
 alone after all binary workers finish, with the same binary and environment. It fails by name if that isolated

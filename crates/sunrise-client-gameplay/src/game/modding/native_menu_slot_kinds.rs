@@ -39,12 +39,14 @@ fn layout_kinds(
     }
     for (slot, kind) in kinds.iter_mut().enumerate() {
         let internal = if let Some(content) = content {
-            if slot < content.slots {
-                300 + slot
-            } else if slot < content.slots + 27 {
-                9 + slot - content.slots
-            } else {
-                slot - content.slots - 27
+            match content.player_index(slot) {
+                // The armour and off hand (`player_equipment`).
+                Some(index @ 36..=40) => {
+                    *kind = Player(index as u32);
+                    continue;
+                }
+                Some(index) => index,
+                None => 300 + slot,
             }
         } else {
             let Some(internal) = layout(slot) else {
@@ -249,6 +251,7 @@ mod tests {
             owner: "test",
             slots: 9,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![7],
@@ -285,6 +288,7 @@ mod tests {
             owner: "test",
             slots: 3,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: Some(vec![64, 64, 64]),
             results: vec![2],
@@ -296,6 +300,31 @@ mod tests {
         expected.extend(PLAYER);
         assert_eq!(
             layout_kinds("test:processor", 39, Some(&content), |_| None),
+            expected
+        );
+    }
+
+    /// `player_equipment` slots are the player's armour, head to feet, then the off hand.
+    #[test]
+    fn equipment_slots_are_the_players_armour_and_off_hand() {
+        let content = ModMenuType {
+            id: "test:charger",
+            owner: "test",
+            slots: 2,
+            player_inventory: true,
+            player_equipment: true,
+            data_slots: 0,
+            owned_slots: None,
+            results: vec![],
+            inputs: Vec::new(),
+            crafting: None,
+            links: None,
+        };
+        let mut expected = vec![Storage, Storage];
+        expected.extend(PLAYER);
+        expected.extend([Player(39), Player(38), Player(37), Player(36), Player(40)]);
+        assert_eq!(
+            layout_kinds("test:charger", 43, Some(&content), |_| None),
             expected
         );
     }

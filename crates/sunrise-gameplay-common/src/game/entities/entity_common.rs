@@ -4,7 +4,6 @@ use super::{Hit, entity::Entity as _};
 use crate::game::{
     armor_stands_common::overlaps as stand_overlaps, cushions_common::aabb as cushion_aabb,
 };
-use std::sync::Arc;
 use sunrise_core::geometry::{Aabb, Vec3};
 use sunrise_gameplay_common::painting_variants::{painting_coexists, painting_facing};
 use sunrise_items::items::ItemStack;
@@ -159,6 +158,7 @@ impl crate::game::CommonGame<'_> {
         };
         if !scene.unobstructed(bounds).unwrap_or(false)
             || self
+                .entities
                 .armor_stands
                 .iter()
                 .any(|o| stand_overlaps(o.bounds(), bounds))
@@ -198,7 +198,7 @@ impl crate::game::CommonGame<'_> {
                 }
             }
         }
-        painting_coexists(p, &self.paintings, &self.item_frames)
+        painting_coexists(p, &self.entities.paintings, &self.entities.item_frames)
     }
 
     /// `LivingEntity.dismountVehicle` from a removed vehicle whose position was at `vehicle_y`.
@@ -306,7 +306,7 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             id: 0,
             pos,
             facing,
-            variant: Arc::from(""),
+            variant: None,
             asset: None,
             width: 1,
             height: 1,
@@ -332,8 +332,8 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         if !any {
             return false;
         }
-        if let Some(v) = paintings.of_stack(stack).cloned() {
-            (candidate.variant, candidate.width, candidate.height) = (v.id, v.width, v.height);
+        if let Some(v) = paintings.of_stack(stack) {
+            (candidate.width, candidate.height) = (v.width, v.height);
             return self.painting_survives(&candidate);
         }
         true
@@ -424,7 +424,7 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         splash: &mut impl FnMut(sunrise_sim::entities::ItemSplash),
     ) -> (bool, bool) {
         let no_physics = escape_speed.is_some();
-        let before = item.velocity;
+        let before = item.core.velocity;
         let heights =
             item.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
         item.water_entry(heights.0 > 0.0, item.ticks == 0, before, splash);
@@ -438,9 +438,20 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             }
             item.fire_ticks -= 1;
             if item.health <= 0 {
-                item.previous = item.position;
+                item.previous = item.core.position;
                 return (false, true);
             }
+        }
+        if !client {
+            // `Entity.baseTick`: `setSharedFlagOnFire(remainingFireTicks > 0)` ORs with
+            // `hasVisualFire` without checking `ItemEntity.fireImmune`; clients apply
+            // `fireImmune` when evaluating `Entity.isOnFire`.
+            let has_visual_fire = self
+                .persist
+                .raw
+                .get(&item.core.id)
+                .is_some_and(|t| sunrise_sim::entity_nbt::flag(t, "HasVisualFire"));
+            item.synced_fire = item.fire_ticks > 0 || has_visual_fire;
         }
         let mut step = item.tick_move_before_block_effects(
             &self.world,
@@ -458,21 +469,21 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             self.vehicle_fall_reset(fall, from, moved)
         });
         if !client && let Some((on, distance)) = step.landed() {
-            self.side_item_fall_on(item.id, on, distance);
+            self.side_item_fall_on(item.core.id, on, distance);
         }
         if let Some(response) = item.move_restitution(
             self.body_motion(&game_side!(self, self.side_game_side_fields())),
             step,
         ) {
-            item.velocity = self.side_finish_body_restitution(
-                (item.id, "minecraft:item"),
-                item.position,
+            item.core.velocity = self.side_finish_body_restitution(
+                (item.core.id, "minecraft:item"),
+                item.core.position,
                 response,
             );
         }
         if let Some(pos) = step.vertical_contact {
             let state = self.world.block(pos.x, pos.y, pos.z);
-            let position = item.position;
+            let position = item.core.position;
             let mut discarded = false;
             if crate::game::api_values::block_state::block_listens(
                 mod_api::HookId::ItemAfterVerticalCollision,
@@ -483,7 +494,7 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     crate::game::native_hooks::ItemAfterVerticalCollisionCall {
                         dimension: self.dim.id(),
                         client,
-                        entity: item.id,
+                        entity: item.core.id,
                         state,
                         block_pos: [pos.x, pos.y, pos.z],
                         item_pos: [position.x, position.y, position.z],
@@ -525,7 +536,7 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &self.loop_context,
             &side,
         );
-        let before = item.velocity;
+        let before = item.core.velocity;
         let (water, _) =
             item.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
         item.water_entry(water > 0.0, false, before, splash);

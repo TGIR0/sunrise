@@ -1003,6 +1003,7 @@ mod tests {
             owner: "guest_test",
             slots: 3,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![2],
@@ -1012,6 +1013,7 @@ mod tests {
         }));
         let block_menu = |pos: crate::block_entities::Pos| Menu {
             window: 1,
+            active_chest: None,
             kind: 0,
             registry_id: layout.id.into(),
             pos: Some(pos),
@@ -1027,6 +1029,7 @@ mod tests {
             craft: None,
             links: Vec::new(),
             asks_still_valid: false,
+            block_openers: None,
             opener_block: None,
             opening_item: None,
             removed: false,
@@ -1034,6 +1037,7 @@ mod tests {
         };
         let owned_menu = || Menu {
             window: 2,
+            active_chest: None,
             kind: 0,
             registry_id: layout.id.into(),
             pos: None,
@@ -1049,6 +1053,7 @@ mod tests {
             craft: None,
             links: Vec::new(),
             asks_still_valid: false,
+            block_openers: None,
             opener_block: None,
             opening_item: None,
             removed: false,

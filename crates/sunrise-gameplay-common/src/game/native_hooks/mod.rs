@@ -22,7 +22,6 @@ pub use super::{
     execution_role::{self, ExecutionRole},
     mod_api_host,
 };
-pub use crate::game::native_data_maps_common::DataMapType;
 pub use mod_api::__private::game::{
     BlockStateDefinitionRegistration, ItemModelRegistration, ItemTintSourceRegistration,
     JsonAnimationTypeRegistration, LayerDefinitionRegistration, ModelLoaderRegistration,
@@ -38,10 +37,10 @@ pub use mod_api::{
     ClientMiningPrediction, ClientReloadListeners, ColorResolvers, EnchantmentEffects,
     EnchantmentInfo, EntityLayers, EntityRef, EntityRenderers, ExperienceOrbRef, GuiLayerRegistrar,
     HandDrawContext, HandRender, InsideEffects, InteractionAttempt, InteractionKey, ItemEntityRef,
-    LifecycleContext, LivingRef, LoadConditions, NoteBlockChange, ParticleProviders,
-    PathComputationType, Placement, PlayerRef, PoiTypeExtensions, RecipeBookCategory,
-    ScreenOpening, ScreenWidgets, ScreenshotImage, ServerReloadListeners, ServerTickPhase,
-    SpecialModelRenderers, ToolUse, VillagerProfessions,
+    LifecycleContext, LivingRef, NoteBlockChange, ParticleProviders, PathComputationType,
+    Placement, PlayerRef, PoiTypeExtensions, RecipeBookCategory, ScreenOpening, ScreenWidgets,
+    ScreenshotImage, ServerReloadListeners, ServerTickPhase, SpecialModelRenderers, ToolUse,
+    VillagerProfessions,
 };
 pub use mod_api::{
     ActiveEffect, AttachmentStore, BlockClick, BlockUpdateFlags, BonemealSource, ChunkRef,
@@ -365,6 +364,7 @@ pub mod entity_entering_section;
 pub mod entity_inside;
 pub mod entity_interact_specific;
 pub mod entity_invulnerability_check;
+pub mod entity_leave_level;
 pub mod entity_mob_griefing;
 pub mod entity_outline;
 pub mod entity_place;
@@ -547,12 +547,12 @@ pub mod register_item_models;
 pub mod register_item_tint_sources;
 pub mod register_json_animation_types;
 pub mod register_layer_definitions;
-pub mod register_load_conditions;
 pub mod register_model_loaders;
 pub mod register_particle_groups;
 pub mod register_particle_providers;
 pub mod register_preset_editors;
 pub mod register_range_select_item_model_property;
+pub mod register_render_controls;
 pub mod register_render_pipelines;
 pub mod register_select_item_model_property;
 pub mod register_special_model_renderer;
@@ -578,6 +578,7 @@ pub mod render_tooltip_pre;
 pub mod render_tooltip_texture;
 pub mod resolve_player_skin;
 pub mod respawn_position;
+pub mod rider_position;
 pub mod right_click_empty;
 pub mod right_click_item;
 pub mod runtime_environment;
@@ -699,8 +700,6 @@ pub use register_json_animation_types::native_register_json_animation_types;
 #[allow(unused_imports)]
 pub use register_layer_definitions::native_register_layer_definitions;
 #[allow(unused_imports)]
-pub use register_load_conditions::native_register_load_conditions;
-#[allow(unused_imports)]
 pub use register_model_loaders::native_register_model_loaders;
 #[allow(unused_imports)]
 pub use register_particle_groups::native_register_particle_groups;
@@ -710,6 +709,7 @@ pub use register_particle_providers::native_register_particle_providers;
 pub use register_preset_editors::native_register_preset_editors;
 #[allow(unused_imports)]
 pub use register_range_select_item_model_property::native_register_range_select_item_model_property;
+pub use register_render_controls::native_register_render_controls;
 #[allow(unused_imports)]
 pub use register_render_pipelines::native_register_render_pipelines;
 #[allow(unused_imports)]

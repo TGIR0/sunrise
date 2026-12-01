@@ -30,12 +30,13 @@ pub(in crate::game) trait RenderEntityBounds: RenderEntity {
 
 impl RenderEntity for Mob {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 
     #[cfg(feature = "client")]
-    fn render_glowing(&self, _game: &crate::game::ClientGame<'_>) -> bool {
-        self.is_currently_glowing()
+    fn render_glowing(&self, game: &crate::game::ClientGame<'_>) -> bool {
+        game.remote_glowing(self.core.id)
+            .unwrap_or_else(|| self.is_currently_glowing())
     }
 }
 
@@ -48,7 +49,9 @@ pub(in crate::game) fn mob_render_bounds(
     use sunrise_sim::mobs::Species;
     let visuals = models.get(&mob.kind.id)?;
     let (width, height, _) = mob.awake_dims();
-    let at = mob.previous.lerp(mob.position, f64::from(alpha as f32));
+    let at = mob
+        .previous
+        .lerp(mob.core.position, f64::from(alpha as f32));
     if matches!(
         mob.species(),
         Species::Guardian | Species::ElderGuardian | Species::Phantom
@@ -61,23 +64,33 @@ pub(in crate::game) fn mob_render_bounds(
         ));
     }
 
-    let horizontal = (width * 2.0).max(height * 1.5).max(3.5);
-    let vertical = height * 3.0 + 0.5;
+    let mut horizontal = (width * 2.0).max(height * 1.5).max(3.5);
+    let mut vertical_below = height * 3.0 + 0.5;
+    let mut vertical_above = vertical_below;
+    if mob.species() == Species::Illusioner && mob.is_invisible() {
+        use sunrise_sim::mobs::illusioner;
+        // Mirror images scatter up to `MAX_HORIZONTAL_SCATTER` in +/-X/Z and up to
+        // `MAX_VERTICAL_SCATTER` above the body (+Y only), plus wobble on each axis,
+        // independent of `minecraft:scale`.
+        horizontal += illusioner::MAX_HORIZONTAL_SCATTER + illusioner::HORIZONTAL_WOBBLE;
+        vertical_below += illusioner::VERTICAL_WOBBLE;
+        vertical_above += illusioner::MAX_VERTICAL_SCATTER + illusioner::VERTICAL_WOBBLE;
+    }
     Some(Aabb::new(
-        at.subtract(Vec3::new(horizontal, vertical, horizontal)),
-        at.add_vector(Vec3::new(horizontal, vertical, horizontal)),
+        at.subtract(Vec3::new(horizontal, vertical_below, horizontal)),
+        at.add_vector(Vec3::new(horizontal, vertical_above, horizontal)),
     ))
 }
 
 impl RenderEntity for ArmorStand {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for ArmorStand {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         let scale = if self.small { 0.5 } else { 1.0 };
         let equipped = self.equipment.iter().any(Option::is_some);
         let horizontal = if equipped { 2.0 } else { 1.5 * scale };
@@ -97,13 +110,13 @@ impl RenderEntityBounds for ArmorStand {
 
 impl RenderEntity for ItemEntity {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for ItemEntity {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         Aabb::new(
             at.subtract(Vec3::new(0.75, 0.1, 0.75)),
             at.add_vector(Vec3::new(0.75, 1.0, 0.75)),
@@ -113,13 +126,13 @@ impl RenderEntityBounds for ItemEntity {
 
 impl RenderEntity for Boat {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for Boat {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         Aabb::new(
             at.subtract(Vec3::new(1.75, 0.75, 1.75)),
             at.add_vector(Vec3::new(1.75, 1.5, 1.75)),
@@ -129,13 +142,13 @@ impl RenderEntityBounds for Boat {
 
 impl RenderEntity for Minecart {
     fn render_id(&self) -> u32 {
-        self.id
+        self.core.id
     }
 }
 
 impl RenderEntityBounds for Minecart {
     fn render_bounds(&self, alpha: f64) -> Aabb {
-        let at = self.previous.lerp(self.position, alpha);
+        let at = self.previous.lerp(self.core.position, alpha);
         let offset = self.custom_offset.map_or_else(
             || {
                 if self.kind == super::minecarts::CartKind::Hopper {
@@ -224,9 +237,14 @@ impl ClientGame<'_> {
             sunrise_gameplay_common::game::entity::entity_lists_of!(self),
             DrawExtras {
                 local_player,
-                dragon: self.common.dragon.as_ref().map(|dragon| dragon.join),
+                dragon: self
+                    .common
+                    .entities
+                    .dragon
+                    .as_ref()
+                    .map(|dragon| dragon.join),
                 crystals: if draw_crystals {
-                    &self.common.crystals
+                    &self.common.entities.crystals
                 } else {
                     &[]
                 },
@@ -288,10 +306,10 @@ impl ClientGame<'_> {
         _sources: sunrise_gameplay_common::game::entity_common::InsideSources<'_>,
     ) -> bool {
         let _ = self.client_body_step_on(
-            (item.id, "minecraft:item"),
-            (item.position, item.bounds()),
+            (item.core.id, "minecraft:item"),
+            (item.core.position, item.bounds()),
             &item.ground,
-            &mut item.velocity,
+            &mut item.core.velocity,
         );
         true
     }
@@ -318,12 +336,13 @@ impl ClientGame<'_> {
             Mover::Cart(c) => {
                 for o in
                     self.common
+                        .entities
                         .carts
                         .iter()
-                        .filter(|o| o.id != c.id)
+                        .filter(|o| o.core.id != c.core.id)
                         .map(|c| cart(|id, p, bounds| self.client_copy_box(id, p, bounds), c))
                         .chain(
-                            self.common.boats.iter().map(|b| {
+                            self.common.entities.boats.iter().map(|b| {
                                 boat(|id, p, bounds| self.client_copy_box(id, p, bounds), b)
                             }),
                         )
@@ -333,7 +352,7 @@ impl ClientGame<'_> {
                     }
                 }
                 let reach = cart_reach(c);
-                for (j, m) in self.common.mobs.iter().enumerate() {
+                for (j, m) in self.common.entities.mobs.iter().enumerate() {
                     if m.bounds().intersects(reach) {
                         let cand = m.solid_candidate();
                         if solids.accepts(&cand, || None) {
@@ -341,7 +360,7 @@ impl ClientGame<'_> {
                         }
                     }
                 }
-                if self.common.riding != Some(c.id)
+                if self.common.riding != Some(c.core.id)
                     && let Some(p) = self.common.player.as_ref()
                     && !self.common.spectator()
                 {
@@ -352,11 +371,11 @@ impl ClientGame<'_> {
                 }
             }
             Mover::Boat { id, area } => {
-                for (j, m) in self.common.mobs.iter().enumerate() {
+                for (j, m) in self.common.entities.mobs.iter().enumerate() {
                     if !m.removed && m.bounds().intersects(area) {
                         let cand = m.solid_candidate();
                         if solids.accepts(&cand, || {
-                            self.client_boat_collision_root(m.id, Target::Mob(m.id))
+                            self.client_boat_collision_root(m.core.id, Target::Mob(m.core.id))
                         }) {
                             each(&cand, Some(j));
                         }
@@ -364,18 +383,19 @@ impl ClientGame<'_> {
                 }
                 for (c, target) in self
                     .common
+                    .entities
                     .boats
                     .iter()
                     .map(|b| {
                         (
                             boat(|id, p, bounds| self.client_copy_box(id, p, bounds), b),
-                            Target::Boat(b.id),
+                            Target::Boat(b.core.id),
                         )
                     })
-                    .chain(self.common.carts.iter().map(|c| {
+                    .chain(self.common.entities.carts.iter().map(|c| {
                         (
                             cart(|id, p, bounds| self.client_copy_box(id, p, bounds), c),
-                            Target::Cart(c.id),
+                            Target::Cart(c.core.id),
                         )
                     }))
                 {

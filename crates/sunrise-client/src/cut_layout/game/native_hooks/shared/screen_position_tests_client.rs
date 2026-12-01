@@ -222,13 +222,10 @@ fn a_mod_blocks_custom_menu_gets_its_registered_screen() {
                     sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
                     |game| {
                         seed_native_menu(game, 1, CRATE_MENU);
-                        game.player = Some(
-                            sunrise_sim::motion::PlayerMotion::new(
-                                game.motion,
-                                sunrise_core::geometry::Vec3::new(17.5, 64.0, -8.5),
-                            )
-                            .unwrap(),
-                        );
+                        game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                            game.motion,
+                            sunrise_core::geometry::Vec3::new(17.5, 64.0, -8.5),
+                        ));
                         let pos = (17, 63, -9);
                         game.world
                             .chunks
@@ -832,31 +829,6 @@ fn stock_menu_data_sync_round_trips_above_255_and_enforces_signed_short_boundary
                 );
                 guest.placed = true;
                 guest.dimension = "minecraft:overworld".into();
-                guest.menu = Some(Menu {
-                    window: 1,
-                    kind: 2,
-                    pos: Some(pos),
-                    slots: Slots::Block(pos),
-                    size: 27,
-                    state: 0,
-                    sent: Vec::new(),
-                    drag: None,
-                    sent_data: Vec::new(),
-                    reported_unsent_data_len: None,
-                    blockless_data: Vec::new(),
-
-                    mod_type: None,
-                    registry_id: MENU.into(),
-                    craft: None,
-                    links: Vec::new(),
-                    opening_item: None,
-                    asks_still_valid: false,
-                    opener_block: None,
-                    removed: false,
-                    slot_changed_seen: None,
-                });
-                hub.guests.push(guest);
-
                 let max_wire_index = usize::from(i16::MAX as u16);
                 let mut data = vec![0i32; 65_537];
                 data[0] = 11;
@@ -875,6 +847,34 @@ fn stock_menu_data_sync_round_trips_above_255_and_enforces_signed_short_boundary
                         },
                     ))),
                 );
+
+                guest.menu = Some(Menu {
+                    window: 1,
+                    active_chest: None,
+                    kind: 2,
+                    pos: Some(pos),
+                    slots: Slots::Block(pos),
+                    size: 27,
+                    state: 0,
+                    sent: Vec::new(),
+                    drag: None,
+                    sent_data: Vec::new(),
+                    reported_unsent_data_len: None,
+                    blockless_data: Vec::new(),
+
+                    mod_type: None,
+                    registry_id: MENU.into(),
+                    craft: None,
+                    links: Vec::new(),
+                    opening_item: None,
+                    asks_still_valid: false,
+                    block_openers: sunrise_sim::lan::menu::Slots::Block(pos)
+                        .block_openers(&server_world, Some(pos)),
+                    opener_block: None,
+                    removed: false,
+                    slot_changed_seen: None,
+                });
+                hub.guests.push(guest);
 
                 hub.sync_containers(&server_world);
                 let packets: Vec<C> = rx
@@ -936,6 +936,7 @@ fn player_slots_follow_the_container_slots_in_menu_order() {
                 owner: "test",
                 slots: 2,
                 player_inventory,
+                player_equipment: false,
                 data_slots: 0,
                 owned_slots: None,
                 results: vec![],

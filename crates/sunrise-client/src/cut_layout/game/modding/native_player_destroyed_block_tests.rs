@@ -96,7 +96,7 @@ fn with_player(
     game.world
         .chunks
         .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)));
     game.server.lan_acting_uuid = Some(123);
     game.server.lan_acting_entity = Some(20);
     game.server.lan_acting_name = Some("Breaker".into());
@@ -749,12 +749,13 @@ fn block_drops_lends_the_removed_chests_data_without_a_temporary_handle() {
                 (chest[0], chest[1], chest[2]),
                 mod_api::Tag::String("Loot Chest".into()),
             );
-            game.dropped.clear();
+            game.entities.dropped.clear();
             assert!(game.player_destroy_block(player, chest, false));
             assert_eq!(block(game, chest), "minecraft:air");
             // The listener read the name the removal clears from the level and put it on the
             // chest item the break dropped.
             let named = game
+                .entities
                 .dropped
                 .iter()
                 .filter(|item| &*item.stack.item == "minecraft:chest")
@@ -873,7 +874,8 @@ fn block_drops_names_the_mob_that_broke_the_block() {
                 .get("minecraft:ravager")
                 .unwrap()
                 .clone();
-            game.mobs
+            game.entities
+                .mobs
                 .push(Mob::new(51, kind, Vec3::new(5.5, 64.0, 5.5), 0.0));
             let ravager = game.entity(51).expect("the ravager's handle");
             let leaves = game

@@ -120,6 +120,48 @@ pub fn behavior_block(
 ) -> Option<sunrise_world::level::states::BlockId> {
     Some(behaviours.block(default_state(block)?))
 }
+/// The engine's `TickPriority` for a mod's, by vanilla's value (`TickPriority.byValue(getValue())`),
+/// so a variant the mod API adds maps by its value, never silently to `Normal`. The one both
+/// `LevelRef::schedule_block_tick` and the in-line hosts' `schedule_block_tick_with_priority`
+/// queue at.
+pub fn engine_tick_priority(priority: mod_api::TickPriority) -> sunrise_core::ticks::TickPriority {
+    sunrise_core::ticks::TickPriority::by_value(priority.value())
+}
+/// `ScheduledTickAccess.scheduleTick(pos, block, delay, priority)` into the level's block queue
+/// at `game_time`: the one call `LevelRef::schedule_block_tick` and the in-line hosts'
+/// `LevelTicksHost::schedule_block_tick_with_priority` (and `schedule_block_tick`, at `Normal`)
+/// make. False for a block with no world form or a position whose chunk has no tick list; a tick
+/// of that block already queued there is kept and counts as scheduled.
+pub fn schedule_block_tick(
+    ticks: &mut sunrise_world::level::Ticks,
+    behaviours: &sunrise_world::level::Behaviours,
+    game_time: i64,
+    [x, y, z]: [i32; 3],
+    block: mod_api::BlockKey,
+    delay: i32,
+    priority: mod_api::TickPriority,
+) -> bool {
+    let Some(block) = behavior_block(block, behaviours) else {
+        return false;
+    };
+    let pos = sunrise_core::position::BlockPos::new(x, y, z);
+    ticks.schedule_block(game_time, pos, block, delay, engine_tick_priority(priority))
+        != sunrise_core::ticks::ScheduleResult::MissingChunk
+}
+/// `ScheduledTickAccess.scheduleTick(pos, fluid, delay, priority)` into the level's fluid queue,
+/// as [`schedule_block_tick`].
+pub fn schedule_fluid_tick(
+    ticks: &mut sunrise_world::level::Ticks,
+    game_time: i64,
+    [x, y, z]: [i32; 3],
+    fluid: sunrise_world::fluid::FluidKind,
+    delay: i32,
+    priority: mod_api::TickPriority,
+) -> bool {
+    let pos = sunrise_core::position::BlockPos::new(x, y, z);
+    ticks.schedule_fluid_with_priority(game_time, pos, fluid, delay, engine_tick_priority(priority))
+        != sunrise_core::ticks::ScheduleResult::MissingChunk
+}
 #[allow(unused_imports)]
 pub use super::native_ground::alter_ground;
 #[allow(unused_imports)]
@@ -157,6 +199,11 @@ pub mod recipe_inputs;
 /// command-registry order, then the enchantment keys in the loaded registry's order.
 /// Both tables load together, so one call keeps the two orderings from drifting.
 pub fn resolve_item_registry(items: &sunrise_items::items::Items) -> Result<(), String> {
+    resolve_item_keys(items)?;
+    resolve_enchantment_registry(items)
+}
+
+pub(super) fn resolve_item_keys(items: &sunrise_items::items::Items) -> Result<(), String> {
     mod_api::__private::resolve_items(items.registry_order.iter().map(|id| &**id)).map_err(
         |errors| {
             errors
@@ -165,8 +212,7 @@ pub fn resolve_item_registry(items: &sunrise_items::items::Items) -> Result<(), 
                 .collect::<Vec<_>>()
                 .join("\n")
         },
-    )?;
-    resolve_enchantment_registry(items)
+    )
 }
 
 /// Publish the loaded enchantment registry's keys in `RegistryDataLoader`'s order,
@@ -184,7 +230,9 @@ pub fn resolve_block_definitions(
     resolve_block_definitions_with_role(registry, None)
 }
 
-/// [`resolve_block_definitions`], restricting block-entity ticker selectors to `role`'s logical side.
+/// [`resolve_block_definitions`] for a process of `role`. The block-entity ticker bake covers both
+/// logical sides wherever a client can host an integrated server, and only the server on a
+/// dedicated one.
 pub fn resolve_block_definitions_for_role(
     registry: &sunrise_world::registry::BlockRegistry,
     role: crate::game::execution_role::ExecutionRole,
@@ -996,15 +1044,27 @@ pub fn encode_stack(value: &ApiStack, item: Arc<str>) -> Result<EngineStack, Sta
 
 /// Decode the record's component overrides without changing their saved keys.
 pub fn decode_stack_record(value: &ApiStack, item: Arc<str>) -> EngineStack {
-    let mut patch = value.components().map(|patch| patch.as_nbt().clone());
-    // Let the existing component codec preserve explicit zero versus prototype inheritance.
-    if value.damage_component() == Some(0) {
-        patch
-            .get_or_insert_with(Default::default)
-            .insert(JavaString::from("minecraft:damage"), Tag::Int(0));
+    if value.components().is_none() && value.damage_component() != Some(0) {
+        return EngineStack {
+            item,
+            count: value.count(),
+            damage: value.damage(),
+            extra: None,
+        };
     }
-    let patch = patch.map(Tag::Compound);
-    let (_, extra) = sunrise_items::item_data::decode_components(patch.as_ref());
+    let (_, extra) = if value.damage_component() == Some(0) {
+        let mut patch = value
+            .components()
+            .map(|patch| patch.as_nbt().clone())
+            .unwrap_or_default();
+        // Let the existing component codec preserve explicit zero versus prototype inheritance.
+        patch.insert(JavaString::from("minecraft:damage"), Tag::Int(0));
+        sunrise_items::item_data::decode_components_compound(&patch)
+    } else if let Some(patch) = value.components() {
+        sunrise_items::item_data::decode_components_compound(patch.as_nbt())
+    } else {
+        (0, None)
+    };
     EngineStack {
         item,
         count: value.count(),
@@ -2200,7 +2260,10 @@ pub mod stack_limit_tests {
     fn active_registry_limits_survive_world_replacement_and_owner_drop() {
         fn catalog_with(maximum: u32) -> Items {
             let mut items = catalog();
-            items.items.get_mut("minecraft:stick").unwrap().max_stack = maximum;
+            Arc::make_mut(&mut items.items)
+                .get_mut("minecraft:stick")
+                .unwrap()
+                .max_stack = maximum;
             items
         }
 

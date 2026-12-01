@@ -66,7 +66,7 @@ impl ServerGame<'_> {
         }
         let mut near = Vec::new();
         if !self.mobs_in_pass(area, &mut near) {
-            near.extend(0..self.common.mobs.len() as u32);
+            near.extend(0..self.common.entities.mobs.len() as u32);
         }
         let level = SulfurLevel::new(
             &self.common.world,
@@ -76,13 +76,13 @@ impl ServerGame<'_> {
         // The gas reads blocks only, so the mobs it reaches can be found
         // before any gets its effect.
         near.retain(|&j| {
-            let mob = &self.common.mobs[j as usize];
+            let mob = &self.common.entities.mobs[j as usize];
             mob.alive()
                 && mob.bounds().intersects(area)
                 && can_be_reached_by_noxious_gas(
                     &level,
                     source,
-                    [mob.position.x, mob.eye_y(), mob.position.z],
+                    [mob.core.position.x, mob.eye_y(), mob.core.position.z],
                 )
         });
         if near.is_empty() {
@@ -90,7 +90,7 @@ impl ServerGame<'_> {
         }
         let reached: Vec<_> = near
             .into_iter()
-            .map(|j| self.common.mobs[j as usize].id)
+            .map(|j| self.common.entities.mobs[j as usize].core.id)
             .collect();
         for id in reached {
             let mut nausea = EffectInstance::new("nausea", EFFECT_DURATION_IN_TICKS, 0);
@@ -110,7 +110,8 @@ impl ServerGame<'_> {
         let Some(pass) = self.server.pass_mobs.as_mut() else {
             return false;
         };
-        pass.grid_for(&self.common.mobs).candidates(area, out)
+        pass.grid_for(&self.common.entities.mobs)
+            .candidates(area, out)
     }
 
     /// `PotentSulfurBlockEntity.applyNauseaEffect` on the player acting (a
@@ -232,17 +233,17 @@ impl ServerGame<'_> {
         let push = f64::from(0.2f32);
         let mut near = Vec::new();
         if !self.mobs_in_pass(area, &mut near) {
-            near.extend(0..self.common.mobs.len() as u32);
+            near.extend(0..self.common.entities.mobs.len() as u32);
         }
         near.retain(|&j| {
-            let m = &self.common.mobs[j as usize];
+            let m = &self.common.entities.mobs[j as usize];
             m.alive() && m.bounds().intersects(area)
         });
         let tags = self.items().entity_type_tags.clone();
         for &j in &near {
-            let mob = &mut self.common.mobs[j as usize];
+            let mob = &mut self.common.entities.mobs[j as usize];
             // Entity.checkFallDistanceAccumulation.
-            if mob.velocity.y > -0.5 && mob.fall_distance > 1.0 {
+            if mob.core.velocity.y > -0.5 && mob.fall_distance > 1.0 {
                 mob.fall_distance = 1.0;
             }
             if !mob.extra.passenger
@@ -250,53 +251,55 @@ impl ServerGame<'_> {
                     mob.kind.flags.entity_tag_slot,
                     sunrise_items::items::EntityTypeTags::NOT_AFFECTED_BY_GEYSERS,
                 )
-                && mob.velocity.y < limit
+                && mob.core.velocity.y < limit
             {
-                mob.velocity.y += push;
+                mob.core.velocity.y += push;
             }
         }
         // A push changes velocities, not boxes: the grid still holds.
         if !near.is_empty()
             && let Some(pass) = self.server.pass_mobs.as_mut()
         {
-            pass.wrote(&self.common.mobs);
+            pass.wrote(&self.common.entities.mobs);
         }
         for item in self
             .common
+            .entities
             .dropped
             .iter_mut()
             .filter(|i| i.bounds().intersects(area))
         {
-            if item.velocity.y < limit {
-                item.velocity.y += push;
+            if item.core.velocity.y < limit {
+                item.core.velocity.y += push;
             }
         }
         for tnt in self
             .common
+            .entities
             .tnts
             .iter_mut()
             .filter(|t| t.bounds().intersects(area))
         {
-            if tnt.velocity.y < limit {
-                tnt.velocity.y += push;
+            if tnt.core.velocity.y < limit {
+                tnt.core.velocity.y += push;
             }
         }
         // Every entity in the column is launched (`getEntitiesOfClass(Entity.class)`):
         // a projectile in flight or at rest, a boat and a minecart too.
-        self.common.creatures.projectiles.for_each_mut(|p| {
-            if p.bounds().intersects(area) && p.velocity.y < limit {
-                p.velocity.y += push;
+        self.common.entities.projectiles.for_each_mut(|p| {
+            if p.bounds().intersects(area) && p.core.velocity.y < limit {
+                p.core.velocity.y += push;
                 p.needs_sync = true;
             }
         });
-        self.common.boats.for_each_mut(|boat| {
-            if boat.bounds().intersects(area) && boat.velocity.y < limit {
-                boat.velocity.y += push;
+        self.common.entities.boats.for_each_mut(|boat| {
+            if boat.bounds().intersects(area) && boat.core.velocity.y < limit {
+                boat.core.velocity.y += push;
             }
         });
-        self.common.carts.for_each_mut(|cart| {
-            if cart.bounds().intersects(area) && cart.velocity.y < limit {
-                cart.velocity.y += push;
+        self.common.entities.carts.for_each_mut(|cart| {
+            if cart.bounds().intersects(area) && cart.core.velocity.y < limit {
+                cart.core.velocity.y += push;
             }
         });
     }

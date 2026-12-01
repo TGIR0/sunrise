@@ -15,6 +15,7 @@ const BIN: &str = "bin";
 pub(super) struct Options<'a> {
     pub on_mod: &'a dyn Fn(&str, usize, usize),
     pub check_only: bool,
+    pub stderr: super::CompilerStderr,
 }
 
 /// Compile the mods in dependency order against API metadata and the runtime's dynamic
@@ -29,7 +30,7 @@ pub(super) fn compile(
     declared: &[Vec<dependencies::Dependency>],
     resolution: &dependencies::Resolution,
     options: Options<'_>,
-) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
+) -> Result<Option<(PathBuf, Vec<PathBuf>, Vec<(PathBuf, PathBuf)>)>, String> {
     let (runtime, api) = (package.runtime.as_path(), package.api.as_path());
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let deps = api.join("deps");
@@ -37,29 +38,44 @@ pub(super) fn compile(
     let runtime_deps = runtime.join("deps");
     let search =
         |edition: &str| prebuilt::rustc_with(rust, &[&deps, &host, &runtime_deps, out], edition);
-    let mut libraries = HashMap::new();
+    let mut libraries: HashMap<String, PathBuf> = HashMap::new();
     for (package, name) in PACKAGES {
         if package != INTERNALS_PACKAGE {
-            libraries.insert(name, prebuilt::library(&runtime_deps, name)?);
+            libraries.insert(name.to_owned(), prebuilt::library(&runtime_deps, name)?);
         }
     }
-    libraries.insert("mod_vocab", prebuilt::library(&runtime_deps, "mod_vocab")?);
+    libraries.insert(
+        "mod_vocab".to_owned(),
+        prebuilt::library(&runtime_deps, "mod_vocab")?,
+    );
+    for builtin in &sdk.builtin_libraries {
+        libraries.insert(
+            builtin.krate.clone(),
+            prebuilt::library(&runtime_deps, &builtin.krate)?,
+        );
+    }
     let mut rlibs: HashMap<&str, PathBuf> = HashMap::new();
     let mut identities = crate::library_record::Identities::default();
+    prebuilt::validate_and_seed_builtins(
+        sdk,
+        projects,
+        &resolution.order,
+        &libraries,
+        &mut identities,
+    )?;
     for (n, &index) in resolution.order.iter().enumerate() {
         let project = &projects[index];
         let manifest = &project.bundle.manifest;
         (options.on_mod)(&manifest.id, n + 1, resolution.order.len());
         let source = crate::source_digest(project.bundle)
             .ok_or(crate::host::tr("Could not hash native mod inputs"))?;
+        let linked = prebuilt::linked_dependency_ids(&declared[index], project, sdk);
         let identity = identities.next(
             sdk.commit(),
             &manifest.id,
             &manifest.version.to_string(),
             &source,
-            declared[index]
-                .iter()
-                .map(|dependency| dependency.id.as_str()),
+            linked.iter().copied(),
         );
         let (rlib, _) = prebuilt::compile_mod(
             project,
@@ -77,15 +93,23 @@ pub(super) fn compile(
             &identities,
             &source,
             options.check_only,
+            options.stderr,
         )?;
         rlibs.insert(project.bundle.manifest.id.as_str(), rlib);
     }
     if options.check_only {
         return Ok(None);
     }
-    let mut installed = prebuilt::runtime_libraries(rust, sdk, runtime)?;
+    let prebuilt::RuntimeFiles {
+        libraries: mut installed,
+        packages,
+    } = prebuilt::runtime_files(rust, sdk, runtime)?;
     for &index in &resolution.order {
         installed.push(rlibs[projects[index].bundle.manifest.id.as_str()].clone());
     }
-    Ok(Some((runtime.join(BIN).join(crate::CLIENT), installed)))
+    Ok(Some((
+        runtime.join(BIN).join(crate::CLIENT),
+        installed,
+        packages,
+    )))
 }

@@ -1,5 +1,5 @@
 # The daily GPU tests of sunrise-client-render (README.md).
-# Rows: PACKAGE TEST TARGET daily gpu, sorted; tools/ci/move_to_daily.py writes them.
+# Rows: PACKAGE TEST TARGET daily REASON, sorted; tools/ci/move_to_daily.py writes them.
 sunrise-client-render gfx::animate::tests::copied_layers_match_the_cpu_chains_every_tick lib daily gpu
 sunrise-client-render gfx::animate::tests::gpu_layers_match_the_cpu_chains_every_tick lib daily gpu
 sunrise-client-render gfx::animate::tests::inactive_sprites_are_skipped_by_collect lib daily gpu
@@ -22,6 +22,7 @@ sunrise-client-render gfx::celestial::tests::a_soft_edged_sun_fades_into_the_sky
 sunrise-client-render gfx::celestial::tests::on_a_brighter_display_only_the_disc_follows_its_peak lib daily gpu
 sunrise-client-render gfx::celestial::tests::only_the_suns_quad_takes_the_suns_passes lib daily gpu
 sunrise-client-render gfx::celestial::tests::the_halo_and_the_moon_add_as_before_below_the_peak lib daily gpu
+sunrise-client-render gfx::celestial::tests::the_suns_disc_leaves_the_frame_opaque_without_hdr_output lib daily gpu
 sunrise-client-render gfx::celestial::tests::the_suns_disc_shows_vanillas_colour_with_white_at_the_peak lib daily gpu
 sunrise-client-render gfx::core_clouds::tests::linear_light_links_the_required_programs_before_suppressing_the_draw lib daily gpu
 sunrise-client-render gfx::core_lines::tests::a_pack_block_bigger_than_vanillas_draws lib daily gpu
@@ -50,7 +51,7 @@ sunrise-client-render gfx::gpu_culling::tests::the_count_draws_draw_each_kept_se
 sunrise-client-render gfx::gpu_culling::tests::the_gpu_draws_what_the_integer_test_keeps lib daily gpu
 sunrise-client-render gfx::gpu_culling::tests::the_statistics_come_back_with_their_frame lib daily gpu
 sunrise-client-render gfx::hdr::dither_tests::a_slow_gradient_gets_grain_instead_of_bands_on_hdr10 lib daily gpu
-sunrise-client-render gfx::hdr::dither_tests::hdr10s_dither_keeps_both_ends_exact_and_leans_to_them_in_their_last_code lib daily gpu
+sunrise-client-render gfx::hdr::dither_tests::hdr10s_dither_keeps_both_ends_exact_and_leans_to_them_in_their_last_code lib daily hardware-gpu
 sunrise-client-render gfx::hdr::dither_tests::scrgb_and_screenshots_get_no_dither lib daily gpu
 sunrise-client-render gfx::hdr::tests::a_scaled_screenshot_shoots_at_its_size_and_leaves_the_window_its_own_targets lib daily gpu
 sunrise-client-render gfx::hdr::tests::a_switched_encoding_keeps_the_tuning_and_shows_the_same_light lib daily gpu

@@ -142,6 +142,7 @@ fn expected() -> Capture {
             ],
         }],
         slow_history: vec![SlowEvent {
+            cpu_unmeasured: false,
             side: SERVER,
             t: -2.0,
             unit: Unit::Tick as i32,
@@ -149,6 +150,7 @@ fn expected() -> Capture {
             wall_ms: 260.0,
             cpu_ms: 250.5,
             top: vec![SpanCost {
+                cpu_unmeasured: false,
                 name: 1,
                 wall_ms: 240.0,
                 cpu_ms: 236.0,
@@ -210,6 +212,7 @@ fn expected() -> Capture {
             values: vec![42.0],
         }],
         slow: vec![SlowEvent {
+            cpu_unmeasured: false,
             side: SERVER,
             t: 2.0,
             unit: Unit::Tick as i32,
@@ -218,12 +221,14 @@ fn expected() -> Capture {
             cpu_ms: 290.0,
             top: vec![
                 SpanCost {
+                    cpu_unmeasured: false,
                     name: 1,
                     wall_ms: 300.0,
                     cpu_ms: 280.0,
                     depth: 0,
                 },
                 SpanCost {
+                    cpu_unmeasured: false,
                     name: 1,
                     wall_ms: 120.0,
                     cpu_ms: 118.0,

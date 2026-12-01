@@ -50,7 +50,7 @@ fn with_game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
         .unwrap();
     assert!(game.run_command("forceload add 0 0"));
     assert!(game.run_command("difficulty normal"));
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)));
     game.creative = true;
     test(&mut game);
 }
@@ -58,9 +58,10 @@ fn with_game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
 /// (`invulnerableTime`, `lastHurt`).
 fn pig(game: &sunrise_gameplay::game::ServerGame<'_>, n: i32) -> (f32, i32, f32) {
     let m = game
+        .entities
         .mobs
         .iter()
-        .find(|m| game.persist.uuid_of(m.id) == Some([0, 248, 0, n]))
+        .find(|m| game.persist.uuid_of(m.core.id) == Some([0, 248, 0, n]))
         .unwrap();
     (m.health, m.invulnerable, m.last_hurt)
 }

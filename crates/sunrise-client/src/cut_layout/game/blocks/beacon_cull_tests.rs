@@ -1,6 +1,7 @@
 //! `BeaconRenderer.shouldRender`: a beam draws inside the effective render distance, and leaves with its column.
 use std::sync::Arc;
 use sunrise_client::{audio::Audio, settings::Settings};
+#[cfg(test)]
 use sunrise_level::{
     chunk::Chunk,
     containers::{Beacon, BlockEntity},
@@ -11,6 +12,7 @@ use {
     sunrise_gameplay_common::game::resource_load::Progress,
 };
 
+#[cfg(test)]
 fn game<'a>(
     resources: &'a mut Option<Arc<sunrise_gameplay_common::game::Resources>>,
 ) -> sunrise_client_gameplay::game::ClientGame<'a> {
@@ -82,6 +84,7 @@ pub(crate) fn game_as_client<'a>(
 }
 
 /// The vertices `beacon_geometry` writes for a camera at (0.5, 70, 0.5).
+#[cfg(test)]
 fn beam_vertices(game: &mut sunrise_client_gameplay::game::ClientGame<'_>) -> usize {
     let mut out = Vec::new();
     game.beacon_geometry(glam::DVec3::new(0.5, 70.0, 0.5), 0.0, &mut out);
@@ -96,11 +99,6 @@ fn a_beam_draws_inside_the_render_distance_only_and_leaves_with_its_column() {
     // The streaming radius keeps a chunk past the render distance, as a server's view distance can.
     game.client.settings.render_distance = 4;
     game.client.streaming.radius = 5;
-    game.client.settings.sunrise.lod_distance = 256;
-    game.client.lod.0 = Some(sunrise_client::lod::Lod::new(
-        game.client.streaming.lod_source(),
-        game.worker_context(),
-    ));
     let beacon = || {
         BlockEntity::Beacon(Box::new(Beacon {
             levels: 1,
@@ -123,7 +121,7 @@ fn a_beam_draws_inside_the_render_distance_only_and_leaves_with_its_column() {
         both,
         "the one at 64 blocks is culled"
     );
-    // Unloaded with its far terrain kept, the beam goes though the camera is in range.
+    // With its column unloaded, the beam goes though the camera is in range.
     let mut gone = [(3, 0)].into_iter().collect();
     game.forget_remote_columns(&mut gone, true);
     assert_eq!(

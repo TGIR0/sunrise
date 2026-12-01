@@ -73,9 +73,10 @@ impl crate::game::ServerGame<'_> {
             let dimension = self.common.dim.id().to_owned();
             let entities: Vec<_> = self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .map(|mob| (mob.id, mob.kind.id.clone()))
+                .map(|mob| (mob.core.id, mob.kind.id.clone()))
                 .collect();
             measure(recorder, &entity_tick, || {
                 for call in 0..CALLS as usize {

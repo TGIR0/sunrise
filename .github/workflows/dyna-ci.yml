@@ -446,6 +446,16 @@ jobs:
           if [ "$status_native" -ne 0 ] || [ "$status_server" -ne 0 ]; then
             exit 1
           fi
+      # The vanilla game the parity harnesses build and test: sound, no extras. Its flags are
+      # tools/lab.py's VANILLA_GAME, the harnesses' own. In the server lint's target folder, after it: the two builds
+      # differ only in sound.
+      - name: Lint the vanilla game without Sunrise's extras
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (needs.changes.outputs.rust_required != 'false') }}
+        id: vanilla-lint
+        run: |
+          vanilla=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import lab; print(" ".join(lab.VANILLA_GAME))')
+          python3 tools/ci/check_warnings.py cargo clippy $JOBS --keep-going --target-dir target/server-lint \
+            -p sunrise-game --all-targets $vanilla
       # The full boundary audit: the mod API's generated signatures (mod_api_generated*.rs, written by sunrise-mod-vocab's
       # build script during the lint above), which the source-only check cannot see. Only Cargo's build-script outputs
       # are scanned: the persistent target holds far more.
@@ -786,6 +796,10 @@ jobs:
     # finishes in 8 to 11 minutes, so eight CPUs only took a large slot from the gate's compiling jobs.
     runs-on: ${{ needs.changes.outputs.heavy == 'false' && 'ubuntu-latest' || needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.trusted != 'true' && 'ubuntu-latest' || needs.changes.outputs.self_hosted == 'true' && 'dyna-medium' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && fromJSON('["self-hosted", "linux", "playsunrise-ci"]') || needs.changes.outputs.hosted_label || 'ubuntu-latest' }}
     timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 20 || 45 }}
+    # pull-requests: read is for reading the live pull request body in `Launcher mirrors`; no write scope.
+    permissions:
+      contents: read
+      pull-requests: read
     # Use verify's hidden-GPU environment so a stray plain GPU test fails instead of silently skipping.
     env:
       VK_ICD_FILENAMES: /nonexistent/no-vulkan-in-verify.json
@@ -849,15 +863,43 @@ jobs:
       - name: Check generated extension tag catalog
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 tools/ci/surface_extension_tags.py --check
-      # The launcher's copies of game crates move only when the pull request says which copy must follow.
+      # Dyna's runner image has no GitHub CLI; the launcher mirror check below reads the pull request with it.
+      - name: GitHub CLI for the launcher mirror check
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && github.event_name == 'pull_request' }}
+        run: bash tools/ci/ensure_gh.sh
+      # The launcher's copies of game crates move only when the pull request says which copy must follow. A pull
+      # request's body is read live from the API, never from the event file, which keeps the body as it was at the
+      # push: editing the body then re-running the job decides, with no new push. A body that cannot be read fails the
+      # step; it never falls back to the event's. The body is only data, written to a file and read by the check.
       - name: Launcher mirrors
         id: launcher_mirrors
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
+          GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ -n "$BASE_SHA" ]; then
-            python3 tools/ci/check_launcher_mirrors.py --base "$BASE_SHA" --event "$GITHUB_EVENT_PATH"
+            response="$RUNNER_TEMP/launcher-mirrors-pull-request.json"
+            body="$RUNNER_TEMP/launcher-mirrors-pull-request-body.md"
+            if ! gh api "repos/$GITHUB_REPOSITORY/pulls/${PR_NUMBER:?}" > "$response"; then
+              echo "::error::Could not read pull request #$PR_NUMBER from the GitHub API, so its launcher-mirror: line cannot be checked. Re-run the job."
+              exit 1
+            fi
+            # A pull request with no description has `"body": null`: an empty body, not a failure.
+            if ! python3 - "$response" "$body" <<'PY'
+          import json, sys
+          from pathlib import Path
+          text = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["body"]
+          if text is not None and not isinstance(text, str):
+              raise SystemExit("the pull request body is not text")
+          Path(sys.argv[2]).write_text(text or "", encoding="utf-8")
+          PY
+            then
+              echo "::error::The GitHub API's answer for pull request #$PR_NUMBER has no readable body, so its launcher-mirror: line cannot be checked. Re-run the job."
+              exit 1
+            fi
+            python3 tools/ci/check_launcher_mirrors.py --base "$BASE_SHA" --pull-request-merge --pr-body-file "$body"
           else
             python3 tools/ci/check_launcher_mirrors.py
           fi
@@ -911,7 +953,9 @@ jobs:
       - name: Ignored-test policy files read cleanly
         id: ignored_test_policy_files_read_cleanly
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 tools/ci/check_ignored_test_rows.py
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/ci/check_ignored_test_rows.py ${BASE_SHA:+--base "$BASE_SHA" --pull-request-merge}
       # Modules are plain mod items: a file under a crate's src/ that nothing declares is never compiled.
       - name: Every crate source file is compiled
         id: every_crate_source_file_is_compiled
@@ -924,7 +968,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 tools/ci/check_port_map_paths.py ${BASE_SHA:+--base "$BASE_SHA"}
+        run: python3 tools/ci/check_port_map_paths.py ${BASE_SHA:+--base "$BASE_SHA" --pull-request-merge}
       - name: Fetch locked Cargo dependencies for the vanilla build check
         id: extras_fetch
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.rust_required != 'false' }}
@@ -953,7 +997,7 @@ jobs:
         id: test_reruns_select_ignored_tests_too
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 tools/ci/reexec_include_ignored.py --check
-      # The nested workspaces (telemetry server, registry and probes) take game crates by path: a crate that
+      # The nested workspaces (telemetry server and probes) take game crates by path: a crate that
       # gains a dependency must refresh their own Cargo.lock too, or their --locked builds refuse after merge.
       - name: Nested workspaces' lockfiles are current
         id: nested_workspaces_lockfiles_are_current

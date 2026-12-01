@@ -121,6 +121,10 @@ fn link(url: &str) -> Text {
     )
 }
 
+pub fn samples_missing() -> Notice {
+    say(tr("sunrise.perf.samples_missing", &[]))
+}
+
 pub fn started(side: Option<ProfileSide>) -> Notice {
     let key = match side {
         None => "sunrise.perf.started",
@@ -128,6 +132,10 @@ pub fn started(side: Option<ProfileSide>) -> Notice {
         Some(ProfileSide::Server) => "sunrise.perf.started.server",
     };
     say(tr(key, &[stop()]))
+}
+
+pub fn rttime_wall_only() -> Notice {
+    say(tr("sunrise.perf.rttime_wall_only", &[]))
 }
 
 /// The answer to a status, a start while one runs, and (idle) a stop or mark with nothing to stop.

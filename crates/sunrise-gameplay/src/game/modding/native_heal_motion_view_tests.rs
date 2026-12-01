@@ -154,7 +154,7 @@ fn with_probe(test: impl FnOnce(&mut ServerGame<'_>, &Mutex<Vec<Seen>>)) {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
             bind_local_player(game, 7, 7);
             game.set_game_mode(GameMode::Survival);
             test(game, &seen);
@@ -372,7 +372,12 @@ fn motion_values() {
         add(game, zombie, "minecraft:weakness", 200, 0);
         let jump = {
             let w = game.mob_world_base(&[]);
-            let m = game.mobs.iter().find(|m| m.id == zombie).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == zombie)
+                .unwrap();
             m.jump_power(&w)
         };
         assert_eq!(jump, 0.26);

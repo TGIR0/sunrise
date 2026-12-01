@@ -1,8 +1,8 @@
 //! Load-scoped registration and per-candidate condition lookup.
 use crate::game::native_registry_entries::load_registry_tags;
 use mod_api::__private::game::{
-    CallbackOwner, DatapackCandidateBuilder, RegistrationContextNew, datapack_entry_id,
-    datapack_registry_directory, decode_datapack_entry, valid_namespaced,
+    CallbackOwner, DatapackCandidateBuilder, datapack_entry_id, datapack_registry_directory,
+    decode_datapack_entry, valid_namespaced,
 };
 use mod_api::__private::{NoVanillaValueDecoder, VanillaValueDecoder};
 use mod_api::{
@@ -13,6 +13,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
+use sunrise_core::graph::strongly_connected_components;
 use sunrise_level::datapack::RegistryFiles;
 use sunrise_world::{
     conditions::{ConditionProgress, LoadConditions},
@@ -29,7 +30,7 @@ impl crate::game::CommonGame<'_> {
         self.protect_condition_root();
         self.mods.load_condition_candidate = None;
         let inventory = sunrise_mod_package::enabled::EnabledMods::read(&self.options.resources)?;
-        self.mods.load_condition_candidate = Some(conditions_for_mods(&self.mods, &inventory)?);
+        self.mods.load_condition_candidate = Some(conditions_for_mods(&self.mods, &inventory));
         self.stage_enabled_inventory()
     }
 
@@ -54,7 +55,7 @@ impl crate::game::CommonGame<'_> {
     ) -> std::result::Result<sunrise_world::conditions::LoadConditions, String> {
         let inventory = sunrise_mod_package::enabled::EnabledMods::read(&self.options.resources)
             .map_err(|error| error.to_string())?;
-        conditions_for_mods(&self.mods, &inventory)
+        Ok(conditions_for_mods(&self.mods, &inventory))
     }
 
     /// Stage the enabled packs’ actual winners before readers use their holders.
@@ -309,7 +310,8 @@ fn admit_datapack_registries(
             bound_any = true;
         }
         if !bound_any {
-            let component = registry_components(&dependencies)
+            // Resolve a blocked dependency component before its consumers.
+            let component = strongly_connected_components(&dependencies)
                 .into_iter()
                 .rev()
                 .find(|members| !dependencies[members[0]].is_empty())
@@ -331,44 +333,15 @@ fn admit_datapack_registries(
         .map_err(|error| format_datapack_error(&error))
 }
 
-fn builtin_command_registries(
-    root: &std::path::Path,
-) -> BTreeMap<String, std::collections::BTreeSet<String>> {
-    let export: serde_json::Value = std::fs::read(root.join("command-registries.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    export["by_registry"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(registry, entry)| {
-            let ids = entry["ids"].as_array().into_iter().flatten();
-            let ids = ids.filter_map(serde_json::Value::as_str).map(str::to_owned);
-            (registry.clone(), ids.collect())
-        })
-        .collect()
-}
-
-/// Static built-in registries whose tags are bound before `WORLD_REGISTRIES` /
-/// `DIMENSION_REGISTRIES` load (`WorldLoader.java.patch` lines 43, 51 `staticLayerTags`).
-const WORLDGEN_STATIC_TAG_REGISTRIES: [&str; 6] = [
-    "block",
-    "item",
-    "fluid",
-    "entity_type",
-    "game_event",
-    "villager_profession",
-];
-
 /// Builds the `LoadConditions` used by worldgen and dimension pack loaders
-/// (`RegistryDataLoader.WORLD_REGISTRIES` / `DIMENSION_REGISTRIES`).
+/// (`RegistryDataLoader.WORLD_REGISTRIES` / `DIMENSION_REGISTRIES`), sharing
+/// `sunrise_sim::lan::data::bind_static_layer` with content-root materialization and staged
+/// world entry (with `FeatureFlags.VANILLA_SET`).
 pub fn worldgen_load_conditions(
     base: &sunrise_world::conditions::LoadConditions,
     resources: &std::path::Path,
     packs: &[&sunrise_level::datapack::DataPack],
-) -> sunrise_world::conditions::LoadConditions {
-    let registries = builtin_command_registries(resources);
+) -> sunrise_game_data::Result<sunrise_world::conditions::LoadConditions> {
     let mut pack_tag_files: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
     for pack in packs {
         if pack.id == "vanilla" {
@@ -381,21 +354,15 @@ pub fn worldgen_load_conditions(
             let Some((ns, rest)) = rest.split_once('/') else {
                 continue;
             };
-            let Some(after_tags) = rest.strip_prefix("tags/") else {
-                continue;
-            };
-            let Some((kind, path)) = after_tags.split_once('/') else {
-                continue;
-            };
-            if !WORLDGEN_STATIC_TAG_REGISTRIES.contains(&kind) {
-                continue;
-            }
-            let Some(path) = path.strip_suffix(".json") else {
+            let Some(rel) = rest
+                .strip_prefix("tags/")
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
                 continue;
             };
             if let Some(bytes) = pack.read(&file) {
                 pack_tag_files
-                    .entry(format!("tags/{ns}:{kind}/{path}"))
+                    .entry(format!("tags/{ns}:{rel}"))
                     .or_default()
                     .push(bytes);
             }
@@ -407,130 +374,60 @@ pub fn worldgen_load_conditions(
         files: &files,
         ..sunrise_world::loot::PackOverlay::default()
     };
-    let builtin_ids = sunrise_world::tag_layers::builtin_ids(resources).unwrap_or_default();
-    let mut bound_tags: Vec<(String, Vec<(String, bool)>)> = Vec::new();
-    for kind in WORLDGEN_STATIC_TAG_REGISTRIES {
-        let ids = builtin_ids.get(kind);
-        if let Ok(loaded) = sunrise_world::tag_layers::load(resources, kind, &tag_overlay, |id| {
-            ids.is_none_or(|known| known.contains(id))
-        }) {
-            let tags: Vec<(String, bool)> = loaded
-                .into_iter()
-                .map(|(tag, members)| (tag, !members.is_empty()))
-                .collect();
-            bound_tags.push((format!("minecraft:{kind}"), tags));
-        }
-    }
-    base.clone()
-        .with_features(["minecraft:vanilla"])
-        .with_registries(
-            registries
-                .iter()
-                .map(|(registry, ids)| (registry.as_str(), ids.iter().map(String::as_str))),
-        )
-        .with_tags(bound_tags.iter().map(|(registry, tags)| {
-            (
-                registry.as_str(),
-                tags.iter().map(|(tag, held)| (tag.as_str(), *held)),
-            )
-        }))
-}
-
-/// Strongly connected components, consumers before their dependencies
-/// (Kosaraju's two traversals). Pack input controls the depth, so use explicit stacks.
-fn registry_components(dependencies: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
-    let mut consumers = vec![Vec::new(); dependencies.len()];
-    for (consumer, producers) in dependencies.iter().enumerate() {
-        for &producer in producers {
-            consumers[producer].push(consumer);
-        }
-    }
-    let mut seen = vec![false; dependencies.len()];
-    let mut finished = Vec::with_capacity(dependencies.len());
-    let mut stack = Vec::new();
-    for root in 0..dependencies.len() {
-        stack.push((root, false));
-        while let Some((index, leaving)) = stack.pop() {
-            if leaving {
-                finished.push(index);
-            } else if !std::mem::replace(&mut seen[index], true) {
-                stack.push((index, true));
-                stack.extend(
-                    dependencies[index]
-                        .iter()
-                        .map(|&producer| (producer, false)),
-                );
-            }
-        }
-    }
-    seen.fill(false);
-    let mut components = Vec::new();
-    let mut stack = Vec::new();
-    for root in finished.into_iter().rev() {
-        if seen[root] {
-            continue;
-        }
-        let mut component = Vec::new();
-        stack.push(root);
-        while let Some(index) = stack.pop() {
-            if !std::mem::replace(&mut seen[index], true) {
-                component.push(index);
-                stack.extend(consumers[index].iter().copied());
-            }
-        }
-        components.push(component);
-    }
-    components
+    let static_view = sunrise_sim::lan::data::bind_static_layer(
+        resources,
+        &tag_overlay,
+        std::iter::empty::<(&str, std::iter::Empty<(&str, bool)>)>(),
+    )?;
+    Ok(static_view.apply_to(&base.clone().with_features(["minecraft:vanilla"])))
 }
 
 pub fn conditions_for_mods(
     sources: &super::mods::ModsState,
     inventory: &sunrise_mod_package::enabled::EnabledMods,
-) -> Result<sunrise_world::conditions::LoadConditions, String> {
+) -> sunrise_world::conditions::LoadConditions {
     if let Some(candidate) = &sources.load_condition_candidate {
-        return Ok(candidate.with_mod_inventory(inventory.server_ids()));
+        return candidate.with_mod_inventory(inventory.server_ids());
     }
     let table = sources
         .load_conditions
         .get_or_init(|| {
-            let mut registrar = mod_api::LoadConditionDeclarations::new(
-                sunrise_world::conditions::is_builtin_condition,
-            );
-            crate::game::native_hooks::native_register_load_conditions(
-                &mod_api::RegistrationContext::new(),
-                &mut registrar,
-            );
-            let entries = registrar.finish().map_err(|error| error.message)?;
-            // Every candidate shares the owner of each retained registration.
-            Ok(Arc::new(
-                entries
-                    .into_iter()
-                    .map(|(id, (owner, handler))| (id, (CallbackOwner::for_mod(owner), handler)))
-                    .collect(),
-            ))
-        })
-        .clone()?;
-    let conditions = sunrise_world::conditions::LoadConditions::new(inventory.server_ids());
-    Ok(
-        conditions.with_lookup(table.iter().map(|(id, (owner, handler))| {
-            let name = id.to_string();
-            let enabled = sources.code_owner_enabled(owner.id());
-            let owner = owner.clone();
-            let handler = handler.clone();
-            (name.clone(), move |args: &serde_json::Value| {
-                if !enabled {
-                    return Ok(false);
-                }
-                // The evaluator passes the arguments without the key that named the condition.
-                owner
-                    .call("load condition", "test_load_condition", || {
-                        handler.test(args)
+            // Every candidate shares the owner of each startup-frozen load condition.
+            Arc::new(
+                mod_api::__private::installed_load_conditions()
+                    .iter()
+                    .map(|entry| {
+                        (
+                            entry.id.clone(),
+                            (
+                                CallbackOwner::for_mod(entry.owner_mod),
+                                entry.condition.clone(),
+                            ),
+                        )
                     })
-                    .map_err(|reason| format!("condition {name}: {reason}"))?
-                    .map_err(|error| format!("condition {name}: mod {}: {error}", owner.id()))
-            })
-        })),
-    )
+                    .collect(),
+            )
+        })
+        .clone();
+    let conditions = sunrise_world::conditions::LoadConditions::new(inventory.server_ids());
+    conditions.with_lookup(table.iter().map(|(id, (owner, handler))| {
+        let name = id.to_string();
+        let enabled = sources.code_owner_enabled(owner.id());
+        let owner = owner.clone();
+        let handler = handler.clone();
+        (name.clone(), move |args: &serde_json::Value| {
+            if !enabled {
+                return Ok(false);
+            }
+            // The evaluator passes the arguments without the key that named the condition.
+            owner
+                .call("load condition", "test_load_condition", || {
+                    handler.test(args)
+                })
+                .map_err(|reason| format!("condition {name}: {reason}"))?
+                .map_err(|error| format!("condition {name}: mod {}: {error}", owner.id()))
+        })
+    }))
 }
 
 pub(in crate::game) fn content_root_with_conditions(
@@ -541,8 +438,7 @@ pub(in crate::game) fn content_root_with_conditions(
     inventory: &sunrise_mod_package::enabled::EnabledMods,
     sources: &super::mods::ModsState,
 ) -> sunrise_game_data::Result<std::path::PathBuf> {
-    let conditions = conditions_for_mods(sources, inventory)?;
-    let conditions = worldgen_load_conditions(&conditions, root, &[]);
+    let conditions = conditions_for_mods(sources, inventory);
     sunrise_sim::mod_content::resource_root_with_conditions(
         root,
         jars,

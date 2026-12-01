@@ -42,6 +42,7 @@ pub fn server(children: &[&str], rows: &[Vec<f64>], profile: &str) -> Vec<Field>
         let root = row.iter().sum::<f64>() + 10.0;
         let per_block = |ms: f64| (ms * TICKS_PER_BLOCK) as f32;
         fields.push(Field::SpanBlock(SpanBlock {
+            cpu_unmeasured_rows: Vec::new(),
             side: SERVER,
             thread: id("tick"),
             block: block as u32,

@@ -1434,3 +1434,30 @@ fn the_screenshot_rule_covers_new_projects_new_versions_and_exempts_libraries() 
     update.kind = Kind::Modpack;
     assert!(screenshot_required(None, &update));
 }
+
+#[test]
+fn registry_refuses_sunrise_prefix_for_third_party_mods() {
+    let mut entry: Entry = toml::from_str(&hud_entry()).unwrap();
+    entry.id = "sunrise_fake".into();
+    let dir = std::env::temp_dir();
+    let src = Sources {
+        registry: &dir,
+        files: &dir,
+        release: super::super::FILE_HOST,
+        site: "https://x.test/",
+        generated: String::new(),
+        releases: None,
+        nightly: None,
+        binary_checks: None,
+    };
+    let errors = project(&entry, &src).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.contains("is reserved")),
+        "{errors:?}"
+    );
+    let field_errors = entry.check_fields();
+    assert!(
+        field_errors.iter().any(|e| e.contains("is reserved")),
+        "{field_errors:?}"
+    );
+}

@@ -147,7 +147,9 @@ fn two_mods_interoperate_through_c_convention_tags_and_all_ten_registries() {
     .unwrap();
 
     let sources = sunrise_gameplay_common::game::mods::ModsState {
-        native: Arc::new(Runtime::load(&dir.path().join("sunrise-client"), BUILT).unwrap()),
+        native: Arc::new(
+            Runtime::load_with_builtins(&dir.path().join("sunrise-client"), BUILT, &[]).unwrap(),
+        ),
         ..Default::default()
     };
     let seen = Arc::new(Mutex::new(None));

@@ -208,8 +208,10 @@ impl Default for WorldGeometry {
             white: [0.0; 2],
             lines: std::array::from_fn(|_| Vec::with_capacity(CAPACITY as usize)),
             quads: std::array::from_fn(|_| Vec::with_capacity(CAPACITY as usize * 4)),
-            pipeline_quads: Vec::with_capacity(CAPACITY as usize * 4),
-            pipeline_runs: Vec::with_capacity(CAPACITY as usize),
+            // Only mod pipelines fill these, so a vanilla session never does: they grow on a
+            // view's first mod draw and keep that capacity across views (#7432).
+            pipeline_quads: Vec::new(),
+            pipeline_runs: Vec::new(),
             pipeline_draws: Vec::new(),
             transient_vertices: Vec::new(),
             transient_indices: Vec::new(),
@@ -884,6 +886,11 @@ impl WorldGeometry {
             }),
         }
     }
+    /// OIT draws use the engine's OIT pipeline, not a linked shader-pack program.
+    pub fn is_oit_pass(&self) -> bool {
+        matches!(self.active, ActiveTarget::Oit)
+    }
+
     /// Append inline uniform or push-constant bytes into the active target's per-frame byte pool.
     pub fn push_inline_uniform(&mut self, bytes: &[u8]) -> std::ops::Range<usize> {
         let pool = match self.active {
@@ -1537,6 +1544,20 @@ mod tests {
                 draw.lines.each_ref().map(Vec::capacity),
                 draw.quads.each_ref().map(Vec::capacity)
             )
+        );
+    }
+
+    /// A new world geometry reserves nothing for mod pipeline geometry, which a vanilla
+    /// session never draws (#7432); the first mod draw allocates it.
+    #[test]
+    fn mod_pipeline_buffers_start_empty_until_a_mod_draws() {
+        let draw = WorldGeometry::default();
+        assert_eq!(
+            (
+                draw.pipeline_quads.capacity(),
+                draw.pipeline_runs.capacity()
+            ),
+            (0, 0)
         );
     }
 

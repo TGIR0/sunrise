@@ -238,11 +238,9 @@ impl crate::game::ClientGame<'_> {
         if !self.narrates() {
             return;
         }
-        let pad_focus = self.pad_focus_rect();
+        let focus = self.screen_focus_rect();
         let gui = self.gui_size();
-        self.client
-            .narration
-            .frame(gui, self.client.cursor, pad_focus);
+        self.client.narration.frame(gui, self.client.cursor, focus);
     }
     /// `hasNoEditboxFocused`'s opposite: the open screen's focus is an
     /// `EditBox` that `canConsumeInput`. The chat, command block, anvil

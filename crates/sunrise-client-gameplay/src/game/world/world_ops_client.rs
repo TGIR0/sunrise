@@ -73,10 +73,11 @@ impl crate::game::ClientGame<'_> {
             });
             let cart_boxes = self
                 .common
+                .entities
                 .carts
                 .iter()
                 .map(|c| {
-                    let p = c.position;
+                    let p = c.core.position;
                     (
                         [p.x - 0.49, p.y, p.z - 0.49],
                         [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -85,12 +86,18 @@ impl crate::game::ClientGame<'_> {
                 .collect();
             let arrow_boxes = self
                 .common
-                .creatures
+                .entities
                 .projectiles
                 .iter()
                 .filter(|p| p.arrow.is_some())
-                .map(|p| p.position)
-                .chain(self.common.tridents.iter().map(|t| t.position))
+                .map(|p| p.core.position)
+                .chain(
+                    self.common
+                        .entities
+                        .tridents
+                        .iter()
+                        .map(|t| t.core.position),
+                )
                 .map(|at| {
                     let b = sunrise_sim::entities::arrows::arrow_bounds(at);
                     (b.min_position().components(), b.max_position().components())
@@ -111,6 +118,7 @@ impl crate::game::ClientGame<'_> {
                 .collect();
             let trigger_extras: Vec<Aabb> = self
                 .common
+                .entities
                 .bolts
                 .iter()
                 .map(|b| {
@@ -188,6 +196,11 @@ impl crate::game::ClientGame<'_> {
             .any(|feature| feature == "minecraft:redstone_experiments");
         let other_entities = entity::entity_lists_of!(self.common, without_carts);
         let loot_clocks = self.common.loot_clock_ticks();
+        let tag_items = self
+            .client
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.tags.as_ref());
 
         let mut level = GameLevel {
             cake_probe: false,
@@ -196,6 +209,7 @@ impl crate::game::ClientGame<'_> {
             api_level,
             part_state_index: self.common.attachment_indexes.get(&self.common.dim),
             attachment_query_scopes: &self.common.transactions.attachment_query_scopes,
+            attachment_decode_context: self.side_attachment_codec_context(),
             command_block_transition: None,
             positions: sunrise_gameplay_common::game::piston_carry_common::PositionState {
                 gateways: &mut scratch_gateways,
@@ -204,16 +218,23 @@ impl crate::game::ClientGame<'_> {
             border: self.common.border.geometry(),
             redstone_experiments,
             cart_boxes,
-            item_frames: &self.common.item_frames,
-            carts: &mut self.common.carts,
+            item_frames: &self.common.entities.item_frames,
+            carts: &mut self.common.entities.carts,
             arrow_boxes,
             other_entities,
-            crystals: &self.common.crystals,
+            crystals: &self.common.entities.crystals,
             trigger_hooks,
             trigger_extras,
             world: &mut self.common.world,
             facts: self.common.res.facts(),
-            tables: native_block_tables::BlockTables::new(&self.common.res, &self.common.pack),
+            // The client's state holds no world tables: its level's suffocation rules are the
+            // game's own.
+            tables: native_block_tables::BlockTables::new(&self.common.res, &self.common.pack)
+                .with_side_tables(
+                    sunrise_gameplay_common::game::level_suffocation_of(None, &self.common.res),
+                    items,
+                )
+                .with_tag_items(tag_items),
             collision: self.common.collision,
             events: &mut self.common.level_events,
             dimension,
@@ -423,7 +444,7 @@ impl crate::game::ClientGame<'_> {
         let journal = table.producer();
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Mob,
-            self.mobs,
+            self.entities.mobs,
             &journal,
             Owner {
                 dimension,
@@ -432,7 +453,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Item,
-            self.dropped,
+            self.entities.dropped,
             &journal,
             Owner {
                 dimension,
@@ -441,7 +462,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Orb,
-            self.orbs,
+            self.entities.orbs,
             &journal,
             Owner {
                 dimension,
@@ -450,7 +471,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Stand,
-            self.armor_stands,
+            self.entities.armor_stands,
             &journal,
             Owner {
                 dimension,
@@ -459,7 +480,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Frame,
-            self.item_frames,
+            self.entities.item_frames,
             &journal,
             Owner {
                 dimension,
@@ -468,7 +489,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Painting,
-            self.paintings,
+            self.entities.paintings,
             &journal,
             Owner {
                 dimension,
@@ -477,7 +498,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Boat,
-            self.boats,
+            self.entities.boats,
             &journal,
             Owner {
                 dimension,
@@ -486,7 +507,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Cart,
-            self.carts,
+            self.entities.carts,
             &journal,
             Owner {
                 dimension,
@@ -495,7 +516,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Fangs,
-            self.fangs.list,
+            self.entities.fangs.list,
             &journal,
             Owner {
                 dimension,
@@ -504,7 +525,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Crystal,
-            self.crystals,
+            self.entities.crystals,
             &journal,
             Owner {
                 dimension,
@@ -513,7 +534,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Tnt,
-            self.tnts,
+            self.entities.tnts,
             &journal,
             Owner {
                 dimension,
@@ -522,7 +543,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Cushion,
-            self.cushions,
+            self.entities.cushions,
             &journal,
             Owner {
                 dimension,
@@ -531,7 +552,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Knot,
-            self.resident_entities.knots,
+            self.entities.knots,
             &journal,
             Owner {
                 dimension,
@@ -540,7 +561,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Falling,
-            self.falling,
+            self.entities.falling,
             &journal,
             Owner {
                 dimension,
@@ -549,7 +570,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Rocket,
-            self.rockets,
+            self.entities.rockets,
             &journal,
             Owner {
                 dimension,
@@ -558,7 +579,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Trident,
-            self.tridents,
+            self.entities.tridents,
             &journal,
             Owner {
                 dimension,
@@ -567,7 +588,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Spawner,
-            self.ominous_spawners,
+            self.entities.ominous_spawners,
             &journal,
             Owner {
                 dimension,
@@ -576,7 +597,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Cloud,
-            self.breath_clouds,
+            self.entities.breath_clouds,
             &journal,
             Owner {
                 dimension,
@@ -585,7 +606,7 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             Bolt,
-            self.bolts,
+            self.entities.bolts,
             &journal,
             Owner {
                 dimension,
@@ -594,22 +615,22 @@ impl crate::game::ClientGame<'_> {
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             General,
-            self.resident_entities.general.rows,
+            self.entities.general.rows,
             &journal,
             Owner {
                 dimension,
                 kind: Kind::General
             }
         );
-        self.common.creatures.projectiles.bind_residency(
+        self.common.entities.projectiles.bind_residency(
             &journal,
             Owner {
                 dimension,
                 kind: Kind::Projectile,
             },
-            |entity| (entity.id, entity.join_seq()),
+            |entity| (entity.core.id, entity.join_seq()),
         );
-        self.common.dragon.bind_residency_specialized(
+        self.common.entities.dragon.bind_residency_specialized(
             &journal,
             Owner {
                 dimension,
@@ -661,6 +682,7 @@ impl crate::game::ClientGame<'_> {
         self.common.entity_attachments.remove_collider(id);
         self.common.persist.raw.remove(&id);
         self.common.persist.no_physics.remove(&id);
+        self.common.persist.piston_movement.remove(&id);
     }
 
     /// The reach of the block entity a block state holds (see [`Self::block_entity_reach_entry`]).
@@ -690,15 +712,20 @@ impl crate::game::ClientGame<'_> {
             {
                 continue;
             }
-            if let Some(resolved) = native_entity_renderers::experience_orb_renderer() {
+            let resolved = native_entity_renderers::experience_orb_renderer();
+            if resolved.is_some()
+                || super::native_render_state_modifiers::has_render_state_modifiers(
+                    "minecraft:experience_orb",
+                )
+            {
                 let [width, height, eye_height] = o
                     .size_answer
                     .filter(|s| s.vanilla == sunrise_sim::entities::ExperienceOrb::DIMENSIONS)
                     .and_then(|s| s.size)
                     .unwrap_or(sunrise_sim::entities::ExperienceOrb::DIMENSIONS);
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
-                        id: o.id,
+                        id: o.core.id,
                         partial,
                         age: o.age as f32 + partial,
                         yaw: o.rotation[0],
@@ -714,30 +741,41 @@ impl crate::game::ClientGame<'_> {
                         painting: None,
                         item_frame: None,
                         attachments: None,
+                        equipment: None,
                     }
                     .into();
-                let light = self.common.world.light(
-                    o.position.x.floor() as i32,
-                    o.light_probe_y().floor() as i32,
-                    o.position.z.floor() as i32,
-                );
-                let packed = o.render_light(i32::from(light));
-                let block = [
-                    o.position.x.floor() as i32,
-                    o.light_probe_y().floor() as i32,
-                    o.position.z.floor() as i32,
-                ];
-                if self.mod_entity_renderer_geometry(
-                    &resolved,
-                    &entity,
+                self.apply_render_state_modifiers(
                     "minecraft:experience_orb",
-                    glam::DVec3::from_array(at) - camera,
-                    Some(glam::DVec3::from_array(at)),
-                    block,
-                    packed,
-                    out,
-                ) {
-                    continue;
+                    None,
+                    (o.core.id != 0).then_some(o.core.id),
+                    &mut entity,
+                );
+                if let Some(resolved) = resolved {
+                    let light = self.common.world.light(
+                        o.core.position.x.floor() as i32,
+                        o.light_probe_y().floor() as i32,
+                        o.core.position.z.floor() as i32,
+                    );
+                    let packed = o.render_light(i32::from(light));
+                    let block = [
+                        o.core.position.x.floor() as i32,
+                        o.light_probe_y().floor() as i32,
+                        o.core.position.z.floor() as i32,
+                    ];
+                    if self.mod_entity_renderer_geometry_prepared(
+                        &resolved,
+                        &entity,
+                        "minecraft:experience_orb",
+                        glam::DVec3::from_array(at) - camera,
+                        Some(glam::DVec3::from_array(at)),
+                        camera,
+                        None,
+                        block,
+                        packed,
+                        out,
+                    ) {
+                        continue;
+                    }
                 }
             }
             let Some(r) = sprite else {
@@ -751,9 +789,9 @@ impl crate::game::ClientGame<'_> {
             let blue = (((t + 4.188_79).sin() + 1.0) * 0.1 * 255.0) as u32;
             let color = 0x8000_0000 | blue << 16 | 255 << 8 | red;
             let light = self.common.world.light(
-                o.position.x.floor() as i32,
+                o.core.position.x.floor() as i32,
                 o.light_probe_y().floor() as i32,
-                o.position.z.floor() as i32,
+                o.core.position.z.floor() as i32,
             );
             let packed = o.render_light(i32::from(light));
             let s = sunrise_sim::entities::ORB_QUAD_SCALE;

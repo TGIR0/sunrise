@@ -315,7 +315,7 @@ def join(server, player, args, rows, port, env, offset, entity_id, processes):
         options.extend(['--scene-interact', ','.join(interactions)])
     with (args.out / f'{name}.log').open('w') as log:
         processes.append(subprocess.Popen(
-            [args.bots, '--server', f'127.0.0.1:{port}', '--bots', '1', '--name', name, '--scene-ticks',
+            [args.bots, '--server', f'127.0.0.1:{port}', '--bots', '1', '--name', name, '--scene-tape',
              '--view-distance', str(args.view_distance), *options],
             cwd=args.out, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env))
     start = len(server.lines)

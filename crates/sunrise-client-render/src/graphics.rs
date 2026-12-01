@@ -36,19 +36,6 @@ pub struct Reported {
     pub peak_guessed: bool,
 }
 
-/// Whether HDR is set up for the display, and whether the player kept the system's setup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HdrSetup {
-    /// The system says nothing: the player calibrates.
-    Unknown,
-    /// The system says, but not where its peak comes from: the page offers calibration.
-    Guessed,
-    /// Peak Brightness and Paper White follow the system.
-    Automatic,
-    /// The system said, and the player changed them anyway.
-    Changed,
-}
-
 /// The top of Peak Brightness's scale: `peak_nits_at(PEAK_STEPS)` is PQ's 10 000 nits.
 pub const PEAK_STEPS: u32 = 52;
 /// Peak Brightness's value at `step` of its scale, the slider's and calibration's: 200 to
@@ -71,14 +58,6 @@ pub(crate) fn peak_step_of(nits: f32) -> f32 {
 }
 /// The steps of Paper White's and UI Brightness's scale: Auto (0), then 10 to 480 nits by 10.
 pub const NITS_STEPS: u32 = 48;
-/// Paper White's or UI Brightness's setting at slider position `v`, 0 to 1 ([`NITS_STEPS`]).
-pub(crate) fn nits_at(v: f32) -> u32 {
-    (v * NITS_STEPS as f32).round() as u32 * 10
-}
-/// Where a Paper White or UI Brightness setting sits on its slider, 0 to 1.
-pub(crate) fn nits_position(nits: u32) -> f32 {
-    nits as f32 / (NITS_STEPS * 10) as f32
-}
 /// A saved Paper White or UI Brightness: Auto (0), or 10 to 480 nits.
 fn nits_setting(nits: u32) -> u32 {
     match nits {
@@ -340,38 +319,6 @@ pub enum Pacing {
     Precise,
 }
 
-/// How finely far terrain is drawn (`FarDetail` in the LOD options).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum FarDetail {
-    /// Each tile level starts at eight times its size from the camera.
-    #[default]
-    Full,
-    /// Coarser levels start at half that distance: about a quarter of the
-    /// far quads, for GPUs that far terrain slows down. Changes the picture.
-    Reduced,
-}
-impl FarDetail {
-    pub fn name(self) -> &'static str {
-        match self {
-            FarDetail::Full => "full",
-            FarDetail::Reduced => "reduced",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            FarDetail::Full => "Full",
-            FarDetail::Reduced => "Reduced",
-        }
-    }
-    fn parse(s: &str) -> Self {
-        if s == "reduced" {
-            FarDetail::Reduced
-        } else {
-            FarDetail::Full
-        }
-    }
-}
-
 /// Frame generation: a frame made between each two real ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FrameGeneration {
@@ -522,16 +469,6 @@ impl Upscaling {
     }
 }
 
-static REDUCED_SUGGESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Whether the settings suggest Reduced far detail: set when the renderer
-/// starts, on the GPUs `lod_capped` names (far terrain slows them most).
-pub(crate) fn suggest_reduced_far_detail(on: bool) {
-    REDUCED_SUGGESTED.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-pub(crate) fn reduced_far_detail_suggested() -> bool {
-    REDUCED_SUGGESTED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// The Screenshot Quality choices, times the game's resolution.
 pub const SCREENSHOT_QUALITIES: [u32; 4] = [1, 2, 4, 8];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -576,7 +513,7 @@ static TRANSLUCENT_BATCHING_OFFERED: std::sync::atomic::AtomicBool =
 pub(crate) fn offer_translucent_batching(on: bool) {
     TRANSLUCENT_BATCHING_OFFERED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
-pub(crate) fn translucent_batching_offered() -> bool {
+pub fn translucent_batching_offered() -> bool {
     TRANSLUCENT_BATCHING_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -691,35 +628,9 @@ pub(crate) fn gpu_culling_lost() -> bool {
     GPU_CULLING_LOST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The farthest LOD Distance, in chunks, on integrated GPUs other than
-/// Apple's: they share the CPU's memory bandwidth, and past it far terrain
-/// costs them more frame time than it is worth.
-pub const INTEGRATED_LOD_DISTANCE: u32 = 128;
-/// Whether `INTEGRATED_LOD_DISTANCE` applies to this adapter. Apple's GPUs
-/// are integrated too, with memory and bandwidth enough for every distance.
-pub(crate) fn lod_capped(info: &wgpu::AdapterInfo) -> bool {
-    info.device_type == wgpu::DeviceType::IntegratedGpu && !info.name.starts_with("Apple")
-}
-/// A LOD distance as far terrain uses it on this adapter.
-pub fn lod_distance_capped(distance: u32, info: &wgpu::AdapterInfo) -> u32 {
-    let distance = distance.min(crate::lod::MAX_CHUNKS);
-    if lod_capped(info) {
-        distance.min(INTEGRATED_LOD_DISTANCE)
-    } else {
-        distance
-    }
-}
 impl Graphics {
-    /// `lod_distance` as far terrain uses it on this adapter.
-    pub fn lod_distance_on(&self, info: &wgpu::AdapterInfo) -> u32 {
-        lod_distance_capped(self.lod_distance, info)
-    }
     /// Whether the selected packs leave vanilla's block models in place.
-    /// Sunrise's occlusion assumptions (entity and leaf culling) hold only
-    /// for those: a pack can replace an opaque cube's model or a leaf's.
-    pub(crate) fn vanilla_models(&self, resource_packs: &[String]) -> bool {
-        resource_packs.iter().all(|id| id == "vanilla")
-    }
+    /// Entity culling assumes those; leaf culling checks leaf resources separately.
     /// The same check including packs overlaid by the connected server.
     /// Their ids are namespaced as `server/...`, so an active server pack
     /// disables model-dependent occlusion assumptions.
@@ -733,25 +644,13 @@ impl Graphics {
             .chain(server_packs)
             .all(|id| id == "vanilla")
     }
-    /// The leaf culling the mesher may apply. A pack that can replace leaf
-    /// models falls back to `Off`, which draws exactly vanilla's leaves.
-    pub fn leaf_culling_effective(&self, resource_packs: &[String]) -> LeafCullingMode {
-        if self.vanilla_models(resource_packs) {
-            self.leaf_culling
-        } else {
+    /// The leaf culling the mesher may apply. Packs that replace a leaf resource
+    /// (see [`crate::packs::replaces_leaves`]) fall back to `Off`, which draws vanilla's leaves.
+    pub fn leaf_culling_for(&self, leaves_replaced: bool) -> LeafCullingMode {
+        if leaves_replaced {
             LeafCullingMode::Off
-        }
-    }
-    /// The effective mode when local and server resource packs are active.
-    pub fn leaf_culling_effective_with_server_packs<'a>(
-        &self,
-        resource_packs: impl IntoIterator<Item = &'a str>,
-        server_packs: impl IntoIterator<Item = &'a str>,
-    ) -> LeafCullingMode {
-        if self.vanilla_models_with_server_packs(resource_packs, server_packs) {
-            self.leaf_culling
         } else {
-            LeafCullingMode::Off
+            self.leaf_culling
         }
     }
 }
@@ -760,13 +659,6 @@ pub struct Graphics {
     /// Records no engine setting recognized; a registered store may replace them on save.
     pub(crate) unclaimed: Vec<(String, String)>,
     pub preset: Preset,
-    /// Distant surface terrain range, in chunks; 0 disables LODs.
-    pub lod_distance: u32,
-    /// How finely far terrain is drawn; Full unless the player picks Reduced.
-    pub far_detail: FarDetail,
-    /// Far terrain from servers' BlueMap web maps; no server has one unless
-    /// the player names it (`blueMap:` lines).
-    pub blue_map: crate::bluemap::Settings,
     /// Skip sections hidden behind closed ones (vanilla's occlusion graph).
     pub cave_culling: bool,
     /// Near solid terrain culled, and its draws listed, on the GPU (`gfx::gpu_culling`), where it
@@ -786,8 +678,8 @@ pub struct Graphics {
     /// Skip particles outside the view or hidden behind opaque terrain.
     pub particle_culling: ParticleCullingMode,
     /// Terrain leaf faces inside a canopy (see [`LeafCullingMode`]); `Off` draws
-    /// vanilla's fancy leaves. Ignored with a resource pack that may replace
-    /// the vanilla leaf models ([`Graphics::leaf_culling_effective`]).
+    /// vanilla's fancy leaves. See [`Graphics::leaf_culling_for`] and
+    /// [`crate::packs::replaces_leaves`].
     pub leaf_culling: LeafCullingMode,
     /// Draw regular ice opaque in the solid pass, without its see-through texture.
     pub opaque_ice: bool,
@@ -895,15 +787,61 @@ pub struct Graphics {
     /// not `shaderPack`, which versions before the clean-room rewrite saved and which stays
     /// ignored.
     pub shader_pack: String,
+    /// Iris compatibility (Sunrise Settings › Shaders), by the pack's file or folder name in
+    /// `shaderpacks/`, for the packs where the player chose On or Off; any other pack is on
+    /// Auto. Kept by name, apart from the pack's own options and profiles, so a pack replaced
+    /// under the same name keeps it. Each is a `shaderPackIrisCompat:<on|off>:<name>` line.
+    pub iris_compat: std::collections::BTreeMap<String, IrisCompat>,
+}
+
+/// Whether a shader pack gets `IS_IRIS` and `IRIS_VERSION`, the macros that select its Iris path
+/// (decision D-8 in docs/cleanroom/).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IrisCompat {
+    /// When its programs test them (`sunrise_shaders::asks_for_identity`).
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl IrisCompat {
+    /// The mode after this one, as the switch steps it (before it with `back`).
+    pub fn step(self, back: bool) -> Self {
+        match (self, back) {
+            (Self::Auto, false) | (Self::Off, true) => Self::On,
+            (Self::On, false) | (Self::Auto, true) => Self::Off,
+            (Self::Off, false) | (Self::On, true) => Self::Auto,
+        }
+    }
+    /// Its word in `sunrise-graphics.txt`; Auto is never written.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl Graphics {
+    /// The Iris compatibility chosen for pack `name`.
+    pub fn iris_compat_of(&self, name: &str) -> IrisCompat {
+        self.iris_compat.get(name).copied().unwrap_or_default()
+    }
+    /// Chooses `mode` for pack `name`; Auto forgets the choice.
+    pub fn set_iris_compat(&mut self, name: &str, mode: IrisCompat) {
+        match mode {
+            IrisCompat::Auto => _ = self.iris_compat.remove(name),
+            mode => _ = self.iris_compat.insert(name.to_owned(), mode),
+        }
+    }
 }
 impl Default for Graphics {
     fn default() -> Self {
         Self {
             unclaimed: Vec::new(),
             preset: Preset::Custom,
-            lod_distance: 0,
-            far_detail: FarDetail::Full,
-            blue_map: crate::bluemap::Settings::default(),
             cave_culling: true,
             gpu_culling: GpuCullingMode::Off,
             entity_culling: EntityCullingMode::Off,
@@ -953,6 +891,7 @@ impl Default for Graphics {
             translucent_batching: true,
             hdr_smooth_gradients: true,
             shader_pack: String::new(),
+            iris_compat: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -960,6 +899,53 @@ fn bool_text(v: bool) -> &'static str {
     if v { "true" } else { "false" }
 }
 impl Graphics {
+    /// Copies the vanilla-visible and staying shader-pack fields from `other` into `self`:
+    /// `preferredGraphicsBackend` (`api`), `shader_pack`, `iris_compat`, `shadow_cache`, and
+    /// `unclaimed`. Used by both `vanilla_effective` and `Settings::save` so the field list
+    /// lives in one place.
+    pub fn copy_vanilla_fields_from(&mut self, other: &Self) {
+        self.api = other.api;
+        self.shader_pack = other.shader_pack.clone();
+        self.iris_compat = other.iris_compat.clone();
+        self.shadow_cache = other.shadow_cache;
+        self.unclaimed = other.unclaimed.clone();
+    }
+    /// Effective graphics settings when no extended renderer-controls mod is active:
+    /// vanilla-exact defaults for every non-vanilla option, while preserving vanilla's
+    /// `preferredGraphicsBackend` (`api`), staying shader-pack settings (`shader_pack`,
+    /// `iris_compat`, `shadow_cache`), and unclaimed third-party lines.
+    pub fn vanilla_effective(saved: &Self) -> Self {
+        let mut g = Self::default();
+        g.copy_vanilla_fields_from(saved);
+        g
+    }
+    /// Clamp every bounded numeric field to the engine's own limits (shared between
+    /// `sunrise-graphics.txt` parsing and live mod-API writes).
+    pub fn normalize(&mut self) {
+        self.entity_culling_precheck = self.entity_culling_precheck.min(512);
+        self.chunk_updates = self.chunk_updates.min(512);
+        self.upload_budget_kib = self.upload_budget_kib.min(65536);
+        self.texture_budget_mib = self.texture_budget_mib.min(16384);
+        self.workers = self.workers.min(64);
+        self.resolution_scale = self.resolution_scale.clamp(50, 200);
+        self.target_fps = self.target_fps.clamp(30, 240);
+        self.upscaling_sharpness = self.upscaling_sharpness.min(100);
+        if !SCREENSHOT_QUALITIES.contains(&self.screenshot_quality) {
+            self.screenshot_quality = match self.screenshot_quality {
+                0..=1 => 1,
+                2..=3 => 2,
+                4..=7 => 4,
+                _ => 8,
+            };
+        }
+        self.hdr_paper_white = nits_setting(self.hdr_paper_white);
+        self.hdr_ui_nits = nits_setting(self.hdr_ui_nits);
+        self.hdr_peak = match self.hdr_peak {
+            0 => 0,
+            n => n.clamp(200, 10_000),
+        };
+        self.hdr_black_level = self.hdr_black_level.min(100);
+    }
     pub fn load(dir: &Path) -> Self {
         let text = fs::read_to_string(dir.join(FILE)).unwrap_or_default();
         Self::load_text(dir, &text)
@@ -968,14 +954,6 @@ impl Graphics {
     /// Load the shared settings text already read for the registered stores.
     pub(super) fn load_text(dir: &Path, text: &str) -> Self {
         let mut g = Self::parse(text);
-        g.blue_map.servers = match fs::read_to_string(dir.join(crate::bluemap::SERVERS_FILE)) {
-            Ok(text) => crate::bluemap::Settings::parse_servers(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                log::warn!("{}: {e}; no BlueMap is named", crate::bluemap::SERVERS_FILE);
-                Vec::new()
-            }
-        };
         let marker = dir.join(HDR_MARKER);
         if let Ok(text) = fs::read_to_string(&marker)
             && fs::remove_file(&marker).is_ok()
@@ -1008,18 +986,6 @@ impl Graphics {
         }
         true
     }
-    /// `before`, as Undo brings it back, but never the hold on a driver HDR output failed to
-    /// start on: that stays as it is now, and goes when Undo changes the mode, as any change of
-    /// the mode drops it.
-    pub(crate) fn undone_to(&self, before: &Self) -> Self {
-        Self {
-            hdr_failed_start: self
-                .hdr_failed_start
-                .clone()
-                .filter(|_| self.hdr == before.hdr),
-            ..before.clone()
-        }
-    }
     pub fn parse(text: &str) -> Self {
         let mut g = Self::default();
         // UI Brightness: `hdrUiNits`, else an older file's share of Paper White.
@@ -1039,15 +1005,6 @@ impl Graphics {
             let number = |d: u32| value.parse().unwrap_or(d);
             match key.trim() {
                 "preset" => g.preset = Preset::parse(value),
-                "lodDistance" => {
-                    g.lod_distance = number(g.lod_distance).min(crate::lod::MAX_CHUNKS)
-                }
-                "farDetail" => g.far_detail = FarDetail::parse(value),
-                "blueMapRadius" => {
-                    if let Some(radius) = crate::bluemap::Settings::parse_radius(value) {
-                        g.blue_map.radius = radius;
-                    }
-                }
                 "caveCulling" => g.cave_culling = flag(g.cave_culling),
                 "gpuCullingMode" => gpu_culling = Some(GpuCullingMode::parse(value, g.gpu_culling)),
                 "gpuCulling" => {
@@ -1058,7 +1015,7 @@ impl Graphics {
                 }
                 "entityCulling" => g.entity_culling = EntityCullingMode::parse(value),
                 "entityCullingPrecheck" => {
-                    g.entity_culling_precheck = number(g.entity_culling_precheck).min(512)
+                    g.entity_culling_precheck = number(g.entity_culling_precheck)
                 }
                 "particleCulling" => g.particle_culling = ParticleCullingMode::parse(value),
                 "leafCulling" => g.leaf_culling = LeafCullingMode::parse(value),
@@ -1087,11 +1044,9 @@ impl Graphics {
                 "blockEntityCacheCopperGolemStatues" => {
                     g.cache_copper_golem_statues = flag(g.cache_copper_golem_statues)
                 }
-                "chunkUpdates" => g.chunk_updates = number(g.chunk_updates).min(512),
-                "uploadBudgetKiB" => g.upload_budget_kib = number(g.upload_budget_kib).min(65536),
-                "textureBudgetMiB" => {
-                    g.texture_budget_mib = number(g.texture_budget_mib).min(16384);
-                }
+                "chunkUpdates" => g.chunk_updates = number(g.chunk_updates),
+                "uploadBudgetKiB" => g.upload_budget_kib = number(g.upload_budget_kib),
+                "textureBudgetMiB" => g.texture_budget_mib = number(g.texture_budget_mib),
                 "sky" => g.sky = flag(g.sky),
                 "fog" => g.fog = flag(g.fog),
                 "weather" => g.weather = flag(g.weather),
@@ -1105,16 +1060,14 @@ impl Graphics {
                         Pacing::Efficient
                     }
                 }
-                "workers" => g.workers = number(g.workers).min(64),
-                "resolutionScale" => g.resolution_scale = number(g.resolution_scale).clamp(50, 200),
+                "workers" => g.workers = number(g.workers),
+                "resolutionScale" => g.resolution_scale = number(g.resolution_scale),
                 "dynamicResolution" => g.dynamic_resolution = flag(g.dynamic_resolution),
-                "targetFps" => g.target_fps = number(g.target_fps).clamp(30, 240),
+                "targetFps" => g.target_fps = number(g.target_fps),
                 "fxaa" => g.fxaa = flag(g.fxaa),
                 "taa" => g.taa = flag(g.taa),
                 "upscaling" => g.upscaling = Upscaling::parse(value),
-                "upscalingSharpness" => {
-                    g.upscaling_sharpness = number(g.upscaling_sharpness).min(100)
-                }
+                "upscalingSharpness" => g.upscaling_sharpness = number(g.upscaling_sharpness),
                 "screenshotQuality" => {
                     g.screenshot_quality = Some(number(0))
                         .filter(|q| SCREENSHOT_QUALITIES.contains(q))
@@ -1126,13 +1079,8 @@ impl Graphics {
                 "hdrPaperWhite" => g.hdr_paper_white = nits_setting(number(g.hdr_paper_white)),
                 "hdrUiNits" => ui_nits = value.parse().ok().map(nits_setting),
                 "hdrUiBrightness" => ui_share = value.parse::<u32>().ok(),
-                "hdrPeak" => {
-                    g.hdr_peak = match number(g.hdr_peak) {
-                        0 => 0,
-                        n => n.clamp(200, 10_000),
-                    }
-                }
-                "hdrBlackLevel" => g.hdr_black_level = number(g.hdr_black_level).min(100),
+                "hdrPeak" => g.hdr_peak = number(g.hdr_peak),
+                "hdrBlackLevel" => g.hdr_black_level = number(g.hdr_black_level),
                 "hdrFailedStart" => g.hdr_failed_start = Some(value.to_owned()),
                 "batteryMode" => g.battery = flag(g.battery),
                 "shadowCache" => g.shadow_cache = flag(g.shadow_cache),
@@ -1140,6 +1088,18 @@ impl Graphics {
                 "hdrSmoothGradients" => g.hdr_smooth_gradients = flag(g.hdr_smooth_gradients),
                 "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
                 "pickedShaderPack" => g.shader_pack = value.to_owned(),
+                // The mode, then the pack's name, which may hold `:` itself; a later line wins.
+                "shaderPackIrisCompat" => {
+                    let (mode, name) = value.split_once(':').unwrap_or((value, ""));
+                    let mode = match mode {
+                        "on" => IrisCompat::On,
+                        "off" => IrisCompat::Off,
+                        _ => continue,
+                    };
+                    if !name.is_empty() {
+                        g.set_iris_compat(name, mode);
+                    }
+                }
                 // Keys older versions saved that no setting or store reads: dropped on the next save.
                 "level" | "shaderPack" | "hdrKey" | "cullLeaves" | "translucentBatching" => {}
                 key => g.unclaimed.push((key.to_owned(), value.to_owned())),
@@ -1169,14 +1129,13 @@ impl Graphics {
             _ => gpu_culling.or(older),
         }
         .unwrap_or(g.gpu_culling);
+        g.normalize();
         g
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrLighting:{}\nbatteryMode:{}\nshadowCache:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\nhdrSmoothGradients:{}\ngpuCullingMode:{}\ngpuCulling:{}\ngpuCullingWritten:{}\nparallelTick:{}\n",
+            "preset:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrLighting:{}\nbatteryMode:{}\nshadowCache:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\nhdrSmoothGradients:{}\ngpuCullingMode:{}\ngpuCulling:{}\ngpuCullingWritten:{}\nparallelTick:{}\n",
             self.preset.name(),
-            self.lod_distance,
-            self.far_detail.name(),
             bool_text(self.cave_culling),
             self.entity_culling.name(),
             self.entity_culling_precheck,
@@ -1233,7 +1192,9 @@ impl Graphics {
         if let Some(driver) = &self.hdr_failed_start {
             text += &format!("hdrFailedStart:{driver}\n");
         }
-        text += &self.blue_map.serialize();
+        for (name, mode) in &self.iris_compat {
+            text += &format!("shaderPackIrisCompat:{}:{name}\n", mode.key());
+        }
         text
     }
     /// The settings stores of this file follow these lines (`sunrise_hooks::settings`).
@@ -1277,15 +1238,6 @@ impl Graphics {
             n => n,
         }
     }
-    /// How HDR is set up for the display the system `reported`.
-    pub(crate) fn hdr_setup(&self, reported: Option<Reported>) -> HdrSetup {
-        match reported {
-            None => HdrSetup::Unknown,
-            Some(_) if self.hdr_peak != 0 || self.hdr_paper_white != 0 => HdrSetup::Changed,
-            Some(r) if r.peak_guessed => HdrSetup::Guessed,
-            Some(_) => HdrSetup::Automatic,
-        }
-    }
     /// The black level, in nits. Not the system's: files from before saved 0 for that
     /// (Auto), and a reported black would lift every display's shadows by default.
     pub(crate) fn black_level_nits(&self) -> f32 {
@@ -1321,10 +1273,6 @@ impl Graphics {
         }
     }
 }
-
-#[path = "graphics_preset.rs"]
-mod preset;
-pub use preset::apply_preset;
 
 #[cfg(test)]
 mod tests {
@@ -1381,33 +1329,6 @@ mod tests {
     }
 
     #[test]
-    fn hdr_setup_offers_calibration_where_the_peaks_source_is_unknown() {
-        let wayland = Reported {
-            paper_white: 203,
-            peak: 1015,
-            peak_guessed: false,
-        };
-        let windows = Reported {
-            paper_white: 400,
-            peak: 1000,
-            peak_guessed: true,
-        };
-        let mut g = Graphics::default();
-        assert_eq!(g.hdr_setup(None), HdrSetup::Unknown);
-        assert_eq!(g.hdr_setup(Some(wayland)), HdrSetup::Automatic);
-        assert_eq!(g.hdr_setup(Some(windows)), HdrSetup::Guessed);
-        // Auto still takes the reported peak, over the 1000-nit default.
-        assert_eq!(g.peak_nits(Some(windows)), 1000);
-        assert_eq!(g.paper_white_nits(Some(windows)), 400);
-        for (peak, paper_white) in [(800, 0), (0, 240)] {
-            (g.hdr_peak, g.hdr_paper_white) = (peak, paper_white);
-            assert_eq!(g.hdr_setup(Some(windows)), HdrSetup::Changed);
-            assert_eq!(g.hdr_setup(Some(wayland)), HdrSetup::Changed);
-            assert_eq!(g.hdr_setup(None), HdrSetup::Unknown);
-        }
-    }
-
-    #[test]
     fn hdr_modes_keep_boolean_files_and_round_trip_auto() {
         assert_eq!(Graphics::parse("").hdr, HdrMode::Off);
         for (value, expected) in [
@@ -1460,10 +1381,10 @@ mod tests {
         let dir = scratch("graphics-unclaimed");
         fs::write(dir.join(FILE), "overlay:graph\n").unwrap();
         let mut graphics = Graphics::load(&dir);
-        graphics.lod_distance = 12;
+        graphics.chunk_updates = 12;
         graphics.save(&dir);
         let saved = fs::read_to_string(dir.join(FILE)).unwrap();
-        assert_eq!(Graphics::parse(&saved).lod_distance, 12);
+        assert_eq!(Graphics::parse(&saved).chunk_updates, 12);
         assert_eq!(
             saved
                 .lines()
@@ -1547,13 +1468,6 @@ mod tests {
         let g = Graphics {
             unclaimed: Vec::new(),
             preset: Preset::Balanced,
-            lod_distance: 256,
-            far_detail: FarDetail::Reduced,
-            blue_map: crate::bluemap::Settings {
-                radius: 40,
-                // In their own file (`bluemap::SERVERS_FILE`).
-                servers: Vec::new(),
-            },
             cave_culling: false,
             gpu_culling: GpuCullingMode::On,
             entity_culling: EntityCullingMode::Synchronous,
@@ -1604,6 +1518,11 @@ mod tests {
             translucent_batching: false,
             hdr_smooth_gradients: false,
             shader_pack: "Golden Hour".into(),
+            iris_compat: [
+                ("Golden Hour".to_owned(), IrisCompat::Off),
+                ("Dawn: v2.zip".to_owned(), IrisCompat::On),
+            ]
+            .into(),
         };
         assert_eq!(Graphics::parse(&g.serialize()), g);
         // A legacy marker's hold, which names no driver, round-trips too; none writes no line.
@@ -1639,13 +1558,6 @@ mod tests {
         assert_eq!(
             Graphics::parse("entityCulling:false\n").entity_culling,
             EntityCullingMode::Off
-        );
-        // A map named here (a shared instance's, a pack's) is no map.
-        assert!(
-            Graphics::parse("blueMap:play.example.net https://map.example.net\n")
-                .blue_map
-                .servers
-                .is_empty()
         );
         assert_eq!(Graphics::parse(""), Graphics::default());
         // Translucent Batching is on, in files from before it too; only false turns it off,
@@ -1756,6 +1668,49 @@ mod tests {
                 "workers:abc\nsky:maybe\ncullLeaves:true\nentityCulling:maybe\nleafCulling:maybe\n"
             ),
             Graphics::default()
+        );
+    }
+
+    /// Iris compatibility is kept by pack name, one line each: a name with `:` in it, a
+    /// later line over an earlier one, and Auto chosen again forgets the pack; an unknown mode
+    /// or a line without a name is ignored. Nothing is written while every pack is on Auto.
+    #[test]
+    fn iris_compatibility_is_kept_by_pack_name() {
+        let g = Graphics::parse(
+            "shaderPackIrisCompat:off:A.zip\nshaderPackIrisCompat:on:B: v2\n\
+             shaderPackIrisCompat:on:A.zip\nshaderPackIrisCompat:maybe:C\n\
+             shaderPackIrisCompat:off\nshaderPackIrisCompat:auto:D\n",
+        );
+        assert_eq!(
+            g.iris_compat,
+            [
+                ("A.zip".to_owned(), IrisCompat::On),
+                ("B: v2".to_owned(), IrisCompat::On),
+            ]
+            .into()
+        );
+        assert!(g.unclaimed.is_empty(), "{:?}", g.unclaimed);
+        assert_eq!(g.iris_compat_of("C"), IrisCompat::Auto);
+        let mut g = g;
+        g.set_iris_compat("B: v2", IrisCompat::Off);
+        g.set_iris_compat("A.zip", IrisCompat::Auto);
+        let text = g.serialize();
+        assert!(
+            text.contains("\nshaderPackIrisCompat:off:B: v2\n"),
+            "{text}"
+        );
+        assert!(!text.contains("A.zip"), "{text}");
+        assert_eq!(Graphics::parse(&text).iris_compat, g.iris_compat);
+        assert!(!Graphics::default().serialize().contains("IrisCompat"));
+        // The switch steps Auto, On, Off and back round.
+        let steps: Vec<_> = std::iter::successors(Some(IrisCompat::Auto), |m| Some(m.step(false)))
+            .take(4)
+            .collect();
+        use IrisCompat::{Auto, Off, On};
+        assert_eq!(steps, [Auto, On, Off, Auto]);
+        assert_eq!(
+            (Auto.step(true), Off.step(true), On.step(true)),
+            (Off, On, Auto)
         );
     }
 
@@ -1900,170 +1855,24 @@ mod tests {
     }
 
     #[test]
-    fn presets_leave_gpu_culling_off_and_keep_the_players_choice() {
-        // Its picture isn't proven to be vanilla's, so no preset turns it on.
-        for preset in Preset::ALL {
-            let mut s = crate::settings::Settings::default();
-            apply_preset(preset, &mut s);
-            assert_eq!(s.sunrise.gpu_culling, GpuCullingMode::Off, "{preset:?}");
-        }
-        // A choice made in the options, saved Auto included, outlasts every preset.
-        for mode in GpuCullingMode::ALL {
-            for preset in Preset::ALL {
-                let mut s = crate::settings::Settings::default();
-                s.sunrise.gpu_culling = mode;
-                apply_preset(preset, &mut s);
-                assert_eq!(s.sunrise.gpu_culling, mode, "{preset:?}");
-                assert_eq!(Graphics::parse(&s.sunrise.serialize()).gpu_culling, mode);
-            }
-        }
-    }
-
-    #[test]
-    fn presets_keep_the_leaf_culling_choice() {
-        for mode in LeafCullingMode::ALL {
-            for preset in Preset::ALL {
-                let mut s = crate::settings::Settings::default();
-                s.sunrise.leaf_culling = mode;
-                apply_preset(preset, &mut s);
-                assert_eq!(s.sunrise.leaf_culling, mode, "{preset:?}");
-                assert_eq!(Graphics::parse(&s.sunrise.serialize()), s.sunrise);
-            }
-        }
-    }
-
-    #[test]
-    fn custom_packs_turn_leaf_culling_off() {
+    fn leaf_culling_falls_back_to_off_only_when_leaves_are_replaced() {
         let g = Graphics {
             leaf_culling: LeafCullingMode::Hollow,
             ..Graphics::default()
         };
-        assert!(g.vanilla_models(&["vanilla".into()]));
-        assert_eq!(
-            g.leaf_culling_effective(&["vanilla".into()]),
-            LeafCullingMode::Hollow
-        );
-        assert!(!g.vanilla_models(&["vanilla".into(), "My Pack".into()]));
-        assert_eq!(
-            g.leaf_culling_effective(&["vanilla".into(), "My Pack".into()]),
-            LeafCullingMode::Off
-        );
-        assert_eq!(g.leaf_culling_effective(&[]), LeafCullingMode::Hollow);
+        assert_eq!(g.leaf_culling_for(false), LeafCullingMode::Hollow);
+        assert_eq!(g.leaf_culling_for(true), LeafCullingMode::Off);
     }
 
     #[test]
-    fn server_pack_apply_disables_leaf_culling_and_removal_restores_it() {
-        let g = Graphics {
-            leaf_culling: LeafCullingMode::Solid,
-            ..Graphics::default()
-        };
+    fn server_pack_ids_are_not_vanilla_models() {
+        let g = Graphics::default();
         let selected = ["vanilla"];
         let applied_server_pack = ["server/0123456789abcdef/model-pack.zip"];
 
-        assert_eq!(
-            g.leaf_culling_effective_with_server_packs(selected, applied_server_pack),
-            LeafCullingMode::Off,
-            "an applied server pack can replace block models"
-        );
         assert!(!g.vanilla_models_with_server_packs(selected, applied_server_pack));
 
-        assert_eq!(
-            g.leaf_culling_effective_with_server_packs(selected, []),
-            LeafCullingMode::Solid,
-            "removing the server pack restores the selected local mode"
-        );
         assert!(g.vanilla_models_with_server_packs(selected, []));
-    }
-
-    #[test]
-    fn integrated_gpus_other_than_apple_cap_the_lod_distance() {
-        let adapter = |name: &str, device_type| wgpu::AdapterInfo {
-            name: name.into(),
-            vendor: 0,
-            device: 0,
-            device_type,
-            device_pci_bus_id: String::new(),
-            driver: String::new(),
-            driver_info: String::new(),
-            backend: wgpu::Backend::Vulkan,
-            subgroup_min_size: 0,
-            subgroup_max_size: 0,
-            transient_saves_memory: None,
-            limit_bucket: None,
-        };
-        let hd620 = adapter(
-            "Intel(R) HD Graphics 620 (KBL GT2)",
-            wgpu::DeviceType::IntegratedGpu,
-        );
-        let m4 = adapter("Apple M4 Pro", wgpu::DeviceType::IntegratedGpu);
-        let discrete = adapter("NVIDIA GeForce RTX 4070", wgpu::DeviceType::DiscreteGpu);
-        for (distance, capped) in [(0, 0), (64, 64), (128, 128), (256, 128), (1024, 128)] {
-            let g = Graphics {
-                lod_distance: distance,
-                ..Graphics::default()
-            };
-            assert_eq!(g.lod_distance_on(&hd620), capped);
-            assert_eq!(g.lod_distance_on(&m4), distance);
-            assert_eq!(g.lod_distance_on(&discrete), distance);
-        }
-        assert!(
-            crate::graphics_ui::rows()
-                .into_iter()
-                .flat_map(|(_, groups)| groups.into_iter().flat_map(|(_, rows)| rows))
-                .any(|r| r
-                    .text
-                    .contains(&format!("{INTEGRATED_LOD_DISTANCE} chunks"))),
-            "the LOD Distance description names the cap"
-        );
-    }
-
-    #[test]
-    fn lod_distance_is_opt_in_and_bounded() {
-        assert_eq!(Graphics::default().lod_distance, 0);
-        for distance in [0, 64, 128, 256, 512, 1024] {
-            let g = Graphics::parse(&format!("lodDistance:{distance}\n"));
-            assert_eq!(g.lod_distance, distance);
-            assert_eq!(Graphics::parse(&g.serialize()), g);
-        }
-        for old in ["4194304", "99999999"] {
-            let g = Graphics::parse(&format!("lodDistance:{old}\n"));
-            assert_eq!(g.lod_distance, 1024);
-        }
-        assert_eq!(Graphics::parse("lodDistance:-1\n").lod_distance, 0);
-        assert_eq!(Graphics::parse("lodDistance:invalid\n").lod_distance, 0);
-    }
-
-    #[test]
-    fn far_detail_is_full_unless_reduced_is_picked() {
-        assert_eq!(Graphics::default().far_detail, FarDetail::Full);
-        assert_eq!(
-            Graphics::parse("farDetail:reduced\n").far_detail,
-            FarDetail::Reduced
-        );
-        for text in ["farDetail:full\n", "farDetail:other\n", ""] {
-            assert_eq!(Graphics::parse(text).far_detail, FarDetail::Full);
-        }
-        // No preset changes it.
-        for preset in Preset::ALL {
-            let mut s = crate::settings::Settings::default();
-            apply_preset(preset, &mut s);
-            assert_eq!(s.sunrise.far_detail, FarDetail::Full, "{preset:?}");
-        }
-    }
-
-    #[test]
-    fn every_preset_keeps_the_animated_textures_on() {
-        // The Performance preset used to turn them off, which froze the fire,
-        // the water, the lava and the portals (#2064).
-        assert!(Graphics::default().animated_textures);
-        for preset in Preset::ALL {
-            let mut s = crate::settings::Settings::default();
-            apply_preset(preset, &mut s);
-            assert!(
-                s.sunrise.animated_textures,
-                "{preset:?} turned the animated textures off"
-            );
-        }
     }
 
     #[test]

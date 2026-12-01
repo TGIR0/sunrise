@@ -56,8 +56,10 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
         remote.level_players.insert(66, 789);
         let kind = remote.player_type.as_ref().unwrap().clone();
         let authoritative = Vec3::new(8.5, 70.0, 8.5);
-        game.player = Some(PlayerMotion::new(game.motion, authoritative).unwrap());
-        game.mobs.push(Mob::new(66, kind, authoritative, 0.0));
+        game.player = Some(PlayerMotion::new(game.motion, authoritative));
+        game.entities
+            .mobs
+            .push(Mob::new(66, kind, authoritative, 0.0));
         game.client
             .streaming
             .insert_remote(&mut game.common.world, Chunk::empty(0, 0));
@@ -120,9 +122,9 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
             let other = game
                 .common
                 .mob_index
-                .get_mut(&mut game.common.mobs, 66)
+                .get_mut(&mut game.common.entities.mobs, 66)
                 .unwrap();
-            other.position = authoritative;
+            other.core.position = authoritative;
             other.previous = authoritative;
             other.head_pitch = 30.0;
             other.previous_head_pitch = 30.0;
@@ -136,8 +138,12 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
                 "own metadata: {case:?}"
             );
             assert_eq!(game.previous_position, at, "own old position: {case:?}");
-            let other = game.common.mob_index.get(&game.common.mobs, 66).unwrap();
-            assert_eq!(other.position, at, "other metadata: {case:?}");
+            let other = game
+                .common
+                .mob_index
+                .get(&game.common.entities.mobs, 66)
+                .unwrap();
+            assert_eq!(other.core.position, at, "other metadata: {case:?}");
             assert_eq!(other.previous, at, "other old position: {case:?}");
             assert_eq!((other.head_pitch, other.previous_head_pitch), (0.0, 0.0));
             assert_eq!(game.sleeping, Some(head));
@@ -158,8 +164,9 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
                 assert_eq!(
                     game.common
                         .mob_index
-                        .get(&game.common.mobs, 66)
+                        .get(&game.common.entities.mobs, 66)
                         .unwrap()
+                        .core
                         .position,
                     at,
                     "other tick: {case:?}"
@@ -174,8 +181,12 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
                 at,
                 "clearing metadata does not relocate"
             );
-            let other = game.common.mob_index.get(&game.common.mobs, 66).unwrap();
-            assert_eq!(other.position, at);
+            let other = game
+                .common
+                .mob_index
+                .get(&game.common.entities.mobs, 66)
+                .unwrap();
+            assert_eq!(other.core.position, at);
             assert_eq!(other.extra.ints[1], 0);
             assert_eq!(other.extra.synced_pose, 0);
             deliver(game, C::Animate(play::Animate { id: 42, action: 0 }));

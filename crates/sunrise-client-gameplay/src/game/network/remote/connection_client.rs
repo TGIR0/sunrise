@@ -37,6 +37,22 @@ impl crate::game::ClientGame<'_> {
         (self.common.player.is_none() && !r.joined && self.client.integrated.is_none())
             .then(|| sunrise_client::level_loading::connect_cancel(w, h))
     }
+    pub(in crate::game) fn connect_screen_press_child(&mut self, tag: u64) -> Result<bool> {
+        if let Some(since) = self.client.remote.as_ref().and_then(|r| r.reconfiguring) {
+            if tag == 0 && self.common.ticks.saturating_sub(since) >= 600 {
+                self.play_audio_button_click();
+                self.leave_server(None)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if tag == 1 && self.connect_cancel(self.gui_size()).is_some() {
+            self.play_audio_button_click();
+            self.finish_leave_server(None)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     /// A click on `ConnectScreen`: Cancel aborts the connection
     /// (`connect.aborted`) and goes back. Escape does nothing there
     /// (`shouldCloseOnEsc` is false).
@@ -202,13 +218,6 @@ impl crate::game::ClientGame<'_> {
         )
     }
     // handle_command_suggestions: remote/commands.rs
-    /// Another player of this level, whose copy passes every click (`Player.interactOn`).
-    pub(in crate::game::client_side) fn is_level_player(&self, id: i32) -> bool {
-        self.client
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.level_players.contains_key(&id))
-    }
     /// The Disconnected screen just shown offers to connect again when the answer to the
     /// connection's end asked to: its line, or the connection on the next frame (`follow_retry`)
     /// when it is due at once.
@@ -249,8 +258,15 @@ impl crate::game::ClientGame<'_> {
             .as_ref()
             .is_some_and(|server| server.lan)
     }
-    pub fn set_registries(&mut self, registries: Arc<Dynamic>) -> Result<()> {
-        let entries: Vec<(&str, serde_json::Value)> = registries
+    /// Bind synced `minecraft:enchantment` `RegistryData` entries against the server-synchronized
+    /// registries and tags (never the client's local pack selection), preserving custom holder-set
+    /// re-binding when `UpdateTags` updates membership.
+    pub(in crate::game) fn bind_remote_enchantments(
+        &self,
+        registries: &Dynamic,
+        builtin: Option<&sunrise_protocol::registry::Builtin>,
+    ) -> Result<Option<Arc<sunrise_items::enchant::Enchantments>>> {
+        let mut entries: Vec<(&str, serde_json::Value)> = registries
             .registries
             .get("minecraft:enchantment")
             .into_iter()
@@ -262,12 +278,81 @@ impl crate::game::ClientGame<'_> {
                 ))
             })
             .collect();
-        let enchantments = self
-            .stations()
+        if entries
+            .iter()
+            .any(|(_, value)| sunrise_items::enchant::HolderSetBinding::needed(value))
+        {
+            let items: Vec<String> = builtin
+                .and_then(|b| b.get("minecraft:item"))
+                .map(|ids| ids.names.clone())
+                .unwrap_or_default();
+            let enchantments: Vec<String> = registries
+                .registries
+                .get("minecraft:enchantment")
+                .into_iter()
+                .flatten()
+                .map(|(name, _)| name.clone())
+                .collect();
+            let item_tags: std::collections::HashMap<String, Vec<String>> = builtin
+                .and_then(|b| b.get("minecraft:item"))
+                .zip(registries.tags.get("minecraft:item"))
+                .map(|(ids, tags)| {
+                    tags.iter()
+                        .map(|(tag, members)| {
+                            let resolved = members
+                                .iter()
+                                .filter_map(|&id| ids.name(id).map(str::to_owned))
+                                .collect();
+                            (tag.clone(), resolved)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let enchantment_tags: std::collections::HashMap<String, Vec<String>> = registries
+                .tags
+                .get("minecraft:enchantment")
+                .zip(registries.registries.get("minecraft:enchantment"))
+                .map(|(tags, list)| {
+                    tags.iter()
+                        .map(|(tag, members)| {
+                            let resolved = members
+                                .iter()
+                                .filter_map(|&id| {
+                                    usize::try_from(id)
+                                        .ok()
+                                        .and_then(|idx| list.get(idx))
+                                        .map(|(name, _)| name.clone())
+                                })
+                                .collect();
+                            (tag.clone(), resolved)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let binding = sunrise_items::enchant::HolderSetBinding::from_synced(
+                items,
+                enchantments,
+                item_tags,
+                enchantment_tags,
+            );
+            for (id, value) in &mut entries {
+                if sunrise_items::enchant::HolderSetBinding::needed(value) {
+                    binding
+                        .bind(id, value)
+                        .map_err(|error| format!("refused enchantment registry: {error}"))?;
+                }
+            }
+        }
+        self.stations()
             .enchantments
             .with_entries(entries.iter().map(|(n, v)| (*n, v)))
-            .map_err(|error| format!("refused enchantment registry: {error}"))?
-            .map(Arc::new);
+            .map_err(|error| format!("refused enchantment registry: {error}").into())
+            .map(|table| table.map(Arc::new))
+    }
+
+    pub fn set_registries(&mut self, registries: Arc<Dynamic>) -> Result<()> {
+        let builtin = self.client.remote.as_ref().map(|r| r.builtin.as_ref());
+        let enchantments = self.bind_remote_enchantments(&registries, builtin)?;
         let world_biomes = if self.client.integrated.is_none() {
             Some(
                 registries
@@ -315,6 +400,15 @@ impl crate::game::ClientGame<'_> {
             )
             .map_err(|error| format!("refused variant registries: {error}"))?,
         );
+        let biome_keys = registries.registries.get(BIOME_REGISTRY).map(|list| {
+            let keys = list
+                .iter()
+                .filter_map(|(name, _)| mod_api::__private::parse_registered_biome_key(name).ok());
+            Arc::new(mod_api::__private::BiomeKeys::new(
+                sunrise_gameplay_common::game::world_entry::next_biome_keys_session(),
+                keys,
+            ))
+        });
         if let Some(r) = self.client.remote.as_mut() {
             r.enchantments = enchantments;
             let bits = ceil_log2(biomes.len());
@@ -322,7 +416,9 @@ impl crate::game::ClientGame<'_> {
             r.chunk_format =
                 Arc::new(ChunkFormat::new(&r.dimension, biomes, bits).in_column(column));
             r.registries = registries;
+            r.refresh_fire_damage();
             r.variants = variants;
+            r.biome_keys = biome_keys;
             r.resolve_clocks();
             r.level_environments.clear();
             self.install_server_items();

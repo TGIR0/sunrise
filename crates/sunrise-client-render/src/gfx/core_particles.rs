@@ -179,10 +179,10 @@ impl CoreParticles {
     /// what the types before it left of the frame's budget, and its type leaves its quads out;
     /// any other keeps them. Pipelines are built the first time; a verdict is given again every
     /// frame, so a type's state is always this renderer's for this frame.
-    pub(super) fn decide(
+    pub(super) fn decide<'a>(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: impl Fn() -> &'a wgpu::Queue,
         target: (wgpu::TextureFormat, bool),
         lightmap: (&wgpu::TextureView, &wgpu::Sampler),
         requests: &[ShaderRequest],
@@ -198,7 +198,7 @@ impl CoreParticles {
             let built = match self.pipelines.iter().find(|(s, _)| Arc::ptr_eq(s, shader)) {
                 Some((_, pipeline)) => pipeline.is_some(),
                 None => {
-                    let pipeline = self.pipeline(device, queue, lightmap, shader);
+                    let pipeline = self.pipeline(device, &queue, lightmap, shader);
                     let built = pipeline.is_some();
                     self.pipelines.push((shader.clone(), pipeline));
                     built
@@ -336,10 +336,10 @@ impl CoreParticles {
 
     /// The pipeline for `shader` in this renderer's frame, or `None` (logged) when it can't
     /// draw there.
-    fn pipeline(
+    fn pipeline<'a>(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: impl Fn() -> &'a wgpu::Queue,
         lightmap: (&wgpu::TextureView, &wgpu::Sampler),
         shader: &GpuShader,
     ) -> Option<Pipeline> {
@@ -356,10 +356,10 @@ impl CoreParticles {
         self.build(device, queue, format, lightmap, shader)
     }
 
-    fn build(
+    fn build<'a>(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: impl Fn() -> &'a wgpu::Queue,
         format: wgpu::TextureFormat,
         lightmap: (&wgpu::TextureView, &wgpu::Sampler),
         shader: &GpuShader,
@@ -437,7 +437,7 @@ impl CoreParticles {
             mapped_at_creation: false,
         });
         let own = shader.texture.as_ref().map(|(w, h, pixels)| {
-            texture(device, queue, *w, *h, pixels).create_view(&Default::default())
+            texture(device, queue(), *w, *h, pixels).create_view(&Default::default())
         });
         let buffer = |binding, offset, size| wgpu::BindGroupEntry {
             binding,
@@ -560,7 +560,7 @@ impl GpuParticleRenderer for super::Renderer {
         let frame = &self.output.frame;
         self.core_particles.decide(
             &self.device,
-            &self.queue,
+            || &self.queue,
             (frame.format, frame.linear_light),
             (&self.lightmap_view, &self.lightmap_sampler),
             requests,

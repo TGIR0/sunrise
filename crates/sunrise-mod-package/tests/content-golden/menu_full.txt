@@ -27,6 +27,10 @@ Manifest {
     load_before: [],
     jar: [],
     native: None,
+    builtin: false,
+    library: false,
+    default_enabled: true,
+    legacy_enabled_from: [],
     runtime: None,
     internals: [],
     properties: {},
@@ -57,6 +61,7 @@ Content {
             id: "menu_full:carried_case",
             slots: 3,
             player_inventory: true,
+            player_equipment: true,
             data_slots: 0,
             owned_slots: Some(
                 [
@@ -74,6 +79,7 @@ Content {
             id: "menu_full:workbench",
             slots: 12,
             player_inventory: false,
+            player_equipment: false,
             data_slots: 3,
             owned_slots: None,
             results: [

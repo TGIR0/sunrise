@@ -11,11 +11,13 @@ use super::nether_portal::Plan;
 use super::respawn_anchor::RespawnConfig;
 use super::respawn_position::Respawn;
 use super::{Dim, Mob, lan::LanHost, minecarts};
+use crate::game::state_seam::{ActorInLevel, LevelId, PlayerId, PlayerWrite, active_views};
 use std::ops::ControlFlow;
 use sunrise_core::{geometry::Vec3, position::BlockPos};
 use sunrise_gameplay_common::game::end_state::GatewayJob;
 use sunrise_gameplay_common::game::entity_memory::OffLevel;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
+use sunrise_sim::join_seq::JoinSeq;
 use sunrise_sim::nether_portal::PLAYER_DELAY;
 use sunrise_sim::{lan::hub::TickCtx, world_spawn::PlayerSpawnFinder};
 
@@ -53,6 +55,7 @@ impl TravelCause {
 /// A trip under way: the player is in the destination's level, whose
 /// chunks are loading around `target`.
 pub struct Trip {
+    arrival_actor: Option<ActorInLevel>,
     pub conn: u32,
     pub dim: Dim,
     /// The level the player came from: the vehicle it rides waits there
@@ -123,11 +126,11 @@ trait Rideable {
 
 impl Rideable for Mob {
     fn id(&self) -> u32 {
-        self.id
+        self.core.id
     }
     fn arrive(&mut self, at: Vec3, yaw: f32, _motion: Vec3) {
         sunrise_sim::mobs::living::teleports::snap_to(self, at);
-        self.velocity = Vec3::ZERO;
+        self.core.velocity = Vec3::ZERO;
         self.yaw = yaw;
         self.previous_yaw = yaw;
         self.fall_distance = 0.0;
@@ -136,12 +139,12 @@ impl Rideable for Mob {
 
 impl Rideable for sunrise_gameplay_common::game::boats_common::Boat {
     fn id(&self) -> u32 {
-        self.id
+        self.core.id
     }
     fn arrive(&mut self, at: Vec3, yaw: f32, _motion: Vec3) {
-        self.position = at;
+        self.core.position = at;
         self.previous = at;
-        self.velocity = Vec3::ZERO;
+        self.core.velocity = Vec3::ZERO;
         self.yaw = yaw;
         self.previous_yaw = yaw;
         self.delta_rotation = 0.0;
@@ -150,15 +153,15 @@ impl Rideable for sunrise_gameplay_common::game::boats_common::Boat {
 
 impl Rideable for minecarts::Minecart {
     fn id(&self) -> u32 {
-        self.id
+        self.core.id
     }
     fn arrive(&mut self, at: Vec3, yaw: f32, motion: Vec3) {
-        self.position = at;
+        self.core.position = at;
         self.previous = at;
         // `PositionMoveRotation.of(this)` takes the cart's `getKnownMovement`
         // (`OldMinecartBehavior` clamps it to 0.4 either way along x and z):
         // it rolls on at that speed instead of arriving at rest.
-        self.velocity = Vec3::new(
+        self.core.velocity = Vec3::new(
             motion.x.clamp(-0.4, 0.4),
             motion.y,
             motion.z.clamp(-0.4, 0.4),
@@ -195,6 +198,7 @@ macro_rules! server_ctx {
             collision: Some($s.common.collision),
             border: &$s.common.border,
             streaming: Some(&$s.server.streaming),
+            ticking: Some($s.server.chunk_ticking.tickets.levels()),
         }
     }};
 }
@@ -211,7 +215,7 @@ fn drop_hook(host: &mut LanHost, conn: u32) {
     }
 }
 
-fn take_vehicle<
+fn extract_vehicle_root_for_transfer<
     T: Rideable
         + sunrise_sim::join_seq::Joined
         + sunrise_mod_runtime::attachments::HasAttachmentLifetime,
@@ -222,12 +226,13 @@ fn take_vehicle<
     at: Vec3,
     yaw: f32,
     motion: Vec3,
-) -> Option<T> {
+) -> Option<(T, JoinSeq)> {
     let i = list.iter().position(|v| v.id() == id)?;
     let mut v = list.remove_for_transfer(i);
     v.arrive(at, yaw, motion);
+    let source_join = v.join_seq();
     v.set_join_seq(sunrise_sim::join_seq::JoinSeq::UNJOINED);
-    Some(v)
+    Some((v, source_join))
 }
 
 /// `TeleportCommand` into another level for a server's player: where, and
@@ -237,6 +242,7 @@ pub struct LevelTeleport {
     pub dim: Dim,
     pub at: [f64; 3],
     pub rotation: Option<[f32; 2]>,
+    pub motion: crate::teleport_transition::TeleportMotion,
     /// `TeleportTransition.asPassenger`: the vehicle already moved with its tree.
     pub vehicle: Option<u32>,
 }
@@ -317,6 +323,7 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         self.server.server_trips.push(Trip {
+            arrival_actor: None,
             conn,
             dim: self.common.dim,
             source: self.common.dim,
@@ -497,6 +504,14 @@ impl crate::game::ServerGame<'_> {
         };
         let at = Vec3::new(g.position[0], g.position[1], g.position[2]);
         let seen_credits = g.seen_credits;
+        let actor = if name == "end_portal" {
+            LevelId::loaded(self, self.common.dim).map(|level| ActorInLevel {
+                player: PlayerId::guest(g),
+                level,
+            })
+        } else {
+            None
+        };
         // EndGatewayBlock.getPortalDestination: none without its block entity.
         let gateway_ok = name != "end_gateway"
             || self
@@ -559,6 +574,7 @@ impl crate::game::ServerGame<'_> {
                     }
                 } else if self.server_player_travel_allowed(conn, Dim::End, TravelCause::EndPortal)
                 {
+                    let conn = actor.map_or(conn, |actor| actor.resume_connection(self, conn));
                     self.start_server_trip(conn, Dim::End, None);
                 }
             }
@@ -689,9 +705,10 @@ impl crate::game::ServerGame<'_> {
             if self.entity_is_passenger(rider) == Some(false)
                 && !self
                     .common
+                    .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == rider.id() && !m.alive())
+                    .any(|m| m.core.id == rider.id() && !m.alive())
             {
                 // Reject callback topology changes: the shared mount path
                 // checks live handles, dimension, cycles and vehicle capacity.
@@ -929,6 +946,15 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         if target != self.common.dim {
+            #[cfg(feature = "state-digest")]
+            if let Some(hook) = host.play.get(&conn).and_then(|play| play.hook.as_ref()) {
+                crate::game::record_departure!(
+                    self.common.dim,
+                    hook.id,
+                    "minecraft:fishing_bobber",
+                    Some("changed_dimension")
+                );
+            }
             drop_hook(host, conn);
         }
         let Some(g) = host.hub.guest(conn) else {
@@ -943,10 +969,13 @@ impl crate::game::ServerGame<'_> {
         let direct_vehicle = g.vehicle;
         let vehicle = direct_vehicle.filter(|id| {
             self.common.mob_object(*id).is_some_and(|mob| !mob.removed)
-                || self.common.boats.iter().any(|b| b.id == *id)
-                || self.common.carts.iter().any(|c| c.id == *id)
+                || self.common.entities.boats.iter().any(|b| b.core.id == *id)
+                || self.common.entities.carts.iter().any(|c| c.core.id == *id)
         });
+        let player =
+            (target == Dim::End && plan.is_none() && g.spectator()).then(|| PlayerId::guest(g));
         let source = self.common.dim;
+        let source_level = player.and_then(|_| LevelId::loaded(self, source));
         let end = plan.is_none();
         // Coordinates scale by the levels' coordinate scales (8 between the Overworld
         // and the Nether); an End portal has fixed destinations.
@@ -986,11 +1015,16 @@ impl crate::game::ServerGame<'_> {
             if let Some(hold) = menu_hold {
                 self.resume_menu_opens(hold);
             }
-            if let Err(e) = self.enter_level(source) {
+            if let Err(e) = self.enter_level(
+                source_level.map_or(source, |level| level.restore_dimension(self, source)),
+            ) {
                 log::error!("could not reopen {}: {e}", source.id());
             }
             return;
         };
+        let arrival_actor = player
+            .zip(LevelId::loaded(self, target))
+            .map(|(player, level)| ActorInLevel { player, level });
         let destination = match plan {
             Some(plan) => self.arrival_centre(&plan),
             None => scaled,
@@ -1010,6 +1044,7 @@ impl crate::game::ServerGame<'_> {
             .hub
             .begin_level_change(i, at, yaw, None, PLAYER_DELAY, &ctx);
         self.send_player_command_tree(conn);
+        let i = arrival_actor.map_or(i, |actor| actor.resume_transfer_slot(self, source_level, i));
         let ctx = server_ctx!(self);
         if let Some(host) = self.server.lan.as_mut() {
             host.hub.finish_level_change(i, change, true, &ctx);
@@ -1026,6 +1061,7 @@ impl crate::game::ServerGame<'_> {
             }
         });
         self.server.server_trips.push(Trip {
+            arrival_actor,
             conn,
             dim: target,
             source,
@@ -1044,7 +1080,9 @@ impl crate::game::ServerGame<'_> {
             hold: false,
             left: Some(source),
         });
-        if let Err(e) = self.enter_level(source) {
+        if let Err(e) = self
+            .enter_level(source_level.map_or(source, |level| level.restore_dimension(self, source)))
+        {
             log::error!("could not reopen {}: {e}", source.id());
         }
     }
@@ -1125,6 +1163,7 @@ impl crate::game::ServerGame<'_> {
         }
         self.server.server_trips.retain(|t| !t.is(conn));
         let trip = Trip {
+            arrival_actor: None,
             conn,
             dim,
             source,
@@ -1266,6 +1305,7 @@ impl crate::game::ServerGame<'_> {
                                 at: [found.at.x, found.at.y, found.at.z],
                                 rotation: (!legacy_personal_point)
                                     .then_some([found.yaw, found.pitch]),
+                                motion: crate::teleport_transition::TeleportMotion::Stop,
                                 vehicle: None,
                             },
                             LevelTeleportKind::EndExit {
@@ -1312,6 +1352,7 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         self.server.server_trips.push(Trip {
+            arrival_actor: None,
             conn,
             dim: self.common.dim,
             source: self.common.dim,
@@ -1377,18 +1418,24 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             // A portal's trip (`start_server_trip`): its client waits to land.
-            let portal = trip.end || trip.plan.is_some();
+            let nether = trip.plan.is_some();
+            let portal = trip.end || nether;
             self.resolve_arrivals();
-            let Some(host) = self.server.lan.as_ref() else {
+            let slot = trip
+                .arrival_actor
+                .map_or(i, |actor| actor.resume_slot(self, i));
+            let Some((_, player)) =
+                active_views(self, trip.arrival_actor.map(|actor| actor.level), slot)
+            else {
                 return;
             };
-            let yaw = host.hub.guests[i].yaw;
+            let source_yaw = player.guest.yaw;
             let (position, yaw) = if let Some(job) = trip.gateway {
                 match self.resolve_gateway(job, trip.target) {
-                    Ok(at) => (at, yaw),
+                    Ok(at) => (at, source_yaw),
                     Err(e) => {
                         log::error!("End gateway exit: {e}");
-                        (trip.target, yaw)
+                        (trip.target, source_yaw)
                     }
                 }
             } else if trip.end {
@@ -1400,6 +1447,9 @@ impl crate::game::ServerGame<'_> {
                     Some(arrival) => arrival,
                     None => self.end_arrival(entering, trip.target, &mut trip.finder),
                 };
+                let slot = trip
+                    .arrival_actor
+                    .map_or(i, |actor| actor.resume_slot(self, i));
                 match arrival {
                     Ok(Some((at, [turned, tilted]))) => {
                         // EndPortalBlock.getPortalDestination: PLACE_PORTAL_TICKET.
@@ -1407,9 +1457,11 @@ impl crate::game::ServerGame<'_> {
                         if let Some(pitch) = tilted
                             && let Some(host) = self.server.lan.as_mut()
                         {
-                            host.hub.guests.update(i, |guest| guest.pitch = pitch);
+                            PlayerWrite::update(&mut host.hub.guests, slot, |view| {
+                                view.guest.pitch = pitch
+                            });
                         }
-                        (at, turned.unwrap_or(yaw))
+                        (at, turned.unwrap_or(source_yaw))
                     }
                     Ok(None) => {
                         self.server.server_trips.insert(k, trip);
@@ -1418,7 +1470,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     Err(e) => {
                         log::error!("End arrival: {e}");
-                        (trip.target, yaw)
+                        (trip.target, source_yaw)
                     }
                 }
             } else {
@@ -1429,37 +1481,52 @@ impl crate::game::ServerGame<'_> {
                 match (trip.plan, exit) {
                     (Some(plan), Some(exit)) => {
                         let (at, rotation) = self.arrival(&plan, exit);
-                        (at, yaw + rotation)
+                        (at, rotation)
                     }
-                    _ => (trip.target, yaw),
+                    _ if nether => (trip.target, 0.0),
+                    _ => (trip.target, source_yaw),
                 }
             };
             // The vehicle the player rode comes with it, and waits for it
             // where it arrives (`Entity.teleportCrossDimension` carries the
             // passengers).
             if let Some(vehicle) = trip.vehicle {
-                self.arrive_vehicle(trip.source, vehicle, position, yaw);
+                let vehicle_yaw = if nether { source_yaw + yaw } else { yaw };
+                self.arrive_vehicle(trip.source, vehicle, position, vehicle_yaw);
             }
             // Player.getDimensionChangingDelay.
+            let slot = trip
+                .arrival_actor
+                .map_or(i, |actor| actor.resume_slot(self, i));
             let Some(host) = self.server.lan.as_mut() else {
                 return;
             };
             if !trip.hold {
                 host.play.entry(trip.conn).or_default().portal.cooldown = 10;
             }
-            host.hub.guests.update(i, |g| {
-                g.yaw = yaw;
-                // A new body at the exit: no fall distance or motion carried over,
-                // but the player's attributes (ServerPlayer.teleport keeps the entity).
-                if !trip.hold {
-                    g.new_body(true);
-                }
-            });
-            let at = [position.x, position.y, position.z];
+            let at = position.components();
             if portal {
-                host.hub.land(i, at);
+                use play::relative::{DELTA_X, DELTA_Y, DELTA_Z, ROTATE_DELTA, X_ROT, Y_ROT};
+                let delta = DELTA_X | DELTA_Y | DELTA_Z | ROTATE_DELTA;
+                let relatives = if nether {
+                    delta | X_ROT | Y_ROT
+                } else if trip.entering {
+                    delta | X_ROT
+                } else {
+                    // The End exit uses the player's absolute respawn transition.
+                    0
+                };
+                host.hub.land(slot, at, yaw, relatives);
             } else {
-                host.hub.teleport(i, Some(at));
+                PlayerWrite::update(&mut host.hub.guests, slot, |view| {
+                    let g = view.guest;
+                    g.yaw = yaw;
+                    if let Some(body) = g.motion.as_mut() {
+                        body.yaw = yaw;
+                        body.position = position;
+                    }
+                });
+                host.hub.teleport(slot, Some(at));
             }
             self.tell_mods_changed_dimension(trip.conn, trip.left, trip.dim);
         }
@@ -1485,47 +1552,74 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let before = parked
+            .entities
             .boats
             .iter()
-            .find(|body| body.id == id)
-            .map(|body| (body.position, [body.yaw, 0.0]))
+            .find(|body| body.core.id == id)
+            .map(|body| (body.core.position, [body.yaw, 0.0]))
             .or_else(|| {
                 parked
+                    .entities
                     .carts
                     .iter()
-                    .find(|body| body.id == id)
-                    .map(|body| (body.position, [body.yaw, 0.0]))
+                    .find(|body| body.core.id == id)
+                    .map(|body| (body.core.position, [body.yaw, 0.0]))
             })
             .or_else(|| {
                 parked
+                    .entities
                     .mobs
                     .iter()
-                    .find(|body| body.id == id)
-                    .map(|body| (body.position, [body.yaw, body.head_pitch]))
+                    .find(|body| body.core.id == id)
+                    .map(|body| (body.core.position, [body.yaw, body.head_pitch]))
             });
         let Some((from, rotation)) = before else {
             return;
         };
         // Keep the root out of both levels until its passengers have been
         // admitted: teleportCrossDimension copies passengers before the root.
-        let vehicle = if let Some(body) = take_vehicle(&mut parked.boats, id, at, yaw, motion) {
-            OffLevel::Boat(body)
-        } else if let Some(body) = take_vehicle(&mut parked.carts, id, at, yaw, motion) {
-            OffLevel::Cart(body)
-        } else if let Some(body) = take_vehicle(&mut parked.mobs, id, at, yaw, motion) {
-            OffLevel::Mob(body)
+        let (vehicle, source_join) = if let Some((body, join)) =
+            extract_vehicle_root_for_transfer(&mut parked.entities.boats, id, at, yaw, motion)
+        {
+            crate::game::record_departure!(
+                source,
+                id,
+                sunrise_gameplay_common::game::entity::Entity::native_type(&body).as_ref(),
+                Some("changed_dimension")
+            );
+            (OffLevel::Boat(body), join)
+        } else if let Some((body, join)) =
+            extract_vehicle_root_for_transfer(&mut parked.entities.carts, id, at, yaw, motion)
+        {
+            crate::game::record_departure!(source, id, body.kind.id(), Some("changed_dimension"));
+            (OffLevel::Cart(body), join)
+        } else if let Some((body, join)) =
+            extract_vehicle_root_for_transfer(&mut parked.entities.mobs, id, at, yaw, motion)
+        {
+            crate::game::record_departure!(
+                source,
+                id,
+                crate::game::native_hooks::mob_kind(&body),
+                Some("changed_dimension")
+            );
+            (OffLevel::Mob(body), join)
         } else {
             return;
         };
+        let root_membership =
+            parked.transfer_root_membership(source, self.common.dim, id, source_join, &vehicle);
         let left = parked
             .portal_states
+            .entities
             .remove(&id)
             .map_or(0, |state| state.cooldown);
         // All object-owned metadata moves, including rejected intermediate bodies;
         // ordinary destination queries still expose only admitted objects.
-        for mut mob in self.move_entity_memory(source, id) {
+        let passengers = self.move_entity_memory(source, id);
+        let mut transfers = std::mem::take(&mut self.common.persist.passenger_transfers);
+        for mut mob in passengers {
             let destination =
-                super::vehicle_teleport::passenger_destination(from, at, mob.position);
+                super::vehicle_teleport::passenger_destination(from, at, mob.core.position);
             sunrise_sim::mobs::living::teleports::snap_to(&mut mob, destination);
             let [turned_yaw, pitch] = super::vehicle_teleport::passenger_rotation(
                 rotation,
@@ -1538,11 +1632,19 @@ impl crate::game::ServerGame<'_> {
             mob.head_yaw = turned_yaw;
             mob.head_pitch = pitch;
             mob.previous_head_pitch = pitch;
+            transfers.remove(&mob.core.id);
             self.admit_transferred_object(OffLevel::Mob(mob));
         }
+        drop(root_membership);
         self.admit_transferred_object(vehicle);
         // The source may have ticked while the player's destination was loading.
-        self.server.portals.entities.entry(id).or_default().cooldown = carried.unwrap_or(left);
+        self.server
+            .portals
+            .level
+            .entities
+            .entry(id)
+            .or_default()
+            .cooldown = carried.unwrap_or(left);
     }
 
     /// Tells the mods of the teleports a command made inside a level, with
@@ -1655,30 +1757,15 @@ impl crate::game::ServerGame<'_> {
         let [yaw, pitch] = t.rotation.unwrap_or([guest.yaw, guest.pitch]);
         let origin = guest.position;
         let cooldown = host.play.get(&t.conn).map_or(0, |p| p.portal.cooldown);
-        let change = host
+        let mut change = host
             .hub
             .begin_level_change(i, t.at, yaw, Some(pitch), cooldown, &ctx);
+        change.keep_motion = matches!(t.motion, crate::teleport_transition::TeleportMotion::Keep);
         self.send_player_command_tree(t.conn);
         let ctx = server_ctx!(self);
         if let Some(host) = self.server.lan.as_mut() {
-            let passenger_body = host.hub.guests.update(i, |g| {
-                // A new body there: no fall distance or motion carried over, but
-                // the player's attributes (ServerPlayer.teleport keeps the entity).
-                if t.vehicle.is_some() {
-                    g.motion.take()
-                } else {
-                    g.new_body(true);
-                    None
-                }
-            });
             host.hub.finish_level_change(i, change, false, &ctx);
-            host.hub.guests.update(i, |g| {
-                g.vehicle = t.vehicle;
-                if let Some(mut body) = passenger_body {
-                    body.position = Vec3::new(t.at[0], t.at[1], t.at[2]);
-                    g.motion = Some(body);
-                }
-            });
+            host.hub.guests.update(i, |g| g.vehicle = t.vehicle);
         }
         self.bind_player_attachments(t.conn, false);
         if let Some(hold) = menu_hold {
@@ -1707,6 +1794,7 @@ impl crate::game::ServerGame<'_> {
                 self.tell_mods_changed_dimension(t.conn, Some(source), t.dim);
                 self.server.server_trips.retain(|trip| !trip.is(t.conn));
                 self.server.server_trips.push(Trip {
+                    arrival_actor: None,
                     conn: t.conn,
                     dim: t.dim,
                     source,
@@ -1790,6 +1878,7 @@ impl crate::game::ServerGame<'_> {
             collision: Some(self.common.collision),
             border: &self.common.border,
             streaming: Some(&self.server.streaming),
+            ticking: Some(self.server.chunk_ticking.tickets.levels()),
         }
     }
 }
@@ -1813,10 +1902,11 @@ mod tests {
         .into_iter()
         .collect();
         let at = Vec3::new(1.5, 100.0, 0.5);
-        let cart = take_vehicle(&mut carts, 3, at, 0.0, Vec3::new(1.6, -0.1, -0.7))
-            .expect("the cart travels");
-        assert_eq!(cart.position, at);
-        assert_eq!(cart.velocity, Vec3::new(0.4, -0.1, -0.4));
+        let (cart, _) =
+            extract_vehicle_root_for_transfer(&mut carts, 3, at, 0.0, Vec3::new(1.6, -0.1, -0.7))
+                .expect("the cart travels");
+        assert_eq!(cart.core.position, at);
+        assert_eq!(cart.core.velocity, Vec3::new(0.4, -0.1, -0.4));
     }
 
     /// The vehicle a player rides travels with it through a portal: it
@@ -1838,20 +1928,20 @@ mod tests {
         let mut carts = sunrise_sim::join_seq::JoinList::<minecarts::Minecart>::default();
         let mut mobs = sunrise_sim::join_seq::JoinList::<Mob>::default();
         let at = Vec3::new(1.5, 65.0, -2.5);
-        let boat = take_vehicle(&mut boats, 7, at, 90.0, Vec3::ZERO)
+        let (boat, _) = extract_vehicle_root_for_transfer(&mut boats, 7, at, 90.0, Vec3::ZERO)
             .expect("the vehicle the player rides travels with it");
         assert!(
             boats.is_empty(),
             "the vehicle left the level the player came from"
         );
-        assert_eq!(boat.id, 7, "the vehicle keeps its entity id");
-        assert_eq!(boat.position, at, "it stands where its rider arrives");
+        assert_eq!(boat.core.id, 7, "the vehicle keeps its entity id");
+        assert_eq!(boat.core.position, at, "it stands where its rider arrives");
         assert_eq!(boat.yaw, 90.0, "it looks where its rider looks");
-        assert_eq!(boat.velocity, Vec3::ZERO, "it comes with no motion");
+        assert_eq!(boat.core.velocity, Vec3::ZERO, "it comes with no motion");
         // A vehicle that is not in the level does not travel.
-        assert!(take_vehicle(&mut carts, 9, at, 0.0, Vec3::ZERO).is_none());
+        assert!(extract_vehicle_root_for_transfer(&mut carts, 9, at, 0.0, Vec3::ZERO).is_none());
         assert!(carts.is_empty());
-        assert!(take_vehicle(&mut mobs, 9, at, 0.0, Vec3::ZERO).is_none());
+        assert!(extract_vehicle_root_for_transfer(&mut mobs, 9, at, 0.0, Vec3::ZERO).is_none());
         assert!(mobs.is_empty());
     }
 }
@@ -1875,7 +1965,8 @@ mod transfer_lifetime_tests {
         let id = list[0].id();
         let key = ("test".into(), "transfer".into());
         let retained = index.lock().unwrap().snapshot(&key);
-        let moved = take_vehicle(&mut list, id, Vec3::ZERO, 0.0, Vec3::ZERO).unwrap();
+        let moved =
+            extract_vehicle_root_for_transfer(&mut list, id, Vec3::ZERO, 0.0, Vec3::ZERO).unwrap();
         assert!(list.is_empty());
         assert!(index.lock().unwrap().snapshot(&key).is_empty());
         VALUE.set(&mut map, Holder::Entity(id), 18).unwrap();

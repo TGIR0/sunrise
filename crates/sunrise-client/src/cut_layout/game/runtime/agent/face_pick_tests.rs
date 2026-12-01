@@ -106,7 +106,7 @@ fn with_pig_and_server(
             finish_login(game, &mut server);
             game.native_lifecycle.begin_open(None);
             game.client.title.0 = None;
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 1.0, 0.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 1.0, 0.5)));
             game.previous_position = Vec3::new(0.5, 1.0, 0.5);
             game.yaw = 90.0;
             game.pitch = 0.0;
@@ -317,11 +317,21 @@ fn attack_by_id_hits_the_entity_it_turned_to() {
             Some("attack")
         );
         assert_eq!(calls(listener), 0, "the command itself picks nothing");
-        let health = game.mobs.iter().find(|m| m.id == 31).unwrap().health;
+        let health = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == 31)
+            .unwrap()
+            .health;
         frame(game);
         tick(game);
         assert_eq!(calls(listener), 2, "the frame's and the tick's own picks");
-        assert_eq!(game.mob_hit().map(|(i, _, _)| game.mobs[i].id), Some(31));
+        assert_eq!(
+            game.mob_hit()
+                .map(|(i, _, _)| game.entities.mobs[i].core.id),
+            Some(31)
+        );
         assert_eq!(
             clicks_sent(game, server),
             Vec::<String>::new(),

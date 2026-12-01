@@ -33,7 +33,9 @@ mod tests {
             let half = 0.44999998807907104;
             let pig_at = |game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, face: f64| {
                 let feet = Vec3::new(3.0 + face + half, eye_y - 0.45, 5.0);
-                game.mobs.push(Mob::new(id, kind.clone(), feet, 0.0));
+                game.entities
+                    .mobs
+                    .push(Mob::new(id, kind.clone(), feet, 0.0));
                 let pig = game.entity(id).unwrap();
                 let [lo, _] = game.entity_bounding_box(pig).unwrap();
                 assert_eq!(lo[0], 3.0 + face, "pig {id}'s near face");
@@ -42,8 +44,7 @@ mod tests {
             // The fixture leaves the guest without a body, and a player's attributes live on
             // it: give one, as a joined player's record keeps.
             let body =
-                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0))
-                    .unwrap();
+                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0));
             game.server
                 .lan
                 .as_mut()
@@ -198,7 +199,7 @@ mod tests {
 
         with_client_game(|game| {
             let _server = logged_client(game);
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
             let player = game.local_player().unwrap();
             let me = player.entity();
             let eye_height = f64::from(game.player.as_ref().unwrap().dimensions.eye_height);

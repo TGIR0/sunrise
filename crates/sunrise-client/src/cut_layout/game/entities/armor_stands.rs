@@ -152,11 +152,12 @@ pub(crate) mod stand_lodestone_inventory_tick_tests {
     #[ignore = "daily"]
     fn actual_stand_equipment_compasses_tick_after_loaded_lodestone_removal() {
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.level.health = 20.0;
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)));
         game.block_ticks
             .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
             .unwrap();
@@ -175,10 +176,12 @@ pub(crate) mod stand_lodestone_inventory_tick_tests {
             let x = f64::from(n * 2) + 0.5;
             assert!(game.run_command(&format!("summon armor_stand {x} 200.0 4.5 {{UUID:[I;42321,0,0,{n}],Health:20f,NoGravity:1b}}")));
             let id = game
+                .entities
                 .armor_stands
                 .iter()
-                .find(|a| game.persist.uuid_of(a.id) == Some([42321, 0, 0, n]))
+                .find(|a| game.persist.uuid_of(a.core.id) == Some([42321, 0, 0, n]))
                 .unwrap()
+                .core
                 .id;
             let tracker = format!(
                 "{}tracked:{tracked}",
@@ -191,8 +194,13 @@ pub(crate) mod stand_lodestone_inventory_tick_tests {
             for hand in ["mainhand", "offhand"] {
                 assert!(game.run_command(&format!("item replace entity {who} weapon.{hand} with compass[minecraft:lodestone_tracker={{{tracker}}},minecraft:custom_data={{marker:{n}}}] 1")));
             }
-            let a = game.armor_stands.iter().find(|a| a.id == id).unwrap();
-            assert_eq!(a.position, Vec3::new(x, 200.0, 4.5));
+            let a = game
+                .entities
+                .armor_stands
+                .iter()
+                .find(|a| a.core.id == id)
+                .unwrap();
+            assert_eq!(a.core.position, Vec3::new(x, 200.0, 4.5));
             assert!(a.no_gravity);
             assert!(a.first_tick, "fresh actual stand has not ticked yet");
             assert_eq!(a.health, 20.0);
@@ -243,8 +251,16 @@ pub(crate) mod stand_lodestone_inventory_tick_tests {
         game.tick_armor_stands().unwrap();
         let mut mismatches = Vec::new();
         for (id, n, target) in ids {
-            let a = game.armor_stands.iter().find(|a| a.id == id).unwrap();
-            assert_eq!(a.position, Vec3::new(f64::from(n * 2) + 0.5, 200.0, 4.5));
+            let a = game
+                .entities
+                .armor_stands
+                .iter()
+                .find(|a| a.core.id == id)
+                .unwrap();
+            assert_eq!(
+                a.core.position,
+                Vec3::new(f64::from(n * 2) + 0.5, 200.0, 4.5)
+            );
             assert_eq!(a.health, 20.0);
             assert!(a.no_gravity);
             for (slot, stack) in a.equipment.iter().take(2).enumerate() {
@@ -325,9 +341,10 @@ pub(crate) mod postbaseline_lodestone_controls {
         id: u32,
         slot: usize,
     ) -> &'g ItemStack {
-        game.armor_stands
+        game.entities
+            .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
             .unwrap()
             .equipment[slot]
             .as_ref()
@@ -352,7 +369,8 @@ pub(crate) mod postbaseline_lodestone_controls {
     #[ignore = "daily"]
     fn postbaseline_six_slots_noncompass_guard_and_dimension_preservation() {
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.block_ticks
@@ -397,18 +415,20 @@ pub(crate) mod postbaseline_lodestone_controls {
         assert!(game.run_command("fill 64 199 64 79 199 79 stone"));
         assert!(game.run_command(&format!("summon armor_stand 65.5 200.0 65.5 {{UUID:[I;42321,0,0,102],Health:20f,NoGravity:1b,equipment:{{mainhand:{}}}}}",item("minecraft:compass",tracked,100,1))));
         let id = |n| {
-            game.armor_stands
+            game.entities
+                .armor_stands
                 .iter()
-                .find(|a| game.persist.uuid_of(a.id) == Some([42321, 0, 0, n]))
+                .find(|a| game.persist.uuid_of(a.core.id) == Some([42321, 0, 0, n]))
                 .unwrap()
+                .core
                 .id
         };
         let (all, mixed, inactive) = (id(100), id(101), id(102));
         // Direct class ticks do not refresh the headless fixture's tickets.
         // Use the existing ticket model: only chunk zero is forced to tick.
         game.server
+            .chunk_ticking
             .tickets
-            .0
             .update(Some(sunrise_sim::ticket_levels::Sources {
                 forced: vec![(0, 0)],
                 ..Default::default()
@@ -418,22 +438,23 @@ pub(crate) mod postbaseline_lodestone_controls {
         assert!(game.world.loaded(65, 65));
         let before: Vec<_> = (0..6)
             .map(|slot| {
-                game.armor_stands
+                game.entities
+                    .armor_stands
                     .iter()
-                    .find(|a| a.id == mixed)
+                    .find(|a| a.core.id == mixed)
                     .unwrap()
                     .equipment[slot]
                     .as_ref()
                     .map(sunrise_core::nbt::Tag::from)
             })
             .collect();
-        assert!(has_target(stack(&game, mixed, 0)));
-        assert!(has_target(stack(&game, mixed, 1)));
-        assert!(has_target(stack(&game, mixed, 5)));
-        assert!(!has_target(stack(&game, mixed, 2)));
-        assert!(has_target(stack(&game, inactive, 0)));
+        assert!(has_target(stack(&*game, mixed, 0)));
+        assert!(has_target(stack(&*game, mixed, 1)));
+        assert!(has_target(stack(&*game, mixed, 5)));
+        assert!(!has_target(stack(&*game, mixed, 2)));
+        assert!(has_target(stack(&*game, inactive, 0)));
         for slot in 0..6 {
-            assert!(has_target(stack(&game, all, slot)));
+            assert!(has_target(stack(&*game, all, slot)));
         }
         let dimension = game.dim;
         let chunks: std::collections::HashSet<_> = game.world.chunks.keys().copied().collect();
@@ -442,23 +463,25 @@ pub(crate) mod postbaseline_lodestone_controls {
         game.tick_armor_stands().unwrap();
         assert!(
             !game
+                .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == all)
+                .find(|a| a.core.id == all)
                 .unwrap()
                 .first_tick,
             "active stand really ticked"
         );
         assert!(
-            game.armor_stands
+            game.entities
+                .armor_stands
                 .iter()
-                .find(|a| a.id == inactive)
+                .find(|a| a.core.id == inactive)
                 .unwrap()
                 .first_tick,
             "non-ticking guard unchanged"
         );
         for slot in 0..6 {
-            let s = stack(&game, all, slot);
+            let s = stack(&*game, all, slot);
             assert!(!has_target(s), "source-backed equipment slot {slot}");
             assert_eq!(s.count, 1);
             assert_eq!(
@@ -472,9 +495,10 @@ pub(crate) mod postbaseline_lodestone_controls {
         }
         let after: Vec<_> = (0..6)
             .map(|slot| {
-                game.armor_stands
+                game.entities
+                    .armor_stands
                     .iter()
-                    .find(|a| a.id == mixed)
+                    .find(|a| a.core.id == mixed)
                     .unwrap()
                     .equipment[slot]
                     .as_ref()
@@ -485,7 +509,7 @@ pub(crate) mod postbaseline_lodestone_controls {
             before, after,
             "actual non-compass/untracked/other-dimension/targetless stacks preserved"
         );
-        assert!(has_target(stack(&game, inactive, 0)));
+        assert!(has_target(stack(&*game, inactive, 0)));
         assert_eq!(game.dim, dimension);
         assert_eq!(
             game.world

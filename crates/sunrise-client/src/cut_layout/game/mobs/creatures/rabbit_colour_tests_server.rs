@@ -11,7 +11,8 @@ use sunrise_sim::mobs::Mob;
 fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
     use sunrise_core::random::{LegacyRandom, LevelRandom, RandomSource};
     let mut resources = None;
-    let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+    let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+    let game = fixture.game_mut();
     let kind = game
         .res
         .mob_types()
@@ -43,8 +44,8 @@ fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
             4_242 + 104_729 * i64::from(i),
         );
         game.world.random = LevelRandom::for_level(LegacyRandom::new(level_seed));
-        game.mobs.clear();
-        game.orbs.clear();
+        game.entities.mobs.clear();
+        game.entities.orbs.clear();
         // Ids the spawner hands out stay clear of the pair's.
         game.server.next_entity = 10_000 + 4 * i;
         for (id, variant) in [(part, 0u8), (mate_id, 1)] {
@@ -52,7 +53,7 @@ fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
             m.random = LegacyRandom::new(parent_seed + i64::from(id));
             m.extra.variant = variant;
             m.extra.in_love = 600;
-            game.mobs.push(m);
+            game.entities.mobs.push(m);
         }
         game.breed(
             part,
@@ -64,9 +65,10 @@ fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
             true,
         );
         let child = game
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id != part && m.id != mate_id)
+            .find(|m| m.core.id != part && m.core.id != mate_id)
             .expect("a baby rabbit");
         assert_eq!(child.extra.age, -24000, "{i}: a baby");
         // What vanilla's draws answer, in vanilla's order: the level's roll,
@@ -96,9 +98,10 @@ fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
             let _ = parent.next_int_bound(7);
         }
         let mut drawn = game
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == part)
+            .find(|m| m.core.id == part)
             .expect("the parent")
             .random
             .clone();

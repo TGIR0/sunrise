@@ -83,13 +83,10 @@ pub(crate) fn access<'a, 'g>(
 }
 
 pub(crate) fn enable_block_ticks(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
-    game.player = Some(
-        sunrise_sim::motion::PlayerMotion::new(
-            game.motion,
-            sunrise_core::geometry::Vec3::new(8.5, 65.0, 8.5),
-        )
-        .unwrap(),
-    );
+    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+        game.motion,
+        sunrise_core::geometry::Vec3::new(8.5, 65.0, 8.5),
+    ));
     game.update_chunk_tickets();
 }
 
@@ -211,7 +208,7 @@ fn a_scope_transaction_aborts_subject_and_dropped_item_edits_together() {
             [0.0; 3],
             0,
         );
-        let drop_id = game.dropped[0].id;
+        let drop_id = game.entities.dropped[0].core.id;
         let item = game.item_entity(game.entity(drop_id).unwrap()).unwrap();
         let count = item.with_stack(game, |stack| stack.count()).unwrap();
         game.world.modified.clear();
@@ -444,7 +441,7 @@ pub(crate) fn check_edit_then_replace(commit: bool, observer: Option<ModEntry>) 
             panic!("expected a mod container");
         };
         row.items = vec![Some(taken.clone()), Some(left.clone())];
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         bind_local_player(game, 20, 123);
         let player = game.player(123).unwrap();
         game.selected = 0;
@@ -495,7 +492,7 @@ pub(crate) fn check_edit_then_replace(commit: bool, observer: Option<ModEntry>) 
             assert_eq!(game.world.block(POS.0, POS.1, POS.2), replacement);
             assert!(game.world.block_entities.get(&POS).is_none());
             assert_eq!(game.inventory[0], Some(taken));
-            let [drop] = game.dropped.as_ref() else {
+            let [drop] = game.entities.dropped.as_ref() else {
                 panic!("expected exactly the item left in the replaced container");
             };
             assert_eq!(drop.stack, left);
@@ -506,7 +503,7 @@ pub(crate) fn check_edit_then_replace(commit: bool, observer: Option<ModEntry>) 
                 [Some(taken), Some(left)]
             );
             assert!(game.inventory[0].is_none());
-            assert!(game.dropped.is_empty());
+            assert!(game.entities.dropped.is_empty());
         }
     });
 }
@@ -648,13 +645,19 @@ fn reentrant_removal_does_not_spill_the_same_saved_pot_twice() {
 
             assert_eq!(game.world.block(POS.0, POS.1, POS.2), game.world.air);
             assert!(crate::game::spill_common::saved_entity(&game.world, AT).is_none());
-            assert!(game.dropped.len() > 1);
+            assert!(game.entities.dropped.len() > 1);
             assert!(
-                game.dropped
+                game.entities
+                    .dropped
                     .iter()
                     .all(|drop| drop.stack.item == stock.item)
             );
-            let spilled: u32 = game.dropped.iter().map(|drop| drop.stack.count).sum();
+            let spilled: u32 = game
+                .entities
+                .dropped
+                .iter()
+                .map(|drop| drop.stack.count)
+                .sum();
             assert_eq!(spilled, 64);
         });
     });
@@ -780,7 +783,7 @@ fn spill_join_keeps_the_replacement_furnace_and_its_contents() {
             );
             assert_eq!(replacement.name(game).as_deref(), Some(LABEL));
             assert_eq!(replacement.lock(game), Some(&lock));
-            let [spilled_drop] = game.dropped.as_ref() else {
+            let [spilled_drop] = game.entities.dropped.as_ref() else {
                 panic!("expected exactly one drop, from the original chest");
             };
             assert_eq!(spilled_drop.stack, spilled);
@@ -875,7 +878,7 @@ fn strict_bulk_replacement_aborts_the_block_handle_and_inventory_together() {
             game.world.block_entities.get(&POS).unwrap().slots(),
             [Some(stack)]
         );
-        assert!(game.dropped.is_empty());
+        assert!(game.entities.dropped.is_empty());
         assert!(game.world.bulk_log.is_empty());
         assert!(game.world.modified.is_empty());
     });
@@ -924,7 +927,7 @@ fn strict_bulk_commit_publishes_whole_chunks_without_drops() {
             game.world.block_entities.get(&POS),
             Some(BlockEntity::Chest(_))
         ));
-        assert!(game.dropped.is_empty());
+        assert!(game.entities.dropped.is_empty());
         assert!(game.world.bulk_log.contains(&CHUNK));
         assert!(game.world.block_log.as_ref().unwrap().is_empty());
     });
@@ -1007,7 +1010,7 @@ fn ordinary_replacement_between_strict_edits_uses_its_own_resident_row() {
                 .all(Option::is_none)
         );
         assert!(game.world.bulk_log.contains(&CHUNK));
-        let [drop] = game.dropped.as_ref() else {
+        let [drop] = game.entities.dropped.as_ref() else {
             panic!("one ordinary spill, none from strict")
         };
         assert_eq!(
@@ -1028,11 +1031,16 @@ pub(crate) struct Effects {
     pub(crate) loaded_items: Arc<Mutex<Option<Tag>>>,
     pub(crate) saved_items: Arc<Mutex<Option<Tag>>>,
     pub(crate) retake: Arc<Mutex<Retake>>,
+    /// The ticker panics after counting its tick.
+    pub(crate) panics: Arc<std::sync::atomic::AtomicBool>,
 }
 #[mod_api::sunrise_part]
 impl BlockEntityPart for Effects {
     fn block_entity_tick(&self, event: &mut BlockEntityTickEvent<'_>) {
         self.ticks.fetch_add(1, Ordering::Relaxed);
+        if self.panics.load(Ordering::Relaxed) {
+            panic!("the ticker panics");
+        }
         if *self.retake.lock().unwrap() == Retake::Requested {
             let (handle, before) = event
                 .subject
@@ -1120,14 +1128,91 @@ pub(crate) fn with_ticker_mods(
     let effects = Effects::default();
     let mut entries = vec![ModEntry::new("view_tick", Box::new(effects.clone()))];
     entries.extend(observer);
+    with_mods_game(entries, || {}, |game| test(game, &effects));
+}
+
+/// `entries` installed and a game on the fixture's content root. `before_content` runs once the
+/// parts are installed, before the content root is made.
+pub(crate) fn with_mods_game(
+    entries: Vec<ModEntry>,
+    before_content: impl FnOnce(),
+    test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>),
+) {
     let mods: mod_api::Mods = entries.into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        mod_api::__private::mark_game_thread();
+        before_content();
+        let base = sunrise_gameplay::game::native_entity_refs::tests::fixture_root();
+        let root =
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
+        with_game_at(root.prepared().to_owned(), test);
+    });
+}
+
+/// The single-player order: the client loads the pack and bakes the tick tables before its
+/// integrated server exists, then the integrated server is built on those same resources and
+/// reuses the shared bake. The native Part must still tick there (#6984).
+#[test]
+#[ignore = "daily"]
+fn a_client_loaded_pack_ticks_native_block_entities_on_the_integrated_server() {
+    const NAME: &str = "cut_layout::game::server_side::native_hooks_server::block_entity_tick::tick_tests::a_client_loaded_pack_ticks_native_block_entities_on_the_integrated_server";
+    // The fixture installs a process-wide block-entity type table, so it runs in its own process.
+    if run_fresh_cases(NAME, "SUNRISE_CLIENT_BAKE_TICK", &["run"]) {
+        return;
+    }
+    use sunrise_gameplay::game::native_entity_refs::tests::load_fixture_server_resources_uncached;
+    use sunrise_gameplay_common::game::Options;
+    use sunrise_gameplay_common::game::execution_role::ExecutionRole;
+    use sunrise_gameplay_common::game::test_fixtures::offline_profiles;
+    use sunrise_level::sim_settings::SimSettings;
+
+    let effects = Effects::default();
+    let mods: mod_api::Mods = vec![ModEntry::new("view_tick", Box::new(effects.clone()))].into();
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         mod_api::__private::mark_game_thread();
         let base = sunrise_gameplay::game::native_entity_refs::tests::fixture_root();
         let root =
             sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
-        with_game_at(root.prepared().to_owned(), |game| test(game, &effects));
+
+        // A client loading a single-player pack: its bake is the client role's.
+        let (resources, pack) =
+            load_fixture_server_resources_uncached(root.prepared(), ExecutionRole::Client);
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = root.prepared().to_owned();
+        options.execution_role = ExecutionRole::IntegratedServer;
+        options.game_dir = Some(std::env::current_dir().unwrap().join("game"));
+        let mut game = sunrise_gameplay::game::ServerGame::new(
+            &resources,
+            pack,
+            options,
+            SimSettings::default(),
+            None,
+            offline_profiles,
+        )
+        .unwrap();
+        game.native_lifecycle
+            .begin_open(Some(mod_api::Authority::IntegratedServer));
+        sunrise_gameplay::game::native_entity_refs::tests::resolve_parts(&game).unwrap();
+
+        // The server binds its side at world load, then a player places the machine.
+        game.bind_server_ticking_states();
+        game.world
+            .chunks
+            .insert(CHUNK, Arc::new(Chunk::empty(0, 0)));
+        let level = game.level(game.dim.id()).unwrap();
+        let machine = game.pack.assets.registry.default_state(MACHINE).unwrap();
+        assert!(
+            game.level_set_block(level, AT, machine, BlockUpdateFlags::NONE)
+                .unwrap()
+        );
+        game.tick_block_entities().unwrap();
+        game.tick_block_entities().unwrap();
+        assert!(
+            effects.ticks.load(Ordering::Relaxed) > 0,
+            "the native Part ticked on the integrated server from the client-loaded pack"
+        );
     });
 }
 
@@ -1199,6 +1284,54 @@ fn an_invalid_resident_block_entity_is_not_dispatched() {
         assert_eq!(slots.1.visited, [POS]);
         assert_eq!(effects.ticks.load(Ordering::Relaxed), 1);
         assert_eq!(subject.data_slots(game).unwrap(), [1]);
+    });
+}
+
+/// A ticker that panics is switched off for the session: its block entity is not ticked again,
+/// and `block_entities.tick` calls no after-slot for it from then on, as for a mod that is off
+/// (#7314). The tick that panicked had started, so it keeps its after-slot.
+#[test]
+#[ignore = "daily"]
+fn a_poisoned_ticker_has_no_after_slot() {
+    use sunrise_gameplay::game::block_entity_ticks::{BlockEntityTick, BlockEntityTickSlot};
+
+    #[derive(Default)]
+    struct ObserveAfter {
+        visited: Vec<Pos>,
+    }
+    impl BlockEntityTickSlot for ObserveAfter {
+        fn after(&mut self, tick: &mut BlockEntityTick<'_, '_>) {
+            self.visited.push(tick.pos);
+        }
+    }
+
+    const NAME: &str = "cut_layout::game::server_side::native_hooks_server::block_entity_tick::tick_tests::a_poisoned_ticker_has_no_after_slot";
+    if run_fresh_cases(NAME, "SUNRISE_POISONED_TICKER_AFTER", &["run"]) {
+        return;
+    }
+    with_ticker(|game, effects| {
+        place_subject(game, KIND);
+        enable_block_ticks(game);
+        let mut after = ObserveAfter::default();
+        effects.panics.store(true, Ordering::Relaxed);
+        game.tick_block_entities_with(&mut after).unwrap();
+        assert_eq!(effects.ticks.load(Ordering::Relaxed), 1);
+        assert_eq!(after.visited, [POS], "the tick that panicked had started");
+        let reports = mod_api::__private::take_hook_panics();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+
+        effects.panics.store(false, Ordering::Relaxed);
+        game.tick_block_entities_with(&mut after).unwrap();
+        assert_eq!(
+            effects.ticks.load(Ordering::Relaxed),
+            1,
+            "the poisoned ticker is skipped"
+        );
+        assert_eq!(
+            after.visited,
+            [POS],
+            "and its block entity has no after-slot"
+        );
     });
 }
 

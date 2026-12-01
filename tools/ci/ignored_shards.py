@@ -84,14 +84,32 @@ def expand(packages):
     ]
 
 
+def expand_workspace_members(root, workspace, table):
+    """Expand Cargo workspace member entries (including globs like `extras/mods/*`) relative to `root`."""
+    excluded = {Path(workspace, folder).as_posix() for folder in table.get("workspace", {}).get("exclude", ())}
+    found = [workspace] if "package" in table else []
+    base = root / workspace
+    for entry in table.get("workspace", {}).get("members", ()):
+        if any(ch in entry for ch in "*?["):
+            for match in sorted(base.glob(entry)):
+                if match.is_dir() and (match / "Cargo.toml").is_file():
+                    rel = match.relative_to(root).as_posix()
+                    if rel not in excluded:
+                        found.append(rel)
+        else:
+            rel = Path(workspace, entry).as_posix()
+            if rel not in excluded:
+                found.append(rel)
+    return found
+
+
 @lru_cache(maxsize=1)
 def workspace_members():
     """{package: (its folder, its workspace's folder)} for every member of WORKSPACES, relative to the root."""
     members = {}
     for workspace in WORKSPACES:
         table = tomllib.loads((ROOT / workspace / "Cargo.toml").read_text())
-        for member in ([workspace] if "package" in table else []) + [
-                Path(workspace, folder).as_posix() for folder in table["workspace"].get("members", ())]:
+        for member in expand_workspace_members(ROOT, workspace, table):
             name = tomllib.loads((ROOT / member / "Cargo.toml").read_text())["package"]["name"]
             members[name] = (member, workspace)
     return members

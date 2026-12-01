@@ -615,7 +615,7 @@ mod tests {
         let span = |name, ms, cpu_ms| crate::spans::Span {
             name,
             ms,
-            cpu_ms,
+            cpu_ms: Some(cpu_ms),
             depth: 1,
         };
         let samples = [

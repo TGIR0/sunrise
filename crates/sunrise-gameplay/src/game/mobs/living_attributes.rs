@@ -34,7 +34,7 @@ pub(in crate::game::server_side) fn collect_equipment(
         |slot| finalize::equipment_slot(m, slot),
         || equipment_seed(m),
     );
-    warn_failed(m.id, &m.kind.id, result);
+    warn_failed(m.core.id, &m.kind.id, result);
     m.extra.live = live;
 }
 
@@ -49,7 +49,7 @@ pub(in crate::game::server_side) fn modifier_invalidation_undo(
     {
         Ok(undo) => undo,
         Err(error) => {
-            warn_failed(mob.id, &mob.kind.id, Err(error));
+            warn_failed(mob.core.id, &mob.kind.id, Err(error));
             None
         }
     }
@@ -62,7 +62,7 @@ pub(in crate::game::server_side) fn undo_mob_modifiers(
 ) {
     let mut live = std::mem::take(&mut m.extra.live);
     let result = live.undo_modifier_changes(catalog, &m.kind.id, changes, || equipment_seed(m));
-    warn_failed(m.id, &m.kind.id, result);
+    warn_failed(m.core.id, &m.kind.id, result);
     m.extra.live = live;
 }
 
@@ -117,12 +117,17 @@ impl ServerGame<'_> {
             let Some(i) = self
                 .common
                 .mob_index
-                .find(&self.common.mobs, id)
-                .filter(|&i| self.common.mobs[i].join == join && !self.common.mobs[i].removed)
+                .find(&self.common.entities.mobs, id)
+                .filter(|&i| {
+                    self.common.entities.mobs[i].core.join == join
+                        && !self.common.entities.mobs[i].removed
+                })
             else {
                 return;
             };
-            let Some(change) = finalize::changed_equipment_slot(&self.common.mobs[i], slot) else {
+            let Some(change) =
+                finalize::changed_equipment_slot(&self.common.entities.mobs[i], slot)
+            else {
                 continue;
             };
             let current = change.current.map(|read| read.project().into_owned());
@@ -141,12 +146,20 @@ impl ServerGame<'_> {
         if let Some(i) = self
             .common
             .mob_index
-            .find(&self.common.mobs, id)
-            .filter(|&i| self.common.mobs[i].join == join && !self.common.mobs[i].removed)
+            .find(&self.common.entities.mobs, id)
+            .filter(|&i| {
+                self.common.entities.mobs[i].core.join == join
+                    && !self.common.entities.mobs[i].removed
+            })
         {
-            let catalog = self.common.motion.attributes.clone();
+            let catalog = self.common.motion.attributes().clone();
             let items = server_world_items!(self);
-            finalize::finish_equipment_tick(&mut self.common.mobs[i], &catalog, items, deltas);
+            finalize::finish_equipment_tick(
+                &mut self.common.entities.mobs[i],
+                &catalog,
+                items,
+                deltas,
+            );
         }
     }
 
@@ -155,9 +168,9 @@ impl ServerGame<'_> {
         if !self.common.is_logical_server() {
             return;
         }
-        let catalog = self.common.motion.attributes.clone();
+        let catalog = self.common.motion.attributes().clone();
         let items = server_world_items!(self);
-        for a in self.common.armor_stands.iter_mut() {
+        for a in self.common.entities.armor_stands.iter_mut() {
             if a.equipment.is_empty() && !a.live.has_worn() {
                 continue;
             }
@@ -168,9 +181,9 @@ impl ServerGame<'_> {
                 items,
                 Vec::new,
             );
-            warn_failed(a.id, "minecraft:armor_stand", changed);
+            warn_failed(a.core.id, "minecraft:armor_stand", changed);
         }
-        if let Some(d) = self.common.dragon.as_mut()
+        if let Some(d) = self.common.entities.dragon.as_mut()
             && !(d.equipment.is_empty() && !d.live.has_worn())
         {
             let changed = d.live.collect_equipment_changes(
@@ -193,8 +206,13 @@ impl ServerGame<'_> {
         if self.common.transactions.is_empty() {
             return None;
         }
-        let mob = self.common.mobs.iter().find(|m| m.id == id && !m.removed)?;
-        snapshot(&self.common.motion.attributes, mob)
+        let mob = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == id && !m.removed)?;
+        snapshot(self.common.motion.attributes(), mob)
     }
 
     /// Refresh equipment immediately, keeping the live diff if the caller took
@@ -207,13 +225,14 @@ impl ServerGame<'_> {
         if !self.common.is_logical_server() {
             return;
         }
-        let catalog = self.common.motion.attributes.clone();
+        let catalog = self.common.motion.attributes().clone();
         let items = server_world_items!(self);
         let Some(m) = self
             .common
+            .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         else {
             return;
         };
@@ -238,7 +257,7 @@ fn snapshot(catalog: &Arc<Catalog>, mob: &Mob) -> Option<ModifierSnapshot> {
     {
         Ok(snapshot) => Some(snapshot),
         Err(error) => {
-            warn_failed(mob.id, &mob.kind.id, Err(error));
+            warn_failed(mob.core.id, &mob.kind.id, Err(error));
             None
         }
     }
@@ -468,7 +487,7 @@ impl ServerGame<'_> {
         name: &str,
         write: AttributeWrite,
     ) -> Option<bool> {
-        let catalog = self.common.motion.attributes.clone();
+        let catalog = self.common.motion.attributes().clone();
         let id = catalog.id(name)?;
         let default = match write {
             AttributeWrite::ResetBase => catalog.default_base(&self.target_type(t), id)?,
@@ -493,9 +512,10 @@ impl ServerGame<'_> {
                     if done && name == "minecraft:knockback_resistance" {
                         let m = self
                             .common
+                            .entities
                             .mobs
                             .iter_mut()
-                            .find(|m| m.id == mob && !m.removed)?;
+                            .find(|m| m.core.id == mob && !m.removed)?;
                         // Admission belongs to the body's map. Its archetype changes can
                         // remove an ID without touching finalize's mirror, so an accepted
                         // add replaces any stale copy there rather than being refused twice.
@@ -517,9 +537,10 @@ impl ServerGame<'_> {
                 }
                 let m = self
                     .common
+                    .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == mob && !m.removed)?;
+                    .find(|m| m.core.id == mob && !m.removed)?;
                 if let Some(a) = own_attribute(m, name) {
                     return Some(write_own_attribute(m, a, write));
                 }
@@ -552,7 +573,11 @@ impl ServerGame<'_> {
             // `onAttributeUpdated(SCALE)`: the mob's dimensions follow.
             if name == "minecraft:scale"
                 && let Target::Mob(id) = t
-                && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id && !m.removed)
+                && let Some(m) = self
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id && !m.removed)
             {
                 sunrise_sim::mobs::finalize::scale_changed(m);
             }
@@ -570,14 +595,15 @@ impl ServerGame<'_> {
         write: AttributeWrite,
         default: f64,
     ) {
-        let catalog = self.common.motion.attributes.clone();
+        let catalog = self.common.motion.attributes().clone();
         let (live, entity, seed) = match t {
             Target::Mob(id) => {
                 let Some(m) = self
                     .common
+                    .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return;
                 };
@@ -593,7 +619,13 @@ impl ServerGame<'_> {
                 (&mut m.extra.live, m.kind.id.clone(), seed)
             }
             Target::Stand(id) => {
-                let Some(a) = self.common.armor_stands.iter_mut().find(|a| a.id == id) else {
+                let Some(a) = self
+                    .common
+                    .entities
+                    .armor_stands
+                    .iter_mut()
+                    .find(|a| a.core.id == id)
+                else {
                     return;
                 };
                 (&mut a.live, "minecraft:armor_stand".to_owned(), Vec::new())
@@ -631,12 +663,16 @@ pub mod tests {
             .get("minecraft:zombie")
             .unwrap()
             .clone();
-        game.mobs.push(Mob::new(12, zombie, Vec3::ZERO, 0.0));
-        game.armor_stands.push(ArmorStand::new(13, Vec3::ZERO, 0.0));
+        game.entities
+            .mobs
+            .push(Mob::new(12, zombie, Vec3::ZERO, 0.0));
+        game.entities
+            .armor_stands
+            .push(ArmorStand::new(13, Vec3::ZERO, 0.0));
         let mut dragon =
             sunrise_gameplay_common::game::dragon_common::Dragon::new(Vec3::ZERO, 0.0, 0);
         dragon.id = 14;
-        game.dragon.replace(dragon);
+        game.entities.dragon.replace(dragon);
     }
 
     pub fn read(

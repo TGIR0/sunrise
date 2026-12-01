@@ -16,6 +16,13 @@ impl Remote {
         self.menu_title_snapshot.clone()
     }
 
+    pub(in crate::game) fn refresh_fire_damage(&mut self) {
+        self.fire_damage = sunrise_sim::item_damage::ResolvedDamageType::from_synced(
+            &self.registries,
+            "minecraft:in_fire",
+        );
+    }
+
     pub(in crate::game) fn overworld_clock_time(&self) -> i64 {
         self.clock_time(self.overworld_clock)
     }

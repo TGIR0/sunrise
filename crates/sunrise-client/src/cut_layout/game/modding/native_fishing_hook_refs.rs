@@ -71,7 +71,7 @@ mod tests {
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            game.mobs.push(Mob::new(99, kind, Vec3::ZERO, 0.0));
+            game.entities.mobs.push(Mob::new(99, kind, Vec3::ZERO, 0.0));
             let mob = game.entity(99).unwrap();
             assert!(game.fishing_hook(mob).is_none());
 
@@ -88,7 +88,7 @@ mod tests {
 
             game.hook.as_mut().unwrap().set_hooked_in(99);
             assert_eq!(hook.hooked_in(game), Some(mob));
-            game.mobs.clear();
+            game.entities.mobs.clear();
             assert_eq!(hook.hooked_in(game), None);
 
             // A box query finds it, as `Level.getEntities` does.
@@ -132,7 +132,7 @@ mod tests {
     fn a_hook_belongs_to_the_player_who_cast_it() {
         with_resident_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
             sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
             let player = game.entity(20).unwrap();
             let id = game.take_entity_id();

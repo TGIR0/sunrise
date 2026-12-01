@@ -1041,11 +1041,30 @@ fn world_data_and_tick_queries_take_their_hosts(
     let _: bool = level.set_map_data(server, 0, &[0; 128 * 128]);
     let _: bool = level.block_tick(server, [0, 64, 0]);
     let _: bool = level.block_random_tick(server, [0, 64, 0]);
+    let _: Result<bool, LevelWriteError> =
+        level.schedule_block_tick(server, [0, 64, 0], BlockKey(0), 60, TickPriority::Normal);
+    let _: Result<bool, LevelWriteError> =
+        level.schedule_fluid_tick(server, [0, 64, 0], FluidKey(0), 5, TickPriority::Normal);
     let _: Option<[i32; 3]> = level.lightning_target(server, [0, 64, 0]);
     let _: bool = level.has_water_ticket(read, [0, 64, 0]);
     if let Some(ticket) = level.add_water_ticket(server, [0, 64, 0], [5, 65, 5]) {
         let _: bool = ticket.remove(server);
     }
+}
+
+/// Compile-only: an in-line level writer (`neighbor_changed`, `tick_block`) schedules a tick at a
+/// priority with the same `TickPriority` as `LevelRef::schedule_block_tick`.
+#[allow(dead_code)]
+fn in_line_writers_schedule_ticks_at_a_priority(level: &mut dyn LevelWriteHost) {
+    let _: bool = level.schedule_block_tick([0, 64, 0], BlockKey(0), 1);
+    let _: bool =
+        level.schedule_block_tick_with_priority([0, 64, 0], BlockKey(0), 1, TickPriority::High);
+    let _: bool = level.schedule_fluid_tick_with_priority(
+        [0, 64, 0],
+        "minecraft:water",
+        5,
+        TickPriority::Normal,
+    );
 }
 
 /// Compile-only: the level queries as a mod calls them, the reads on any host and the drop
@@ -1105,6 +1124,9 @@ fn level_queries_take_their_hosts(
             core::ops::ControlFlow::Break(())
         });
     let _: Option<bool> = level.has_collisions(read, bounds);
+    if let Some(state) = level.block_state(read, [0, 64, 0]) {
+        let _: Result<bool, LevelReadError> = level.is_unobstructed(read, [0, 64, 0], state);
+    }
     let _: Option<Vec<EntityRayHit>> =
         level.ray_trace_entities(read, [0.0; 3], [8.0, 0.0, 0.0], 0.3, Some(shooter));
     let _: Result<Option<EntityRayHit>, LevelReadError> = level.ray_trace_nearest_entity(
@@ -1187,11 +1209,47 @@ fn player_rules_take_their_hosts(
     let _: Option<bool> = player.can_harm(read, other);
     let _: Option<Option<PlayerRespawnConfig>> = player.respawn_config(read);
     let _: Option<bool> = player.text_filtering(read);
+    let _: Option<&str> = player.language(read);
     let _: Option<bool> = player.sleep_ignored(read);
     let _: Option<bool> = player.counts_for_sleep(read);
     let _: Option<i32> = player.sleep_timer(read);
     let _: bool = player.set_respawn_config(server, Some(config));
     let _: bool = player.set_sleep_timer(server, 0);
+}
+
+#[test]
+fn player_language_borrows_from_player_session_backend_and_defaults_to_none() {
+    struct LanguageHost {
+        player: PlayerRef,
+        language: String,
+    }
+    impl Backend for LanguageHost {}
+    impl Host for LanguageHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(crate::__private::backend_ref(self))
+        }
+    }
+    mod_api::impl_host_areas!(LanguageHost);
+    impl crate::prelude::PlayerSessionBackend for LanguageHost {
+        fn player_language(&self, player: PlayerRef) -> Option<&str> {
+            (player == self.player).then_some(self.language.as_str())
+        }
+    }
+    crate::impl_backend_areas!(LanguageHost, except(player_session));
+
+    struct EmptyHost;
+    impl Host for EmptyHost {}
+    mod_api::impl_host_areas!(EmptyHost);
+
+    let known = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(1), 7), 42);
+    let stale = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(2), 7), 42);
+    let host = LanguageHost {
+        player: known,
+        language: "ja_jp".to_owned(),
+    };
+    assert_eq!(known.language(&host), Some("ja_jp"));
+    assert_eq!(stale.language(&host), None);
+    assert_eq!(known.language(&EmptyHost), None);
 }
 
 #[test]

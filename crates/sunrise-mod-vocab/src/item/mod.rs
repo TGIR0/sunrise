@@ -3,6 +3,7 @@
 pub(crate) mod capability;
 pub(crate) mod capability_cache;
 pub(crate) mod carried_destroy;
+pub(crate) mod component_type;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod containers;
@@ -40,6 +41,7 @@ pub(crate) mod potions;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod recipe_book;
+pub(crate) mod recipe_filter;
 pub(crate) mod recipe_rule;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]

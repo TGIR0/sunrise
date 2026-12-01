@@ -30,6 +30,7 @@ fn open_mod_menu_named(
         owner: "review",
         slots: 3,
         player_inventory: true,
+        player_equipment: false,
         data_slots: 0,
         owned_slots: None,
         results: vec![2],
@@ -67,6 +68,7 @@ fn open_mod_menu_named(
         let window = g.next_menu_window();
         g.menu = Some(Open {
             window,
+            active_chest: None,
             kind: 0,
             registry_id: menu_id.into(),
             pos: Some(pos),
@@ -85,6 +87,8 @@ fn open_mod_menu_named(
             asks_still_valid: false,
             opening_item: None,
             opener_block: None,
+            block_openers: sunrise_sim::lan::menu::Slots::Block(pos)
+                .block_openers(&game.common.world, Some(pos)),
             removed: false,
             slot_changed_seen: None,
         });

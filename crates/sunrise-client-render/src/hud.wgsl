@@ -1,8 +1,7 @@
 struct Hud {
     size: vec4<f32>,
     // Blend::EndPortal: atlas rects (u0, v0, width, height) of end_sky.png and
-    // end_portal.png, then vanilla's GameTime in x and PvP & HUD's glint colour in yzw
-    // (y below 0: vanilla's).
+    // end_portal.png, then vanilla's GameTime in x.
     end_portal: array<vec4<f32>, 3>,
 }
 @group(0) @binding(0) var<uniform> hud: Hud;
@@ -50,11 +49,7 @@ struct Out {
         let item_sample = textureSample(glint_tex, glint_sampler, in.glint_uv);
         let armor_sample = textureSample(glint_armor_tex, glint_sampler, in.glint_uv);
         if mask < 0.1 { discard; }
-        var glint = hud.size.w * select(item_sample, armor_sample, armor);
-        let tint = hud.end_portal[2].yzw;
-        if tint.x >= 0.0 {
-            glint = vec4(max(glint.r, max(glint.g, glint.b)) * tint, glint.a);
-        }
+        let glint = hud.size.w * select(item_sample, armor_sample, armor);
         // The vertex colour multiplies the glint as it does the item under it: white (every
         // glint the game draws) leaves it; a mod's tinted item (`GuiCanvas::item_tinted`) fades
         // and colours it with the item.
@@ -113,6 +108,28 @@ struct CitSlots {
     t.a *= in.color.a;
     if t.a < 0.1 { discard; }
     return t;
+}
+// A non-negative IEEE half (`quad_tiled`'s extent halves) in the low 16 bits of `bits`, decoded
+// with integer and `exp2` arithmetic only: GLSL 330, which the OpenGL backend runs, has no
+// `unpackHalf2x16`.
+fn half_bits(bits: u32) -> f32 {
+    let exponent = (bits >> 10u) & 0x1Fu;
+    let mantissa = f32(bits & 0x3FFu);
+    if exponent == 0u {
+        return mantissa * exp2(-24.0);
+    }
+    return (1.0 + mantissa / 1024.0) * exp2(f32(exponent) - 15.0);
+}
+// Blend::Tiled (HudBatch::quad_tiled): `uv` is the place on a grid repeating the sprite whose
+// atlas origin is `glint_uv` and whose atlas extent is the two halves of `light`. Each pixel
+// samples the texel its centre's place falls on, at level 0 of the atlas (its only one) through
+// the atlas sampler, so the wrap's jump at a repeat's edge never picks a level.
+@fragment fn fs_tiled(in: Out) -> @location(0) vec4<f32> {
+    let extent = vec2(half_bits(in.light & 0xFFFFu), half_bits(in.light >> 16u));
+    let uv = in.glint_uv + fract(in.uv) * extent;
+    let c = textureSampleLevel(atlas, atlas_sampler, uv, 0.0) * in.color;
+    if c.a < 0.004 { discard; }
+    return c;
 }
 @fragment fn fs_crosshair(in: Out) -> @location(0) vec4<f32> {
     let c = textureSample(atlas, atlas_sampler, in.uv) * in.color;

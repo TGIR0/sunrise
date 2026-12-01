@@ -156,11 +156,6 @@ const STATUS_REPLY: &[Field] = &[
         "chunk streaming stages and their counts",
     ),
     f(
-        "lod",
-        "object",
-        "far terrain: distances, tiles, quads and sampling progress",
-    ),
-    f(
         "renderer",
         "object|null",
         "GPU, driver, backend, size, draw counts and GPU memory; null without a renderer",
@@ -252,8 +247,6 @@ const PAGES: Ty = Ty::Enum(&[
     "sound",
     "controls",
     "keybinds",
-    "controller",
-    "controller-binds",
     "mouse",
     "chat",
     "accessibility",
@@ -262,13 +255,9 @@ const PAGES: Ty = Ty::Enum(&[
     "packs",
     "mods",
     "shader-packs",
-    "graphics",
-    "graphics-advanced",
-    "graphics-hdr",
     "extras",
     "sunrise",
     "agent",
-    "video-vanilla",
 ]);
 
 /// `--confirm`, required by destructive commands: the player agreed.
@@ -474,10 +463,10 @@ pub const COMMANDS: &[Cmd] = &[
     cmd!("interact-entity", Act, "interact-entity ID", "right-click an entity: trade with a villager, mount a horse, ride a boat, shear a sheep",
         "Faces the entity (from entities), right-clicks it with the held item, waits two ticks and replies with the screen and inventory_change (items gained or lost). Fails without clicking when the entity is not under the crosshair, naming what is in the way.",
         ["sunrise-ctl interact-entity 42"], &[p("id", Ty::Int, "entity id from entities")], mcp: true, local: true),
-    cmd!("pad", Act, "pad BUTTON down|up|tap | pad stick left|right X Y | pad trigger left|right V | pad release | pad status | pad connection connected [FAMILY]|disconnected | pad family FAMILY", "a virtual controller: buttons, sticks and triggers as a real pad would send them",
-        "Buttons by position: south east west north lb rb lt rt select start ls rs up down left right (south is Xbox A / PlayStation cross). Sticks run -1..1 with up positive and stay tilted until centred; triggers 0..1. Merged with any real controller; status lists the connected ones and what is held. FAMILY is xbox, playstation, nintendo or auto: connection connected raises the notice of that family's controller (PlayStation unless given), and family makes the pad playing that family's (its glyphs; a Nintendo one goes by its letters when Nintendo Buttons says so).",
-        ["sunrise-ctl pad south tap", "sunrise-ctl pad stick left 0 1", "sunrise-ctl pad trigger right 1", "sunrise-ctl pad status"],
-        &[p("what", Ty::Str, "a button name, stick, trigger, release, status, connection or family"), opt("a", Ty::Str, "down|up|tap, left|right, connected|disconnected, or a family"), opt("b", Ty::Num, "stick X or trigger value"), opt("c", Ty::Num, "stick Y")], mcp: true, local: false),
+    cmd!("window-focus", Act, "window-focus true|false", "deliver a window focus change event to the game",
+        "Drives the same WindowEvent::Focused path as losing or regaining OS window focus.",
+        ["sunrise-ctl window-focus false", "sunrise-ctl window-focus true"],
+        &[p("focused", Ty::Bool, "whether the window is focused")], mcp: false, local: false),
     cmd!("release", Act, "release", "release every key and mouse button", "", ["sunrise-ctl release"], &[], mcp: true, local: false),
     cmd!("stop", Act, "stop", "cancel the running action (goto, break...) and release every key", "", ["sunrise-ctl stop"], &[], mcp: true, local: false),
     // Screens
@@ -590,7 +579,7 @@ pub const COMMANDS: &[Cmd] = &[
     cmd!("stats", Scripting, "stats [reset] [raw]", "frame-time summary since the last reset", "A build with the alloc-count feature adds alloc: the window thread's allocations and KiB per frame and all threads' allocations per second, else null.", ["sunrise-ctl stats"], &[opt("reset", Ty::Bool, "start counting again"), opt("raw", Ty::Bool, "every frame time too (frame_ms, cpu_ms, gpu_ms; alloc_count and alloc_bytes in an alloc-count build)")], mcp: true, local: false),
     cmd!("gpu-passes", Scripting, "gpu-passes [on|off|detail]", "time Sunrise's own render passes on the GPU, shown in F3 and in stats and bench; detail adds dispatch times and, on Vulkan, fragment and vertex counts per world pass", "", ["sunrise-ctl gpu-passes on"], &[opt("mode", Ty::Enum(&["on", "off", "detail"]), "on, off or detail; without it, only reports")], mcp: false, local: false),
     cmd!("trace", Scripting, "trace [FILE [SECONDS] | stop]", "write every thread's timed spans to FILE as a .hzperf capture holding a timeline, for SECONDS or until stop",
-        "Each span (ticks by system, streaming, uploads, far terrain, lighting, the renderer) is recorded on the thread that ran it, with its depth; the timeline stops after 60 seconds. trace stop replies with the file's path once it is whole. Without arguments, only reports whether a trace is being written. SUNRISE_TRACE=FILE writes one from the start; sunrise-trace on a dedicated server's console writes one to reports/. Open the file in the web UI. See docs/graphics.md.",
+        "Each span (ticks by system, streaming, uploads, lighting, the renderer) is recorded on the thread that ran it, with its depth; the timeline stops after 60 seconds. trace stop replies with the file's path once it is whole. Without arguments, only reports whether a trace is being written. SUNRISE_TRACE=FILE writes one from the start; sunrise-trace on a dedicated server's console writes one to reports/. Open the file in the web UI. See docs/graphics.md.",
         ["sunrise-ctl trace /tmp/frame.hzperf 10", "sunrise-ctl trace stop"], &[], mcp: false, local: false),
     cmd!("profile", Scripting, "profile [client|server] start [--seconds S] [--hz N] [--over MS] [--threads main|all] [--wall] [--gpu[=detail]] [--no-samples] [--timeline] | stop [--bench REPORT] | status | mark NAME | open FILE | share FILE", "capture the game's performance to a .hzperf file in reports/ in the game home",
         "start records the frame times, the health history and the render thread's call trees until stop or --seconds (at most 600). stop replies with the file's path once the file is whole, and with the viewer's address (open_at) only in a build that has a part to open captures; open FILE serves the file once on 127.0.0.1 and opens the viewer on it, share FILE uploads it and replies with the link; both fail in a build without that part and work with every telemetry switch off; status says whether a capture runs, its age and its size; mark NAME puts a label at the current time. F3+O does start and stop from the keyboard; SUNRISE_PROFILE=DIR records the first 10 minutes of a run into DIR. --gpu adds each render pass's median GPU time and --gpu=detail the dispatch times and, on Vulkan, fragment and vertex counts per pass; SUNRISE_SHADER_PACK_TIMING and SUNRISE_GPU_PASS_DETAIL start a capture with them. stop --bench REPORT embeds a benchmark report (benchmarks/*.json) in the capture; --benchmark --profile does this by itself. Read the file with sunrise-perf (query gpu). With no side a single-player run captures both sides in one file (the window, and the server thread as its own section); client or server captures one. Connected to a Sunrise server, server asks that server to capture its side: it needs operator level 4, only one server capture runs at a time, and the server keeps the file in its reports/ and logs who asked; a refusal is a warning in the window's own capture.",
@@ -607,7 +596,7 @@ pub const COMMANDS: &[Cmd] = &[
         ["sunrise-ctl screenshot-sequence 64 50 frame64.png", "sunrise-ctl screenshot-sequence 64 16.666667 frame64.png", "sunrise-ctl screenshot-sequence cancel"],
         &[p("frames", Ty::Str, "frames to draw, 1 to 10000, or cancel"), opt("step_ms", Ty::Num, "milliseconds between frames on the pack's clock, more than 0 (16.666667 for 60 fps)"), opt("path", Ty::Rest, "the PNG to write")], mcp: false, local: false),
     cmd!("render-capture", Scripting, "render-capture on|off|DIR", "keep CPU copies of the meshes the renderer draws (on), or write the next frame's scene to DIR for the scene_replay example",
-        "on meshes every section and far tile again so the copies are complete (SUNRISE_RENDER_CAPTURE=1 keeps them from the start). DIR gets the camera, frame inputs, settings and every resident near section and far tile mesh; entities, particles, weather, the hand and the HUD are left out. See docs/graphics.md.",
+        "on meshes every section again so the copies are complete (SUNRISE_RENDER_CAPTURE=1 keeps them from the start). DIR gets the camera, frame inputs, settings and every resident section mesh; entities, particles, weather, the hand and the HUD are left out. See docs/graphics.md.",
         ["sunrise-ctl render-capture on", "sunrise-ctl render-capture /tmp/scene"], &[], mcp: false, local: false),
     cmd!("fly", Scripting, "fly X1 Y1 Z1 X2 Y2 Z2 SECONDS [PITCH [raw]]", "fly the camera along a line, then reply with the frame summary",
         "The reply's tick_ms and tick_ms_max are the world's smoothed tick time over the flight (the server thread's when single player runs on one). \

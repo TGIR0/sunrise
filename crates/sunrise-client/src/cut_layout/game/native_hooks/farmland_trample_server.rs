@@ -75,7 +75,7 @@ pub(crate) mod tests {
                                     mob.ai.goals = Default::default();
                                     mob.ai.targets = Default::default();
                                     mob.ground.on_ground = walking;
-                                    mob.velocity = velocity;
+                                    mob.core.velocity = velocity;
                                     let mut trample = None;
                                     let progress = ai::tick_until_consumption(
                                         &mut mob,
@@ -90,9 +90,9 @@ pub(crate) mod tests {
                                         "walking={walking}: {progress:?}"
                                     );
                                     assert!(mob.ground.on_ground);
-                                    assert_eq!(mob.position.y, LANDING_Y);
+                                    assert_eq!(mob.core.position.y, LANDING_Y);
                                     assert_eq!(mob.fall_distance, 0.0);
-                                    assert_eq!(mob.position.x > 1.5, walking);
+                                    assert_eq!(mob.core.position.x > 1.5, walking);
                                 }
                             }
                             lent.give_back(&mut game.world);
@@ -100,8 +100,7 @@ pub(crate) mod tests {
                             // The guest motion pass finishes a short fall by itself:
                             // `None` means no continuation and no return to the owning host.
                             let mut guest =
-                                PlayerMotion::new(game.motion, Vec3::new(1.5, LANDING_Y, 1.5))
-                                    .unwrap();
+                                PlayerMotion::new(game.motion, Vec3::new(1.5, LANDING_Y, 1.5));
                             guest.fall_distance = 0.125;
                             let (player_uuid, level, session_lock) =
                                 sunrise_gameplay_common::game::side_ops::world::WorldSideGameExt::side_game_side_meta(game);

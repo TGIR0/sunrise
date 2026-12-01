@@ -476,6 +476,7 @@ mod recipe_check_tests {
                 owner: "test",
                 slots: 10,
                 player_inventory: true,
+                player_equipment: false,
                 data_slots: 0,
                 owned_slots: None,
                 results: vec![],
@@ -522,6 +523,7 @@ mod recipe_check_tests {
             guest.inventory[0] = Some(ItemStack::new("minecraft:oak_planks", 2));
             guest.menu = Some(HubMenu {
                 window: WINDOW,
+                active_chest: None,
                 kind: 0,
                 registry_id: "test:station".into(),
                 pos: Some(STATION),
@@ -539,6 +541,8 @@ mod recipe_check_tests {
                 links: Vec::new(),
                 asks_still_valid: false,
                 opening_item: None,
+                block_openers: sunrise_sim::lan::menu::Slots::Block(STATION)
+                    .block_openers(&game.world, Some(STATION)),
                 opener_block: None,
                 removed: false,
                 slot_changed_seen: None,

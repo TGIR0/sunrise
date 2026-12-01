@@ -7,8 +7,9 @@ use sunrise_sim::{mobs::Mob, motion::PlayerMotion};
 
 fn with_game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
     let mut resources = None;
-    let mut g = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
-    test(&mut g);
+    let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+    let g = fixture.game_mut();
+    test(g);
 }
 
 /// A mace with `breach` levels of Breach.
@@ -25,7 +26,7 @@ fn mace(breach: u32) -> ItemStack {
 fn taken(hand: Option<ItemStack>) -> f32 {
     let mut taken = 0.0;
     with_game(|g| {
-        g.player = Some(PlayerMotion::new(g.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        g.player = Some(PlayerMotion::new(g.motion, Vec3::new(0.5, 64.0, 0.5)));
         g.player.as_mut().unwrap().entity_id = 77;
         g.armor = [
             Some(ItemStack::new("minecraft:diamond_helmet", 1)),
@@ -38,7 +39,7 @@ fn taken(hand: Option<ItemStack>) -> f32 {
         let kind = g.res.mob_types().get("minecraft:zombie").unwrap().clone();
         let mut zombie = Mob::new(41, kind, Vec3::new(2.5, 64.0, 0.5), 0.0);
         zombie.extra.set_main_hand_stack(hand);
-        g.mobs.push(zombie);
+        g.entities.mobs.push(zombie);
         g.mob_hits_player(5.0, [2.5, 64.0, 0.5], "minecraft:mob_attack");
         taken = before - g.player.as_ref().unwrap().health.health();
     });

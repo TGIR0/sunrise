@@ -73,6 +73,7 @@ impl ClientGame<'_> {
                 });
             let mobs = self
                 .common
+                .entities
                 .mobs
                 .iter()
                 .filter(|m| !m.removed)
@@ -80,12 +81,12 @@ impl ClientGame<'_> {
                     let (level, item) = brighter(
                         lum,
                         [m.extra.main_hand_id(), m.extra.off_hand_id()],
-                        m.fire_ticks > 0 && !m.mod_fire_immune,
+                        m.is_on_fire_with_synced(self.tracked_entity_on_fire(m.core.id)),
                     );
                     if level == 0 {
                         return None;
                     }
-                    let at = m.previous.lerp(m.position, alpha);
+                    let at = m.previous.lerp(m.core.position, alpha);
                     Some((
                         Source {
                             at: DVec3::new(at.x, at.y + f64::from(m.height()) * 0.6, at.z),
@@ -94,24 +95,29 @@ impl ClientGame<'_> {
                         item,
                     ))
                 });
-            let dropped = self.common.dropped.iter().filter_map(move |dropped| {
-                let (level, item) = brighter(
-                    lum,
-                    [Some(&*dropped.stack.item), None],
-                    dropped.fire_ticks > 0,
-                );
-                if level == 0 {
-                    return None;
-                }
-                let at = dropped.previous.lerp(dropped.position, alpha);
-                Some((
-                    Source {
-                        at: DVec3::new(at.x, at.y + 0.25, at.z),
-                        level,
-                    },
-                    item,
-                ))
-            });
+            let dropped = self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .filter_map(move |dropped| {
+                    let (level, item) = brighter(
+                        lum,
+                        [Some(&*dropped.stack.item), None],
+                        self.dropped_item_is_on_fire(dropped),
+                    );
+                    if level == 0 {
+                        return None;
+                    }
+                    let at = dropped.previous.lerp(dropped.core.position, alpha);
+                    Some((
+                        Source {
+                            at: DVec3::new(at.x, at.y + 0.25, at.z),
+                            level,
+                        },
+                        item,
+                    ))
+                });
             player.into_iter().chain(mobs).chain(dropped)
         })
     }

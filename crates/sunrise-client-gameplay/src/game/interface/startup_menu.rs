@@ -699,14 +699,6 @@ impl Loading {
                         &additional,
                     );
                 }
-                Event::DownloadPack(i) => {
-                    let dir = packs::packs_dir();
-                    if let Some(screen) = &mut self.menu.options.pack_screen
-                        && let Some(browser) = &mut screen.browser
-                    {
-                        browser.download(i, &dir, sunrise_core::VANILLA_VERSION);
-                    }
-                }
                 Event::DataPacks(ids) => {
                     let resources = self.vanilla_root.clone();
                     if let Some(title) = &mut self.menu.title {
@@ -737,10 +729,13 @@ impl Loading {
                 }
                 Event::ShaderPack => self.save_menu_settings(),
                 Event::OpenShaderOptions => {
+                    let pick = &self.settings.sunrise.shader_pack;
+                    let macros = super::shader_packs::shader_options_macros(self.renderer.as_ref());
                     self.settings.shader_options = super::shader_packs::read_shader_options(
-                        &self.settings.sunrise.shader_pack,
+                        pick,
                         &self.settings.language,
-                        &sunrise_shaders::Macros::standard(),
+                        &macros,
+                        self.settings.sunrise.iris_compat_of(pick),
                     );
                 }
                 Event::ShaderOptions => {
@@ -777,11 +772,8 @@ impl Loading {
                     super::packs::open_uri(super::options::ACCESSIBILITY_HELP_LINK)
                 }
                 // Mods' settings pages and config screens open only in a running game.
-                // The HUD editor needs a world: its button is inactive here.
-                Event::NativeSettings(_)
-                | Event::NativeSetting(..)
-                | Event::ModConfigScreen(_)
-                | Event::HudEditor => {}
+                Event::NativeSettings(_) | Event::NativeSetting(..) | Event::ModConfigScreen(_) => {
+                }
                 // The startup menu runs before the game opens a control socket,
                 // and before its sound engine (no clicks, no volume previews,
                 // and no music tracks to list or play).
@@ -792,16 +784,6 @@ impl Loading {
                 | Event::ListMusicTracks
                 | Event::PlayMusicTrack(..)
                 | Event::Volume(..) => {}
-                Event::OpenStudioFolder => {
-                    let dir = std::path::PathBuf::from("recordings");
-                    let _ = std::fs::create_dir_all(&dir);
-                    packs::open_folder(&dir);
-                }
-                Event::OpenStudioReplay(path) => {
-                    self.menu.options_open = false;
-                    self.menu.dragging = false;
-                    self.menu.pending = Some(PendingWorldEntry::StudioReplay(path));
-                }
             }
         }
     }
@@ -891,7 +873,7 @@ impl Loading {
     /// screen uses. Before the menu draws or takes input.
     fn sync_title_mods(&mut self) {
         if let Some(title) = &mut self.menu.title {
-            title.mods = self.settings.mods.installed.len();
+            title.mods = self.settings.mods.title_count();
         }
     }
 
@@ -998,8 +980,7 @@ impl Loading {
         if self.gui.is_none()
             || self.menu.pending.is_some()
             || self.menu.win.is_some()
-            || (self.menu.options_open
-                && (options.selected_key.is_some() || options.selected_pad_action.is_some()))
+            || (self.menu.options_open && options.selected_key.is_some())
         {
             return false;
         }
@@ -1053,10 +1034,9 @@ impl Loading {
                 self.menu_key_focus_on(event_loop, targets[i]);
                 self.menu.key_slider_edit = key_focus::slider_edit_on_focus(nav);
             }
-            (Act::Step(button), Some(focus)) => {
+            (Act::Step(dir), Some(focus)) => {
                 let rects: Vec<[f32; 4]> = targets.iter().map(|t| t.rect).collect();
-                if let Some(i) =
-                    sunrise_client::gamepad::focus_step_rect(focus.rect, button, &rects)
+                if let Some(i) = sunrise_client::focus_nav::focus_step_rect(focus.rect, dir, &rects)
                 {
                     self.menu_key_focus_on(event_loop, targets[i]);
                 }
@@ -1074,7 +1054,7 @@ impl Loading {
             ) => {
                 let from = match self.menu.key_nudge {
                     Some((rect, x)) if rect == focus.rect => x,
-                    _ => sunrise_client::gamepad::slider_x(track, value),
+                    _ => sunrise_client::focus_nav::slider_x(track, value),
                 };
                 let x = (from + sign).clamp(track[0], track[0] + track[1]);
                 self.menu.key_nudge = Some((focus.rect, x));
@@ -1424,7 +1404,7 @@ impl Loading {
         // (`Screen.clearFocus`): the title behind the options, and the one
         // that comes back, start with no button highlighted.
         let screen = self.menu.key_screen();
-        if super::pad_menu::another_screen_is_front(&mut self.menu.focus_screen, screen) {
+        if super::menu_focus::another_screen_is_front(&mut self.menu.focus_screen, screen) {
             self.menu.options.clear_click_focus();
             if let Some(title) = self.menu.title.as_mut()
                 && !matches!(title.mode, sunrise_client::title::Mode::MissingMods { .. })
@@ -1450,8 +1430,9 @@ impl Loading {
             let delta_ticks = now.duration_since(*frame).as_secs_f32() * 20.0;
             *frame = now;
             sunrise_client::widgets::begin_screen(|| win.screen_info());
+            win.advance(delta_ticks);
             win.draw_background(batch, &gui.atlas, Default::default());
-            win.draw_contents(batch, &gui.atlas, delta_ticks);
+            win.draw_contents(batch, &gui.atlas);
             if win.finished(batch.height) {
                 self.menu.win = None;
             }
@@ -1485,6 +1466,17 @@ impl Loading {
                 Some(Ok(loaded)) => loaded.client_pack.as_ref().map(|p| &*p.item_renderer),
                 _ => None,
             };
+            let nav = self
+                .menu
+                .key_focus
+                .filter(|_| self.menu.pending.is_none() && self.menu.win.is_none())
+                .and_then(|t| {
+                    title.nav_focus_at(batch.width.ceil(), batch.height.ceil(), t.center())
+                });
+            let tooltip_focus = sunrise_client::title::TooltipFocus {
+                nav,
+                keyboard_input: nav.is_some(),
+            };
             title.draw_with_items(
                 &gui.atlas,
                 items,
@@ -1492,6 +1484,7 @@ impl Loading {
                 cursor,
                 self.settings.file.bool("hideSplashTexts"),
                 self.settings.file.bool("hideServerAddress"),
+                tooltip_focus,
                 &mut |_, _| {},
             );
         }

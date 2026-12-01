@@ -20,10 +20,10 @@ pub(crate) fn run_player_pearl_keeps_acting_context_cancellation_and_mutable_dam
         Box::new(PlayerPearlProbe(Arc::clone(&mode))),
     )]
     .into();
-    mod_platform::testing::with_mods(mods, || {
+    mod_api::testing::engine_platform::with_mods(mods, || {
         with_game(|game| {
             let from = Vec3::new(0.0, 65.0, 0.0);
-            game.player = Some(PlayerMotion::new(game.motion, from).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, from));
             game.server.lan_acting = Some(12);
             game.server.lan_acting_uuid = Some(7);
             sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 2, 7);
@@ -39,7 +39,7 @@ pub(crate) fn run_player_pearl_keeps_acting_context_cancellation_and_mutable_dam
             );
             let hit = || Hit::Block {
                 pos: [6, 75, 6],
-                at: pearl.position,
+                at: pearl.core.position,
                 face: [0, 1, 0],
             };
             let mut expected_random = game.world.random.clone();

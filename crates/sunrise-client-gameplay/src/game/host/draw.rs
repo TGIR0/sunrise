@@ -42,7 +42,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn item_model(&mut self, item: ItemKey, model: &str, at: [f32; 2], size: f32) -> bool {
-        let Some(item) = mod_api::__private::item_key_id(item) else {
+        let Some((item, true)) = self.game.lookup_gui_item_id(item) else {
             return false;
         };
         self.game
@@ -68,10 +68,11 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn item(&mut self, item: ItemKey, at: [f32; 2], size: f32) -> bool {
-        let Some(item) = mod_api::__private::item_key_id(item) else {
+        let Some((item, true)) = self.game.lookup_gui_item_id(item) else {
             return false;
         };
-        self.game.native_item(&mut *self.surface, item, at, size)
+        self.game
+            .native_item_registered(&mut *self.surface, item, at, size)
     }
     #[inline]
     fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
@@ -127,11 +128,17 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
-        let Ok(stack) = sunrise_gameplay_common::game::api_values::stack_value(stack) else {
+        let Some((item, true)) = self.game.lookup_gui_item_id(stack.item()) else {
+            return false;
+        };
+        let Ok(stack) = self
+            .game
+            .gui_encode_stack(stack, item, self.surface.scale.max(1.0))
+        else {
             return false;
         };
         self.game
-            .native_item_stack(&mut *self.surface, &stack, at, size)
+            .native_item_stack_registered(&mut *self.surface, &stack, at, size)
     }
     #[inline]
     fn draw_gui(
@@ -167,6 +174,13 @@ impl DrawContext for GameDrawContext<'_, '_> {
     #[inline]
     fn text_width(&self, text: &str) -> f32 {
         self.game.native_text_width(&*self.surface, text)
+    }
+    #[inline]
+    fn text_width_styled(&self, text: &Text) -> f32 {
+        match text.try_into_engine(&()) {
+            Ok(text) => self.game.native_text_width_styled(&text),
+            Err(_) => 0.0,
+        }
     }
     #[inline]
     fn fluid(&mut self, fluid: &str, at: [f32; 2], size: f32) {
@@ -218,13 +232,77 @@ impl DrawContext for GameDrawContext<'_, '_> {
             .native_draw_menu_background(&mut *self.surface, rect, in_world)
     }
     #[inline]
+    fn draw_menu_background_with_piping(&mut self, rect: [f32; 4], in_world: bool, piping: bool) {
+        self.game.native_draw_menu_background_with_piping(
+            &mut *self.surface,
+            rect,
+            in_world,
+            piping,
+        )
+    }
+    #[inline]
+    fn scrolling_text(
+        &mut self,
+        text: &Text,
+        rect: [f32; 4],
+        argb: u32,
+    ) -> Result<(), mod_api::text::TextFormError> {
+        let text = text.try_into_engine(&())?;
+        self.game
+            .native_scrolling_text(&mut *self.surface, &text, rect, argb);
+        Ok(())
+    }
+    #[inline]
+    fn ellipsize(&self, text: &Text, width: f32) -> Result<Text, mod_api::text::TextFormError> {
+        let text = text.try_into_engine(&())?;
+        let text = self.game.native_ellipsize(&text, width);
+        sunrise_sim::api_text::to_api(&text)
+    }
+    #[inline]
+    fn wrap_text(
+        &self,
+        text: &Text,
+        width: f32,
+    ) -> Result<Vec<Text>, mod_api::text::TextFormError> {
+        let text = text.try_into_engine(&())?;
+        let lines = self.game.native_wrap_text(&text, width);
+        lines.iter().map(sunrise_sim::api_text::to_api).collect()
+    }
+    #[inline]
+    fn sprite_inscribed(&mut self, name: &str, rect: [f32; 4]) -> bool {
+        self.game
+            .native_sprite_inscribed(&mut *self.surface, name, rect)
+    }
+    #[inline]
+    fn sprite_whole(&mut self, name: &str, dst: [f32; 4], tint: Option<u32>) -> bool {
+        self.game
+            .native_sprite_whole(&mut *self.surface, name, dst, tint)
+    }
+    #[inline]
+    fn sprite_region(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        tint: Option<u32>,
+    ) -> bool {
+        self.game
+            .native_sprite_region(&mut *self.surface, name, src, dst, tint)
+    }
+    #[inline]
     fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {
         self.game
             .native_tiled_sprite(&mut *self.surface, sprite, rect, size, argb)
     }
     #[inline]
     fn gui_draw_item_with(&mut self, stack: &ItemStack, at: [f32; 2], text: Option<&str>) {
-        let Ok(stack) = sunrise_gameplay_common::game::api_values::stack_value(stack) else {
+        let Some((item, _)) = self.game.lookup_gui_item_id(stack.item()) else {
+            return;
+        };
+        let Ok(stack) = self
+            .game
+            .gui_encode_stack(stack, item, self.surface.scale.max(1.0))
+        else {
             return;
         };
         self.game

@@ -19,7 +19,7 @@ fn conversion_transfers_tags_and_team() {
             .unwrap()
             .clone();
         let from = Mob::new(100, kind, Vec3::ZERO, 0.0);
-        game.mobs.push(from.clone());
+        game.entities.mobs.push(from.clone());
         game.server.next_entity = 100;
         game.set_entity_tags(Target::Mob(100), &["tracked".into()]);
         let old = uuid_text(game.uuid_for(100));
@@ -87,7 +87,7 @@ fn ender_pearl_clears_impulse_before_next_fall() {
         crate::game::profile_resolver,
     )
     .unwrap();
-    let mut player = PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0)).unwrap();
+    let mut player = PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0));
     player
         .impulse
         .set_ignore_fall_damage(true, Some(player.position));
@@ -193,8 +193,10 @@ fn wolf_owner_rejoining_receives_the_kill_statistic() {
             let mut wolf = Mob::new(100, wolf_type, Vec3::ZERO, 0.0);
             wolf.extra.tame = true;
             wolf.extra.owner = Some(sunrise_sim::lan::playerdata::uuid_ints(12));
-            game.mobs.push(wolf);
-            game.mobs.push(Mob::new(101, pig_type, Vec3::ZERO, 0.0));
+            game.entities.mobs.push(wolf);
+            game.entities
+                .mobs
+                .push(Mob::new(101, pig_type, Vec3::ZERO, 0.0));
             {
                 let value = false;
                 game.server
@@ -219,7 +221,7 @@ fn wolf_owner_rejoining_receives_the_kill_statistic() {
                     .update(0, |guest| guest.placed = value);
             }
             assert_eq!(game.resolve_player_credit(credit), Some(Some(12)));
-            let victim = game.mobs[1].clone();
+            let victim = game.entities.mobs[1].clone();
             game.mob_die(&victim);
             let stats = &game
                 .server
@@ -242,7 +244,7 @@ fn wolf_owner_rejoining_receives_the_kill_statistic() {
                     guest.advancements = Default::default();
                 });
             let mut second = victim.clone();
-            second.id = 102;
+            second.core.id = 102;
             game.server.last_hurt_by_player.insert(
                 102,
                 sunrise_gameplay_common::game::combat_common::PlayerCredit(12),
@@ -262,14 +264,14 @@ fn wolf_owner_rejoining_receives_the_kill_statistic() {
                     .update(0, |guest| guest.dimension = value);
             }
             let mut third = victim.clone();
-            third.id = 103;
+            third.core.id = 103;
             game.resolve_player_responsible(101, Damage::mob(100, [0.0; 3]));
             let credit = game.server.last_hurt_by_player.remove(&101).unwrap();
             game.server.last_hurt_by_player.insert(103, credit);
             game.mob_die(&third);
             let host = game.server.lan.as_ref().unwrap();
             assert_eq!(host.play[&12].stats.get("custom", "minecraft:mob_kills"), 3);
-            game.mobs[0].extra.owner = None;
+            game.entities.mobs[0].extra.owner = None;
             game.resolve_player_responsible(101, Damage::mob(100, [0.0; 3]));
             assert!(!game.server.last_hurt_by_player.contains_key(&101));
         });

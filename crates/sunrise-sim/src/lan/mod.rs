@@ -39,12 +39,16 @@ mod io_pool;
 pub mod login_profile;
 pub mod menu;
 pub mod menu_extra_rev;
+#[cfg(feature = "net-trace")]
+mod packet_capture;
 #[cfg(test)]
 mod payload_bounds_tests;
 pub mod player_shown;
 pub mod playerdata;
 pub mod recipes;
 mod registry_names;
+#[cfg(feature = "state-digest")]
+mod scene_ticks;
 pub mod scoreboard;
 mod sound_order;
 pub mod tracking;
@@ -81,6 +85,8 @@ pub(crate) const PAYLOAD_RECORD_OVERHEAD: usize =
         std::mem::size_of::<hub::HostEvent>(),
     ]);
 
+#[cfg(test)]
+mod payload_bundle_tests;
 #[cfg(test)]
 mod payload_epoch_tests;
 #[cfg(test)]
@@ -295,9 +301,74 @@ pub struct NetLog {
 
 /// The server.properties key that lets only the Sunrise client join (off unless "true").
 pub const SUNRISE_CLIENTS_ONLY: &str = "sunrise-clients-only";
-/// What another client is told.
-pub const SUNRISE_CLIENTS_ONLY_REASON: &str =
-    "This server is for the Sunrise client: playsunrise.net";
+/// The neutral English for a refused client when no hook names an official origin: it names no
+/// address, so the engine can offer it (docs/layers.md, "Built-in addresses").
+pub const CLIENTS_ONLY_REASON: &str = "This server only accepts its own game client.";
+
+/// The neutral text's key: the same readable English, with no address to name.
+const CLIENTS_ONLY_NEUTRAL_KEY: &str = "sunrise.server.clients_only.neutral";
+
+/// What a client a `sunrise-clients-only` server refuses is told: the official project's
+/// branded text when dedicated setup supplies it, or the neutral [`CLIENTS_ONLY_REASON`]
+/// naming no address.
+///
+/// Constructing a config never resolves a hook: [`NetConfig::lan`] and [`NetConfig::loopback`]
+/// use [`NEUTRAL`](Self::NEUTRAL), and only dedicated setup asks one (once, and only with the
+/// key on), so opening a LAN world cannot seal the hook registry. This crate is portable and
+/// does not reach the hook registry; the caller hands the branded fields in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientsOnlyReason {
+    /// [`CLIENTS_ONLY_REASON`], with no address.
+    Neutral,
+    /// The official project's branded text, naming its host without the scheme
+    /// (`playsunrise.net`).
+    Official {
+        host: &'static str,
+        key: &'static str,
+        fallback: &'static str,
+    },
+}
+
+impl ClientsOnlyReason {
+    /// The neutral reason: what a LAN or loopback config uses, and what a plain build sends.
+    pub const NEUTRAL: Self = Self::Neutral;
+
+    /// The official reason naming `origin`'s host (`https://example.org/path` gives
+    /// `example.org`); an origin with no host stays neutral. Dedicated setup calls this with the
+    /// fields a hook supplied.
+    pub fn official(origin: &'static str, key: &'static str, fallback: &'static str) -> Self {
+        let host = origin
+            .split_once("://")
+            .map_or(origin, |(_, without_scheme)| without_scheme);
+        let host = host.split(['/', '?', '#']).next().unwrap_or(host);
+        if host.is_empty() {
+            Self::NEUTRAL
+        } else {
+            Self::Official {
+                host,
+                key,
+                fallback,
+            }
+        }
+    }
+
+    /// The component a refused client is sent: translatable, so a Sunrise client reads it in
+    /// its own language, with readable English as the fallback for clients without the key
+    /// (and for the console).
+    pub fn text(self) -> crate::text::Text {
+        use crate::text::Text;
+        match self {
+            Self::Neutral => {
+                Text::translate_with_fallback(CLIENTS_ONLY_NEUTRAL_KEY, CLIENTS_ONLY_REASON, &[])
+            }
+            Self::Official {
+                host,
+                key,
+                fallback,
+            } => Text::translate_with_fallback(key, fallback, &[Text::literal(host)]),
+        }
+    }
+}
 
 /// How the server side of the network behaves: an integrated server's LAN
 /// uses the defaults, a dedicated server takes them from server.properties.
@@ -359,10 +430,9 @@ pub struct NetConfig {
     /// client whose `minecraft:brand` isn't Sunrise's is turned away during
     /// configuration. A brand can be spoofed: a gate, not security.
     pub sunrise_clients_only: bool,
-    /// `sunrise-lod-distance` (Sunrise's own server.properties key, 64): how
-    /// far, in chunks, the server samples far terrain for Sunrise clients
-    /// (`lod_net`); 0 serves none.
-    pub lod_distance: u32,
+    /// What a refused client is told: the official website's host when dedicated setup found a
+    /// hook, or the neutral [`ClientsOnlyReason::NEUTRAL`] (a LAN or loopback world's).
+    pub clients_only_reason: ClientsOnlyReason,
     /// The shapes of the world's levels: their dimension types go to
     /// clients when the world's data packs changed them.
     pub levels: crate::chunk::LevelShapes,
@@ -383,6 +453,18 @@ impl NetConfig {
     }
     /// IntegratedServer.publishServer.
     pub fn lan(port: u16, motd: String, max_players: usize) -> Self {
+        // Never asks the hooks: a LAN world doesn't enable the key, and merely opening one must
+        // not seal the process-wide registry.
+        Self::lan_with_reason(port, motd, max_players, ClientsOnlyReason::NEUTRAL)
+    }
+    /// [`NetConfig::lan`] with the refused-client reason given, so a test can check the rest of
+    /// the config without the process-wide hook registry.
+    fn lan_with_reason(
+        port: u16,
+        motd: String,
+        max_players: usize,
+        clients_only_reason: ClientsOnlyReason,
+    ) -> Self {
         Self {
             bind: None,
             port,
@@ -406,7 +488,7 @@ impl NetConfig {
             code_of_conducts: Vec::new(),
             server_links: Vec::new(),
             sunrise_clients_only: false,
-            lod_distance: crate::lod_net::DEFAULT_DISTANCE,
+            clients_only_reason,
             levels: crate::chunk::LevelShapes::VANILLA,
             owner_profile: None,
             singleplayer_profile: None,
@@ -538,9 +620,22 @@ impl Handoff {
     }
 }
 
+#[cfg(feature = "net-trace")]
+enum CaptureAdmission {
+    Disabled,
+    Opened(
+        Arc<std::sync::atomic::AtomicI64>,
+        packet_capture::SessionWriter,
+    ),
+    Sealed,
+}
+
 /// State shared with the connection threads.
 pub struct Shared {
     payload_local: Arc<crate::raw_payloads::Local>,
+    /// The `sync(true)` custom registries every login of this listener is sent, captured at start.
+    custom_registries: Arc<crate::custom_registry_net::Snapshot>,
+    pub data_maps_known: crate::data_map_net::LocalDataMaps,
     /// What the next login is sent; `PlayerList.reloadResources` swaps it.
     sync: Mutex<Arc<data::SyncData>>,
     pub events: crate::raw_payloads::ingress::Producer<NetEvent>,
@@ -579,6 +674,8 @@ pub struct Shared {
     turned_away: Mutex<(usize, Option<Instant>)>,
     /// A stop waits for a proxy to move the players out (`arrivals::StopWait`): no login comes in.
     shutting_down: AtomicBool,
+    #[cfg(feature = "net-trace")]
+    capture: Option<Arc<packet_capture::CaptureRun>>,
 }
 impl Shared {
     /// `IntegratedServer.isSingleplayerOwner`: the integrated server's own player, by name
@@ -674,6 +771,42 @@ impl Shared {
     /// A stop has begun: every login from now on is refused as the server's shutdown.
     pub fn refuse_logins(&self) {
         self.shutting_down.store(true, Ordering::Relaxed);
+    }
+    #[cfg(feature = "net-trace")]
+    pub fn set_capture_tick(&self, tick: i64) {
+        if let Some(capture) = &self.capture {
+            capture.set_tick(tick);
+        }
+    }
+    #[cfg(feature = "net-trace")]
+    fn open_capture(&self, conn: u32, player: &str) -> CaptureAdmission {
+        let Some(capture) = self.capture.as_ref() else {
+            return CaptureAdmission::Disabled;
+        };
+        match capture.open_session(conn, player) {
+            packet_capture::OpenSession::Opened(clock, writer) => {
+                CaptureAdmission::Opened(clock, writer)
+            }
+            packet_capture::OpenSession::Sealed => CaptureAdmission::Sealed,
+        }
+    }
+    #[cfg(feature = "net-trace")]
+    fn seal_capture(&self) {
+        if let Some(capture) = &self.capture {
+            capture.seal();
+        }
+    }
+    #[cfg(feature = "net-trace")]
+    fn capture_sealed(&self) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(|capture| capture.is_sealed())
+    }
+    #[cfg(feature = "net-trace")]
+    fn finish_capture(&self) {
+        if let Some(capture) = &self.capture {
+            capture.finish();
+        }
     }
     fn is_online(&self, uuid: u128) -> bool {
         self.online.lock().unwrap().iter().any(|(u, _)| *u == uuid)
@@ -823,6 +956,8 @@ pub struct Lan {
     pub shared: Arc<Shared>,
     pub configuration_tasks: configuration_tasks::Tasks,
     events: crate::raw_payloads::ingress::Consumer<NetEvent>,
+    #[cfg(feature = "state-digest")]
+    scene: Option<scene_ticks::Staged>,
     configuration_requests: Option<Receiver<configuration_tasks::ConfigurationRequest>>,
     login_profiles: Option<Receiver<login_profile::LoginProfileRequest>>,
     pub port: u16,
@@ -844,20 +979,75 @@ impl Lan {
     }
     /// ServerConnectionListener.startTcpServerListener with a configuration.
     pub fn start_with(sync: Arc<data::SyncData>, config: NetConfig) -> io::Result<Self> {
-        Self::start_listener(sync, config, false, false)
+        Self::start_listener(
+            sync,
+            config,
+            false,
+            false,
+            crate::data_map_net::LocalDataMaps::installed(),
+        )
+    }
+    /// Start a listener with an explicit synced data-map inventory (for loopback tests).
+    #[cfg(any(test, feature = "test-publication-scope"))]
+    pub fn start_with_data_maps(
+        sync: Arc<data::SyncData>,
+        config: NetConfig,
+        data_maps_known: crate::data_map_net::LocalDataMaps,
+    ) -> io::Result<Self> {
+        Self::start_listener(sync, config, false, false, data_maps_known)
     }
     /// Start a listener whose game thread runs configuration tasks and prepares each spawn.
     pub fn start_with_spawn_preparation(
         sync: Arc<data::SyncData>,
         config: NetConfig,
     ) -> io::Result<Self> {
-        Self::start_listener(sync, config, true, true)
+        Self::start_listener(
+            sync,
+            config,
+            true,
+            true,
+            crate::data_map_net::LocalDataMaps::installed(),
+        )
+    }
+    #[cfg(all(test, feature = "net-trace"))]
+    fn start_in_capture_dir(
+        sync: Arc<data::SyncData>,
+        config: NetConfig,
+        dir: &std::path::Path,
+    ) -> io::Result<Self> {
+        Self::start_listener_inner(
+            sync,
+            config,
+            false,
+            false,
+            crate::data_map_net::LocalDataMaps::default(),
+            Some(dir),
+        )
     }
     fn start_listener(
         sync: Arc<data::SyncData>,
         config: NetConfig,
         drive_game: bool,
         prepare_spawn: bool,
+        data_maps_known: crate::data_map_net::LocalDataMaps,
+    ) -> io::Result<Self> {
+        Self::start_listener_inner(
+            sync,
+            config,
+            drive_game,
+            prepare_spawn,
+            data_maps_known,
+            #[cfg(all(test, feature = "net-trace"))]
+            None,
+        )
+    }
+    fn start_listener_inner(
+        sync: Arc<data::SyncData>,
+        config: NetConfig,
+        drive_game: bool,
+        prepare_spawn: bool,
+        data_maps_known: crate::data_map_net::LocalDataMaps,
+        #[cfg(all(test, feature = "net-trace"))] capture_dir: Option<&std::path::Path>,
     ) -> io::Result<Self> {
         let (tx, events) = event_channel();
         let (request_tx, request_rx) = if drive_game {
@@ -879,9 +1069,18 @@ impl Lan {
         let lan_incarnation = NEXT_LAN_INCARNATION
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| io::Error::other("LAN incarnation identifiers exhausted"))?;
+        #[cfg(all(test, feature = "net-trace"))]
+        let capture = match capture_dir {
+            Some(dir) => Some(packet_capture::CaptureRun::open_in(dir, lan_incarnation)?),
+            None => packet_capture::CaptureRun::from_env(lan_incarnation)?,
+        };
+        #[cfg(all(not(test), feature = "net-trace"))]
+        let capture = packet_capture::CaptureRun::from_env(lan_incarnation)?;
         let shared = Arc::new(Shared {
             payload_local: crate::raw_payloads::Local::capture(crate::raw_payloads::Side::Server)
                 .map_err(io::Error::other)?,
+            custom_registries: crate::custom_registry_net::published(),
+            data_maps_known,
             sync: Mutex::new(sync),
             events: tx,
             handoffs: drive_game.then(|| Mutex::new(Vec::new())),
@@ -908,6 +1107,8 @@ impl Lan {
             closing: AtomicUsize::new(0),
             turned_away: Mutex::new((0, None)),
             shutting_down: AtomicBool::new(false),
+            #[cfg(feature = "net-trace")]
+            capture,
             random: Mutex::new(sunrise_java_properties::now_millis() as u64 | 1),
             config,
         });
@@ -915,6 +1116,8 @@ impl Lan {
             shared,
             configuration_tasks: configuration_tasks::Tasks::new(lan_incarnation),
             events,
+            #[cfg(feature = "state-digest")]
+            scene: scene_ticks::enabled().then(scene_ticks::Staged::default),
             configuration_requests: request_rx,
             login_profiles: profile_rx,
             port: 0,
@@ -940,6 +1143,17 @@ impl Lan {
     pub fn configuration_requests(
         &self,
     ) -> impl Iterator<Item = configuration_tasks::ConfigurationRequest> + '_ {
+        #[cfg(feature = "state-digest")]
+        let (staged, requests) = match &self.scene {
+            Some(scene) => (scene.config.take(), None),
+            None => (Vec::new(), self.configuration_requests.as_ref()),
+        };
+        #[cfg(feature = "state-digest")]
+        return staged
+            .into_iter()
+            .chain(requests.into_iter().flat_map(Receiver::try_iter));
+
+        #[cfg(not(feature = "state-digest"))]
         self.configuration_requests
             .iter()
             .flat_map(Receiver::try_iter)
@@ -1035,6 +1249,10 @@ impl Lan {
     }
     /// Everything the connection threads reported since the last call.
     pub fn poll(&self) -> Vec<crate::raw_payloads::ingress::OwnedReceipt<NetEvent>> {
+        #[cfg(feature = "state-digest")]
+        if let Some(staged) = &self.scene {
+            return staged.events.take();
+        }
         self.events.take_turn()
     }
     pub fn stop(&mut self) {
@@ -1048,6 +1266,17 @@ impl Lan {
 impl Drop for Lan {
     fn drop(&mut self) {
         self.stop();
+        #[cfg(feature = "net-trace")]
+        {
+            self.shared.seal_capture();
+            while let Ok(receipt) = self.events.try_recv_owned() {
+                let (event, _lease) = receipt.into_parts();
+                if let NetEvent::Joined(joined, _) = event {
+                    joined.sender.close();
+                }
+            }
+            self.shared.finish_capture();
+        }
     }
 }
 
@@ -1354,7 +1583,50 @@ mod tests {
     }
     use super::conn::MEMORY_ADDRESS;
     use super::*;
+    use crate::data_map_net::LocalDataMaps;
     use std::{io::Read, time::Instant};
+
+    /// A hook that answers an official reason; [`ORIGIN_ASKS`] counts the times it was asked.
+    struct Origin(&'static str);
+    impl sunrise_hooks::Hooks for Origin {
+        fn clients_only(&self) -> Option<sunrise_hooks::ClientsOnly> {
+            ORIGIN_ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(sunrise_hooks::ClientsOnly {
+                origin: self.0,
+                key: "first.example.clients_only",
+                fallback: "This server is for the first client: %s",
+            })
+        }
+    }
+    static ORIGIN_ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static FIRST_ORIGIN: Origin = Origin("https://first.example/path");
+    static SECOND_ORIGIN: Origin = Origin("https://second.example");
+    /// Implements nothing: registered only to show the registry stayed open.
+    struct Silent;
+    impl sunrise_hooks::Hooks for Silent {}
+
+    /// Runs this case alone in a child test binary: registering seals the process-wide list, and
+    /// libtest keeps running the other cases in the parent process.
+    fn in_own_process(name: &str, body: impl FnOnce()) {
+        const OWN_PROCESS: &str = "SUNRISE_TEST_OWN_PROCESS";
+        if std::env::var_os(OWN_PROCESS).is_some_and(|v| v == name) {
+            return body();
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--include-ignored", "--test-threads=1"])
+            .env(OWN_PROCESS, name)
+            .output()
+            .unwrap();
+        let report = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.status.success() && report.contains("test result: ok. 1 passed;"),
+            "{name} failed in its own process:\n{report}"
+        );
+    }
 
     #[test]
     fn a_handshake_wait_ends_when_its_connection_closes_or_the_server_stops() {
@@ -1363,8 +1635,14 @@ mod tests {
             announce: false,
             ..NetConfig::lan(0, "handoffs".into(), 1)
         };
-        let mut lan =
-            Lan::start_listener(Arc::new(data::SyncData::empty()), config, true, false).unwrap();
+        let mut lan = Lan::start_listener(
+            Arc::new(data::SyncData::empty()),
+            config,
+            true,
+            false,
+            LocalDataMaps::default(),
+        )
+        .unwrap();
         let intention = sunrise_protocol::packets::handshake::Intention {
             host: "entry.test".into(),
             port: 25565,
@@ -1399,10 +1677,22 @@ mod tests {
             announce: false,
             ..NetConfig::lan(0, "config-incarnation".into(), 1)
         };
-        let lan_a =
-            Lan::start_listener(Arc::new(data::SyncData::empty()), config(), true, false).unwrap();
-        let mut lan_b =
-            Lan::start_listener(Arc::new(data::SyncData::empty()), config(), true, false).unwrap();
+        let lan_a = Lan::start_listener(
+            Arc::new(data::SyncData::empty()),
+            config(),
+            true,
+            false,
+            LocalDataMaps::default(),
+        )
+        .unwrap();
+        let mut lan_b = Lan::start_listener(
+            Arc::new(data::SyncData::empty()),
+            config(),
+            true,
+            false,
+            LocalDataMaps::default(),
+        )
+        .unwrap();
         let conn_a = lan_a.shared.next_configuration_connection().unwrap();
         let conn_b = lan_b.shared.next_configuration_connection().unwrap();
         let (inc_a, local_a) = mod_api::__private::configuration_connection_parts(conn_a);
@@ -1428,6 +1718,78 @@ mod tests {
         assert!(lan_b.configuration_tasks.take_task(conn_a, 0).is_none());
         assert!(lan_b.configuration_tasks.remove(conn_a).is_empty());
         assert!(lan_b.configuration_tasks.get(conn_b).is_some());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn lan_and_loopback_configs_use_the_neutral_reason_without_asking_the_hooks() {
+        in_own_process(
+            "lan::tests::lan_and_loopback_configs_use_the_neutral_reason_without_asking_the_hooks",
+            || {
+                // The only unit test in this binary that registers: the registry is process-wide, as in
+                // the game (sunrise-hooks' own test registers too, in its own binary).
+                sunrise_hooks::register(&FIRST_ORIGIN).unwrap();
+                sunrise_hooks::register(&SECOND_ORIGIN).unwrap();
+                let lan = NetConfig::lan(0, "reason".into(), 1);
+                let loopback = NetConfig::loopback(0, "reason".into(), 1);
+                for config in [&lan, &loopback] {
+                    assert_eq!(config.clients_only_reason, ClientsOnlyReason::NEUTRAL);
+                    let text = config.clients_only_reason.text().component();
+                    assert_eq!(text["translate"], "sunrise.server.clients_only.neutral");
+                    assert_eq!(text["fallback"], CLIENTS_ONLY_REASON);
+                }
+                assert_eq!(
+                    ORIGIN_ASKS.load(std::sync::atomic::Ordering::SeqCst),
+                    0,
+                    "constructing a LAN or loopback config asked the hooks"
+                );
+                // Neither sealed the registry: registering after building them still succeeds.
+                sunrise_hooks::register(&Silent).unwrap();
+                // Resolving is dedicated setup's job, and the first provider wins.
+                let official = sunrise_hooks::engine::clients_only().map_or(
+                    ClientsOnlyReason::NEUTRAL,
+                    |reason| {
+                        ClientsOnlyReason::official(reason.origin, reason.key, reason.fallback)
+                    },
+                );
+                assert_eq!(
+                    official,
+                    ClientsOnlyReason::Official {
+                        host: "first.example",
+                        key: "first.example.clients_only",
+                        fallback: "This server is for the first client: %s",
+                    }
+                );
+                assert_eq!(
+                    ORIGIN_ASKS.load(std::sync::atomic::Ordering::SeqCst),
+                    1,
+                    "only the first provider should answer"
+                );
+                let text = official.text().component();
+                assert_eq!(text["translate"], "first.example.clients_only");
+                assert_eq!(text["fallback"], "This server is for the first client: %s");
+                assert_eq!(text["with"][0]["text"], "first.example");
+                // An injected reason still drives a config, with the scheme dropped from its host.
+                let injected = NetConfig::lan_with_reason(
+                    0,
+                    "reason".into(),
+                    1,
+                    ClientsOnlyReason::official(
+                        "https://injected.example",
+                        "injected.clients_only",
+                        "Injected: %s",
+                    ),
+                );
+                assert_eq!(
+                    injected.clients_only_reason,
+                    ClientsOnlyReason::Official {
+                        host: "injected.example",
+                        key: "injected.clients_only",
+                        fallback: "Injected: %s",
+                    }
+                );
+            },
+        );
     }
 
     #[test]

@@ -10,11 +10,12 @@
 //! the entities made for `GuiEntity::Kind` are kept per thread and reused, so a
 //! screen drawing the same entity every frame makes it once and allocates
 //! nothing once the buffers have grown.
+use super::mob_blocks::MobView;
 use super::stock_layer_mask::StockLayerMask;
 use crate::game::ClientGame;
 use crate::game::client_side::dragon_client::{DragonPreview, GuiDragonLook};
 use glam::{DVec3, Mat4, Vec3};
-use mod_api::{GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView};
+use mod_api::{GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView, StockLayer};
 use std::{cell::RefCell, sync::Arc};
 use sunrise_client::{hud::HudBatch, mesher::Vertex, mobs::render::FrameDraw};
 use sunrise_core::{
@@ -83,7 +84,7 @@ fn turn(look: GuiEntityLook, centre: [f32; 2]) -> (f32, f32, f32, f32) {
 
 /// `mob` posed still for the screen with the turn `turn` gives it.
 fn pose(mob: &mut Mob, (body, head, pitch, _): (f32, f32, f32, f32)) {
-    mob.previous = mob.position;
+    mob.previous = mob.core.position;
     mob.body_yaw = body;
     mob.previous_body_yaw = body;
     mob.head_yaw = head;
@@ -122,6 +123,19 @@ impl ClientGame<'_> {
         entity: &GuiEntity,
         view: GuiEntityView,
     ) -> Result<(), GuiEntityError> {
+        self.native_draw_entity_clipped(batch, entity, view, view.rect)
+    }
+
+    /// [`Self::native_draw_entity`] with its own depth pass cut at `clip` (`[x0, y0, x1, y1]`,
+    /// screen GUI pixels) in place of `view.rect`: a `GuiCanvas` poses the vertices afterwards,
+    /// so it passes the posed box's bounds.
+    pub(in crate::game) fn native_draw_entity_clipped(
+        &self,
+        batch: &mut HudBatch,
+        entity: &GuiEntity,
+        view: GuiEntityView,
+        clip: [f32; 4],
+    ) -> Result<(), GuiEntityError> {
         // A client's call: a logical server (the integrated server thread too) has no screen.
         if self.common.is_logical_server() {
             return Err(GuiEntityError::Unavailable);
@@ -130,7 +144,7 @@ impl ClientGame<'_> {
             return Err(GuiEntityError::BadView);
         }
         let mut scratch = SCRATCH.with_borrow_mut(std::mem::take);
-        let result = self.draw_entity_with(batch, entity, view, &mut scratch);
+        let result = self.draw_entity_with(batch, entity, view, clip, &mut scratch);
         SCRATCH.with_borrow_mut(|kept| *kept = scratch);
         result
     }
@@ -140,6 +154,7 @@ impl ClientGame<'_> {
         batch: &mut HudBatch,
         entity: &GuiEntity,
         view: GuiEntityView,
+        clip: [f32; 4],
         scratch: &mut Scratch,
     ) -> Result<(), GuiEntityError> {
         let rect = view.rect;
@@ -173,6 +188,7 @@ impl ClientGame<'_> {
                 Some(Target::Dragon(id)) => {
                     let dragon = self
                         .common
+                        .entities
                         .dragon
                         .as_ref()
                         .filter(|d| d.id == id)
@@ -220,7 +236,7 @@ impl ClientGame<'_> {
         for &(_, p, uv, color, _) in &scratch.eye_quads {
             batch.quad_3d(p, uv, color);
         }
-        batch.depth_glint_since(start, additive, rect);
+        batch.depth_glint_since(start, additive, clip);
         Ok(())
     }
 
@@ -277,11 +293,42 @@ impl ClientGame<'_> {
     #[inline(always)]
     fn existing_gui_mob(&self, target: Target) -> Result<Mob, GuiEntityError> {
         let found = match target {
-            Target::Mob(id) => self.common.mobs.iter().find(|m| m.id == id && !m.removed),
-            Target::Player => self.client.player_model.as_ref(),
+            Target::Mob(id) => self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == id && !m.removed),
+            Target::Player => {
+                let model = self.client.player_model.as_ref();
+                return Ok(self.with_player_equipment(model.ok_or(GuiEntityError::NoEntity)?));
+            }
             _ => None,
         };
         Ok(found.ok_or(GuiEntityError::NoEntity)?.clone())
+    }
+
+    /// A copy of the local player's model wearing and holding what the player does. The model
+    /// carries no equipment of its own (the inventory's preview draws it from the player's
+    /// slots), so without this a screen's copy drew bare-handed and unarmoured, where
+    /// `EntityRenderDispatcher.render` gives it `HumanoidArmorLayer` and `ItemInHandLayer`
+    /// (#7422).
+    fn with_player_equipment(&self, model: &Mob) -> Mob {
+        let mut copy = model.clone();
+        use sunrise_items::equipment::{CHEST, FEET, HEAD, LEGS, MAINHAND, OFFHAND};
+        // The player's armour slots run head, chest, legs, feet.
+        let [head, chest, legs, feet] = &self.common.armor;
+        for (slot, stack) in [
+            (MAINHAND, self.common.held()),
+            (OFFHAND, self.common.offhand.as_ref()),
+            (FEET, feet.as_ref()),
+            (LEGS, legs.as_ref()),
+            (CHEST, chest.as_ref()),
+            (HEAD, head.as_ref()),
+        ] {
+            copy.set_equipment_stack(slot, stack.cloned());
+        }
+        copy
     }
 
     /// A new entity of living type `kind` loaded from `data`, made for drawing only.
@@ -318,7 +365,7 @@ impl ClientGame<'_> {
     /// renderer for its type in place of its model, else the model; then the
     /// mods' layers. Full bright, seen from its own position.
     pub fn gui_entity_geometry(&self, mob: &Mob, out: &mut Vec<Vertex>) {
-        let p = mob.position;
+        let p = mob.core.position;
         let origin = DVec3::new(p.x, p.y, p.z);
         let camera = mod_api::Camera {
             position: origin.to_array(),
@@ -359,15 +406,23 @@ impl ClientGame<'_> {
         let is_player = &*mob.kind.id == "minecraft:player";
         let resolved = self.entity_layers(mob);
         let added = resolved.layers;
+        let view_camera = explicit_view.map_or(camera, |v| DVec3::from(v.camera.position));
+        // Extract once per preview whenever a replacement renderer, added layer, or matching
+        // render-state modifier is active.
+        let extracted = (super::native_entity_renderers::living_renderer(mob).is_some()
+            || added.is_some()
+            || super::native_render_state_modifiers::has_living_render_state_modifiers(mob))
+        .then(|| self.extract_living_render_state(mob, mob.core.id, partial, view_camera, false));
         // A mod's renderer for the type draws in place of the model only: the mods' layers
         // still follow, as in the world.
-        let modded = self.mod_living_renderer_geometry_with_view(
+        let modded = self.mod_living_renderer_geometry_with_state(
             mob,
             partial,
             camera,
             explicit_view,
             FULL_BRIGHT,
             false,
+            extracted.as_ref(),
             out,
         );
         let hidden = if modded {
@@ -382,6 +437,12 @@ impl ClientGame<'_> {
             game: self,
             hidden_layers: hidden,
         };
+        // PlayerRenderer's HumanoidArmorLayer, as in the world: the armour the copy wears.
+        let armor = if is_player && !modded {
+            self.worn_armor_layers(mob, hidden)
+        } else {
+            Vec::new()
+        };
         // A screen's entity: custom entity model animations see is_in_gui = 1.
         sunrise_client::mobs::cem_anim::in_gui(|| {
             if modded {
@@ -394,10 +455,29 @@ impl ClientGame<'_> {
                 &lookup,
                 FULL_BRIGHT,
                 &data,
-                &[],
+                &armor,
                 &mut frame_draw,
                 out,
             );
+            // ItemInHandLayer and CustomHeadLayer: what the player holds and wears on its head.
+            if is_player {
+                let view = MobView {
+                    camera,
+                    alpha: f64::from(partial),
+                    light: FULL_BRIGHT,
+                };
+                self.held_item_geometry(mob, view, false, hidden, None, out);
+                if !hidden.contains(StockLayer::CustomHead) {
+                    self.head_item_geometry(
+                        mob,
+                        camera,
+                        f64::from(partial),
+                        FULL_BRIGHT,
+                        false,
+                        out,
+                    );
+                }
+            }
         });
         let stock_ctx = super::native_entity_layers::StockLayerContext {
             is_player,
@@ -415,7 +495,7 @@ impl ClientGame<'_> {
             },
             hidden,
         };
-        self.mod_layer_geometry_with_view(
+        self.mod_layer_geometry_with_state(
             mob,
             None,
             frame_draw.model(),
@@ -425,6 +505,7 @@ impl ClientGame<'_> {
             camera,
             explicit_view,
             FULL_BRIGHT,
+            extracted.as_ref(),
             out,
         );
     }
@@ -633,6 +714,58 @@ mod tests {
         walk(root, name, &mut 0).expect("dragon model part")
     }
 
+    /// #7422: `GuiEntity::existing(<local player>)` draws the player wearing and holding what it
+    /// does, as the inventory's preview and `EntityRenderDispatcher.render` do: the copy carries
+    /// the worn armour and the held items, which add their geometry. The shared model itself
+    /// stays as it was.
+    #[test]
+    #[ignore = "daily"]
+    fn the_local_player_on_a_screen_wears_and_holds_its_equipment() {
+        use sunrise_items::items::ItemStack;
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.common.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.common.motion,
+                Position::ZERO,
+            ));
+            game.ensure_player_model();
+            let drawn = |game: &crate::game::ClientGame<'_>, mob: &Mob| {
+                let mut out = Vec::new();
+                game.gui_entity_geometry(mob, &mut out);
+                out.len()
+            };
+            let bare = game.existing_gui_mob(Target::Player).unwrap();
+            let bare_vertices = drawn(game, &bare);
+            assert!(bare.equipment_stacks()[4].is_none());
+
+            game.common.armor[0] = Some(ItemStack::new("minecraft:iron_helmet", 1));
+            game.common.armor[1] = Some(ItemStack::new("minecraft:iron_chestplate", 1));
+            *game.common.held_mut() = Some(ItemStack::new("minecraft:iron_sword", 1));
+            let dressed = game.existing_gui_mob(Target::Player).unwrap();
+            let worn = dressed.equipment_stacks();
+            let item = |slot: usize| worn[slot].as_ref().map(|s| s.item.to_string());
+            assert_eq!(
+                item(0).as_deref(),
+                Some("minecraft:iron_sword"),
+                "main hand"
+            );
+            assert_eq!(
+                item(4).as_deref(),
+                Some("minecraft:iron_chestplate"),
+                "chest"
+            );
+            assert_eq!(item(5).as_deref(), Some("minecraft:iron_helmet"), "head");
+            assert!(
+                drawn(game, &dressed) > bare_vertices,
+                "the armour and the held sword are drawn"
+            );
+            let model = game.client.player_model.as_ref().unwrap();
+            assert!(
+                model.equipment_stacks()[4].is_none(),
+                "the model is left alone"
+            );
+        });
+    }
+
     /// The dragon uses a separate render path from the client's mob list (#6050).
     #[test]
     #[ignore = "daily"]
@@ -815,9 +948,10 @@ mod tests {
             remote.logged_in = true;
             remote.entity_id = 7;
             remote.profile = 42;
-            game.common.player = Some(
-                sunrise_sim::motion::PlayerMotion::new(game.common.motion, Position::ZERO).unwrap(),
-            );
+            game.common.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.common.motion,
+                Position::ZERO,
+            ));
             game.spawn_entity(15, DRAGON, [0.0; 3], [0.0; 3]);
             let tracked = game.entity(15).expect("tracked dragon handle");
             let part = game.entity(16).expect("dragon part handle");

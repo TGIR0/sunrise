@@ -1,13 +1,18 @@
-#![cfg(test)]
-use sunrise_gameplay_common::game::lan_common::LanSettings;
-use sunrise_protocol::packets::play;
-use sunrise_protocol::packets::play::Clientbound as C;
-use sunrise_sim::lan::NetConfig;
-use sunrise_sim::lan::hub::HubConfig;
+#![cfg(any(test, feature = "parity-fixtures"))]
 #[cfg(test)]
+use sunrise_gameplay_common::game::lan_common::LanSettings;
+#[cfg(test)]
+use sunrise_protocol::packets::play;
+#[cfg(test)]
+use sunrise_protocol::packets::play::Clientbound as C;
+#[cfg(test)]
+use sunrise_sim::lan::NetConfig;
+#[cfg(test)]
+use sunrise_sim::lan::hub::HubConfig;
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod player_packet_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod world_spawn_sync_tests {
 
     use sunrise_gameplay_common::game::server_side::lan::world_spawn_sync_tests::spawns;
@@ -338,24 +343,25 @@ pub(crate) mod mob_pickup_sync_tests {
     #[ignore = "daily"]
     fn a_mob_pickup_reaches_guests_as_a_take() {
         let mut resources = None;
-        let mut game = super::super::game_tests::tests::server_game(&mut resources);
+        let mut fixture = super::super::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         assert!(game.run_command("summon piglin 8.5 80 8.5 {NoAI:1b,PersistenceRequired:1b}"));
-        let mob = game.mobs[0].id;
+        let mob = game.entities.mobs[0].core.id;
         game.spawn_item(
             ItemStack::new("minecraft:gold_ingot", 3),
             [8.5, 80.0, 8.5],
             [0.0; 3],
             0,
         );
-        let item = game.dropped[0].clone();
-        let rx = guest_at(&mut game, [8.5, 80.0, 8.5]);
+        let item = game.entities.dropped[0].clone();
+        let rx = guest_at(game, [8.5, 80.0, 8.5]);
         game.server_mob_take_item(&item, mob);
         let sent = takes(&rx);
         assert!(
             sent.iter()
-                .any(|p| p.item == item.id as i32 && p.player == mob as i32 && p.amount == 3),
+                .any(|p| p.item == item.core.id as i32 && p.player == mob as i32 && p.amount == 3),
             "the take: {sent:?}"
         );
     }
@@ -446,16 +452,17 @@ pub(crate) mod mob_swing_sync_tests {
     #[ignore = "daily"]
     fn an_off_hand_mob_swing_reaches_guests_as_the_off_hand() {
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         let piglin = "{NoAI:1b,PersistenceRequired:1b}";
         assert!(game.run_command(&format!("summon piglin 8.5 80 8.5 {piglin}")));
         assert!(game.run_command(&format!("summon piglin 10.5 80 10.5 {piglin}")));
-        let (off, main) = (game.mobs[0].id, game.mobs[1].id);
-        let rx = guest_at(&mut game, [8.5, 80.0, 8.5]);
-        game.mobs[0].swing_hand_modified(true, SwingAnimation::DEFAULT);
-        game.mobs[1].swing_hand_modified(false, SwingAnimation::DEFAULT);
+        let (off, main) = (game.entities.mobs[0].core.id, game.entities.mobs[1].core.id);
+        let rx = guest_at(game, [8.5, 80.0, 8.5]);
+        game.entities.mobs[0].swing_hand_modified(true, SwingAnimation::DEFAULT);
+        game.entities.mobs[1].swing_hand_modified(false, SwingAnimation::DEFAULT);
         let host = game.server.lan.take().expect("the hub");
         game.server.lan = Some(host);
         game.lan_flush_effects();

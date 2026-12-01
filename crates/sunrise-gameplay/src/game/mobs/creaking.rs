@@ -1,6 +1,7 @@
 //! The creaking heart block entity in the game: `mobs::creaking_heart`
 //! ticks each heart (spawning, letting go of and bleeding for its creaking)
 //! and this applies what it reports to the world, the mobs and the speakers.
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use std::sync::Arc;
 use sunrise_core::{
     geometry::Vec3,
@@ -45,13 +46,16 @@ impl HeartHost for Host<'_> {
     fn mob(&self, id: u32) -> Option<&Mob> {
         match self.slot(id) {
             Some(slot) => Some(&self.mobs[slot]),
-            None => self.added.iter().find(|m| m.id == id && !m.removed),
+            None => self.added.iter().find(|m| m.core.id == id && !m.removed),
         }
     }
     fn mob_mut(&mut self, id: u32) -> Option<&mut Mob> {
         match self.slot(id) {
             Some(slot) => Some(&mut self.mobs[slot]),
-            None => self.added.iter_mut().find(|m| m.id == id && !m.removed),
+            None => self
+                .added
+                .iter_mut()
+                .find(|m| m.core.id == id && !m.removed),
         }
     }
     fn mob_for_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
@@ -68,7 +72,7 @@ impl HeartHost for Host<'_> {
         self.creaking.clone()
     }
     fn create_mob(&mut self, kind: Arc<MobType>, at: Vec3) -> Mob {
-        *self.next_entity += 1;
+        advance_entity_id_counter(self.next_entity);
         // A new entity's random is its own (Mob::new seeds it).
         Mob::new(*self.next_entity, kind, at, 0.0)
     }
@@ -108,49 +112,51 @@ impl crate::game::ServerGame<'_> {
             &mut Vec<HeartEvent>,
         ),
     ) -> Result<()> {
-        let mut mobs = self.common.mobs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let mut uuids = std::mem::take(&mut self.common.persist.uuids);
-        let mut next_entity = self.server.next_entity;
-        let mut random = self.common.world.random.clone();
-        let spawning = self.spawning_monsters();
-        let creaking = self
-            .common
-            .res
-            .mob_types()
-            .get("minecraft:creaking")
-            .cloned();
-        let player_uuid = self.common.level.player_uuid;
-        let snapshot: Vec<_> = if others {
-            mobs.iter()
-                .map(|m| seen(m, player_uuid, world_items!(self)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut events = Vec::new();
-        let index = std::cell::RefCell::new(std::mem::take(&mut self.common.mob_index));
-        let (added, index) = {
-            let w = others.then(|| self.mob_world_base(&snapshot));
-            let mut host = Host {
-                mobs: &mut mobs,
-                added: Vec::new(),
-                uuids: &mut uuids,
-                creaking,
-                next_entity: &mut next_entity,
-                spawning,
-                index,
-            };
-            f(heart, w.as_ref(), &mut random, &mut host, &mut events);
-            (host.added, host.index.into_inner())
-        };
-        // The heart's additions go after every slot the index holds.
-        self.common.mob_index = index;
-        mobs.extend(added);
-        self.common
-            .mobs
-            .restore(mobs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+        let (uuids, next_entity, random, events, _snapshot) = self.with_lifted_mobs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, mobs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let mut uuids = std::mem::take(&mut game.common.persist.uuids);
+                let mut next_entity = game.server.next_entity;
+                let mut random = game.common.world.random.clone();
+                let spawning = game.spawning_monsters();
+                let creaking = game
+                    .common
+                    .res
+                    .mob_types()
+                    .get("minecraft:creaking")
+                    .cloned();
+                let player_uuid = game.common.level.player_uuid;
+                let snapshot: Vec<_> = if others {
+                    mobs.iter()
+                        .map(|m| seen(m, player_uuid, world_items!(game)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let mut events = Vec::new();
+                let index = std::cell::RefCell::new(std::mem::take(&mut game.common.mob_index));
+                let (added, index) = {
+                    let w = others.then(|| game.mob_world_base(&snapshot));
+                    let mut host = Host {
+                        mobs,
+                        added: Vec::new(),
+                        uuids: &mut uuids,
+                        creaking,
+                        next_entity: &mut next_entity,
+                        spawning,
+                        index,
+                    };
+                    f(heart, w.as_ref(), &mut random, &mut host, &mut events);
+                    (host.added, host.index.into_inner())
+                };
+                // The heart's additions go after every slot the index holds.
+                game.common.mob_index = index;
+                mobs.extend(added);
+                (uuids, next_entity, random, events, snapshot)
+            },
+        );
         self.common.persist.uuids = uuids;
         self.server.next_entity = next_entity;
         self.common.world.random = random;
@@ -187,7 +193,7 @@ impl crate::game::ServerGame<'_> {
     /// After `Creaking.hurtServer` posts ENTITY_ACTION, check the live protector, let
     /// a player-credited hit reach the heart, then play the mob's hurt sound.
     pub fn creaking_hurt(&mut self, home: [i32; 3], id: u32, by_player: bool) {
-        let Some(join) = self.common.mob_object(id).map(|m| m.join) else {
+        let Some(join) = self.common.mob_object(id).map(|m| m.core.join) else {
             return;
         };
         let [x, y, z] = home;
@@ -225,9 +231,10 @@ impl crate::game::ServerGame<'_> {
             && live_heart(self)
             && let Some(mob) = self
                 .common
+                .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id && m.join == join && !m.removed)
+                .find(|m| m.core.id == id && m.core.join == join && !m.removed)
         {
             let mut events = Vec::new();
             sunrise_sim::mobs::creaking::sway(mob, &mut events);
@@ -378,6 +385,7 @@ impl crate::game::ServerGame<'_> {
         let mut keys: Vec<(i32, i32)> = self
             .server
             .creaking
+            .level
             .unscanned
             .iter()
             .copied()
@@ -385,8 +393,8 @@ impl crate::game::ServerGame<'_> {
             .collect();
         keys.sort_unstable();
         for key in keys {
-            self.server.creaking.unscanned.remove(&key);
-            self.server.creaking.scanned.insert(key);
+            self.server.creaking.level.unscanned.remove(&key);
+            self.server.creaking.level.scanned.insert(key);
             let Some(chunk) = self.common.world.chunks.get(&key).cloned() else {
                 continue;
             };
@@ -429,15 +437,21 @@ impl crate::game::ServerGame<'_> {
     }
 }
 
-/// What the creaking code remembers between ticks.
+/// Per-level creaking heart chunk scan state.
 #[derive(Default)]
-pub(in crate::game) struct CreakingState {
+pub(in crate::game) struct CreakingLevelState {
     /// Chunks already scanned for heart blocks.
     pub(in crate::game) scanned: sunrise_level::fast_hash::FxHashSet<(i32, i32)>,
     /// Resident chunks not scanned yet (not lit yet, or just arrived).
     pub(in crate::game) unscanned: sunrise_level::fast_hash::FxHashSet<(i32, i32)>,
     /// The chunk map's membership revision the two sets follow.
     pub(in crate::game) revision: Option<u64>,
+}
+
+/// What the creaking code remembers between ticks.
+#[derive(Default)]
+pub(in crate::game) struct CreakingState {
+    pub(in crate::game) level: CreakingLevelState,
     /// Which block states are creaking hearts, by state id.
     pub(in crate::game) hearts: Vec<bool>,
 }
@@ -445,10 +459,8 @@ pub(in crate::game) struct CreakingState {
 impl CreakingState {
     /// Exchange the chunks scanned for creaking hearts with another level's
     /// (game/world/levels.rs).
-    pub(in crate::game::server_side) fn swap_level(&mut self, other: &mut Self) {
-        std::mem::swap(&mut self.scanned, &mut other.scanned);
-        std::mem::swap(&mut self.unscanned, &mut other.unscanned);
-        std::mem::swap(&mut self.revision, &mut other.revision);
+    pub(in crate::game::server_side) fn swap_level(&mut self, other: &mut CreakingLevelState) {
+        std::mem::swap(&mut self.level, other);
     }
     /// Bring `scanned` and `unscanned` up to the chunks resident now: a
     /// chunk that left is forgotten (it is scanned again if it comes back
@@ -456,23 +468,23 @@ impl CreakingState {
     /// membership changes, or from all its keys when they can't be replayed.
     pub(in crate::game::server_side) fn follow_chunks(&mut self, chunks: &ChunkMap) {
         let revision = chunks.membership_revision();
-        if self.revision == Some(revision) {
+        if self.level.revision == Some(revision) {
             return;
         }
-        let deltas = self.revision.and_then(|r| chunks.deltas_since(r));
+        let deltas = self.level.revision.and_then(|r| chunks.deltas_since(r));
         match deltas {
             Some(deltas) => {
                 for (_, delta) in deltas {
                     match delta {
                         ChunkMembershipDelta::Added(key) => {
-                            if chunks.contains_key(&key) && !self.scanned.contains(&key) {
-                                self.unscanned.insert(key);
+                            if chunks.contains_key(&key) && !self.level.scanned.contains(&key) {
+                                self.level.unscanned.insert(key);
                             }
                         }
                         ChunkMembershipDelta::Removed(key) => {
                             if !chunks.contains_key(&key) {
-                                self.scanned.remove(&key);
-                                self.unscanned.remove(&key);
+                                self.level.scanned.remove(&key);
+                                self.level.unscanned.remove(&key);
                             }
                         }
                         ChunkMembershipDelta::Reset => {}
@@ -480,15 +492,15 @@ impl CreakingState {
                 }
             }
             None => {
-                self.scanned.retain(|k| chunks.contains_key(k));
-                self.unscanned = chunks
+                self.level.scanned.retain(|k| chunks.contains_key(k));
+                self.level.unscanned = chunks
                     .keys()
-                    .filter(|k| !self.scanned.contains(k))
+                    .filter(|k| !self.level.scanned.contains(k))
                     .copied()
                     .collect();
             }
         }
-        self.revision = Some(revision);
+        self.level.revision = Some(revision);
     }
 }
 
@@ -542,7 +554,7 @@ use sunrise_gameplay_common::game::creatures::ModGameExt1 as _;
 
 #[cfg(test)]
 pub(in crate::game) mod tests {
-    use super::CreakingState;
+    use super::{CreakingLevelState, CreakingState};
     use std::sync::Arc;
     use sunrise_level::{chunk::Chunk, chunk_map::ChunkMap};
 
@@ -565,30 +577,65 @@ pub(in crate::game) mod tests {
         add(&mut chunks, (0, 0));
         add(&mut chunks, (1, 0));
         state.follow_chunks(&chunks);
-        assert_eq!(sorted(&state.unscanned), [(0, 0), (1, 0)]);
+        assert_eq!(sorted(&state.level.unscanned), [(0, 0), (1, 0)]);
         // Scanned, as scan_for_hearts does once a chunk is lit.
-        state.unscanned.remove(&(0, 0));
-        state.scanned.insert((0, 0));
+        state.level.unscanned.remove(&(0, 0));
+        state.level.scanned.insert((0, 0));
         add(&mut chunks, (2, 0));
         chunks.remove(&(1, 0));
         // Gone and back between two ticks: still scanned, as before.
         chunks.remove(&(0, 0));
         add(&mut chunks, (0, 0));
         state.follow_chunks(&chunks);
-        assert_eq!(sorted(&state.scanned), [(0, 0)]);
-        assert_eq!(sorted(&state.unscanned), [(2, 0)]);
+        assert_eq!(sorted(&state.level.scanned), [(0, 0)]);
+        assert_eq!(sorted(&state.level.unscanned), [(2, 0)]);
         // Gone over a tick: forgotten, and scanned again when it returns.
         chunks.remove(&(0, 0));
         state.follow_chunks(&chunks);
-        assert!(state.scanned.is_empty());
+        assert!(state.level.scanned.is_empty());
         add(&mut chunks, (0, 0));
         state.follow_chunks(&chunks);
-        assert_eq!(sorted(&state.unscanned), [(0, 0), (2, 0)]);
+        assert_eq!(sorted(&state.level.unscanned), [(0, 0), (2, 0)]);
         // A cleared map can't be replayed: rebuilt from its keys.
         chunks.clear();
         add(&mut chunks, (5, 5));
         state.follow_chunks(&chunks);
-        assert_eq!(sorted(&state.unscanned), [(5, 5)]);
-        assert!(state.scanned.is_empty());
+        assert_eq!(sorted(&state.level.unscanned), [(5, 5)]);
+        assert!(state.level.scanned.is_empty());
+    }
+
+    #[test]
+    fn swap_level_exchanges_per_level_fields_only() {
+        let mut state = CreakingState {
+            level: CreakingLevelState {
+                scanned: [(1, 2), (3, 4)].into_iter().collect(),
+                unscanned: [(5, 6)].into_iter().collect(),
+                revision: Some(11),
+            },
+            hearts: vec![false, true, false, true],
+        };
+        let mut parked = CreakingLevelState {
+            scanned: [(-1, -2)].into_iter().collect(),
+            unscanned: [(7, 8), (9, 10)].into_iter().collect(),
+            revision: Some(42),
+        };
+
+        state.swap_level(&mut parked);
+        assert_eq!(state.hearts, vec![false, true, false, true]);
+        assert_eq!(sorted(&state.level.scanned), [(-1, -2)]);
+        assert_eq!(sorted(&state.level.unscanned), [(7, 8), (9, 10)]);
+        assert_eq!(state.level.revision, Some(42));
+        assert_eq!(sorted(&parked.scanned), [(1, 2), (3, 4)]);
+        assert_eq!(sorted(&parked.unscanned), [(5, 6)]);
+        assert_eq!(parked.revision, Some(11));
+
+        state.swap_level(&mut parked);
+        assert_eq!(state.hearts, vec![false, true, false, true]);
+        assert_eq!(sorted(&state.level.scanned), [(1, 2), (3, 4)]);
+        assert_eq!(sorted(&state.level.unscanned), [(5, 6)]);
+        assert_eq!(state.level.revision, Some(11));
+        assert_eq!(sorted(&parked.scanned), [(-1, -2)]);
+        assert_eq!(sorted(&parked.unscanned), [(7, 8), (9, 10)]);
+        assert_eq!(parked.revision, Some(42));
     }
 }

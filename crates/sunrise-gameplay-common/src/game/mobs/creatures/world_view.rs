@@ -5,6 +5,8 @@ use crate::game::GameGameExt1 as _;
 /// Side-specific inputs supplied to [`Game::mob_world_base_with`] by server or client.
 pub struct MobWorldSideParams<'s> {
     pub side: &'s dyn sunrise_sim::motion::SideLevel,
+    /// The world's frozen variant registries; a side with none passes none.
+    pub variant_tables: Option<&'s sunrise_sim::mobs::variants::VariantTables>,
     pub trading_players: Option<&'s dyn sunrise_sim::mobs::villager_brain::TradingPlayers>,
     pub player: Option<PlayerView>,
     pub player_identity: Option<([i32; 4], u32)>,
@@ -39,6 +41,7 @@ pub trait WorldViewExt<'__sg>: crate::game::SideGame<'__sg> {
             .map(|p| p.position);
         MobWorld {
             side: params.side,
+            variant_tables: params.variant_tables,
             mob_maps: self.mob_maps(),
             section_writer: None,
             trading_players: params.trading_players,
@@ -48,7 +51,7 @@ pub trait WorldViewExt<'__sg>: crate::game::SideGame<'__sg> {
             registry: self.pack.assets.registry,
             facts: self.res.facts(),
             fluid_tables: &self.motion.fluids,
-            attributes: &self.motion.attributes,
+            attributes: self.motion.attributes(),
             movement: &self.motion.blocks,
             collision: self.collision,
             suffocation: self.level_suffocation(),
@@ -61,7 +64,7 @@ pub trait WorldViewExt<'__sg>: crate::game::SideGame<'__sg> {
             others,
             live_mobs: None,
             dragon: self.dragon_target(),
-            armor_stands: &self.armor_stands,
+            armor_stands: &self.entities.armor_stands,
             leash_boats: params.leash_boats,
             others_grid: None,
             others_index: None,
@@ -121,7 +124,7 @@ pub trait WorldViewExt<'__sg>: crate::game::SideGame<'__sg> {
 
     /// `Level.getEntity`: revenge goals must resolve the dragon too.
     fn dragon_target(&self) -> Option<(u32, sunrise_sim::mobs::TargetInfo)> {
-        let d = self.dragon.as_ref().filter(|d| d.alive())?;
+        let d = self.entities.dragon.as_ref().filter(|d| d.alive())?;
         let p = d.position;
         let bounds = Aabb::new(
             Vec3::new(p.x - 8.0, p.y, p.z - 8.0),

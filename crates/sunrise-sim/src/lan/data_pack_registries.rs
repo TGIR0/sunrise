@@ -226,7 +226,10 @@ pub struct PackRegistryDefinitions {
 /// Keep the admitted item definitions alongside the exact wire encoding.
 enum Definition {
     Encoded(Tag),
-    Enchantment(Value),
+    Enchantment {
+        raw: Value,
+        resolved: Value,
+    },
     EnchantmentProvider(EnchantmentProvider),
     Instrument(Instrument, Tag),
     JukeboxSong(Song, Tag),
@@ -373,7 +376,10 @@ impl PackRegistryDefinitions {
                         continue;
                     }
                     let definition = if kind == "enchantment" {
-                        Definition::Enchantment(value)
+                        Definition::Enchantment {
+                            raw: value.clone(),
+                            resolved: value,
+                        }
                     } else if from_pack || Self::decodes_prepared(registry) || is_variant_kind(kind)
                     {
                         let id = format!("{}:{}", key.0, key.1);
@@ -415,15 +421,16 @@ impl PackRegistryDefinitions {
             let enchantments: Vec<_> = entries
                 .iter_mut()
                 .filter_map(|((namespace, path), entry)| {
-                    let (Definition::Enchantment(value), from_pack) = entry.as_mut()? else {
+                    let (Definition::Enchantment { raw, resolved }, from_pack) = entry.as_mut()?
+                    else {
                         return None;
                     };
-                    Some(((namespace.clone(), path.clone()), value, *from_pack))
+                    Some(((namespace.clone(), path.clone()), raw, resolved, *from_pack))
                 })
                 .collect();
             let binding = enchantments
                 .iter()
-                .any(|(_, value, _)| HolderSetBinding::needed(value))
+                .any(|(_, raw, _, _)| HolderSetBinding::needed(raw))
                 .then(|| {
                     HolderSetBinding::load(
                         resources,
@@ -431,28 +438,33 @@ impl PackRegistryDefinitions {
                         defaults,
                         enchantments
                             .iter()
-                            .map(|((namespace, path), _, _)| format!("{namespace}:{path}"))
+                            .map(|((namespace, path), _, _, _)| format!("{namespace}:{path}"))
                             .collect(),
                     )
                 });
             let mut rejected = Vec::new();
-            for (key, value, from_pack) in enchantments {
+            for (key, raw, resolved, from_pack) in enchantments {
                 let id = format!("{}:{}", key.0, key.1);
                 let result = if let Some(binding) =
-                    binding.as_ref().filter(|_| HolderSetBinding::needed(value))
+                    binding.as_ref().filter(|_| HolderSetBinding::needed(raw))
                 {
                     match binding {
-                        Ok(binding) => binding.bind(&id, value).map_err(|error| error.to_string()),
+                        Ok(binding) => binding
+                            .bind(&id, resolved)
+                            .map_err(|error| error.to_string()),
                         Err(error) => Err(error.to_string()),
                     }
                 } else {
                     Ok(())
                 };
-                // Holder binding may change the transmitted shape. Preflight
-                // the exact JSON-to-NBT projection the registry packet uses.
+                // Holder binding may change the transmitted shape. Preflight both the
+                // resolved NBT (Other peers) and the preserved object NBT (Sunrise peers).
                 let result = result.and_then(|()| {
                     if from_pack {
-                        check_network_nbt(&json_to_nbt(value))?;
+                        check_network_nbt(&json_to_nbt(resolved))?;
+                        if HolderSetBinding::needed(raw) {
+                            check_network_nbt(&json_to_nbt(raw))?;
+                        }
                     }
                     Ok(())
                 });
@@ -764,12 +776,23 @@ impl PackRegistryDefinitions {
                     | Definition::FrogVariant(_, tag)
                     | Definition::ZombieNautilusVariant(_, tag) => tag.clone(),
                     Definition::Validated(_, tag) => tag.clone()?,
-                    Definition::Enchantment(json) => json_to_nbt(json),
+                    Definition::Enchantment { resolved, .. } => json_to_nbt(resolved),
                     Definition::EnchantmentProvider(_) => return None,
                 };
                 Some((key.clone(), tag, *from_pack))
             }));
         }
+    }
+
+    /// Preserved custom-object NBT for a `minecraft:enchantment` entry when sending
+    /// `RegistryData` to a `ConnectionType::Sunrise` peer (`HolderSetCodec` object dispatch).
+    /// Returns `None` when the entry uses only vanilla holder-set forms.
+    pub fn sunrise_enchantment_nbt(&self, key: &(String, String)) -> Option<Tag> {
+        let entry = self.entries.get("minecraft:enchantment")?.get(key)?;
+        let (Definition::Enchantment { raw, .. }, _) = entry.as_ref()? else {
+            return None;
+        };
+        HolderSetBinding::needed(raw).then(|| json_to_nbt(raw))
     }
 
     /// The `painting_variant` registry this load holds: `prepared` (the root's
@@ -969,8 +992,8 @@ impl PackRegistryDefinitions {
             .into_iter()
             .flatten()
             .filter_map(|((namespace, path), entry)| match entry {
-                Some((Definition::Enchantment(value), _)) => {
-                    Some((format!("{namespace}:{path}"), value))
+                Some((Definition::Enchantment { resolved, .. }, _)) => {
+                    Some((format!("{namespace}:{path}"), resolved))
                 }
                 _ => None,
             })
@@ -1007,18 +1030,19 @@ impl PackRegistryDefinitions {
             })
             .collect();
         items.install_registries(enchantments, instruments);
-        items.songs = self
-            .entries
-            .get("minecraft:jukebox_song")
-            .into_iter()
-            .flatten()
-            .filter_map(|((namespace, path), entry)| match entry {
-                Some((Definition::JukeboxSong(song, _), _)) => {
-                    Some((format!("{namespace}:{path}"), song.clone()))
-                }
-                _ => None,
-            })
-            .collect();
+        items.songs = Arc::new(
+            self.entries
+                .get("minecraft:jukebox_song")
+                .into_iter()
+                .flatten()
+                .filter_map(|((namespace, path), entry)| match entry {
+                    Some((Definition::JukeboxSong(song, _), _)) => {
+                        Some((format!("{namespace}:{path}"), song.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        );
         Ok(())
     }
 }
@@ -1075,7 +1099,9 @@ pub(super) fn bind_registry_tags<T: Clone + Ord>(
             .or_default()
             .extend(versions.iter().map(Vec::as_slice));
     }
-    let mut definitions = TagDefinitions::default();
+    // Built-in c: convention tags sit below every pack layer, as in tag_layers::load (#6208).
+    let mut definitions =
+        TagDefinitions::with_conventions(kind).expect("built-in convention tags decode");
     for ((path, namespace), stack) in files {
         let id = format!("{namespace}:{}", path.strip_suffix(".json").unwrap());
         for bytes in stack {
@@ -1327,7 +1353,10 @@ fn decode_enchantment(
 ) -> Result<Definition, String> {
     let mut value = sunrise_items::enchant::decode_pack_definition(value)?;
     value["description"] = decoder.text("description", &value["description"])?;
-    Ok(Definition::Enchantment(value))
+    Ok(Definition::Enchantment {
+        raw: value.clone(),
+        resolved: value,
+    })
 }
 
 fn decode_enchantment_provider(
@@ -2396,6 +2425,7 @@ mod tests {
     /// (`Dialog.DIRECT_CODEC` for each case, `RegistryDataLoader` for each pack),
     /// recorded by `tools/test_dialog_codec_parity.py`.
     #[test]
+    #[ignore = "daily"]
     fn dialog_admission_answers_as_the_real_codecs_do() {
         let fixture: Value = serde_json::from_str(DIALOG_FIXTURE).unwrap();
         let mut wrong = Vec::new();

@@ -61,10 +61,6 @@ pub(crate) mod color {
     pub fn hover() -> u32 {
         hex(p().ink, 36)
     }
-    /// One-pixel rules between rows, slider tracks.
-    pub fn border() -> u32 {
-        hex(p().rule, 255)
-    }
     /// Text and selection (`ink`).
     pub fn text() -> u32 {
         hex(p().ink, 255)
@@ -92,6 +88,7 @@ pub(crate) fn sizes() -> &'static sunrise_client_render::menu_style::Sizes {
 pub(crate) fn small() -> f32 {
     sizes().caption
 }
+#[cfg(test)]
 pub(crate) fn body() -> f32 {
     sizes().label
 }
@@ -101,13 +98,6 @@ fn display() -> f32 {
 }
 fn micro() -> f32 {
     sizes().micro
-}
-/// Fields; plates (hover rows, selection).
-pub(crate) fn radius() -> f32 {
-    sizes().radius
-}
-pub(crate) fn radius_plate() -> f32 {
-    sizes().radius_plate
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -471,28 +461,6 @@ impl<'a> Ui<'a> {
         self.raw_fill(x0, y0 + r, x0 + r, y1 - r, color);
         self.raw_fill(x1 - r, y0 + r, x1, y1 - r, color);
         self.corners(x0, y0, x1, y1, r, false, color);
-    }
-    /// A 1px rounded border.
-    pub(crate) fn border(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
-        if color >> 24 == 0 {
-            return;
-        }
-        let (x0, y0, x1, y1) = (
-            self.px_x(x),
-            self.px_y(y),
-            self.px_x(x + w),
-            self.px_y(y + h),
-        );
-        let r = (radius * self.density)
-            .round()
-            .min(((x1 - x0) / 2.0).floor())
-            .min(((y1 - y0) / 2.0).floor())
-            .max(0.0);
-        self.raw_fill(x0 + r, y0, x1 - r, y0 + 1.0, color);
-        self.raw_fill(x0 + r, y1 - 1.0, x1 - r, y1, color);
-        self.raw_fill(x0, y0 + r, x0 + 1.0, y1 - r, color);
-        self.raw_fill(x1 - 1.0, y0 + r, x1, y1 - r, color);
-        self.corners(x0, y0, x1, y1, r, true, color);
     }
 
     // ---- text ----

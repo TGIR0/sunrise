@@ -87,7 +87,7 @@ mod tests {
             sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
                 // The player in place, admitted as a joined one is, so its handle resolves.
                 let at = sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5);
-                let mut body = sunrise_sim::motion::PlayerMotion::new(game.motion, at).unwrap();
+                let mut body = sunrise_sim::motion::PlayerMotion::new(game.motion, at);
                 body.entity_id = 7;
                 game.player = Some(body);
                 game.bind_local_player_residency();
@@ -270,16 +270,16 @@ mod tests {
                 .unwrap()
                 .clone();
             let at = sunrise_core::geometry::Vec3::new(6.5, 64.0, 5.5);
-            let index = game.mobs.len();
-            game.mobs.push(Mob::new(21, kind.clone(), at, 0.0));
+            let index = game.entities.mobs.len();
+            game.entities.mobs.push(Mob::new(21, kind.clone(), at, 0.0));
             let prepared = game.equip_stack(&rich_helmet());
             assert!(game.can_equip(&prepared, "feet", 21, "minecraft:zombie", false));
             let before = asked.load(Ordering::Relaxed);
             assert!(!game.can_equip(&prepared, "feet", 9999, "minecraft:zombie", true));
-            game.mobs.remove(index);
+            game.entities.mobs.remove(index);
             assert!(!game.can_equip(&prepared, "feet", 21, "minecraft:zombie", true));
             assert_eq!(asked.load(Ordering::Relaxed), before);
-            game.mobs.push(Mob::new(21, kind, at, 0.0));
+            game.entities.mobs.push(Mob::new(21, kind, at, 0.0));
             assert!(game.can_equip(&prepared, "feet", 21, "minecraft:zombie", false));
             assert_eq!(asked.load(Ordering::Relaxed), before + 1);
             take_equip_conversions();

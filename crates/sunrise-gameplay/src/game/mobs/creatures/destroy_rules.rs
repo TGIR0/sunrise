@@ -40,9 +40,10 @@ impl crate::game::ServerGame<'_> {
         }
         let Some(kind) = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(sunrise_gameplay_common::game::native_hooks::mob_kind)
         else {
             return true;

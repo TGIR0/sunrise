@@ -202,7 +202,7 @@ pub use place::{
 };
 pub use portal::PortalShape;
 pub use states::{BlockId, PropKey, StateTable};
-pub use tick::{Precipitation, PrecipitationKind, RandomTickMask, RandomTickMaskUpdate};
+pub use tick::{Precipitation, PrecipitationKind, RandomTickMask};
 pub use ticks::Ticks;
 
 /// `Block.UPDATE_*` flags accepted by [`Behaviours::set_block`].
@@ -235,15 +235,40 @@ pub fn vanilla_sea_level(level: LevelKey) -> i32 {
     }
 }
 
+#[derive(Default)]
+struct SeaLevels(HashMap<LevelKey, i32>);
+
+impl SeaLevels {
+    fn set(&mut self, levels: Vec<(LevelKey, i32)>) {
+        self.0 = levels.into_iter().collect();
+    }
+
+    fn register(&mut self, level: LevelKey, sea_level: i32) {
+        self.0.insert(level, sea_level);
+    }
+
+    fn registered(&self, level: LevelKey) -> Option<i32> {
+        self.0.get(&level).copied()
+    }
+
+    fn sea_level_of(&self, level: LevelKey) -> i32 {
+        self.registered(level)
+            .unwrap_or_else(|| vanilla_sea_level(level))
+    }
+}
+
 /// The sea level each level's generator builds with (`ChunkGenerator.getSeaLevel`), by level key.
 /// Filled when a world opens from the noise settings its data packs replace (`set_sea_levels`),
 /// and by each level's generator as it opens (`register_sea_level`).
-static SEA_LEVELS: std::sync::LazyLock<RwLock<HashMap<LevelKey, i32>>> =
+static SEA_LEVELS: std::sync::LazyLock<RwLock<SeaLevels>> =
     std::sync::LazyLock::new(Default::default);
 
 /// Replaces every registered sea level, as a world opens.
 pub fn set_sea_levels(levels: Vec<(LevelKey, i32)>) {
-    *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()) = levels.into_iter().collect();
+    SEA_LEVELS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .set(levels);
 }
 
 /// Registers one level's sea level: its generator's, or the one a server sent
@@ -252,7 +277,7 @@ pub fn register_sea_level(level: LevelKey, sea_level: i32) {
     SEA_LEVELS
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(level, sea_level);
+        .register(level, sea_level);
 }
 
 /// The sea level a mod's level was registered with, if it has one.
@@ -260,14 +285,16 @@ pub fn registered_sea_level(level: LevelKey) -> Option<i32> {
     SEA_LEVELS
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&level)
-        .copied()
+        .registered(level)
 }
 
 /// A level's sea level: the one its noise settings give (`registered_sea_level`), else the
 /// built-in level's (`vanilla_sea_level`).
 pub fn sea_level_of(level: LevelKey) -> i32 {
-    registered_sea_level(level).unwrap_or_else(|| vanilla_sea_level(level))
+    SEA_LEVELS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .sea_level_of(level)
 }
 
 /// Game rules consulted by block behaviour (vanilla defaults).
@@ -1044,6 +1071,19 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn before_smoke_source(&self, _state: BlockStateId, _smoke: &mut Option<bool>) {}
     /// `getBlockState`. Unloaded or out-of-bounds positions read as air.
     fn block_state(&self, pos: BlockPos) -> BlockStateId;
+    /// The six cardinal neighbour states around `pos` in `Direction::ALL` order
+    /// (`Down`, `Up`, `North`, `South`, `West`, `East`).
+    #[inline]
+    fn cardinal_blocks(&self, pos: BlockPos) -> [BlockStateId; 6] {
+        [
+            self.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+            self.block_state(BlockPos::new(pos.x, pos.y + 1, pos.z)),
+            self.block_state(BlockPos::new(pos.x, pos.y, pos.z - 1)),
+            self.block_state(BlockPos::new(pos.x, pos.y, pos.z + 1)),
+            self.block_state(BlockPos::new(pos.x - 1, pos.y, pos.z)),
+            self.block_state(BlockPos::new(pos.x + 1, pos.y, pos.z)),
+        ]
+    }
     /// Storage write (`LevelChunkSection.setBlockState`). Returns the previous
     /// state, or None when nothing could be stored (unloaded chunk).
     fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId>;
@@ -2368,59 +2408,31 @@ impl Behaviours {
 mod dimension_key_tests {
     use super::*;
 
-    static SEA_LEVEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct SeaLevelTestGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        previous: HashMap<LevelKey, i32>,
-    }
-
-    impl SeaLevelTestGuard {
-        fn new() -> Self {
-            let lock = SEA_LEVEL_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let previous =
-                std::mem::take(&mut *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()));
-            Self {
-                _lock: lock,
-                previous,
-            }
-        }
-    }
-
-    impl Drop for SeaLevelTestGuard {
-        fn drop(&mut self) {
-            *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()) =
-                std::mem::take(&mut self.previous);
-        }
-    }
-
     /// A registered level has its own sea level; any other has its built-in level's, and the
     /// table clears.
     #[test]
     fn a_registered_level_has_its_own_sea_level() {
-        let _guard = SeaLevelTestGuard::new();
+        let mut levels = SeaLevels::default();
         let pocket = LevelKey::parse("test:sea_pocket").unwrap();
-        assert_eq!(sea_level_of(pocket), 63);
-        assert_eq!(registered_sea_level(pocket), None);
-        set_sea_levels(vec![(pocket, 120)]);
-        assert_eq!(sea_level_of(pocket), 120);
-        assert_eq!(registered_sea_level(pocket), Some(120));
-        assert_eq!(sea_level_of(LevelKey::NETHER), 32);
-        set_sea_levels(Vec::new());
-        assert_eq!(sea_level_of(pocket), 63);
+        assert_eq!(levels.sea_level_of(pocket), 63);
+        assert_eq!(levels.registered(pocket), None);
+        levels.set(vec![(pocket, 120)]);
+        assert_eq!(levels.sea_level_of(pocket), 120);
+        assert_eq!(levels.registered(pocket), Some(120));
+        assert_eq!(levels.sea_level_of(LevelKey::NETHER), 32);
+        levels.set(Vec::new());
+        assert_eq!(levels.sea_level_of(pocket), 63);
     }
 
     #[test]
     fn a_built_in_level_keeps_the_sea_level_its_generator_registered() {
-        let _guard = SeaLevelTestGuard::new();
+        let mut levels = SeaLevels::default();
         // A superflat Overworld builds with -63, not the Overworld's 63.
-        register_sea_level(LevelKey::OVERWORLD, -63);
-        assert_eq!(sea_level_of(LevelKey::OVERWORLD), -63);
-        assert_eq!(sea_level_of(LevelKey::NETHER), 32);
-        set_sea_levels(Vec::new());
-        assert_eq!(sea_level_of(LevelKey::OVERWORLD), 63);
+        levels.register(LevelKey::OVERWORLD, -63);
+        assert_eq!(levels.sea_level_of(LevelKey::OVERWORLD), -63);
+        assert_eq!(levels.sea_level_of(LevelKey::NETHER), 32);
+        levels.set(Vec::new());
+        assert_eq!(levels.sea_level_of(LevelKey::OVERWORLD), 63);
     }
 
     #[test]
@@ -2510,7 +2522,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn lava_bucket_fills_a_solid_non_template_container() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let stone = fixture.registry.default_state("minecraft:stone").unwrap();
         let emerald = fixture
@@ -2546,7 +2558,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn refusing_container_stays_where_water_would_wash_it_away() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let plant = fixture
             .registry
@@ -2580,7 +2592,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn lateral_flow_does_not_destroy_a_target_changed_by_an_earlier_container() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let state = |name| fixture.registry.default_state(name).unwrap();
         let source = BlockPos::new(0, 65, 0);
@@ -2610,7 +2622,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn lateral_flow_still_spreads_to_a_target_changed_to_another_washable_block() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let state = |name| fixture.registry.default_state(name).unwrap();
         let source = BlockPos::new(0, 65, 0);

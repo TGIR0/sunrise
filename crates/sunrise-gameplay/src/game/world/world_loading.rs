@@ -210,9 +210,6 @@ impl WorldRequest {
             }),
             creative,
             day_time: 0,
-            health: 20.0,
-            food: 20,
-            saturation: 5.0,
             rule_registry,
             ..Level::default()
         });
@@ -366,7 +363,6 @@ impl PreparedWorld {
             #[cfg(test)]
             self.stem_order,
         );
-        Dim::set_extra(shapes.extra.iter().map(|level| level.id));
         // The bounded registry-loader leaf slice: fail world preparation before streaming,
         // rather than letting the flat-generator fallback swallow a selected pack's codec error.
         overrides.validate_fill_layers(pack.assets.registry)?;
@@ -526,7 +522,8 @@ pub fn worldgen_overrides_in_world(
         base_conditions,
         resources,
         &enabled,
-    );
+    )
+    .map_err(|error| error.to_string())?;
     worldgen_overrides_of(&stack.data_packs(Vec::new()), &conditions)
 }
 
@@ -566,16 +563,33 @@ fn level_shapes(
     (shapes, stems.into_iter().map(Dim::from_id).collect())
 }
 
-/// The sea levels of the levels whose stem the mods or the data packs give: a mod's own
-/// (`DimensionSettings::sea_level`), else the `sea_level` of the noise settings their stem names,
-/// the packs' over the game's. The game's spawning, weather and maps then use them. A level of a
-/// generator that reads no noise settings has its built-in level's, and the three built-in levels
-/// too unless the packs replace their stem or their noise settings.
+/// `FlatLevelSource.getSeaLevel` for a flat stem: -63, unless the mod that
+/// declares the level set `DimensionSettings::sea_level`. A pack's noise
+/// settings, even ones it replaces, never apply to a flat stem. This is the
+/// value the level reports. -63 is the flat generator's sea-level value, not a
+/// water-placement rule: it fills its configured layers.
+fn flat_sea_level(explicit: Option<i32>) -> i32 {
+    explicit.unwrap_or(-63)
+}
+
 fn set_level_sea_levels(
     overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
     mods: &[sunrise_world::worldgen::overrides::ModDimension],
     resources: &std::path::Path,
 ) {
+    sunrise_world::level::set_sea_levels(resolve_level_sea_levels(overrides, mods, resources));
+}
+
+/// Resolves sea levels from level stems, preferring their noise settings (pack settings over
+/// game settings). If those supply no sea level, use the mod's explicit
+/// `DimensionSettings::sea_level`, if any; otherwise, superflat defaults to -63.
+/// For built-in levels still unresolved, use any pack replacement of their default noise
+/// settings. Unlisted levels fall back to their vanilla sea level at lookup.
+fn resolve_level_sea_levels(
+    overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
+    mods: &[sunrise_world::worldgen::overrides::ModDimension],
+    resources: &std::path::Path,
+) -> Vec<(sunrise_core::LevelKey, i32)> {
     use sunrise_world::worldgen::overrides::{DIMENSIONS, NOISE_SETTINGS, stem_sea_level};
     let read = |id: &str| -> Option<serde_json::Value> {
         if let Some((_, json)) = overrides
@@ -596,15 +610,20 @@ fn set_level_sea_levels(
         // The noise settings are what the terrain is built with; `sea_level` of the mod is for
         // a generator that has none.
         let stem = serde_json::from_str::<serde_json::Value>(stem).ok();
-        // A superflat generator builds at -63 (`FlatLevelSource.getSeaLevel`) whatever its level
-        // is told; a mod's explicit sea level still wins for it.
-        let flat = stem
-            .as_ref()
-            .is_some_and(|stem| stem["generator"]["type"].as_str() == Some("minecraft:flat"));
-        let sea = stem
-            .and_then(|stem| stem_sea_level(&stem, &read))
-            .or(own)
-            .or(flat.then_some(-63));
+        // A superflat generator's sea level is -63 (`FlatLevelSource.getSeaLevel`) whatever its
+        // level's noise settings say; a mod's explicit sea level still wins for it. The stem
+        // codec accepts both the canonical id and the bare `flat` alias.
+        let flat = stem.as_ref().is_some_and(|stem| {
+            matches!(
+                stem["generator"]["type"].as_str(),
+                Some("minecraft:flat" | "flat")
+            )
+        });
+        let sea = if flat {
+            Some(flat_sea_level(own))
+        } else {
+            stem.and_then(|stem| stem_sea_level(&stem, &read)).or(own)
+        };
         if let (Some(sea), Ok(key)) = (sea, sunrise_core::LevelKey::parse(id)) {
             levels.push((key, sea));
         }
@@ -632,7 +651,7 @@ fn set_level_sea_levels(
             levels.push((key, sea));
         }
     }
-    sunrise_world::level::set_sea_levels(levels);
+    levels
 }
 
 /// The levels' shapes the mods' and packs' worldgen entries give.
@@ -975,6 +994,16 @@ pub fn make_streaming(
             sunrise_world::level::register_sea_level(key, sea_level);
         }
     };
+    // A flat stem's `-63` must not overwrite a mod's explicit `DimensionSettings::sea_level`
+    // (#6736). Read it from the mod's declaration, not from the registry: a level ID reopened
+    // after another generator had it must not inherit that generator's value.
+    let register_flat_sea_level = || {
+        let explicit = sunrise_world::worldgen::overrides::mod_dimensions()
+            .iter()
+            .find(|declared| declared.id == dim.id())
+            .and_then(|declared| declared.sea_level);
+        register_sea_level(flat_sea_level(explicit));
+    };
     let mut streaming = if let Some(super::runtime_levels::Generate::Layers { flat, biome }) =
         runtime
     {
@@ -986,6 +1015,7 @@ pub fn make_streaming(
             *biome,
         )
         .ok_or("a runtime level's layers use a block the game lacks")?;
+        // These layers specify no sea level: their value is -63 regardless of the ID's past.
         register_sea_level(-63);
         generator_type = Identifier::parse("minecraft:flat").unwrap();
         ChunkStreamer::new(
@@ -1018,7 +1048,7 @@ pub fn make_streaming(
             })
             .transpose()
             .map_err(|e| format!("{}: cannot build flat dimension: {e}", dim.id()))?;
-        register_sea_level(-63);
+        register_flat_sea_level();
         generator_type = Identifier::parse("minecraft:flat").unwrap();
         locator = staged.clone();
         if let Some(inner) = staged.filter(|_| automatic_structures || flat.features || flat.lakes)
@@ -1344,7 +1374,8 @@ mod tests {
                     &base_conditions,
                     &game.options.resources,
                     &enabled,
-                );
+                )
+                .unwrap();
             let (overrides, _) = worldgen_overrides_of(&data, &conditions).unwrap();
             let packed: Vec<(String, serde_json::Value)> = overrides
                 .entries("biomes")
@@ -1541,7 +1572,8 @@ mod tests {
                     &base_conditions,
                     &game.options.resources,
                     &enabled,
-                );
+                )
+                .unwrap();
             let (overrides, _) = worldgen_overrides_of(&data, &conditions).unwrap();
             let settings = tempfile::tempdir().unwrap();
             let preset = if debug {
@@ -1909,7 +1941,7 @@ mod tests {
             level(
                 "test:inline",
                 r#"{"type":"test:inline","generator":{"type":"minecraft:noise","settings":{"sea_level":20}}}"#,
-                None,
+                Some(99),
             ),
             level(
                 "test:plain",
@@ -1922,15 +1954,74 @@ mod tests {
             &Default::default(),
             &sunrise_world::conditions::LoadConditions::vanilla(),
         );
-        set_level_sea_levels(&overrides, &mods, std::path::Path::new("."));
-        let sea = |id: &str| {
-            sunrise_world::level::sea_level_of(sunrise_core::LevelKey::parse(id).unwrap())
+        let levels = resolve_level_sea_levels(&overrides, &mods, std::path::Path::new("."));
+        let entry = |id: &str| {
+            let key = sunrise_core::LevelKey::parse(id).unwrap();
+            levels
+                .iter()
+                .find(|(level, _)| *level == key)
+                .map(|&(_, sea)| sea)
         };
-        assert_eq!(sea("test:own"), 10);
-        assert_eq!(sea("test:inline"), 20);
-        assert_eq!(sea("test:plain"), 63);
-        assert_eq!(sea("minecraft:the_nether"), 32);
-        sunrise_world::level::set_sea_levels(Vec::new());
+        // The noise settings the terrain is built with win over the mod's explicit 99.
+        assert_eq!(entry("test:own"), Some(10));
+        assert_eq!(entry("test:inline"), Some(20));
+        assert_eq!(entry("test:plain"), None);
+        assert_eq!(entry("minecraft:the_nether"), None);
+    }
+
+    /// A flat stem's sea level comes from the winning generator: a pack's replaced noise
+    /// settings do not leak into it, and only a mod's explicit `sea_level` wins (#6736).
+    #[test]
+    fn issue_6736_a_flat_stem_ignores_noise_settings_but_keeps_an_explicit_sea_level() {
+        use sunrise_world::worldgen::overrides::WorldgenOverrides;
+
+        let flat_stem = |kind: &str| {
+            format!(
+                r#"{{"type":"minecraft:overworld","generator":{{"type":"{kind}"}},"settings":{{"sea_level":100}}}}"#
+            )
+        };
+        let read = |stem: &str| {
+            let mut overrides = WorldgenOverrides::default();
+            overrides.set("dimensions", "minecraft:overworld", stem.to_owned());
+            overrides.set(
+                "settings",
+                "minecraft:overworld",
+                r#"{"sea_level":100}"#.to_owned(),
+            );
+            let levels = resolve_level_sea_levels(&overrides, &[], std::path::Path::new("."));
+            let key = sunrise_core::LevelKey::parse("minecraft:overworld").unwrap();
+            levels
+                .iter()
+                .find(|(level, _)| *level == key)
+                .map(|&(_, sea)| sea)
+        };
+        // The flat decoder accepts the bare alias too; both hide the pack's noise settings.
+        assert_eq!(read(&flat_stem("flat")), Some(-63));
+        assert_eq!(read(&flat_stem("minecraft:flat")), Some(-63));
+        // A noise stem (and a built-in level with no stem) still reports its replaced settings.
+        assert_eq!(read(&flat_stem("minecraft:noise")), Some(100));
+
+        // A mod's explicit value remains the level's reported sea level.
+        let mod_ = sunrise_world::worldgen::overrides::ModDimension {
+            id: "test:flat".into(),
+            stem: r#"{"type":"test:flat","generator":{"type":"minecraft:flat"}}"#.into(),
+            dimension_type: "{}".into(),
+            sea_level: Some(10),
+        };
+        let overrides = {
+            let mut o = WorldgenOverrides::default();
+            o.add_mod_dimension(&mod_);
+            o
+        };
+        let levels = resolve_level_sea_levels(&overrides, &[mod_], std::path::Path::new("."));
+        let key = sunrise_core::LevelKey::parse("test:flat").unwrap();
+        assert_eq!(
+            levels
+                .iter()
+                .find(|(level, _)| *level == key)
+                .map(|&(_, sea)| sea),
+            Some(10)
+        );
     }
 
     #[test]
@@ -1995,20 +2086,52 @@ mod tests {
         &'static sunrise_world::registry::BlockRegistry,
         crate::game::functions::PackStack,
     ) {
+        use serde_json::json;
+        use std::collections::{BTreeMap, BTreeSet};
         use sunrise_assets::resource_source::ResourceRoot;
         use sunrise_level::datapack::DataPack;
+        use sunrise_world::{registry::BlockRegistry, worldgen::tags::TagDefinitions};
+
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("data/minecraft/worldgen/biome");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::create_dir_all(root.path().join("worldgen")).unwrap();
         for name in ["fixture", "plains"] {
             std::fs::write(dir.join(format!("{name}.json")), PACK_BIOME).unwrap();
         }
+        let worldgen = root.path().join("worldgen");
+        std::fs::create_dir_all(&worldgen).unwrap();
+        let air = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
+        let mut block_ids = BTreeSet::from(air);
+        let mut block_tags = BTreeMap::new();
+        let conventions = TagDefinitions::with_conventions("block").unwrap();
+        let definitions = conventions.definitions();
+        // Supply holders and the bundle's external tags without replacing the embedded tags.
+        for entry in definitions.values().flatten().map(|sourced| &sourced.entry) {
+            if !entry.required {
+                continue;
+            }
+            if !entry.tag {
+                block_ids.insert(entry.id.as_str());
+            } else if !definitions.contains_key(&entry.id) {
+                block_tags.insert(entry.id.as_str(), r#"{"values":[]}"#);
+            }
+        }
+        std::fs::write(
+            worldgen.join("block_tags.json"),
+            serde_json::to_vec(&block_tags).unwrap(),
+        )
+        .unwrap();
+        let (defaults, states): (BTreeMap<_, _>, Vec<_>) = block_ids
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| ((id, index), (id, air.contains(&id), false, "", id)))
+            .unzip();
+        let facts = json!({"defaults": defaults, "states": states}).to_string();
+        let blocks: &'static _ = Box::leak(Box::new(
+            BlockRegistry::from_facts_json(facts.as_bytes()).unwrap(),
+        ));
         let resources = ResourceRoot::directory(root.path().to_owned());
         let base = Arc::new(Biomes::load_for_server(&resources).unwrap());
-        let blocks: &'static _ = Box::leak(Box::new(sunrise_world::registry::BlockRegistry::from_facts_json(
-            br#"{"defaults":{"minecraft:air":0,"minecraft:cave_air":1,"minecraft:void_air":2},"states":[["a",true,false,"","minecraft:air"],["c",true,false,"","minecraft:cave_air"],["v",true,false,"","minecraft:void_air"]]}"#.as_slice(),
-        ).unwrap()));
         let stack = crate::game::functions::PackStack {
             builtin: None,
             content: DataPack::from_source("sunrise-content".into(), resources.data().clone()),
@@ -2189,6 +2312,57 @@ mod tests {
         .unwrap();
         assert!(admitted.table.contains("demo:incoming"));
         assert_eq!(conditions.check_errors(), Ok(()));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn biome_admission_binds_convention_block_tags_with_prepared_resources() {
+        use serde_json::{Value, json};
+        use std::fs::File;
+        use sunrise_assets::resource_source::ResourceRoot;
+        use sunrise_level::datapack::DataPack;
+        use sunrise_world::{loot::PackOverlay, registry::BlockRegistry};
+
+        const BIOME: &str = "demo:convention_tags";
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::WORLDGEN_INPUTS,
+            &["block-behaviours.json"],
+        ]);
+        let blocks = Box::leak(Box::new(
+            BlockRegistry::from_facts_json(File::open(root.join("facts.json")).unwrap()).unwrap(),
+        ));
+        let resources = ResourceRoot::directory(root);
+        let base = Arc::new(Biomes::load_vanilla_for_server(&resources).unwrap());
+        let mut payload: Value = serde_json::from_str(PACK_BIOME).unwrap();
+        payload["features"] = json!([[{
+            "feature": {"type": "minecraft:no_op", "config": {}},
+            "placement": [{
+                "type": "minecraft:block_predicate_filter",
+                "predicate": {"type": "minecraft:matching_blocks", "blocks": "#c:barrels"}
+            }]
+        }]]);
+        let files = [(
+            format!("worldgen/biome/{BIOME}"),
+            vec![serde_json::to_vec(&payload).unwrap()],
+        )];
+        let stack = crate::game::functions::PackStack {
+            builtin: None,
+            content: DataPack::from_source("sunrise-content".into(), Default::default()),
+            packs: Vec::new(),
+            enabled: Vec::new(),
+            features: Vec::new(),
+        };
+        let admitted = WorldBiomeRegistry::load(
+            &base,
+            resources.prepared(),
+            blocks,
+            &stack,
+            &stack.data_packs(Vec::new()),
+            &PackOverlay::new(&files),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(admitted.table.contains(BIOME));
     }
 
     #[test]

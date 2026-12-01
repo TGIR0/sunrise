@@ -49,9 +49,10 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| &mut m.extra.stuck),
             _ => None,
         }
@@ -68,9 +69,10 @@ impl crate::game::ServerGame<'_> {
         match self.native_living_target(living) {
             Some(Target::Mob(id)) => self
                 .common
+                .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .is_some_and(|m| m.swing_hand_modified(hand == Hand::Off, SwingAnimation::DEFAULT)),
             Some(Target::Player | Target::Guest(_)) => {
                 let Some(uuid) = self.native_living_player(living) else {
@@ -232,13 +234,21 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// `LivingEntity.startAutoSpinAttack(ticks, damage)` of a player: the
+    /// `Player.startAutoSpinAttack(ticks, damage, stack)` of a player: the
     /// spin of a Riptide launch for `ticks` ticks, ended by the first mob its
     /// box touches, which takes `damage`. Its motion counts it down and the
-    /// players around see the spin (living flag 4). A `ticks` of 0 or less ends
-    /// the spin and clears its damage. False for the other kinds, a dead
-    /// player and a non-finite `damage`.
-    pub fn living_set_riptiding(&mut self, living: LivingRef, ticks: i32, damage: f32) -> bool {
+    /// players around see the spin (living flag 4). A copy of `stack` is the
+    /// spin's recorded item, which death loot reads as a trident's (#7325). A
+    /// `ticks` of 0 or less ends the spin and clears its damage and stack.
+    /// False for the other kinds, a dead player and a non-finite `damage`;
+    /// the host wrapper refuses a stack the game cannot hold before this.
+    pub fn living_set_riptiding(
+        &mut self,
+        living: LivingRef,
+        ticks: i32,
+        damage: f32,
+        stack: Option<&sunrise_items::items::ItemStack>,
+    ) -> bool {
         if !damage.is_finite() {
             return false;
         }
@@ -246,8 +256,10 @@ impl crate::game::ServerGame<'_> {
             let Some(p) = game.player.as_mut() else {
                 return false;
             };
+            let spinning = ticks > 0;
             p.auto_spin_attack_ticks = ticks.max(0);
-            p.auto_spin_attack_dmg = if ticks > 0 { damage } else { 0.0 };
+            p.auto_spin_attack_dmg = if spinning { damage } else { 0.0 };
+            p.auto_spin_attack_item = stack.filter(|_| spinning).cloned();
             true
         })
         .unwrap_or(false)
@@ -275,7 +287,7 @@ impl crate::game::ServerGame<'_> {
     /// `/waypoint modify <entity> style` sets it: a player's reaches the
     /// players it transmits to. False for the dragon.
     pub fn living_set_waypoint_style(&mut self, living: LivingRef, style: &Identifier) -> bool {
-        self.native_edit_waypoint_icon(living, |icon| icon.style = style.to_string())
+        self.native_edit_waypoint_icon(living, |icon| icon.style = style.clone())
     }
     /// `Waypoint.Icon.color` of the waypoint a handle names: the RGB colour,
     /// or none to show a player in their team's colour. False for the dragon.
@@ -306,7 +318,7 @@ mod use_fixture_tests;
 pub(in crate::game) mod tests {
     use super::Stuck;
     use super::observer_tests::tests::Uses;
-    use mod_api::client::first_person::Hand;
+    use mod_api::Hand;
     use sunrise_core::geometry::Vec3;
     use sunrise_gameplay_common::game::{
         native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _,
@@ -346,10 +358,10 @@ pub(in crate::game) mod tests {
                         });
                     game.inventory[5] = Some(ItemStack::new("minecraft:arrow", 8));
                     assert!(game.living_start_using_item(player, Hand::Main));
-                    let projectiles = game.creatures.projectiles.len();
+                    let projectiles = game.entities.projectiles.len();
                     game.tick_using_server();
                     assert_eq!(game.using, None, "{item} {cancel} {duration:?}");
-                    assert_eq!(game.creatures.projectiles.len(), projectiles);
+                    assert_eq!(game.entities.projectiles.len(), projectiles);
                     let expected_count = if item == "minecraft:bow" { 2 } else { 1 };
                     assert_eq!(
                         game.inventory[game.selected].as_ref().unwrap().count,
@@ -594,13 +606,13 @@ pub(in crate::game) mod tests {
                 assert_eq!(game.living_used_item_hand(player), Some(hand));
                 assert_eq!(game.living_item_use_remaining(player), Some(71_975));
 
-                let arrows = game.creatures.projectiles.len();
+                let arrows = game.entities.projectiles.len();
                 assert!(game.living_release_using_item(player));
-                assert_eq!(game.creatures.projectiles.len(), arrows + 1);
+                assert_eq!(game.entities.projectiles.len(), arrows + 1);
                 assert_eq!(game.living_used_item_hand(player), None);
                 assert_eq!(game.living_item_use_remaining(player), Some(0));
                 assert!(!game.living_release_using_item(player));
-                assert_eq!(game.creatures.projectiles.len(), arrows + 1);
+                assert_eq!(game.entities.projectiles.len(), arrows + 1);
                 let uses = uses.lock().unwrap();
                 assert_eq!(uses.stops.len(), round + 1);
                 assert_eq!(uses.stops[round], (Some(20), hand, 71_975));
@@ -682,7 +694,7 @@ pub(in crate::game) mod tests {
             ];
             for (id, kind) in kinds {
                 let kind = game.res.mob_types().get(kind).unwrap().clone();
-                game.mobs.push(Mob::new(id, kind, Vec3::ZERO, 0.0));
+                game.entities.mobs.push(Mob::new(id, kind, Vec3::ZERO, 0.0));
             }
             let zombie = game.living(game.entity(12).unwrap()).unwrap();
             let piglin = game.living(game.entity(13).unwrap()).unwrap();
@@ -692,23 +704,26 @@ pub(in crate::game) mod tests {
             {
                 assert!(!game.living_start_using_item(zombie, hand));
                 let bow = ItemStack::new("minecraft:bow", 1);
-                game.mobs[0].extra.set_slot_stack(slot, Some(bow));
+                game.entities.mobs[0].extra.set_slot_stack(slot, Some(bow));
                 assert_eq!(game.living_used_item_hand(zombie), None);
                 assert!(game.living_start_using_item(zombie, hand));
                 assert!(!game.living_start_using_item(zombie, hand));
                 assert_eq!(game.living_used_item_hand(zombie), Some(hand));
                 // Its clients are told through the counter and the hand.
-                assert_eq!(game.mobs[0].extra.using_item, 1);
-                assert_eq!(game.mobs[0].extra.using_off_hand, hand == Hand::Off);
+                assert_eq!(game.entities.mobs[0].extra.using_item, 1);
+                assert_eq!(
+                    game.entities.mobs[0].extra.using_off_hand,
+                    hand == Hand::Off
+                );
                 // A bow is used for 72000 ticks, and a write moves the counter
                 // to where 100 are left of them.
                 assert_eq!(game.living_item_use_remaining(zombie), Some(72_000));
                 assert!(game.living_set_item_use_remaining(zombie, 100));
-                assert_eq!(game.mobs[0].extra.using_item, 71_901);
+                assert_eq!(game.entities.mobs[0].extra.using_item, 71_901);
                 assert_eq!(game.living_item_use_remaining(zombie), Some(100));
 
-                game.mobs[0].extra.using_item = 6;
-                let arrows = game.creatures.projectiles.len();
+                game.entities.mobs[0].extra.using_item = 6;
+                let arrows = game.entities.projectiles.len();
                 assert!(game.living_release_using_item(zombie));
                 assert_eq!(game.living_used_item_hand(zombie), None);
                 assert!(!game.living_release_using_item(zombie));
@@ -716,37 +731,41 @@ pub(in crate::game) mod tests {
                 assert_eq!(game.living_item_use_remaining(zombie), Some(0));
                 assert!(!game.living_set_item_use_remaining(zombie, 5));
                 // `BowItem.releaseUsing` shoots for a player only.
-                assert_eq!(game.creatures.projectiles.len(), arrows);
+                assert_eq!(game.entities.projectiles.len(), arrows);
                 let uses = uses.lock().unwrap();
                 assert_eq!(uses.stops.len(), round + 1);
                 assert_eq!(uses.stops[round], (Some(12), hand, 71_995));
                 assert_eq!(uses.releases[round], (Some(12), 71_995));
                 drop(uses);
-                game.mobs[0].extra.set_slot_stack(slot, None);
+                game.entities.mobs[0].extra.set_slot_stack(slot, None);
             }
 
             // A piglin's off hand makes the counter its admiring timer.
             let gold = ItemStack::new("minecraft:gold_ingot", 1);
-            game.mobs[1]
+            game.entities.mobs[1]
                 .extra
                 .set_slot_stack(OFFHAND, Some(gold.clone()));
-            game.mobs[1].extra.set_slot_stack(MAINHAND, Some(gold));
+            game.entities.mobs[1]
+                .extra
+                .set_slot_stack(MAINHAND, Some(gold));
             assert!(!game.living_start_using_item(piglin, Hand::Main));
-            assert_eq!(game.mobs[1].extra.using_item, 0);
+            assert_eq!(game.entities.mobs[1].extra.using_item, 0);
             assert_eq!(game.living_item_use_remaining(piglin), Some(0));
 
             // A witch's drink is its own timer: no use to read, end or replace.
             let witch = game.living(game.entity(14).unwrap()).unwrap();
             let potion = ItemStack::new("minecraft:potion", 1);
-            game.mobs[2].extra.set_slot_stack(MAINHAND, Some(potion));
-            game.mobs[2].extra.using_item = 10;
-            game.mobs[2].extra.flag = true;
+            game.entities.mobs[2]
+                .extra
+                .set_slot_stack(MAINHAND, Some(potion));
+            game.entities.mobs[2].extra.using_item = 10;
+            game.entities.mobs[2].extra.flag = true;
             assert_eq!(game.living_used_item_hand(witch), None);
             assert!(!game.living_start_using_item(witch, Hand::Main));
             assert!(!game.living_release_using_item(witch));
             assert_eq!(game.living_item_use_remaining(witch), Some(0));
             assert!(!game.living_set_item_use_remaining(witch, 5));
-            assert_eq!(game.mobs[2].extra.using_item, 10);
+            assert_eq!(game.entities.mobs[2].extra.using_item, 10);
         });
     }
 

@@ -110,11 +110,11 @@ fn drawn_needle(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
     frame: ItemFrame,
 ) -> String {
-    game.item_frames = Default::default();
-    game.item_frames.push(frame);
+    game.entities.item_frames = Default::default();
+    game.entities.item_frames.push(frame);
     // The camera sits at the frame, so the frame passes `shouldRender`.
     let camera = glam::DVec3::from(sunrise_gameplay_common::game::frames_common::center(
-        &game.item_frames[0],
+        &game.entities.item_frames[0],
     ));
     let mut out = Vec::new();
     game.frame_geometry(camera, 0.0, &mut out);
@@ -177,7 +177,8 @@ fn a_framed_lodestone_compass_needle_turns_with_its_frame() {
 #[ignore = "daily"]
 fn only_a_compass_ticks_its_lodestone_tracker() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     // The resident chunk (0, 0) holds no lodestone at 5 70 5: the target is gone.
     for (slot, item) in [(0, "minecraft:stick"), (1, "minecraft:compass")] {
         let mut stack = ItemStack::new(item, 1);

@@ -113,7 +113,13 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         decision: &sunrise_sim::mobs::fox::Consumption,
     ) -> bool {
-        if !self.common.mobs.iter().any(|m| decision.still_valid(m)) {
+        if !self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .any(|m| decision.still_valid(m))
+        {
             return false;
         }
         let Some(consumer) = self.entity(decision.mob).and_then(|e| self.living(e)) else {
@@ -125,28 +131,29 @@ impl crate::game::ServerGame<'_> {
         let failures = mod_api::runtime::isolated_failures();
         let result: Result<bool, ()> = self.storage_transaction(|game, _| {
             {
-                let mut mobs = game.mobs.lift();
-                if let Some(mob) = mobs.iter_mut().find(|m| m.id == decision.mob) {
-                    let mut events = Vec::new();
-                    sunrise_sim::mobs::fox::consumed_before_effects(
-                        &game.mob_world_base(&[]),
-                        mob,
-                        &mut events,
-                        &decision.stack,
-                    );
-                    game.mobs
-                        .restore(mobs, sunrise_sim::join_seq::RestoreOrder::SpawnsFirst);
-                    if game.handle_mob_events(events).is_err() {
-                        return if mod_api::runtime::isolated_failures() != failures {
-                            Err(())
-                        } else {
-                            Ok(false)
-                        };
-                    }
-                } else {
-                    game.mobs
-                        .restore(mobs, sunrise_sim::join_seq::RestoreOrder::SpawnsFirst);
+                let events = game.with_lifted_mobs(
+                    sunrise_sim::join_seq::RestoreOrder::SpawnsFirst,
+                    |game, mobs| {
+                        let mob = mobs.iter_mut().find(|m| m.core.id == decision.mob)?;
+                        let mut events = Vec::new();
+                        sunrise_sim::mobs::fox::consumed_before_effects(
+                            &game.mob_world_base(&[]),
+                            mob,
+                            &mut events,
+                            &decision.stack,
+                        );
+                        Some(events)
+                    },
+                );
+                let Some(events) = events else {
                     return Ok(false);
+                };
+                if game.handle_mob_events(events).is_err() {
+                    return if mod_api::runtime::isolated_failures() != failures {
+                        Err(())
+                    } else {
+                        Ok(false)
+                    };
                 }
                 let can_finish = game.apply_consumable_effects(
                     &decision.stack,
@@ -162,9 +169,10 @@ impl crate::game::ServerGame<'_> {
                     return Ok(false);
                 }
                 if let Some(mob) = game
+                    .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == decision.mob && m.alive() && !m.removed)
+                    .find(|m| m.core.id == decision.mob && m.alive() && !m.removed)
                 {
                     let event = sunrise_sim::mobs::MobEvent::GameEvent {
                         event: if consumable.animation == UseAnimation::Drink {
@@ -172,8 +180,12 @@ impl crate::game::ServerGame<'_> {
                         } else {
                             "minecraft:eat"
                         },
-                        at: [mob.position.x, mob.position.y, mob.position.z],
-                        source: mob.id,
+                        at: [
+                            mob.core.position.x,
+                            mob.core.position.y,
+                            mob.core.position.z,
+                        ],
+                        source: mob.core.id,
                         state: sunrise_world::registry::BlockStateId(0),
                     };
                     if game.handle_mob_events(vec![event]).is_err() {
@@ -188,10 +200,16 @@ impl crate::game::ServerGame<'_> {
             if mod_api::runtime::isolated_failures() != failures {
                 return Err(());
             }
-            let Some(m) = game.common.mobs.iter_mut().find(|m| m.id == decision.mob) else {
+            let Some(m) = game
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == decision.mob)
+            else {
                 return Ok(false);
             };
-            let position = m.position;
+            let position = m.core.position;
             let info = game.common.res.items().get(&decision.stack.item);
             Ok(decision.finish(m, position, info))
         });
@@ -244,9 +262,10 @@ impl crate::game::ServerGame<'_> {
                 | ConsumeEffect::RemoveEffects(_) => {
                     if self
                         .common
+                        .entities
                         .mobs
                         .iter()
-                        .any(|m| m.id == id && m.alive() && !m.removed)
+                        .any(|m| m.core.id == id && m.alive() && !m.removed)
                     {
                         can_finish &= self
                             .apply_consume_effect(stack, effect, Some(consumer), consumer.entity())
@@ -293,9 +312,10 @@ impl crate::game::ServerGame<'_> {
         let usage = MobConsumption::Drink(stack);
         if !self
             .common
+            .entities
             .mobs
             .iter()
-            .any(|mob| mob.id == id && usage.still_valid(mob, mob.position))
+            .any(|mob| mob.core.id == id && usage.still_valid(mob, mob.core.position))
         {
             return;
         }
@@ -308,9 +328,10 @@ impl crate::game::ServerGame<'_> {
             if stack.potion().unwrap_or(&stack.item) == "minecraft:healing" {
                 if let Some(mob) = game
                     .common
+                    .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 {
                     mob.heal(
                         &game.common.loop_context,
@@ -338,9 +359,10 @@ impl crate::game::ServerGame<'_> {
                 return Err(());
             }
             if let Some(mob) = game
+                .entities
                 .mobs
                 .iter_mut()
-                .find(|mob| mob.id == id && usage.still_valid(mob, mob.position))
+                .find(|mob| mob.core.id == id && usage.still_valid(mob, mob.core.position))
             {
                 mob.extra.set_main_hand_stack(None);
             }
@@ -469,18 +491,20 @@ impl crate::game::ServerGame<'_> {
                     || self.common.persist.destroying_vehicles.contains(&boat)
                 {
                     self.common
+                        .entities
                         .boats
                         .iter()
-                        .find(|vehicle| vehicle.id == id)
-                        .map(|vehicle| vehicle.position.y)
+                        .find(|vehicle| vehicle.core.id == id)
+                        .map(|vehicle| vehicle.core.position.y)
                 } else if self.common.persist.removals.contains(&cart)
                     || self.common.persist.destroying_vehicles.contains(&cart)
                 {
                     self.common
+                        .entities
                         .carts
                         .iter()
-                        .find(|vehicle| vehicle.id == id)
-                        .map(|vehicle| vehicle.position.y)
+                        .find(|vehicle| vehicle.core.id == id)
+                        .map(|vehicle| vehicle.core.position.y)
                 } else {
                     None
                 }
@@ -489,11 +513,30 @@ impl crate::game::ServerGame<'_> {
             self.stop_riding_from_removed_vehicle(id, y);
             return;
         }
-        if let Some(i) = self.common.boats.iter().position(|b| b.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|b| b.core.id == id)
+        {
             self.dismount(i);
-        } else if let Some(i) = self.common.carts.iter().position(|c| c.id == id) {
+        } else if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
+        {
             self.dismount_cart(i);
-        } else if let Some(c) = self.common.cushions.iter().find(|c| c.id == id).cloned() {
+        } else if let Some(c) = self
+            .common
+            .entities
+            .cushions
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+        {
             self.get_up_from_cushion(&c);
         } else if self.seat(id).is_some() {
             self.get_off_seat();
@@ -774,10 +817,10 @@ impl MobConsumption<'_> {
             Self::Drink(stack) => {
                 mob.alive()
                     && !mob.removed
-                    && mob.position == from
+                    && mob.core.position == from
                     && mob.extra.main_hand_stack() == Some(stack)
             }
-            Self::DeathProtection => mob.alive() && !mob.removed && mob.position == from,
+            Self::DeathProtection => mob.alive() && !mob.removed && mob.core.position == from,
         }
     }
 }
@@ -794,10 +837,11 @@ pub(in crate::game) struct MobTeleporter<'a, 'g> {
 impl MobTeleporter<'_, '_> {
     pub(in crate::game) fn at(&self) -> Result<Vec3, ()> {
         self.game
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == self.id && m.alive() && !m.removed)
-            .map(|m| m.position)
+            .find(|m| m.core.id == self.id && m.alive() && !m.removed)
+            .map(|m| m.core.position)
             .ok_or(())
     }
 }
@@ -818,9 +862,10 @@ impl TeleportConsumeWorld for MobTeleporter<'_, '_> {
     fn random_source(&mut self, id: u32) -> &mut LegacyRandom {
         &mut self
             .game
+            .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .expect("get_random validated the actor without an intervening callback")
             .random
     }
@@ -832,9 +877,10 @@ impl TeleportConsumeWorld for MobTeleporter<'_, '_> {
     }
     fn is_passenger(&mut self) -> Result<bool, ()> {
         self.game
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == self.id)
+            .find(|m| m.core.id == self.id)
             .map(|m| m.extra.passenger)
             .ok_or(())
     }
@@ -863,9 +909,10 @@ impl TeleportConsumeWorld for MobTeleporter<'_, '_> {
                 Some(super::commands_common::Target::Mob(id)) if id == self.id)
             || !self
                 .game
+                .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == self.id && self.usage.still_valid(m, from))
+                .any(|m| m.core.id == self.id && self.usage.still_valid(m, from))
         {
             return Err(());
         }
@@ -920,9 +967,10 @@ impl TeleportConsumeWorld for MobTeleporter<'_, '_> {
     fn reset_fall_distance(&mut self) -> Result<(), ()> {
         let m = self
             .game
+            .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == self.id)
+            .find(|m| m.core.id == self.id)
             .ok_or(())?;
         m.fall_distance = 0.0;
         Ok(())

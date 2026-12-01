@@ -504,7 +504,7 @@ impl<'g> ServerGame<'g> {
             return None;
         }
         let (world, shulkers) = if self.common.dim.key() == level.dimension() {
-            (&self.common.world, &self.server.be_anims.shulkers)
+            (&self.common.world, &self.server.be_anims.level.shulkers)
         } else {
             self.server.side_parked_block_shapes(level.dimension())?
         };
@@ -702,30 +702,15 @@ impl<'g> ServerGame<'g> {
     /// update asks a `dynamic_light` block's parts again (`ask_edited_light_emission`) and
     /// relights the cell, which `LightTables::differs` lets through for such a state set to
     /// itself. A check already queued there since the last ask queues nothing, as vanilla's
-    /// queue is a set. False off the level in place, for a stale handle, on a client and for a
-    /// position that isn't loaded.
+    /// queue is a set. False off the level in place, for a stale handle, and for a position
+    /// that isn't loaded.
     pub fn level_check_light(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
         if !self.native_level_write_allowed(level, pos)
             || self.common.dim.key() != level.dimension()
         {
             return false;
         }
-        let [x, y, z] = pos;
-        let edits = &self.common.world.light_edits;
-        if let Some(&i) = self.common.world.light_checks.get(&(x, y, z))
-            && edits.get(i).is_some_and(|edit| edit.0 == (x, y, z))
-        {
-            return true;
-        }
-        self.common
-            .world
-            .light_checks
-            .insert((x, y, z), edits.len());
-        let state = self.common.world.block(x, y, z).0;
-        self.common
-            .world
-            .light_edits
-            .push(((x, y, z), state, state));
+        self.common.queue_light_check(pos);
         true
     }
     /// The capability generation at `pos`, in an active or parked level. None for a stale
@@ -757,6 +742,36 @@ impl<'g> ServerGame<'g> {
             sunrise_gameplay_common::game::transactions::After::Capabilities((x, y, z)),
         );
         true
+    }
+    /// Register a push-invalidated validity flag pair `(pos_valid, session_valid)` for
+    /// `BlockCapabilityCache` at `at` when `at.level` is in place and loaded. Flipped to `false`
+    /// on block-state change, block-entity identity change, `invalidate_capabilities` commit,
+    /// chunk unload, level park, epoch reopen/retire, or level drop.
+    pub(in crate::game) fn level_register_capability_listener(
+        &mut self,
+        at: mod_api::BlockSide,
+    ) -> Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )> {
+        let [x, y, z] = at.pos;
+        if !self.level_in_place(at.level)
+            || !self.common.world.loaded(x, z)
+            || !self.common.world.shape.contains_y(y)
+        {
+            return None;
+        }
+        let pos = (x, y, z);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.common
+            .world
+            .capability_generations
+            .register_listener(pos, &flag);
+        self.common
+            .world
+            .block_entities
+            .register_capability_listener(pos, &flag);
+        Some((flag, self.common.native_lifecycle.session_retired_flag()))
     }
     /// `LivingEntity.hasLineOfSight`'s clip between two points (collider shapes, no fluids):
     /// whether it misses. None as for `level_clip`.
@@ -899,6 +914,87 @@ impl<'g> ServerGame<'g> {
         self.with_level(|b, level, ticks| b.scheduled_fluid_tick(level, ticks, at));
         let _ = self.server_process_level_events();
         true
+    }
+    /// Whether a mod may queue a tick at `pos` of the level in place: `Err` for a stale handle, a
+    /// client or another level; false for a cell a carrier transfer holds, as for every mod
+    /// write. Neither the height nor residency is checked here: `LevelTicks.schedule` needs only
+    /// the chunk's tick container, which the queue checks.
+    fn level_tick_position(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        self.native_level_world_result(level)?;
+        if self.common.dim.key() != level.dimension() {
+            return Err(mod_api::LevelWriteError::Unavailable);
+        }
+        Ok(!self.common.world.carrier_fences.locks_cell(&pos))
+    }
+    /// `ScheduledTickAccess.scheduleTick(pos, block, delay, priority)` (which `LevelAccessor`
+    /// inherits) in the level in place: the queue a due tick runs from, through
+    /// `api_values::schedule_block_tick`, the call the in-line hosts'
+    /// `schedule_block_tick_with_priority` makes. Inside a transaction the tick is queued at
+    /// commit, its delay counted from there.
+    pub(in crate::game) fn level_schedule_block_tick(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        block: mod_api::BlockKey,
+        delay: i32,
+        priority: mod_api::TickPriority,
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        use mod_api::LevelTicksHost as _;
+        if !self.level_tick_position(level, pos)? {
+            return Ok(false);
+        }
+        if let Some(mut host) = super::journal_level_write::JournalLevelWrite::new(self, level) {
+            return Ok(host.schedule_block_tick_with_priority(pos, block, delay, priority));
+        }
+        let time = self.common.world.game_time;
+        Ok(
+            sunrise_gameplay_common::game::api_values::schedule_block_tick(
+                &mut self.common.block_ticks,
+                self.common.res.behaviours(),
+                time,
+                pos,
+                block,
+                delay,
+                priority,
+            ),
+        )
+    }
+    /// `ScheduledTickAccess.scheduleTick(pos, fluid, delay, priority)` in the level in place, as
+    /// `level_schedule_block_tick`.
+    pub(in crate::game) fn level_schedule_fluid_tick(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        fluid: mod_api::FluidKey,
+        delay: i32,
+        priority: mod_api::TickPriority,
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        if !self.level_tick_position(level, pos)? {
+            return Ok(false);
+        }
+        let Some(kind) =
+            sunrise_gameplay_common::game::native_world_read_common::engine_fluid_kind(fluid)
+        else {
+            return Ok(false);
+        };
+        if let Some(mut host) = super::journal_level_write::JournalLevelWrite::new(self, level) {
+            return Ok(host.schedule_fluid_kind_tick(pos, kind, delay, priority));
+        }
+        let time = self.common.world.game_time;
+        Ok(
+            sunrise_gameplay_common::game::api_values::schedule_fluid_tick(
+                &mut self.common.block_ticks,
+                time,
+                pos,
+                kind,
+                delay,
+                priority,
+            ),
+        )
     }
     /// `tickChunk`'s random tick of `pos` now (`Behaviours::random_tick`). False as for
     /// `level_block_tick`.

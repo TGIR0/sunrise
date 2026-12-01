@@ -204,6 +204,44 @@ impl crate::game::ServerGame<'_> {
             )
         })
     }
+    pub(in crate::game) fn entity_interact_loot_at(
+        &mut self,
+        table: &str,
+        target: sunrise_world::loot::LootEntity,
+        interacting: Option<sunrise_world::loot::LootEntity>,
+        held: Option<&ItemStack>,
+    ) -> Vec<ItemStack> {
+        let loot = self.server.server_loot.0.get();
+        let matcher = |predicate: &serde_json::Value, entity: &sunrise_world::loot::LootEntity| {
+            loot.as_ref()
+                .is_some_and(|data| data.entity_matches(predicate, Some(entity)))
+        };
+        let m = &matcher as &dyn Fn(&serde_json::Value, &sunrise_world::loot::LootEntity) -> bool;
+        let target = (&target, m);
+        let interacting = interacting.as_ref().map(|e| (e, m));
+        match server_world_items!(self).loot_sequence(table) {
+            Some(sequence) => {
+                let random = self
+                    .server
+                    .rand_sequences
+                    .get(&sequence, self.common.level.seed);
+                server_world_items!(self).entity_interact_loot(
+                    table,
+                    target,
+                    interacting,
+                    held,
+                    random,
+                )
+            }
+            None => server_world_items!(self).entity_interact_loot(
+                table,
+                target,
+                interacting,
+                held,
+                &mut self.common.world.random,
+            ),
+        }
+    }
     /// The handle of `LootContextParams.THIS_ENTITY`, by its id.
     pub(in crate::game) fn loot_entity_ref(&self, id: Option<u32>) -> Option<EntityRef> {
         let epoch = self.common.native_lifecycle.epoch()?;
@@ -474,66 +512,5 @@ mod tests {
             .into_iter()
             .collect()
         );
-    }
-
-    #[test]
-    #[cfg(any())]
-    fn ominous_banner_survives_placement_save_and_drop() {
-        use sunrise_sim::{block_entity_item, mobs::raider, save};
-
-        let original = raider::ominous_banner();
-        let Tag::Compound(components) = item_data::component_snapshot(&original).unwrap() else {
-            panic!("banner components");
-        };
-        for block in ["minecraft:white_banner", "minecraft:white_wall_banner"] {
-            let pos = (1, 64, 2);
-            let fresh = BlockEntity::for_block(block).unwrap();
-            let fresh = save::block_entity_encode::encode(pos, &fresh, block, &Default::default());
-            let placed = block_entity_item::place(&fresh, &components, false);
-            let (_, placed) = save::decode_block_entity(&placed).unwrap();
-            let saved = save::block_entity_encode::encode(pos, &placed, block, &Default::default());
-            let (_, loaded) = save::decode_block_entity(&saved).unwrap();
-            let BlockEntity::Banner(banner) = &loaded else {
-                panic!("placed banner");
-            };
-            assert_eq!(banner.layers.len(), item_data::OMINOUS_LAYERS.len());
-            let mut pending = Pending::default();
-            pending.record_saved([pos.0, pos.1, pos.2], &saved);
-            let mut items = sunrise_items::items::Items::for_tests(Default::default());
-            items.set_loot_tables(std::sync::Arc::new([(
-                "test:banner".to_owned(),
-                serde_json::json!({"type":"minecraft:empty","pools":[{"rolls":1,"entries":[{
-                    "type":"minecraft:item","name":"minecraft:white_banner",
-                    "modifier":{"type":"minecraft:copy_components","source":"block_entity",
-                        "include":["minecraft:banner_patterns","minecraft:custom_name",
-                            "minecraft:item_name","minecraft:rarity","minecraft:tooltip_display"]}
-                }]}]}),
-            )].into_iter().collect()));
-            let source = pending.source([pos.0, pos.1, pos.2]);
-            let dropped = sunrise_world::loot::copy::with_block_source(source.as_deref(), || {
-                items
-                    .loot_table(
-                        "test:banner",
-                        false,
-                        None,
-                        &mut sunrise_core::random::LegacyRandom::new(0),
-                    )
-                    .remove(0)
-            });
-            assert!(dropped.data().unwrap().ominous_banner);
-            assert!(sunrise_sim::banner::tooltip_layers(&dropped).is_empty());
-            assert_eq!(
-                sunrise_client::item_tooltip::name_line(&dropped, &|_| None),
-                "Ominous Banner"
-            );
-            assert_eq!(
-                sunrise_sim::stations::rarity(&dropped, "common"),
-                "uncommon"
-            );
-            assert_eq!(
-                item_data::component_snapshot(&dropped),
-                Some(Tag::Compound(components.clone()))
-            );
-        }
     }
 }
