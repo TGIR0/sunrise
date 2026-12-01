@@ -15,7 +15,7 @@ import struct
 import subprocess
 import time
 
-from tools import net_capture, state_digest_scene as scene, world_compare
+from tools import lab, net_capture, state_digest_scene as scene, world_compare
 from tools.state_digest_players import free_port, server_properties
 
 LEVELS = {'overworld', 'the_nether', 'the_end'}
@@ -238,14 +238,14 @@ def prepare(directory, port, header, template=None):
 
 
 def environment(home, digest):
-    env = scene.scratch_env(home, digest, bool(digest))
+    env = scene.scratch_env(home, None, False)
     for key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SUNRISE_STATE_DIGEST_DETAIL', 'SUNRISE_STATE_DIGEST',
                 'SUNRISE_STATE_TRANSCRIPT', 'SUNRISE_CRASH_FIXTURE'):
         env.pop(key, None)
     if digest:
-        env['SUNRISE_STATE_DIGEST'] = str(digest)
-        env['SUNRISE_STATE_DIGEST_DETAIL'] = '1'
-    return dict(env, SUNRISE_NO_AUDIO='1', SUNRISE_TEST_SCENE_TICKS='1')
+        return lab.game_env(env, SUNRISE_TEST_SCENE_TICKS='1',
+                            SUNRISE_STATE_DIGEST=digest, SUNRISE_STATE_DIGEST_DETAIL='1')
+    return lab.game_env(env, SUNRISE_TEST_SCENE_TICKS='1')
 
 
 def warm(server, h):
