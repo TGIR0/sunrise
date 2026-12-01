@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use sunrise_level::spans::{self, RecordingMode};
 use sunrise_perf_format::v1::{
     BenchResult, Machine, Side, Start, StopReason, Trigger, WarningCode,
 };
@@ -52,7 +53,7 @@ pub use sunrise_sim::perf_types::{Join, reports_dir};
 pub struct StartupCapture {
     perf: Option<ClientPerf>,
     gpu: GpuSwitch,
-    spans_were_on: bool,
+    spans_were_on: RecordingMode,
 }
 
 impl StartupCapture {
@@ -68,6 +69,7 @@ impl StartupCapture {
             ..StartOptions::default()
         };
         let start = start_message(false, None);
+        sunrise_threads::prepare_thread_cpu_clock();
         let path = perf.start(
             perf.now(),
             dir,
@@ -77,8 +79,7 @@ impl StartupCapture {
             Vec::new(),
         )?;
         log::info!("Sunrise: profiling the client to {}", path.display());
-        let spans_were_on = sunrise_level::spans::recording_here();
-        sunrise_level::spans::record_here(true);
+        let spans_were_on = spans::record_here_with_cpu();
         Ok(Self {
             perf: Some(perf),
             gpu,
@@ -92,7 +93,7 @@ impl StartupCapture {
         }
     }
 
-    pub fn handoff(mut self) -> (ClientPerf, GpuSwitch, bool) {
+    pub fn handoff(mut self) -> (ClientPerf, GpuSwitch, RecordingMode) {
         (
             self.perf.take().expect("startup capture"),
             self.gpu,
@@ -104,7 +105,7 @@ impl StartupCapture {
 impl Drop for StartupCapture {
     fn drop(&mut self) {
         if let Some(perf) = &mut self.perf {
-            sunrise_level::spans::record_here(self.spans_were_on);
+            spans::restore_here(self.spans_were_on);
             perf.stop(perf.now(), StopReason::Shutdown);
             for saved in perf.take_saved(true) {
                 match saved {
