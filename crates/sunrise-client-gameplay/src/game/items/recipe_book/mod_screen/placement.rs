@@ -80,25 +80,46 @@ impl crate::game::ClientGame<'_> {
             }
         }
     }
-    pub(super) fn consume_mod_book_overlay(&mut self, right: bool) -> bool {
+    pub(super) fn consume_mod_book_overlay_entry(
+        &mut self,
+        overlay_idx: Option<usize>,
+        right: bool,
+    ) -> bool {
         let Some(overlay) = self.client.recipe_ui.0.custom.overlay.take() else {
             return false;
         };
-        if !right {
-            let columns = if overlay.view.recipes.len() <= 16 {
-                4
-            } else {
-                5
-            };
-            for (n, source) in overlay.sources.iter().enumerate() {
-                let x = overlay.view.x as f32 + 4.0 + 25.0 * (n % columns) as f32;
-                let y = overlay.view.y as f32 + 5.0 + 25.0 * (n / columns) as f32;
-                if inside(self.client.cursor, x, y, 24.0, 24.0) {
-                    self.request_mod_book_recipe(overlay.recipe, *source);
-                    break;
-                }
-            }
+        let placeable = self
+            .native_screen_menu()
+            .is_some_and(|menu| mod_api::RecipeBookLayout::declaring_mod(menu).is_some());
+        if !right
+            && placeable
+            && let Some(idx) = overlay_idx
+            && let Some(&source) = overlay.sources.get(idx)
+        {
+            self.request_mod_book_recipe(overlay.recipe, source);
+            return true;
         }
+        false
+    }
+    pub(super) fn consume_mod_book_overlay(&mut self, right: bool) -> bool {
+        let Some(overlay) = &self.client.recipe_ui.0.custom.overlay else {
+            return false;
+        };
+        let hit = (!right)
+            .then(|| {
+                let columns = if overlay.view.recipes.len() <= 16 {
+                    4
+                } else {
+                    5
+                };
+                (0..overlay.sources.len()).find(|&n| {
+                    let x = overlay.view.x as f32 + 4.0 + 25.0 * (n % columns) as f32;
+                    let y = overlay.view.y as f32 + 5.0 + 25.0 * (n / columns) as f32;
+                    inside(self.client.cursor, x, y, 24.0, 24.0)
+                })
+            })
+            .flatten();
+        let _ = self.consume_mod_book_overlay_entry(hit, right);
         true
     }
     pub(in crate::game::client_side) fn install_mod_book_ghost(

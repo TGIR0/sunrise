@@ -46,7 +46,7 @@ pub(crate) mod tests {
 #[path = "data/orb_uuid_tests.rs"]
 pub(crate) mod orb_uuid_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "data/eye_item_tests.rs"]
 pub(crate) mod eye_item_tests;
 
@@ -95,7 +95,7 @@ pub(crate) mod wolf_live_anger_tests {
         game.world.game_time = 12_345;
         // Bee's independently modeled end is the first control, before the Wolf regression.
         for (kind, health, number) in [("bee", 10.0_f32, 1), ("wolf", 8.0, 2)] {
-            game.mobs.clear();
+            game.entities.mobs.clear();
             let tag = Tag::Compound(
                 [
                     (
@@ -122,11 +122,16 @@ pub(crate) mod wolf_live_anger_tests {
                 .collect(),
             );
             let id = game.load_mob(tag, None).unwrap();
-            let i = game.mobs.iter().position(|m| m.id == id).unwrap();
-            game.mobs[i].invulnerable = 17;
-            game.mobs[i].last_hurt = 2.0;
-            game.mobs[i].age = 6;
-            game.mobs[i].in_powder_snow = true;
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+                .unwrap();
+            game.entities.mobs[i].invulnerable = 17;
+            game.entities.mobs[i].last_hurt = 2.0;
+            game.entities.mobs[i].age = 6;
+            game.entities.mobs[i].in_powder_snow = true;
             for end in [12_395, 12_395, 12_420, -1] {
                 let mut tag = game.mob_tree_nbt(i);
                 let Tag::Compound(fields) = &mut tag else {
@@ -142,17 +147,17 @@ pub(crate) mod wolf_live_anger_tests {
                 );
                 assert_eq!(game.world.game_time, 12_345);
                 assert_eq!(game.persist.uuids.get(&id), Some(&[316, 1, 0, number]));
-                assert_eq!(game.mobs[i].health, health);
-                assert!(game.mobs[i].no_ai);
+                assert_eq!(game.entities.mobs[i].health, health);
+                assert!(game.entities.mobs[i].no_ai);
                 assert_eq!(
                     (
-                        game.mobs[i].invulnerable,
-                        game.mobs[i].last_hurt,
-                        game.mobs[i].age
+                        game.entities.mobs[i].invulnerable,
+                        game.entities.mobs[i].last_hurt,
+                        game.entities.mobs[i].age
                     ),
                     (17, 2.0, 6)
                 );
-                assert!(game.mobs[i].in_powder_snow, "{kind} end={end}");
+                assert!(game.entities.mobs[i].in_powder_snow, "{kind} end={end}");
             }
         }
     }
@@ -177,8 +182,13 @@ pub(crate) mod boat_passenger_tree_tests {
             assert!(game.world.loaded(8, 8));
             assert!(game.run_command("setblock 8 199 8 stone"));
             assert!(game.run_command("summon oak_boat 8.5 200 8.5 {UUID:[I;7,151,1,1],NoGravity:1b,Silent:1b,CustomName:\"Hull\"}"));
-            let bi = game.boats.iter().position(|b| b.position.x == 8.5).unwrap();
-            let bid = game.boats[bi].id;
+            let bi = game
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.position.x == 8.5)
+                .unwrap();
+            let bid = game.entities.boats[bi].core.id;
             let child = game
                 .spawn_mob(
                     "minecraft:cow",
@@ -187,20 +197,25 @@ pub(crate) mod boat_passenger_tree_tests {
                     sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                 )
                 .unwrap();
-            let ci = game.mobs.iter().position(|m| m.id == child).unwrap();
-            game.mobs[ci].no_ai = true;
-            game.mobs[ci].no_gravity = true;
+            let ci = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == child)
+                .unwrap();
+            game.entities.mobs[ci].no_ai = true;
+            game.entities.mobs[ci].no_gravity = true;
             assert!(
                 !game.persist.raw.contains_key(&child),
                 "fresh actual runtime child has no raw NBT"
             );
             assert_eq!(
-                game.mobs[ci].extra.anger_end, 0,
+                game.entities.mobs[ci].extra.anger_end, 0,
                 "unprimed constructor state"
             );
             game.ride_mount(Target::Mob(child), Target::Boat(bid))
                 .unwrap();
-            assert_eq!(game.mobs[ci].extra.mount, Some(bid));
+            assert_eq!(game.entities.mobs[ci].extra.mount, Some(bid));
             let clock = game.world.game_time;
             let chunks = game.world.chunks.len();
             let raw = game.persist.raw.get(&bid).cloned();
@@ -208,15 +223,15 @@ pub(crate) mod boat_passenger_tree_tests {
             let before = (
                 game.persist.uuids.len(),
                 game.persist.uuid_of(child),
-                game.mobs[ci].extra.anger_end,
-                game.mobs[ci].extra.angry_at,
+                game.entities.mobs[ci].extra.anger_end,
+                game.entities.mobs[ci].extra.angry_at,
             );
             let first = game.command_target_nbt(Target::Boat(bid)).unwrap();
             let after = (
                 game.persist.uuids.len(),
                 game.persist.uuid_of(child),
-                game.mobs[ci].extra.anger_end,
-                game.mobs[ci].extra.angry_at,
+                game.entities.mobs[ci].extra.anger_end,
+                game.entities.mobs[ci].extra.angry_at,
             );
             println!("parent-first bookkeeping before={before:?} after={after:?}");
             let mut failures = Vec::new();
@@ -234,21 +249,26 @@ pub(crate) mod boat_passenger_tree_tests {
                     sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                 )
                 .unwrap();
-            let di = game.mobs.iter().position(|m| m.id == control).unwrap();
-            game.mobs[di].no_ai = true;
-            game.mobs[di].no_gravity = true;
+            let di = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == control)
+                .unwrap();
+            game.entities.mobs[di].no_ai = true;
+            game.entities.mobs[di].no_gravity = true;
             assert!(!game.persist.raw.contains_key(&control));
-            assert_eq!(game.mobs[di].extra.anger_end, 0);
+            assert_eq!(game.entities.mobs[di].extra.anger_end, 0);
             let direct_before = (
                 game.persist.uuids.len(),
                 game.persist.uuid_of(control),
-                game.mobs[di].extra.anger_end,
+                game.entities.mobs[di].extra.anger_end,
             );
             let direct_control = game.command_target_nbt(Target::Mob(control)).unwrap();
             let direct_after = (
                 game.persist.uuids.len(),
                 game.persist.uuid_of(control),
-                game.mobs[di].extra.anger_end,
+                game.entities.mobs[di].extra.anger_end,
             );
             println!(
                 "existing child-getter bookkeeping before={direct_before:?} after={direct_after:?}"
@@ -278,8 +298,8 @@ pub(crate) mod boat_passenger_tree_tests {
                     failures.push("repeated parent must keep exactly one actual child".into());
                 }
                 assert_eq!(game.persist.uuids.len(), stable);
-                assert_eq!(game.mobs[ci].extra.anger_end, -1);
-                assert_eq!(game.mobs[ci].extra.mount, Some(bid));
+                assert_eq!(game.entities.mobs[ci].extra.anger_end, -1);
+                assert_eq!(game.entities.mobs[ci].extra.mount, Some(bid));
             }
             assert!(game.run_command("scoreboard objectives add h151 dummy"));
             assert!(game.run_command("scoreboard players set #r h151 91"));
@@ -289,7 +309,7 @@ pub(crate) mod boat_passenger_tree_tests {
             if (accepted, score("#r"), score("#s")) != (true, 4, 1) {
                 failures.push("registered data command must reach live tree".into());
             }
-            game.boats.update(bi, |boat| {
+            game.entities.boats.update(bi, |boat| {
                 boat.leash = Some(sunrise_sim::mobs::leash::Holder::Mob(control))
             });
             let leashed = game.command_target_nbt(Target::Boat(bid)).unwrap();
@@ -470,7 +490,7 @@ pub(crate) mod loot_table_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "data/portal_cooldown_tests.rs"]
 pub(crate) mod portal_cooldown_tests;
 
@@ -480,14 +500,14 @@ pub(crate) mod compute_tests;
 #[cfg(test)]
 pub(crate) mod saved_tag_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "data/stand_living_tests.rs"]
 pub(crate) mod stand_living_tests;
 
 #[cfg(test)]
 pub(crate) mod mod_block_entity_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "data/fire_tests.rs"]
 pub(crate) mod fire_tests;
 
@@ -497,7 +517,7 @@ pub(crate) mod residency_tests;
 #[cfg(test)]
 pub(crate) mod hopper_cooldown_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "data/rotation_tests.rs"]
 pub(crate) mod rotation_tests;
 
@@ -507,10 +527,12 @@ pub(crate) mod arrow_reload_tests;
 #[cfg(test)]
 pub(crate) mod arrow_owner_tests {
     use sunrise_core::nbt::Tag;
+    use sunrise_core::prepared_test_support::SERVER_INPUTS;
     use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1;
     use sunrise_gameplay_common::game::commands_common::Target;
+    use sunrise_gameplay_common::game::test_fixtures::run_fresh_cases;
     use {
-        crate::game::load_resources, crate::settings::Settings,
+        crate::game::load_resources, crate::prepared_test_root, crate::settings::Settings,
         sunrise_gameplay_common::game::Options, sunrise_gameplay_common::game::Progress,
     };
 
@@ -580,10 +602,10 @@ pub(crate) mod arrow_owner_tests {
                 fields.insert("Owner".into(), Tag::IntArray(owner.to_vec()));
             }
             game.load_arrow(tag, Some(uuid), None);
-            let p = game.creatures.projectiles.last().unwrap();
+            let p = game.entities.projectiles.last().unwrap();
             // Prove actual loader adoption before reading any saved NBT.
             assert_eq!(p.owner_uuid, owner);
-            let id = p.id;
+            let id = p.core.id;
             assert_eq!(game.persist.uuids.get(&id), Some(&uuid));
             let expected = owner.map(|u| Tag::IntArray(u.to_vec()));
             let loaded_raw = game.persist.raw.get(&id).cloned();
@@ -610,11 +632,110 @@ pub(crate) mod arrow_owner_tests {
                     assert_eq!(saved.get("CustomName"), raw.get("CustomName"));
                     assert_eq!(saved.get("Tags"), raw.get("Tags"));
                 }
-                assert_eq!(game.creatures.projectiles.last().unwrap().owner_uuid, owner);
+                assert_eq!(game.entities.projectiles.last().unwrap().owner_uuid, owner);
                 assert_eq!(game.persist.raw.get(&id), raw.as_ref());
                 assert_eq!(game.world.game_time, time);
             }
         }
+    }
+
+    /// `Projectile.addAdditionalSaveData` retains the EntityReference for every
+    /// subclass, not only an arrow: a fireball whose owner is not the reader and
+    /// whose raw compound no longer carries `Owner` still reads one back (#6768).
+    /// The loader installs process-wide tables, so the case runs in its own process.
+    #[test]
+    #[ignore = "daily"]
+    fn a_loaded_fireballs_getter_keeps_a_non_player_owner_without_raw() {
+        if run_fresh_cases(
+            concat!(
+                module_path!(),
+                "::a_loaded_fireballs_getter_keeps_a_non_player_owner_without_raw"
+            )
+            .split_once("::")
+            .unwrap()
+            .1,
+            "SUNRISE_ARROW_OWNER_FIREBALL_CHILD",
+            &["owner"],
+        ) {
+            return;
+        }
+        let root = prepared_test_root::prepared_root(&[SERVER_INPUTS]);
+        let settings = Settings::default();
+        let loaded = load_resources(
+            sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
+            Vec::new(),
+            None,
+            &root,
+            &settings,
+            std::time::Instant::now(),
+            false,
+            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer,
+            &Progress::new(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = root.clone();
+        options.execution_role =
+            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer;
+        let mut game = sunrise_gameplay::game::ServerGame::new(
+            &loaded.resources,
+            loaded.pack,
+            options,
+            settings.sim_settings(),
+            None,
+            crate::game::profile_resolver,
+        )
+        .unwrap();
+        game.build_registries();
+        game.set_allow_commands(true);
+
+        let position = Tag::List(vec![
+            Tag::Double(8.5_f64.to_bits()),
+            Tag::Double(202.0_f64.to_bits()),
+            Tag::Double(4.5_f64.to_bits()),
+        ]);
+        let owner = [213, 91, 92, 93];
+        let uuid = [213, 20, 0, 1];
+        let tag = Tag::compound([
+            ("id", Tag::String("minecraft:fireball".into())),
+            ("UUID", Tag::IntArray(uuid.to_vec())),
+            ("Pos", position),
+            ("Owner", Tag::IntArray(owner.to_vec())),
+            ("ExplosionPower", Tag::Byte(3)),
+        ]);
+        game.load_fireball(tag, Some(uuid), None);
+        let p = game.entities.projectiles.last().unwrap();
+        // Prove the loader retained the non-player reference.
+        assert_eq!(p.owner_uuid, Some(owner));
+        let id = p.core.id;
+        assert_eq!(game.persist.uuids.get(&id), Some(&uuid));
+        // Without the raw compound, only the retained reference can supply Owner.
+        game.persist.raw.remove(&id);
+
+        // Vanilla 26.3 prints a `data get` field with `NbtUtils.toPrettyComponent`:
+        // `<name> has the following entity data: [I; 213, 91, 92, 93]`. Before the
+        // fix the getter dropped the retained reference and the command failed.
+        game.server.chat_capture = Some(Vec::new());
+        assert!(game.run_command(&format!(
+            "data get entity {} Owner",
+            sunrise_core::uuid::uuid_text(uuid)
+        )));
+        let said = game.server.chat_capture.take().unwrap_or_default();
+        let feedback = said
+            .iter()
+            .map(sunrise_game_data::text::Text::plain)
+            .find(|text| text.contains(" has the following entity data: "))
+            .expect("the data get query reports the field");
+        let (_, data) = feedback
+            .split_once(" has the following entity data: ")
+            .unwrap();
+        assert_eq!(data, "[I; 213, 91, 92, 93]");
+
+        // The same getter the command read, without the query's text formatting.
+        let saved = game.command_target_nbt(Target::Projectile(id)).unwrap();
+        assert_eq!(saved.get("Owner"), Some(&Tag::IntArray(owner.to_vec())));
+        assert_eq!(saved.get("UUID"), Some(&Tag::IntArray(uuid.to_vec())));
     }
 }
 
@@ -638,7 +759,7 @@ pub(crate) mod bell_command_identity_tests {
             game.block_ticks
                 .add_empty_chunk(ChunkPos::new(0, 0))
                 .unwrap();
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)));
             game.creative = true;
             assert!(game.run_command("forceload add 0 0"));
             assert!(game.run_command("tick freeze"));
@@ -899,7 +1020,7 @@ pub(crate) mod vehicle_container_tests {
                 let (tag, _) = parse_snbt(&source).unwrap();
                 let target = if kind.contains("boat") {
                     game.load_boat(tag, Some(uuid), kind);
-                    let b = game.boats.last().unwrap();
+                    let b = game.entities.boats.last().unwrap();
                     assert_eq!(
                         b.items
                             .first()
@@ -908,10 +1029,10 @@ pub(crate) mod vehicle_container_tests {
                         if *expected_items == Some(1) { 3 } else { 0 },
                         "{name}: actual boat inventory"
                     );
-                    Target::Boat(b.id)
+                    Target::Boat(b.core.id)
                 } else {
                     game.load_cart(tag, Some(uuid), kind);
-                    let c = game.carts.last().unwrap();
+                    let c = game.entities.carts.last().unwrap();
                     assert_eq!(
                         c.items
                             .first()
@@ -920,7 +1041,7 @@ pub(crate) mod vehicle_container_tests {
                         if *expected_items == Some(1) { 3 } else { 0 },
                         "{name}: actual cart inventory"
                     );
-                    Target::Cart(c.id)
+                    Target::Cart(c.core.id)
                 };
                 let id = match target {
                     Target::Boat(id) | Target::Cart(id) => id,
@@ -960,15 +1081,17 @@ pub(crate) mod vehicle_container_tests {
                     match target {
                         Target::Boat(_) => {
                             game.common
+                                .entities
                                 .boats
-                                .update(game.common.boats.len() - 1, |boat| {
+                                .update(game.common.entities.boats.len() - 1, |boat| {
                                     boat.items[0].as_mut().unwrap().count = 4
                                 });
                         }
                         Target::Cart(_) => {
                             game.common
+                                .entities
                                 .carts
-                                .update(game.common.carts.len() - 1, |cart| {
+                                .update(game.common.entities.carts.len() - 1, |cart| {
                                     cart.items[0].as_mut().unwrap().count = 4
                                 });
                         }
@@ -1005,12 +1128,12 @@ pub(crate) mod vehicle_container_tests {
                 let (tag, _) = parse_snbt(source).unwrap();
                 let count = if kind.contains("boat") {
                     game.load_boat(tag, Some([52, 1, 0, 1]), kind);
-                    game.boats.last().unwrap().items[0]
+                    game.entities.boats.last().unwrap().items[0]
                         .as_ref()
                         .map_or(0, |s| s.count)
                 } else {
                     game.load_cart(tag, Some([52, 1, 0, 2]), kind);
-                    game.carts.last().unwrap().items[0]
+                    game.entities.carts.last().unwrap().items[0]
                         .as_ref()
                         .map_or(0, |s| s.count)
                 };

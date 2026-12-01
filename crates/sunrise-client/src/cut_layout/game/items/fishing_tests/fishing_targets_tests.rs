@@ -104,8 +104,9 @@ pub(crate) fn align_next_entity_mod4(
 
 pub(crate) fn setup_game<'a>(
     resources: &'a mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
-) -> sunrise_gameplay::game::ServerGame<'a> {
-    let mut game = sunrise_gameplay::game::game_tests::tests::server_game(resources);
+) -> sunrise_gameplay::game::game_tests::tests::TestServerGame<'a> {
+    let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(resources);
+    let game = fixture.game_mut();
     game.build_registries();
     game.set_allow_commands(true);
     game.load_ticking_neighbourhood(0, 0);
@@ -121,36 +122,37 @@ pub(crate) fn setup_game<'a>(
     ] {
         let _ = game.run_command(command);
     }
-    game.player = Some(
-        sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 4.5)).unwrap(),
-    );
-    sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(&mut game, 7, 7);
+    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+        game.motion,
+        Vec3::new(0.5, 64.0, 4.5),
+    ));
+    sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 7, 7);
     game.server.next_entity = game.server.next_entity.max(100);
-    game
+    fixture
 }
 
 pub(crate) fn clear_entities(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
     game.hook.discard();
-    game.mobs.clear();
-    game.dropped.clear();
-    game.boats.clear();
-    game.carts.clear();
-    game.armor_stands.clear();
-    game.tnts.clear();
-    game.falling.clear();
-    game.orbs.clear();
-    game.creatures.projectiles.clear();
-    game.rockets.clear();
-    game.tridents.clear();
-    game.item_frames.clear();
-    game.paintings.clear();
-    game.cushions.clear();
-    game.crystals.clear();
+    game.entities.mobs.clear();
+    game.entities.dropped.clear();
+    game.entities.boats.clear();
+    game.entities.carts.clear();
+    game.entities.armor_stands.clear();
+    game.entities.tnts.clear();
+    game.entities.falling.clear();
+    game.entities.orbs.clear();
+    game.entities.projectiles.clear();
+    game.entities.rockets.clear();
+    game.entities.tridents.clear();
+    game.entities.item_frames.clear();
+    game.entities.paintings.clear();
+    game.entities.cushions.clear();
+    game.entities.crystals.clear();
     game.discard_resident_dragon();
     game.server.others.0.clear();
-    game.server.knot_ids.clear();
-    game.server.broken_knots.clear();
-    game.resident_entities.knots.clear();
+    game.server.knot_state.knot_ids.clear();
+    game.server.knot_state.broken_knots.clear();
+    game.entities.knots.clear();
     game.reset_entity_residency();
     game.bind_local_player_residency();
 }
@@ -195,41 +197,41 @@ pub(crate) fn summon_target(
             assert!(game.run_command(
                 r#"summon minecraft:item_frame 3.5 64.5 4.5 {block_pos:[I;3,64,4],Facing:4b,Item:{id:"minecraft:diamond",count:1}}"#
             ));
-            TrackedTarget::Frame(game.item_frames.last().unwrap().id)
+            TrackedTarget::Frame(game.entities.item_frames.last().unwrap().id)
         }
         "item_frame_empty" => {
             assert!(game.run_command(
                 "summon minecraft:item_frame 3.5 64.5 4.5 {block_pos:[I;3,64,4],Facing:4b}"
             ));
-            TrackedTarget::Frame(game.item_frames.last().unwrap().id)
+            TrackedTarget::Frame(game.entities.item_frames.last().unwrap().id)
         }
         "item_frame_fixed" => {
             assert!(game.run_command(
                 r#"summon minecraft:item_frame 3.5 64.5 4.5 {block_pos:[I;3,64,4],Facing:4b,Fixed:1b,Item:{id:"minecraft:diamond",count:1}}"#
             ));
-            TrackedTarget::Frame(game.item_frames.last().unwrap().id)
+            TrackedTarget::Frame(game.entities.item_frames.last().unwrap().id)
         }
         "glow_item_frame" => {
             assert!(game.run_command(
                 r#"summon minecraft:glow_item_frame 3.5 64.5 4.5 {block_pos:[I;3,64,4],Facing:4b,Item:{id:"minecraft:diamond",count:1}}"#
             ));
-            TrackedTarget::Frame(game.item_frames.last().unwrap().id)
+            TrackedTarget::Frame(game.entities.item_frames.last().unwrap().id)
         }
         "painting" => {
             assert!(game.run_command(
                 r#"summon minecraft:painting 3.5 64.5 4.5 {block_pos:[I;3,64,4],facing:1b,variant:"minecraft:kebab"}"#
             ));
-            TrackedTarget::Painting(game.paintings.last().unwrap().id)
+            TrackedTarget::Painting(game.entities.paintings.last().unwrap().id)
         }
         "falling_block" => {
             assert!(game.run_command(
                 r#"summon minecraft:falling_block 3.5 65.0 4.5 {BlockState:"minecraft:sand",Time:1,Motion:[0.0d,0.0d,0.0d]}"#
             ));
-            TrackedTarget::Falling(game.falling.last().unwrap().id)
+            TrackedTarget::Falling(game.entities.falling.last().unwrap().core.id)
         }
         "end_crystal" => {
             assert!(game.run_command("summon minecraft:end_crystal 4.5 64.0 4.5 {}"));
-            TrackedTarget::Crystal(game.crystals.last().unwrap().id)
+            TrackedTarget::Crystal(game.entities.crystals.last().unwrap().id)
         }
         "ender_dragon" => {
             assert!(game.run_command(
@@ -240,19 +242,19 @@ pub(crate) fn summon_target(
         }
         "armor_stand" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {}"));
-            TrackedTarget::Stand(game.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_marker" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {Marker:1b}"));
-            TrackedTarget::Stand(game.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_small" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {Small:1b}"));
-            TrackedTarget::Stand(game.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_nogravity" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {NoGravity:1b}"));
-            TrackedTarget::Stand(game.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.entities.armor_stands.last().unwrap().core.id)
         }
         "leash_knot" => {
             assert!(game.run_command("summon minecraft:leash_knot 3.5 64.375 4.5 {}"));
@@ -265,6 +267,7 @@ pub(crate) fn summon_target(
             game.tick_server(false).unwrap();
             let id = *game
                 .server
+                .knot_state
                 .knot_ids
                 .get(&[3, 64, 4])
                 .expect("natural leash knot created on fence");
@@ -274,13 +277,13 @@ pub(crate) fn summon_target(
             assert!(game.run_command(
                 r#"summon minecraft:cushion 3.5 64.0 4.5 {block_pos:[I;3,64,4],color:"white"}"#
             ));
-            TrackedTarget::Cushion(game.cushions.last().unwrap().id)
+            TrackedTarget::Cushion(game.entities.cushions.last().unwrap().id)
         }
         "dropped_item" => {
             assert!(game.run_command(
                 r#"summon minecraft:item 3.5 64.0 4.5 {Item:{id:"minecraft:diamond",count:1},Motion:[0.0d,0.0d,0.0d],PickupDelay:32767}"#
             ));
-            TrackedTarget::Item(game.dropped.last().unwrap().id)
+            TrackedTarget::Item(game.entities.dropped.last().unwrap().core.id)
         }
         other => panic!("unexpected fishing witness target {other}"),
     }
@@ -292,20 +295,23 @@ pub(crate) fn target_kinematics(
 ) -> Option<(Vec3, Vec3)> {
     match target {
         TrackedTarget::Falling(id) => game
+            .entities
             .falling
             .iter()
-            .find(|f| f.id == id)
-            .map(|f| (f.position, f.velocity)),
+            .find(|f| f.core.id == id)
+            .map(|f| (f.core.position, f.core.velocity)),
         TrackedTarget::Stand(id) => game
+            .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
-            .map(|a| (a.position, a.velocity)),
+            .find(|a| a.core.id == id)
+            .map(|a| (a.core.position, a.core.velocity)),
         TrackedTarget::Item(id) => game
+            .entities
             .dropped
             .iter()
-            .find(|i| i.id == id)
-            .map(|i| (i.position, i.velocity)),
+            .find(|i| i.core.id == id)
+            .map(|i| (i.core.position, i.core.velocity)),
         _ => None,
     }
 }
@@ -408,11 +414,7 @@ pub(crate) fn spawn_test_hook(
     game.install_fishing_hook(hook);
 }
 
-#[allow(unused_imports)]
-pub(crate) use crate::game::client_side::fishing_client::fishing_targets_tests::run_case;
-
-#[allow(unused_imports)]
-pub(crate) use crate::game::client_side::fishing_client::fishing_targets_tests::run_extra_case;
+use crate::game::client_side::fishing_client::fishing_targets_tests::{run_case, run_extra_case};
 
 #[test]
 #[ignore = "run by tools/test_projectile_targets_parity.py"]
@@ -423,16 +425,17 @@ fn witness_fishing_bobber_targets() {
 pub(crate) fn run_witness_fishing_bobber_targets() {
     let witness = load_witness();
     let mut resources = None;
-    let mut game = setup_game(&mut resources);
+    let mut fixture = setup_game(&mut resources);
+    let game = fixture.game_mut();
     let mut failures = Vec::new();
     for case in &witness.cases {
-        let errs = run_case(&mut game, case, witness.hook_seed, witness.level_seed);
+        let errs = run_case(game, case, witness.hook_seed, witness.level_seed);
         if !errs.is_empty() {
             failures.push(errs.join("\n  "));
         }
     }
     for case in &witness.extra_cases {
-        let errs = run_extra_case(&mut game, case, witness.hook_seed, witness.level_seed);
+        let errs = run_extra_case(game, case, witness.hook_seed, witness.level_seed);
         if !errs.is_empty() {
             failures.push(errs.join("\n  "));
         }

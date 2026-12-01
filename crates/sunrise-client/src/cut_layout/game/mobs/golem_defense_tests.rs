@@ -67,7 +67,7 @@ fn game<'a>(
         game.load_ticking_neighbourhood(x, 0);
     }
     assert!(game.run_command("fill 0 99 0 31 99 15 stone"));
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(28.5, 100.0, 10.5)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(28.5, 100.0, 10.5)));
     let net = NetConfig {
         announce: false,
         ..NetConfig::lan(0, "golem-defense-test".into(), 2)
@@ -166,12 +166,14 @@ fn targets_guest(game: &mut sunrise_gameplay::game::ServerGame<'_>, ticks: usize
         game.tick_server(false).unwrap();
     }
     let id = game
+        .entities
         .mobs
         .iter()
         .find(|m| m.species() == sunrise_sim::mobs::Species::IronGolem)
         .expect("the golem")
+        .core
         .id;
-    let golem = game.mobs.iter().find(|m| m.id == id).unwrap();
+    let golem = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
     golem.ai.target == Some(sunrise_sim::mobs::Who::Player)
         && game.server.lan.as_ref().unwrap().mob_players.get(&id) == Some(&2)
 }
@@ -245,10 +247,11 @@ fn control_a_hated_host_does_not_turn_the_golem_on_the_selected_guest() {
     // the target goes (`TargetGoal.canContinueToUse`) and what follows depends
     // on those rolls, not on whom it chose.
     let golem_of = |game: &sunrise_gameplay::game::ServerGame<'_>| {
-        game.mobs
+        game.entities
+            .mobs
             .iter()
             .find(|m| m.species() == sunrise_sim::mobs::Species::IronGolem)
-            .map(|m| (m.id, m.ai.target))
+            .map(|m| (m.core.id, m.ai.target))
             .unwrap()
     };
     for _ in 0..40 {

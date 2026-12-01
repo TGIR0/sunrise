@@ -18,9 +18,10 @@ impl ClientGame<'_> {
     pub(in crate::game::client_side) fn fox_eat_particles(&mut self, id: u32) {
         let Some(m) = self
             .common
+            .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && m.species() == Species::Fox)
+            .find(|m| m.core.id == id && m.species() == Species::Fox)
         else {
             return;
         };
@@ -36,7 +37,7 @@ impl ClientGame<'_> {
             f64::from(y_rad.msin() * x_rad.mcos()),
             f64::from(y_rad.mcos() * x_rad.mcos()),
         ];
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         let mut spawned = Vec::new();
         for _ in 0..8 {
             let d = Vec3::new(
@@ -62,13 +63,14 @@ impl ClientGame<'_> {
     pub(in crate::game::client_side) fn witch_magic_particles(&mut self, id: u32) {
         let Some(m) = self
             .common
+            .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && m.species() == Species::Witch)
+            .find(|m| m.core.id == id && m.species() == Species::Witch)
         else {
             return;
         };
-        let (x, z) = (m.position.x, m.position.z);
+        let (x, z) = (m.core.position.x, m.core.position.z);
         let top = m.bounds().max_position().y;
         let spread = f64::from(0.13_f32);
         let mut spawned = Vec::new();
@@ -92,15 +94,16 @@ impl ClientGame<'_> {
     pub(in crate::game::client_side) fn remote_ravager_roar(&mut self, id: i32) {
         let Some(m) = self
             .common
+            .entities
             .mobs
             .iter()
-            .find(|m| m.id == id as u32 && m.species() == Species::Ravager)
+            .find(|m| m.core.id == id as u32 && m.species() == Species::Ravager)
         else {
             return;
         };
         let (center, at, area) = (
             m.center(),
-            m.position,
+            m.core.position,
             m.bounds().inflate(Vec3::new(4.0, 4.0, 4.0)),
         );
         let options = ParticleOptions::simple(ParticleType::Poof);

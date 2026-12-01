@@ -51,7 +51,7 @@ fn run(perf: &mut ClientPerf, from: u32, to: u32, per_s: u32, hitch: f32) {
             spans: vec![Span {
                 name: "terrain",
                 ms: wall - 20.0,
-                cpu_ms: wall - 40.0,
+                cpu_ms: Some(wall - 40.0),
                 depth: 0,
             }],
         });
@@ -495,7 +495,7 @@ fn timed_frames_go_out_in_blocks_and_the_end_section_takes_their_median() {
             }],
             pack: Vec::new(),
         };
-        perf.gpu_frames(f64::from(i) / 10.0, 4.0, &frames);
+        perf.gpu_frames(f64::from(i) / 10.0, Some(4.0), &frames);
     }
     assert!(perf.stop_with_gpu(2.6, R::Normal, Some(readout())));
     let saved = perf.take_saved(true).pop().unwrap().unwrap();
@@ -554,8 +554,9 @@ fn the_window_asks_for_the_timings_once_when_it_ends_the_capture() {
     for i in 0..30 {
         perf.frame_with_gpu(
             f64::from(i) / 20.0,
+            f64::from(i) / 20.0,
             16.0,
-            5.0,
+            Some(5.0),
             None,
             None,
             WorldCounts::default,
@@ -1016,4 +1017,41 @@ fn a_refused_server_request_is_a_warning_at_its_time_in_the_client_side() {
             (Side::Client, 3.0, WarningCode::ServerAlreadyRunning),
         ]
     );
+}
+
+#[test]
+fn a_mid_frame_capture_keeps_only_complete_frames_and_preserves_slow_history_cpu() {
+    let scratch = Scratch::new("mid-frame");
+    let mut perf = ClientPerf::new(25.0);
+    let frame = |perf: &mut ClientPerf, started, end, wall, cpu| {
+        perf.frame_with_gpu(
+            end,
+            started,
+            wall,
+            cpu,
+            None,
+            None,
+            WorldCounts::default,
+            || None,
+        );
+    };
+    frame(&mut perf, 0.85, 0.9, 50.0, Some(12.0));
+    begin(&mut perf, 1.0, &scratch.0, &no_samples());
+    frame(&mut perf, 0.9, 1.02, 120.0, None);
+    frame(&mut perf, 1.02, 1.06, 40.0, Some(7.0));
+    frame(&mut perf, 1.06, 1.07, 10.0, Some(4.0));
+    assert!(perf.stop(1.07, R::Normal));
+
+    let c = read(&perf.take_saved(true).pop().unwrap().unwrap().path);
+    let summary = &c.spans[0];
+    assert!(!summary.cpu_total_unmeasured);
+    assert_eq!(
+        (summary.count, summary.wall_ms_total, summary.cpu_ms_total),
+        (2, 50.0, 11.0)
+    );
+    assert_eq!(c.slow.len(), 1);
+    assert_eq!(c.slow[0].cpu_ms, 7.0);
+    assert_eq!(c.slow_history.len(), 1);
+    assert!(!c.slow_history[0].cpu_unmeasured);
+    assert_eq!(c.slow_history[0].cpu_ms, 12.0);
 }

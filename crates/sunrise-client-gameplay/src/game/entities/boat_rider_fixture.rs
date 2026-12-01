@@ -33,16 +33,16 @@ impl crate::game::ClientGame<'_> {
         self.common.player = Some(PlayerMotion::new(
             self.common.motion,
             Vec3::new(0.0, 100.0, 0.0),
-        )?);
+        ));
         self.spawn_entity(2, "minecraft:marker", [0.0, 100.0, 0.0], [0.0; 3]);
         self.spawn_entity(3, "minecraft:oak_boat", [0.0, 100.0, 0.0], [0.0; 3]);
 
         let mut output = Vec::new();
         for case in cases {
-            self.common.boats.clear();
+            self.common.entities.boats.clear();
             let mut b = Boat::new(3, "oak".into(), Vec3::new(0.0, 100.0, 0.0), 0.0);
             let [x, y, z] = case.velocity;
-            b.velocity = Vec3::new(x, y, z);
+            b.core.velocity = Vec3::new(x, y, z);
             b.delta_rotation = case.spin;
             for key in self.client.keys.release_source(Source::Agent) {
                 self.release_device_key(&key, Source::Agent);
@@ -55,7 +55,7 @@ impl crate::game::ClientGame<'_> {
                     self.press_device_key(key, Source::Agent);
                 }
             }
-            self.common.boats.push(b);
+            self.common.entities.boats.push(b);
             let mut steps = Vec::new();
             for first in case.first {
                 self.remote_set_passengers(3, if first { vec![1, 2] } else { vec![2, 1] });
@@ -79,7 +79,7 @@ impl crate::game::ClientGame<'_> {
                 if case.event != 0 {
                     self.remote_boat_event(3, case.event);
                 }
-                let boat = &self.common.boats[0];
+                let boat = &self.common.entities.boats[0];
                 steps.push(json!({
                     "controlled": self.client.remote.as_ref().unwrap().first_passenger,
                     "accepts_server_moves": accepts_server_moves,
@@ -87,7 +87,7 @@ impl crate::game::ClientGame<'_> {
                     "moves": packets.iter().filter(|p| matches!(p, Serverbound::MoveVehicle(_))).count(),
                     "paddles": packets.iter().filter(|p| matches!(p, Serverbound::PaddleBoat(_))).count(),
                     "spin": format!("{:08x}", boat.delta_rotation.to_bits()),
-                    "velocity": boat.velocity.components().map(|v| format!("{:016x}", v.to_bits())),
+                    "velocity": boat.core.velocity.components().map(|v| format!("{:016x}", v.to_bits())),
                 }));
             }
             output.push(json!({"name": case.name, "steps": steps}));

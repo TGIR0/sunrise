@@ -1,3 +1,4 @@
+#[cfg(test)]
 use mod_api::ClientHost;
 use sunrise_client::level_loading::Reason;
 use sunrise_client_gameplay::game::client_side::remote_client::session_state::RemoteDimensionEntry;
@@ -46,7 +47,7 @@ fn client_camera_entity_returns_to_player_after_removal() {
         remote.logged_in = true;
         remote.entity_id = 7;
         assert!(camera(game).is_none(), "a level alone has no player");
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         let local = camera(game).unwrap();
         assert_eq!(
             local.id(),
@@ -134,7 +135,7 @@ fn client_camera_entity_returns_to_player_after_removal() {
             camera(game).is_none(),
             "replacement waits for its new player"
         );
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         let fresh = camera(game).unwrap();
         assert_eq!(fresh.id(), local.id());
         assert_ne!(fresh.epoch(), local.epoch());
@@ -185,7 +186,7 @@ pub(crate) fn run_a_named_mob_the_server_camera_is_attached_to_shows_no_name_tag
         let remote = game.client.remote.as_mut().unwrap();
         remote.logged_in = true;
         remote.entity_id = 7;
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         let creeper = game
             .client
             .remote
@@ -209,9 +210,14 @@ pub(crate) fn run_a_named_mob_the_server_camera_is_attached_to_shows_no_name_tag
                 data: 0,
             }))
             .unwrap();
-            let at = game.mobs.iter().position(|m| m.id == id as u32).unwrap();
-            game.mobs[at].custom_name = Some(name.into());
-            game.mobs[at].name_visible = true;
+            let at = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id as u32)
+                .unwrap();
+            game.entities.mobs[at].custom_name = Some(name.into());
+            game.entities.mobs[at].name_visible = true;
         }
         let eye = glam::DVec3::new(11.0, 65.0, 10.0);
         let mut expected = Vec::new();

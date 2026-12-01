@@ -49,6 +49,8 @@ pub struct ModInfo {
     pub issues: Option<String>,
     /// The PNG bytes of `icon.png`.
     pub icon: Option<std::sync::Arc<[u8]>>,
+    /// Whether this mod is a statically linked built-in shipped with the game (`builtin = true`).
+    pub builtin: bool,
     /// Registration and dependency-policy warnings: translation key and literal arguments.
     pub warnings: Vec<(String, Vec<String>)>,
 }
@@ -64,6 +66,7 @@ impl ModInfo {
             homepage: manifest.homepage.clone(),
             issues: manifest.issues.clone(),
             icon: icon.map(|icon| icon.bytes().into()),
+            builtin: manifest.builtin,
             warnings: Vec::new(),
         }
     }
@@ -85,12 +88,11 @@ pub struct Installed {
     pub native: Option<NativePage>,
 }
 
-/// A native mod's settings page: its keys as Key Binds rows, then the settings it registered
-/// (`Registrar::register_setting`). The keys the player chooses are kept in `ModList::keys`, the
-/// settings in the mod's data folder.
+/// A native mod's settings page: its registered keys as Key Binds rows, then its settings.
+/// The keys the player chooses are kept in `ModList::keys`; settings stay in the mod's data folder.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativePage {
-    /// The keys the mod registers on Options > Controls, under its title.
+    /// The keys the mod registers on Options > Controls and its Config page, under its title.
     pub mappings: Vec<KeyMapping>,
     /// Its settings, in registration order, with the values the page shows.
     pub settings: Vec<NativeSetting>,
@@ -110,6 +112,15 @@ pub struct NativeSetting {
     /// The translation key of the section its row belongs to, if any: settings
     /// sharing one are drawn under one heading on the mod's page.
     pub category: Option<String>,
+    /// When present, render this row only while `choice_setting` selects `choice_index`.
+    pub visible_when: Option<SettingVisibility>,
+}
+
+/// A choice on the same native mod page that controls a setting row's visibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingVisibility {
+    pub choice_setting: String,
+    pub choice_index: usize,
 }
 
 /// A setting's value as its row shows and changes it.
@@ -429,6 +440,15 @@ impl ModList {
         let text = self.serialize();
         crate::durable::write_with(&path, |file| write(file, text.as_bytes()))
     }
+    /// Installed third-party mods counted for the title screen's Mods button (excludes built-ins,
+    /// so a fresh install keeps vanilla's title).
+    pub fn title_count(&self) -> usize {
+        self.installed
+            .iter()
+            .filter(|row| !self.info.get(&row.id).is_some_and(|info| info.builtin))
+            .count()
+    }
+
     pub fn is_on(&self, i: usize) -> bool {
         self.installed.get(i).is_some_and(|m| {
             m.dev
@@ -438,14 +458,6 @@ impl ModList {
                     self.enabled.contains(&m.id)
                 }
         })
-    }
-    /// Turn the installed mod `id` on (nothing when it isn't installed).
-    pub fn turn_on(&mut self, id: &str) {
-        let Some(m) = self.installed.iter().find(|m| m.id == id && !m.dev) else {
-            return;
-        };
-        self.disabled.remove(&m.id);
-        self.enabled.insert(m.id.clone());
     }
     /// Turns installed mod `i` on or off (a dev mod stays on). A native mod's
     /// line says `false` when off, so that the launcher's next build leaves
@@ -660,6 +672,39 @@ mod tests {
         list.toggle(2);
         assert!(list.is_on(2));
         assert_eq!(list.serialize(), "mod.c:true\n");
+    }
+
+    #[test]
+    fn title_count_excludes_builtin_mods() {
+        let row = |id: &str| Installed {
+            id: id.into(),
+            title: id.into(),
+            description: String::new(),
+            problem: None,
+            dev: false,
+            native: Some(NativePage::default()),
+        };
+        let mut list = ModList::default();
+        list.installed.push(row("sunrise_probe"));
+        list.info.insert(
+            "sunrise_probe".into(),
+            ModInfo {
+                name: "Probe".into(),
+                builtin: true,
+                ..ModInfo::default()
+            },
+        );
+        assert_eq!(list.title_count(), 0);
+        list.installed.push(row("third_party"));
+        list.info.insert(
+            "third_party".into(),
+            ModInfo {
+                name: "Third Party".into(),
+                builtin: false,
+                ..ModInfo::default()
+            },
+        );
+        assert_eq!(list.title_count(), 1);
     }
 }
 

@@ -151,9 +151,10 @@ impl crate::game::ServerGame<'_> {
                     .or_else(|| {
                         source.cart.and_then(|id| {
                             self.common
+                                .entities
                                 .carts
                                 .iter()
-                                .find(|cart| cart.id == id)
+                                .find(|cart| cart.core.id == id)
                                 .map(|cart| cart.command.name())
                         })
                     })

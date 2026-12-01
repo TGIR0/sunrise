@@ -86,6 +86,64 @@ enum Pending {
     Other,
 }
 
+struct OrderedCut {
+    pending: Vec<(JoinSeq, Pending)>,
+    told: super::native_ticks::Told,
+}
+
+impl OrderedCut {
+    #[inline(always)]
+    fn open_legacy_pass(game: &mut crate::game::ServerGame<'_>, cut: JoinSeq, late: bool) -> Self {
+        let (done, born, announced) = (
+            game.server.ordered.done,
+            game.server.ordered.born,
+            game.server.ordered.announced,
+        );
+        // An earlier orb turn can advance `done` past TNT or falling blocks awaiting spawn packets.
+        let wanted = |j: JoinSeq| (late || done.is_none_or(|d| j > d)) && j < cut && j < born;
+        let mut pending = std::mem::take(&mut game.server.ordered.pending_buf);
+        pending.clear();
+        let mut offer = |j: JoinSeq, kind: Pending| {
+            let right_pass = match kind {
+                Pending::Orb | Pending::Dragon | Pending::Other => !late,
+                Pending::Tnt | Pending::Falling => late == (j >= announced),
+            };
+            if right_pass && wanted(j) {
+                pending.push((j, kind));
+            }
+        };
+        game.common
+            .entities
+            .orbs
+            .iter()
+            .for_each(|e| offer(e.core.join, Pending::Orb));
+        game.common
+            .entities
+            .tnts
+            .iter()
+            .for_each(|e| offer(e.core.join, Pending::Tnt));
+        game.common
+            .entities
+            .falling
+            .iter()
+            .for_each(|e| offer(e.core.join, Pending::Falling));
+        if let Some(dragon) = game.common.entities.dragon.as_ref() {
+            offer(dragon.join, Pending::Dragon);
+        }
+        let told = game.server.ordered.told;
+        if told.listening() {
+            game.server
+                .others
+                .0
+                .iter()
+                .filter(|o| super::native_ticks_server::other_ticks(&o.kind))
+                .for_each(|o| offer(o.join, Pending::Other));
+        }
+        pending.sort_unstable_by_key(|&(j, _)| j);
+        Self { pending, told }
+    }
+}
+
 /// The lowest join number in a batch, or none when it is empty.
 pub(in crate::game::server_side) fn first_join<T: Joined>(list: &[T]) -> Option<JoinSeq> {
     list.iter().map(Joined::join_seq).min()
@@ -103,16 +161,16 @@ impl crate::game::ServerGame<'_> {
         falling_ticked.clear();
         let told = self.native_tick_told();
         let firsts = [
-            first_join(&self.common.armor_stands),
-            first_join(&self.common.boats),
-            first_join(&self.common.carts),
+            first_join(&self.common.entities.armor_stands),
+            first_join(&self.common.entities.boats),
+            first_join(&self.common.entities.carts),
             self.common.hook.as_ref().map(Joined::join_seq),
-            first_join(&self.common.tridents),
-            first_join(&self.common.rockets),
-            first_join(&self.common.dropped),
-            first_join(&self.common.mobs),
-            first_join(&self.common.creatures.projectiles),
-            first_join(&self.common.resident_entities.general.rows),
+            first_join(&self.common.entities.tridents),
+            first_join(&self.common.entities.rockets),
+            first_join(&self.common.entities.dropped),
+            first_join(&self.common.entities.mobs),
+            first_join(&self.common.entities.projectiles),
+            first_join(&self.common.entities.general.rows),
         ];
         // A batch ticks whole, so an entity of the three kinds goes after the
         // last batch that holds anything that joined before it.
@@ -145,64 +203,14 @@ impl crate::game::ServerGame<'_> {
         let mut followed = None;
         let mut events = false;
         let entity_ticking = self.entity_ticking_area();
-        // Who ticks in this run, sorted once: entities that join meanwhile are
-        // at or above `born`, so the set cannot grow, only lose the removed.
-        let (done, born, announced) = (
-            self.server.ordered.done,
-            self.server.ordered.born,
-            self.server.ordered.announced,
-        );
-        // The earlier passes never tick a TNT or falling block that joined since
-        // the spawn packets (`right_pass`), so the late pass offers none that
-        // ticked this tick: an orb that joined after one and ticked in an
-        // earlier pass must not move `done` past it.
-        let wanted = |j: JoinSeq| (late || done.is_none_or(|d| j > d)) && j < cut && j < born;
-        let mut pending = std::mem::take(&mut self.server.ordered.pending_buf);
-        pending.clear();
-        let mut offer = |j: JoinSeq, kind: Pending| {
-            // Orbs are announced after their tick, always; TNT and falling
-            // blocks that joined since the last packets wait for them.
-            let right_pass = match kind {
-                Pending::Orb | Pending::Dragon | Pending::Other => !late,
-                Pending::Tnt | Pending::Falling => late == (j >= announced),
-            };
-            if right_pass && wanted(j) {
-                pending.push((j, kind));
-            }
-        };
-        self.common
-            .orbs
-            .iter()
-            .for_each(|e| offer(e.join, Pending::Orb));
-        self.common
-            .tnts
-            .iter()
-            .for_each(|e| offer(e.join, Pending::Tnt));
-        self.common
-            .falling
-            .iter()
-            .for_each(|e| offer(e.join, Pending::Falling));
-        if let Some(dragon) = self.common.dragon.as_ref() {
-            offer(dragon.join, Pending::Dragon);
-        }
-        // Only while a mod hears entity ticks: otherwise none is offered.
-        let told = self.server.ordered.told;
-        if told.listening() {
-            self.server
-                .others
-                .0
-                .iter()
-                .filter(|o| super::native_ticks_server::other_ticks(&o.kind))
-                .for_each(|o| offer(o.join, Pending::Other));
-        }
-        pending.sort_unstable_by_key(|&(j, _)| j);
+        let mut ordered_cut = OrderedCut::open_legacy_pass(self, cut, late);
         // EntityGetter.getEntityCollisions: the boxes that stop these moves (a
         // boat, a shulker, a happy ghast held still), gathered once for the
         // run and again after an explosion, which can move or remove them.
         let mut obstacles: Option<sunrise_sim::entities::ObstacleGrid> = None;
         let mut nearby = Vec::new();
         self.server.ordered.defer_landings = mod_api::__private::mods().is_empty();
-        'entity: for (join, kind) in pending.drain(..) {
+        'entity: for (join, kind) in ordered_cut.pending.drain(..) {
             // TNT, orbs and mod tick callbacks may observe the falling list.
             if !matches!(kind, Pending::Falling) {
                 self.remove_landed_falling();
@@ -211,14 +219,30 @@ impl crate::game::ServerGame<'_> {
             // ServerLevel.tick: only entities in entity-ticking chunks tick.
             match kind {
                 Pending::Dragon => {
-                    let Some(dragon) = self.common.dragon.as_ref().filter(|d| d.join == join)
+                    let Some(dragon) = self
+                        .common
+                        .entities
+                        .dragon
+                        .as_ref()
+                        .filter(|d| d.join == join)
                     else {
                         continue;
                     };
                     let at = dragon.position;
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
+                        crate::game::record_turn!(
+                            self.common.dim,
+                            dragon.id,
+                            "minecraft:ender_dragon",
+                            None
+                        );
                         self.tick_dragon();
-                        if let Some(dragon) = self.common.dragon.as_ref().filter(|d| d.join == join)
+                        if let Some(dragon) = self
+                            .common
+                            .entities
+                            .dragon
+                            .as_ref()
+                            .filter(|d| d.join == join)
                         {
                             self.entity_section_step(
                                 dragon.id,
@@ -230,15 +254,21 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
                 Pending::Tnt => {
-                    let Some(i) = self.common.tnts.locate(join) else {
+                    let Some(i) = self.common.entities.tnts.locate(join) else {
                         continue;
                     };
-                    let at = self.common.tnts[i].position;
+                    let at = self.common.entities.tnts[i].core.position;
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         && self.entity_position_accessible([at.x, at.y, at.z])
                     {
-                        let t = &self.common.tnts[i];
-                        let area = t.bounds().expand_towards(t.velocity);
+                        let t = &self.common.entities.tnts[i];
+                        crate::game::record_turn!(
+                            self.common.dim,
+                            t.core.id,
+                            "minecraft:tnt",
+                            None
+                        );
+                        let area = t.bounds().expand_towards(t.core.velocity);
                         obstacles
                             .get_or_insert_with(|| {
                                 sunrise_sim::entities::ObstacleGrid::new(
@@ -246,26 +276,32 @@ impl crate::game::ServerGame<'_> {
                                 )
                             })
                             .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut nearby);
-                        let count = self.common.tnts.len();
+                        let count = self.common.entities.tnts.len();
                         if let Err(e) = self.tick_one_tnt(i, &nearby) {
                             first_error.get_or_insert(e);
                         }
-                        if self.common.tnts.len() < count {
+                        if self.common.entities.tnts.len() < count {
                             obstacles = None;
                         }
                     }
                 }
                 Pending::Falling => {
-                    let Some(i) = self.common.falling.locate(join) else {
+                    let Some(i) = self.common.entities.falling.locate(join) else {
                         continue;
                     };
-                    let at = self.common.falling[i].position;
+                    let at = self.common.entities.falling[i].core.position;
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         && self.entity_position_accessible([at.x, at.y, at.z])
                     {
                         events = true;
-                        let f = &self.common.falling[i];
-                        let area = f.bounds().expand_towards(f.velocity);
+                        let f = &self.common.entities.falling[i];
+                        crate::game::record_turn!(
+                            self.common.dim,
+                            f.core.id,
+                            "minecraft:falling_block",
+                            None
+                        );
+                        let area = f.bounds().expand_towards(f.core.velocity);
                         obstacles
                             .get_or_insert_with(|| {
                                 sunrise_sim::entities::ObstacleGrid::new(
@@ -286,37 +322,43 @@ impl crate::game::ServerGame<'_> {
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         && self.entity_position_accessible([at.x, at.y, at.z])
                     {
-                        self.native_other_tick_alone(told, i);
+                        self.native_other_tick_alone(ordered_cut.told, i);
                     }
                 }
                 Pending::Orb => {
-                    let Some(i) = self.common.orbs.locate(join) else {
+                    let Some(i) = self.common.entities.orbs.locate(join) else {
                         continue;
                     };
-                    let at = self.common.orbs[i].position;
+                    let at = self.common.entities.orbs[i].core.position;
                     if !entity_ticking(at.x.floor() as i32, at.z.floor() as i32)
                         || !self.entity_position_accessible([at.x, at.y, at.z])
                     {
                         continue;
                     }
+                    crate::game::record_turn!(
+                        self.common.dim,
+                        self.common.entities.orbs[i].core.id,
+                        "minecraft:experience_orb",
+                        None
+                    );
                     // ExperienceOrb.tick runs scanForMerges before it moves.
                     // An orb absorbed here is gone before its own turn's
                     // find_join finds it.
                     if self.common.is_logical_server() {
                         self.merge_orb(i);
                     }
-                    let Some(i) = self.common.orbs.locate(join) else {
+                    let Some(i) = self.common.entities.orbs.locate(join) else {
                         continue;
                     };
                     let followed = followed.get_or_insert_with(|| self.orb_followed());
                     let target = self.orb_target(i, followed);
-                    let Some(i) = self.common.orbs.locate(join) else {
+                    let Some(i) = self.common.entities.orbs.locate(join) else {
                         continue;
                     };
                     // A block of slack around the move: gravity and the pull
                     // towards a player change it before it is made.
-                    let o = &self.common.orbs[i];
-                    let area = o.bounds().expand_towards(o.velocity);
+                    let o = &self.common.entities.orbs[i];
+                    let area = o.bounds().expand_towards(o.core.velocity);
                     obstacles
                         .get_or_insert_with(|| {
                             sunrise_sim::entities::ObstacleGrid::new(
@@ -324,7 +366,7 @@ impl crate::game::ServerGame<'_> {
                             )
                         })
                         .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut nearby);
-                    let orb_id = self.common.orbs[i].id;
+                    let orb_id = self.common.entities.orbs[i].core.id;
                     let vanilla = self.saved_refuses_damage(orb_id, "minecraft:lava", false);
                     let server = self.common.is_logical_server();
                     let lava_random = &mut self.server.ordered.lava_random;
@@ -343,7 +385,7 @@ impl crate::game::ServerGame<'_> {
                         context: &self.common.loop_context,
                         side: Some(&side),
                     };
-                    let tick = self.common.orbs[i].move_before_fall(
+                    let tick = self.common.entities.orbs[i].move_before_fall(
                         motion,
                         target,
                         server,
@@ -355,25 +397,25 @@ impl crate::game::ServerGame<'_> {
                     if server {
                         self.orb_fall(i, tick.step, tick.movement.effect);
                     }
-                    let Some(i) = self.common.orbs.locate(join) else {
+                    let Some(i) = self.common.entities.orbs.locate(join) else {
                         continue;
                     };
-                    let response = self.common.orbs[i]
+                    let response = self.common.entities.orbs[i]
                         .move_restitution(self.common.body_motion(&game_side!(self)), tick);
                     let entity = (orb_id, "minecraft:experience_orb");
                     let mut velocity = self.finish_body_restitution(
                         entity,
-                        self.common.orbs[i].position,
+                        self.common.entities.orbs[i].core.position,
                         response,
                     );
-                    let Some(mut i) = self.common.orbs.locate(join) else {
+                    let Some(mut i) = self.common.entities.orbs.locate(join) else {
                         continue;
                     };
-                    let orb = &self.common.orbs[i];
-                    let (footprint, ground) = ((orb.position, orb.bounds()), orb.ground);
+                    let orb = &self.common.entities.orbs[i];
+                    let (footprint, ground) = ((orb.core.position, orb.bounds()), orb.ground);
                     self.common
                         .body_motion(&game_side!(self))
-                        .apply_block_speed(orb.position, &mut velocity);
+                        .apply_block_speed(orb.core.position, &mut velocity);
                     if !tick.burnt_out {
                         let writes = self.body_step_on(entity, footprint, &ground, &mut velocity);
                         for write in writes {
@@ -405,12 +447,19 @@ impl crate::game::ServerGame<'_> {
                                     let invulnerable = self.native_nonliving_invulnerable(
                                         orb_id, entity.1, source, vanilla,
                                     );
-                                    let Some(current) = self.common.orbs.locate(join) else {
+                                    let Some(current) = self.common.entities.orbs.locate(join)
+                                    else {
                                         continue 'entity;
                                     };
                                     i = current;
-                                    if !invulnerable && self.common.orbs[i].hurt(amount) {
-                                        self.common.orbs.remove(i);
+                                    if !invulnerable && self.common.entities.orbs[i].hurt(amount) {
+                                        self.common.entities.orbs.remove(i);
+                                        crate::game::record_departure!(
+                                            self.common.dim,
+                                            orb_id,
+                                            "minecraft:experience_orb",
+                                            Some("killed")
+                                        );
                                         continue 'entity;
                                     }
                                 }
@@ -421,10 +470,10 @@ impl crate::game::ServerGame<'_> {
                                     velocity = Vec3::new(x, y, z)
                                 }
                                 mod_api::EntityWrite::ResetFallDistance => {
-                                    self.common.orbs[i].fall_distance = 0.0
+                                    self.common.entities.orbs[i].fall_distance = 0.0
                                 }
                                 mod_api::EntityWrite::SetFireTicks(ticks) => {
-                                    self.common.orbs[i].fire_ticks = ticks
+                                    self.common.entities.orbs[i].fire_ticks = ticks
                                 }
                                 _ => {}
                             }
@@ -435,8 +484,8 @@ impl crate::game::ServerGame<'_> {
                     let block_registries = &self.common.pack.block_registries;
                     let hooks = &self.common.damage_hooks;
                     let side = server_game_side!(self);
-                    let o = &mut self.common.orbs[i];
-                    o.velocity = velocity;
+                    let o = &mut self.common.entities.orbs[i];
+                    o.core.velocity = velocity;
                     let pending_sounds = &mut self.server.pending_sounds;
                     let capture_active = self.server.audio_capture_active;
                     let lava_random = &mut self.server.ordered.lava_random;
@@ -499,13 +548,19 @@ impl crate::game::ServerGame<'_> {
                     );
                     // PowderSnowBlock.entityInside during the move, before an
                     // orb that is done is removed.
-                    let snow = (o.previous, o.position, o.bounds(), o.velocity);
+                    let snow = (o.previous, o.core.position, o.bounds(), o.core.velocity);
                     self.entity_powder_snow_particles(snow.0, snow.1, snow.2, snow.3, false);
                     // Its move is filed at once, also for an orb about to go.
                     let (from, to) = (snow.0, snow.1);
                     self.entity_section_step(orb_id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
                     if !stays {
-                        self.common.orbs.remove(i);
+                        self.common.entities.orbs.remove(i);
+                        crate::game::record_departure!(
+                            self.common.dim,
+                            orb_id,
+                            "minecraft:experience_orb",
+                            Some("discarded")
+                        );
                     }
                 }
             }
@@ -513,7 +568,7 @@ impl crate::game::ServerGame<'_> {
         self.server.ordered.defer_landings = false;
         self.remove_landed_falling();
         std::mem::take(&mut self.server.ordered.landing_time).record("fall_finish");
-        self.server.ordered.pending_buf = pending;
+        self.server.ordered.pending_buf = ordered_cut.pending;
         self.deliver_falling_ticks();
         if events && let Err(e) = self.server_process_level_events() {
             first_error.get_or_insert(e);
@@ -526,8 +581,9 @@ impl crate::game::ServerGame<'_> {
         if !self.server.ordered.landed.is_empty() {
             let landed = &mut self.server.ordered.landed;
             self.common
+                .entities
                 .falling
-                .retain(|block| !landed.contains(&block.join));
+                .retain(|block| !landed.contains(&block.core.join));
             landed.clear();
         }
     }
@@ -546,11 +602,11 @@ impl crate::game::ServerGame<'_> {
 impl crate::game::ServerGame<'_> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn orb_moved(&mut self, i: usize, step: sunrise_sim::entities::OrbMove) {
-        let o = &self.common.orbs[i];
+        let o = &self.common.entities.orbs[i];
         let effect = self
             .common
             .body_motion(&game_side!(self))
-            .legacy_contact(o.position, &o.ground);
+            .legacy_contact(o.core.position, &o.ground);
         self.orb_fall(i, step, effect);
     }
 
@@ -561,7 +617,7 @@ impl crate::game::ServerGame<'_> {
         step: sunrise_sim::entities::OrbMove,
         effect: sunrise_sim::motion::BodyContact,
     ) {
-        let o = &self.common.orbs[i];
+        let o = &self.common.entities.orbs[i];
         let mut fall = self
             .common
             .vehicle_fall_reset(o.fall_distance, step.from, step.moved);
@@ -569,14 +625,14 @@ impl crate::game::ServerGame<'_> {
             fall -= f64::from(step.moved.y as f32);
         }
         if o.ground.on_ground {
-            let (id, position, bounds) = (o.id, o.position, o.bounds());
-            self.common.orbs[i].fall_distance = 0.0;
+            let (id, position, bounds) = (o.core.id, o.core.position, o.bounds());
+            self.common.entities.orbs[i].fall_distance = 0.0;
             if fall > 0.0 {
                 self.nonliving_fall_on(id, position, effect);
                 self.post_landing_event(position, bounds, false);
             }
         } else {
-            self.common.orbs[i].fall_distance = fall;
+            self.common.entities.orbs[i].fall_distance = fall;
         }
     }
 }

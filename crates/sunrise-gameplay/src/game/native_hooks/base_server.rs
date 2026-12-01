@@ -754,6 +754,8 @@ impl crate::game::ServerGame<'_> {
         from: &str,
         to: &str,
     ) {
+        #[cfg(test)]
+        crate::game::state_seam::tests::record_arrival_ticket(self, true);
         self.fire_player_changed_dimension(player, name, from, to);
     }
     /// A server player finished loading the world around them after joining, respawning or changing
@@ -1303,6 +1305,8 @@ impl crate::game::ServerGame<'_> {
     /// portal rectangle or the End platform origin. The completed blocks are
     /// already in the world.
     pub(in crate::game) fn native_portal_create(&mut self, dimension: &str, pos: [i32; 3]) {
+        #[cfg(test)]
+        crate::game::state_seam::tests::record_arrival_ticket(self, false);
         self.fire_portal_create(dimension, pos);
     }
     /// A thrown splash or lingering potion applied its hit effects.
@@ -1672,23 +1676,6 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn native_crafter_craft(&mut self, pos: [i32; 3], recipe: &str) {
         self.fire_crafter_craft(pos, recipe);
     }
-    /// The server is assembling its data tables, as for
-    /// `native_data_pack_files` (a world's first open and every `/reload`):
-    /// push the data map types your mod registers (NeoForge's
-    /// `RegisterDataMapTypesEvent`). A type is a namespaced `id`
-    /// (`namespace:path`) for a `registry`: any the game names. Its values come
-    /// from the world's data packs'
-    /// `data/<namespace>/data_maps/<registry folder>/<path>.json`, and from
-    /// files you push through `native_data_pack_files` under the key
-    /// `data_maps/<namespace>:<registry folder>/<path>`. Each file has a `values`
-    /// object (entry IDs and `#tags` to JSON), optional boolean `replace` and
-    /// optional `remove` list. Entry conditions run before reading values and
-    /// malformed layers are skipped whole. Push a typed map's `DataMap::ty`
-    /// and read its values with `ItemKey::data` and `BlockKey::data`. Server-side,
-    /// not synced to clients.
-    pub(in crate::game) fn native_data_map_types(&mut self, types: &mut Vec<DataMapType>) {
-        self.fire_data_map_types(types);
-    }
     /// The folders of JSON files native mods read from the data
     /// (`AddServerReloadListenersEvent`): push yours, each a listener id and a
     /// folder under `data/<namespace>/`. Asked at the start of every data load
@@ -1756,25 +1743,6 @@ impl crate::game::ServerGame<'_> {
         count: usize,
     ) {
         self.fire_entities_load(dimension, chunk, count);
-    }
-    /// An entity leaves the server level `dimension` (NeoForge's
-    /// `EntityLeaveLevelEvent`): vanilla's `onTrackingEnd`, when it is removed
-    /// for any reason (picked up, merged, despawned, burnt, blown up, killed,
-    /// taken by a hopper or a mob, gone through a portal) or its chunk unloads,
-    /// a level closing with nobody in it included. Not for the entities still
-    /// loaded when the server stops, as in vanilla. `entity` is its ID and
-    /// `kind` its type (`minecraft:item`); it is no longer in the level's lists.
-    /// It only hears. 53 told item entities, experience orbs and mobs; it now
-    /// tells every kind `native_entity_join_level` does (`kind` is the type), each
-    /// once, when the game next notices it gone (the tick or action that removed
-    /// it). Check `kind`. Server-side.
-    pub(in crate::game) fn native_entity_leave_level(
-        &mut self,
-        dimension: &str,
-        entity: u32,
-        kind: &str,
-    ) {
-        self.fire_entity_leave_level(dimension, entity, kind);
     }
     /// An entity mounts or dismounts a vehicle (NeoForge's `EntityMountEvent`, posted from
     /// `Entity.startRiding` and `removeVehicle`): `entity` of type `kind` (`minecraft:player`,
@@ -1880,6 +1848,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// A server lightning bolt is about to be created. `cause` is `weather`,
     /// `trident`, `command` or `mod` (a native mod's `strike_lightning`); `player` is the responsible player when known.
+    /// A bolt a monster spawner makes from its spawn data does not fire it.
     /// Set `cancel` to prevent the bolt and its effects.
     pub(in crate::game) fn native_lightning_strike(
         &mut self,

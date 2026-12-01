@@ -9,10 +9,14 @@ impl crate::game::ServerGame<'_> {
     pub fn server_mob_take_item(&mut self, item: &ItemEntity, collector: u32) {
         if let Some(host) = &self.server.lan {
             host.hub.take_item(
-                item.id as i32,
+                item.core.id as i32,
                 collector as i32,
                 item.stack.count as i32,
-                [item.position.x, item.position.y, item.position.z],
+                [
+                    item.core.position.x,
+                    item.core.position.y,
+                    item.core.position.z,
+                ],
             );
         }
     }
@@ -21,8 +25,8 @@ impl crate::game::ServerGame<'_> {
 impl MobLevel for ServerGame<'_> {
     fn parts(&mut self) -> MobParts<'_> {
         MobParts {
-            mobs: &mut self.common.mobs,
-            dropped: &mut self.common.dropped,
+            mobs: &mut self.common.entities.mobs,
+            dropped: &mut self.common.entities.dropped,
             next_entity: self.server.next_entity,
             ticked: &self.common.creatures.ticked,
             items: server_world_items!(self),

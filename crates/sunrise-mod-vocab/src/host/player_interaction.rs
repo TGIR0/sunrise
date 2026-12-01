@@ -34,12 +34,13 @@ pub trait PlayerInteractionBackend {
     /// through an accessor. A connected or fake player answers, dead or alive; None for a
     /// stale handle, a player who isn't here and a client.
     fn player_attack_strength_ticker(&self, player: PlayerRef) -> Option<i32>;
-    /// Side: server.
+    /// Side: both.
     /// `Player.mayUseItemAt(pos, face, stack)`: whether the player may use `stack` at `pos`, the
     /// block it would be placed in when clicked on its `face`. A player who may build (survival,
     /// creative) always may; an adventure or spectator player only with a stack whose
     /// `can_place_on` component matches the clicked block, the one `pos` lies against. The game's
-    /// own use runs the same check (`ItemStack.useOn`, buckets). None for a stale or unavailable
+    /// own use runs the same check (`ItemStack.useOn`, buckets). On a client, answers for the
+    /// local player alone against the loaded local level. None for a stale or unavailable
     /// player, and for one in another level than the one in place.
     fn player_may_use_item_at(
         &self,
@@ -48,6 +49,24 @@ pub trait PlayerInteractionBackend {
         face: BlockFace,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: both.
+    /// `BlockState.getCloneItemStack(level, pos, include_data)` for `player`: the stack Pick
+    /// Block gives for the block at `pos`, before block-entity data is copied onto it
+    /// (`addBlockDataToItem`). On a server it is the block's own item (a crop's seed, a piston
+    /// head's piston...) unless a block Part's `clone_item_stack` answers in its place, so it
+    /// **runs that hook** with this player. On a client it returns the pure vanilla/common
+    /// `getCloneItemStack` answer for the local player without firing the server-only
+    /// `clone_item_stack` block Part hook. `include_data` is what the block is told, true for a
+    /// creative pick with Ctrl. Neither reach nor game mode is checked, and nothing is given.
+    /// None for an empty stack (air), a stale handle or player, a dead server player, a non-local
+    /// client player, a level other than the one in place, or an unloaded position.
+    fn player_clone_item_stack(
+        &self,
+        player: PlayerRef,
+        level: LevelRef,
+        pos: [i32; 3],
+        include_data: bool,
+    ) -> Option<ItemStack>;
     /// Side: server.
     /// `ServerPlayer.canHarmPlayer(other)`: whether `player` may hurt `other`: the `pvp` game
     /// rule is on, and their teams allow it (allies on a team without friendly fire cannot,
@@ -135,23 +154,6 @@ pub trait PlayerInteractionBackendMut {
         pos: [i32; 3],
         state: BlockState,
     ) -> Option<f32>;
-    /// Side: server.
-    /// `BlockState.getCloneItemStack(level, pos, include_data)` for `player`: the stack Pick
-    /// Block gives for the block at `pos`, the answer `ServerGamePacketListenerImpl
-    /// .handlePickItemFromBlock` takes, before it copies block-entity data onto it
-    /// (`addBlockDataToItem`). It is the block's own item (a crop's seed, a piston head's
-    /// piston...) unless a block Part's `clone_item_stack` answers in its place, so it **runs
-    /// that hook** with this player. `include_data` is what the block is told, true for a
-    /// creative pick with Ctrl. Neither reach nor game mode is checked, and nothing is given.
-    /// None for an empty stack (air), a stale handle or player, a dead player, a level other
-    /// than the one in place, an unloaded position and a client.
-    fn player_clone_item_stack(
-        &mut self,
-        player: PlayerRef,
-        level: LevelRef,
-        pos: [i32; 3],
-        include_data: bool,
-    ) -> Option<ItemStack>;
     /// Side: both.
     /// `Player.hasCorrectToolForDrops(state, level, pos)` and `IBlockExtension.canHarvestBlock`
     /// in one answer: whether the tool in `player`'s selected hotbar slot (never the offhand)

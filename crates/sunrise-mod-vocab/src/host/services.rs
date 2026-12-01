@@ -457,7 +457,9 @@ pub trait RenderAssets {
     /// [`ComputePipelineError::Unknown`] for an unregistered ID,
     /// [`ComputePipelineError::Invalid`] when the shader did not build in the current resource
     /// load or the device refuses it, and [`ComputePipelineError::UnsupportedFeature`] when it
-    /// needs subgroup operations the adapter lacks.
+    /// needs subgroup operations or `subgroupBarrier()` support the adapter lacks (DirectX 12
+    /// adapters lack subgroup barriers even when
+    /// [`RenderCapabilities::subgroup`](crate::RenderCapabilities::subgroup) is `true`).
     fn compute_pipeline(
         &self,
         id: &Identifier,
@@ -563,10 +565,10 @@ pub trait RenderAssets {
     /// included), when the active pack is not a `shaders/` pack, when the pack gives `state` no
     /// id, and when `state` is not in the live block-state index.
     ///
-    /// The answer changes when the active pack is loaded, switched or turned off, and no signal
-    /// of such a change exists yet: nothing tells a mod when a pack reloads, and
-    /// `shader_pack_active()` stays `true` across a switch from one pack to another. A mod that
-    /// needs the current id asks again when it needs it; keep no cache that nothing invalidates.
+    /// The answer changes when the active pack is loaded, switched or turned off, and
+    /// `shader_pack_active()` stays `true` across a switch from one pack to another. Compare
+    /// [`ShaderPackState::generation`] (from `shader_pack_state()`) to notice such a change, and
+    /// ask again when it moves; keep no cache beyond that.
     /// Item and entity ids are not part of this read.
     fn shader_pack_block_id(&self, state: BlockState) -> Option<i32> {
         let _ = state;

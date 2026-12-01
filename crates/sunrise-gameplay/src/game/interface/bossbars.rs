@@ -635,6 +635,7 @@ impl crate::game::ServerGame<'_> {
         // is alive); `kill`/`tickDeath` call it too, so a dead dragon updates.
         let ticks = self
             .common
+            .entities
             .dragon
             .as_ref()
             .is_some_and(|d| !d.alive() || !d.no_ai);
@@ -643,6 +644,7 @@ impl crate::game::ServerGame<'_> {
         }
         let custom = self
             .common
+            .entities
             .dragon
             .as_ref()
             .filter(|d| d.id != 0)
@@ -704,11 +706,15 @@ impl crate::game::ServerGame<'_> {
             let range = f64::from(10.min(viewer.view_chunks.max(0)) * 16);
             for m in self
                 .common
+                .entities
                 .mobs
                 .iter()
                 .filter(|m| m.species() == Species::Wither && m.alive() && !m.removed)
             {
-                let (dx, dz) = (m.position.x - viewer.at[0], m.position.z - viewer.at[2]);
+                let (dx, dz) = (
+                    m.core.position.x - viewer.at[0],
+                    m.core.position.z - viewer.at[2],
+                );
                 if dx * dx + dz * dz > range * range {
                     continue;
                 }
@@ -725,7 +731,7 @@ impl crate::game::ServerGame<'_> {
                     translate_tag("entity.minecraft.wither")
                 };
                 out.push(Offer {
-                    id: super::lan::entity_uuid(m.id),
+                    id: super::lan::entity_uuid(m.core.id),
                     name,
                     progress,
                     color: 5,

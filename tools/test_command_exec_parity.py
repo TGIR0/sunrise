@@ -29,7 +29,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import lab, oracle_harness, test_rust_parity as base
 from tools.integration_env import run_game
 from tools import command_exec_corpus as corpus_module, seed_agent
 
@@ -536,7 +536,9 @@ def main():
         from tools.pufferfish_contact_corpus import advancements as contact_advancements
         advancements.update(contact_advancements())
 
-    run(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-cp', str(jars['server']) + os.pathsep + dependency_path, '-d', classes, oracle], 'compile-java')
+    run(oracle_harness.javac_test_command(lock['minecraft']['java_major'],
+                                         str(jars['server']) + os.pathsep + dependency_path, classes, oracle),
+        'compile-java')
     vanilla_dir = build / 'vanilla'
     shutil.rmtree(vanilla_dir, ignore_errors=True)
     vanilla_dir.mkdir()
@@ -735,7 +737,7 @@ def main():
     if args.binary:
         binary = args.binary.resolve(strict=True)
     else:
-        run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'], 'compile-rust', cwd=lab.ROOT)
+        run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client', *lab.VANILLA_GAME], 'compile-rust', cwd=lab.ROOT)
         metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=lab.ROOT, text=True))
         binary = Path(metadata['target_directory']) / 'fast' / ('sunrise-client.exe' if os.name == 'nt' else 'sunrise-client')
     rust_dir = build / 'rust'

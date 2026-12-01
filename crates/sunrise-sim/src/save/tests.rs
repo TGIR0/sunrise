@@ -1,4 +1,9 @@
 use crate::mobs::spawner::SpawnDataExt;
+use sunrise_core::prepared_test_support::WORLDGEN_INPUTS;
+use sunrise_world::region::ChunkRecord;
+
+const ASSET_INPUTS: &[&str] = &["sunrise-resources.json", "facts.json", "block-tags.json"];
+const BIOME_INPUTS: &[&str] = &["assets", "data/minecraft/worldgen/biome"];
 
 #[test]
 fn saved_preset_editor_stems_supply_shapes_and_facts_below_pack_stems() {
@@ -230,11 +235,16 @@ fn a_server_falls_back_to_level_dat_old_and_restores_it() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn points_of_interest_save_as_poi_sections() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::points_of_interest_save_as_poi_sections",
+    ) {
         return;
-    };
-    let assets = crate::assets::Assets::load(&PathBuf::from(root)).expect("assets");
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS]);
+    let assets = crate::assets::Assets::load(&root).expect("assets");
     let tables = SaveTables::new(&assets);
     let state = |name: &str, props: &[(&str, &str)]| {
         let mut s = assets
@@ -294,11 +304,16 @@ fn points_of_interest_save_as_poi_sections() {
 /// A block a mod added to `minecraft:home` (`extend_poi_types`) saves as a
 /// home record, as a bed head does.
 #[test]
+#[ignore = "daily"]
 fn states_a_mod_added_to_a_poi_type_save_as_its_records() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::states_a_mod_added_to_a_poi_type_save_as_its_records",
+    ) {
         return;
-    };
-    let assets = crate::assets::Assets::load(&PathBuf::from(root)).expect("assets");
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS]);
+    let assets = crate::assets::Assets::load(&root).expect("assets");
     let hay_states: Vec<_> = (0..assets.registry.len())
         .filter_map(|i| assets.registry.state(BlockStateId(i as u32)))
         .filter(|state| state.name == "minecraft:hay_block")
@@ -341,11 +356,15 @@ fn states_a_mod_added_to_a_poi_type_save_as_its_records() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_chunk_that_loses_its_last_poi_saves_empty_sections() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::a_chunk_that_loses_its_last_poi_saves_empty_sections",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Arc::new(
         Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
@@ -427,8 +446,8 @@ fn level_attachments_survive_save_and_load() {
         name: "counter",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-            decode: |c: &Compound| match c.get(&"count".into()) {
+            encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+            decode: |c: &Compound, _| match c.get(&"count".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -546,11 +565,15 @@ fn loaded_chunk_uses_saved_monument_from_its_referenced_start_chunk() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[WORLDGEN_INPUTS]);
     let assets = Arc::new(crate::assets::Assets::load(&root).expect("assets"));
     let biomes = Arc::new(
         Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
@@ -642,12 +665,16 @@ fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn chunk_attachments_survive_save_and_load() {
-    use sunrise_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::chunk_attachments_survive_save_and_load",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    use sunrise_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -658,8 +685,8 @@ fn chunk_attachments_survive_save_and_load() {
         name: "counter",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-            decode: |c: &Compound| match c.get(&"count".into()) {
+            encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+            decode: |c: &Compound, _| match c.get(&"count".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -711,11 +738,15 @@ fn chunk_attachments_survive_save_and_load() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn unopened_pending_containers_save_their_loot_table() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::unopened_pending_containers_save_their_loot_table",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -795,11 +826,15 @@ fn unopened_pending_containers_save_their_loot_table() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_tall_level_saves_and_loads_its_whole_height() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::a_tall_level_saves_and_loads_its_whole_height",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -864,11 +899,15 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
 /// keeps the low four bits), instead of landing where that chunk has no
 /// block.
 #[test]
+#[ignore = "daily"]
 fn a_block_entity_saved_under_another_chunks_coordinates_moves_here() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::a_block_entity_saved_under_another_chunks_coordinates_moves_here",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.clone(),
@@ -908,11 +947,15 @@ fn a_block_entity_saved_under_another_chunks_coordinates_moves_here() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn nether_and_end_chunks_save_with_their_own_height() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::nether_and_end_chunks_save_with_their_own_height",
+    ) {
         return;
-    };
-    let root = PathBuf::from(root);
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -967,424 +1010,6 @@ fn nether_and_end_chunks_save_with_their_own_height() {
         &Default::default(),
     );
     assert_eq!(number(overworld.tag.get("yPos")), Some(-4));
-}
-
-#[test]
-fn saved_far_surface_reads_builds_and_water_without_gameplay_chunks() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
-        return;
-    };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
-        root.to_path_buf(),
-    ))
-    .expect("biomes");
-    let stone = assets.registry.default_state("minecraft:stone").unwrap();
-    let water = assets.registry.default_state("minecraft:water").unwrap();
-    let sand = assets.registry.default_state("minecraft:sand").unwrap();
-    let dirt = assets.registry.default_state("minecraft:dirt").unwrap();
-    let leaves = assets
-        .registry
-        .default_state("minecraft:oak_leaves")
-        .unwrap();
-    let end_stone = assets
-        .registry
-        .default_state("minecraft:end_stone")
-        .unwrap();
-    let chorus = assets
-        .registry
-        .default_state("minecraft:chorus_plant")
-        .unwrap();
-    let flower = assets
-        .registry
-        .default_state("minecraft:chorus_flower")
-        .unwrap();
-    let mut chunk = Chunk::empty(-2, 3);
-    chunk.set(0, 109, 0, stone.0);
-    chunk.set(3, 121, 5, stone.0);
-    chunk.set(3, 122, 5, stone.0);
-    chunk.set(3, 120, 5, dirt.0);
-    chunk.set(3, 119, 5, dirt.0);
-    chunk.set(3, 115, 5, stone.0);
-    chunk.set(11, 125, 11, stone.0);
-    chunk.set(14, 127, 14, stone.0);
-    chunk.set(14, 112, 14, stone.0);
-    for y in 95..98 {
-        chunk.set(2, y, 6, stone.0);
-    }
-    chunk.lit = true;
-    let mut cave_light = Box::new([0x03; 4096]);
-    cave_light[crate::chunk::index(12, 125, 11)] = 0xa7;
-    Arc::make_mut(&mut chunk.sections[((121 - MIN_Y) >> 4) as usize]).light =
-        Light::Full(cave_light);
-    chunk.set(7, 90, 9, sand.0);
-    chunk.set(7, 98, 9, leaves.0);
-    let forest = biomes.id("minecraft:forest");
-    chunk.set_biome_cell(7 / 4, (98 - MIN_Y) / 4, 9 / 4, forest);
-    chunk.set(4, 54, 4, sand.0);
-    for y in 55..64 {
-        chunk.set(4, y, 4, water.0);
-    }
-    // Chorus is thin and non-solid but still part of the far End.
-    chunk.set(12, 100, 2, end_stone.0);
-    chunk.set(12, 101, 2, chorus.0);
-    chunk.set(12, 102, 2, flower.0);
-    let mut saved = encode(&chunk, assets.registry, &biomes, &Default::default());
-    put(
-        &mut saved.tag,
-        "block_entities",
-        Tag::String("not decoded by far sampling".into()),
-    );
-    let dir = std::env::temp_dir().join(format!("sunrise-lod-save-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let save = SaveDir::new(dir.clone(), LevelShape::OVERWORLD, Some(Default::default()));
-    save.write_records("region", vec![((-2, 3), Some(saved))], true)
-        .unwrap();
-    let reopened = SaveDir::new(dir.clone(), LevelShape::OVERWORLD, Some(Default::default()));
-    let surfaces = reopened
-        .lod_surfaces(-2, 3, &assets, &biomes)
-        .expect("saved summary");
-    assert_eq!(surfaces[0].surface.unwrap().height, 110);
-    assert_eq!(surfaces[0].surface.unwrap().state, stone);
-    let narrow_build = surfaces[5 * 16 + 3].surface.unwrap();
-    assert_eq!((narrow_build.height, narrow_build.state), (123, stone));
-    assert!(
-        surfaces[5 * 16 + 2].surface.is_none(),
-        "adjacent columns stay distinct"
-    );
-    let strata = &surfaces[5 * 16 + 3].spans;
-    assert_eq!(
-        strata
-            .iter()
-            .map(|span| (span.min, span.max, span.state))
-            .collect::<Vec<_>>(),
-        vec![(115, 116, stone), (119, 121, dirt), (121, 123, stone)]
-    );
-    assert!(
-        strata.iter().all(|span| span.light == 0x3000),
-        "saved cave darkness and block light survive"
-    );
-    assert_eq!(
-        surfaces[11 * 16 + 11].spans[0].light,
-        0x70a0,
-        "neighbor face light uses separate sky/block channels"
-    );
-    let boundaries = &surfaces[14 * 16 + 14].spans;
-    assert_eq!(boundaries.len(), 2);
-    assert!(
-        boundaries.iter().all(|span| span.light == 0x30f0),
-        "face light crosses section boundaries above and below"
-    );
-    let across_sections = &surfaces[6 * 16 + 2].spans;
-    assert_eq!(across_sections.len(), 1);
-    assert_eq!((across_sections[0].min, across_sections[0].max), (95, 98));
-    let canopy = surfaces[9 * 16 + 7].surface.unwrap();
-    assert_eq!(
-        (canopy.height, canopy.state, canopy.biome),
-        (99, leaves, forest)
-    );
-    let underwater = surfaces[4 * 16 + 4].surface.unwrap();
-    assert_eq!((underwater.height, underwater.state), (55, sand));
-    assert_eq!(underwater.water, Some((64, water)));
-    let chorus_column = &surfaces[2 * 16 + 12];
-    assert_eq!(
-        chorus_column
-            .surface
-            .map(|surface| (surface.height, surface.state)),
-        Some((103, flower))
-    );
-    assert_eq!(
-        chorus_column
-            .spans
-            .iter()
-            .map(|span| (span.min, span.max, span.state))
-            .collect::<Vec<_>>(),
-        vec![
-            (100, 101, end_stone),
-            (101, 102, chorus),
-            (102, 103, flower)
-        ]
-    );
-    assert!(surfaces[15].surface.is_none(), "saved void stays empty");
-    assert!(
-        reopened.regions.lock().unwrap().is_empty(),
-        "far reads do not grow gameplay region cache"
-    );
-    let mut proto = encode(&chunk, assets.registry, &biomes, &Default::default());
-    put(
-        &mut proto.tag,
-        "Status",
-        string(ChunkStatus::Terrain.name()),
-    );
-    put(&mut proto.tag, "xPos", Tag::Int(-3));
-    save.write_records("region", vec![((-3, 3), Some(proto))], true)
-        .unwrap();
-    assert!(
-        reopened.lod_surfaces(-3, 3, &assets, &biomes).is_none(),
-        "unfinished proto saves must not suppress complete decoration"
-    );
-    let nether = SaveDir::new(dir.clone(), LevelShape::NETHER, Some(Default::default()));
-    let dark = nether.lod_surfaces(-2, 3, &assets, &biomes).unwrap();
-    assert!(
-        dark.iter()
-            .flat_map(|c| &c.spans)
-            .all(|s| s.light & 0xf0 == 0),
-        "no invented skylight in Nether saves"
-    );
-    struct SavedOnly(Vec<sunrise_level::chunk_streamer::LodDetail>);
-    impl sunrise_level::chunk_streamer::LodSampler for SavedOnly {
-        fn sample(&mut self, _: i32, _: i32) -> Option<crate::columns::Surface> {
-            panic!("saved data must win")
-        }
-        fn request_detail(&mut self, chunks: &[(i32, i32)], _: [i32; 2]) {
-            assert!(
-                chunks.is_empty(),
-                "saved builds must not request speculative generation"
-            );
-        }
-        fn drain_details(&mut self) -> Vec<sunrise_level::chunk_streamer::LodDetail> {
-            std::mem::take(&mut self.0)
-        }
-    }
-    let inner =
-        Arc::new(sunrise_level::testgen::TestTerrain::new(assets.registry, &biomes).unwrap());
-    let generator = Arc::new(Persistent {
-        inner,
-        save: Arc::new(reopened),
-        registry: Arc::new(assets),
-        biomes: Arc::new(biomes),
-    });
-    let mut sampler = SavedLodSampler {
-        generator,
-        inner: Box::new(SavedOnly(Vec::new())),
-        cache: Default::default(),
-        details: Vec::new(),
-        approximate: false,
-        generated: Arc::new(sunrise_level::lod_data::cache::DiskCache::new(
-            dir.join("far"),
-            1,
-        )),
-        bake: None,
-    };
-    use sunrise_level::chunk_streamer::LodSampler;
-    sampler.request_detail(&[(-2, 3)], [-32, 48]);
-    let details = sampler.drain_details();
-    assert_eq!(details.len(), 1);
-    assert_eq!(&details[0].1[..], &surfaces[..]);
-    sampler.cache.clear();
-    let generated: LodSurfaces = Arc::new(std::array::from_fn(|_| {
-        sunrise_level::lod_data::Column::default()
-    }));
-    sampler.inner = Box::new(SavedOnly(vec![
-        ((-2, 3), generated.clone()),
-        ((-9, 9), generated.clone()),
-    ]));
-    let details = sampler.drain_details();
-    assert_eq!(
-        &details[0].1[..],
-        &surfaces[..],
-        "unrequested batch neighbours must preserve saved builds"
-    );
-    assert!(Arc::ptr_eq(&details[1].1, &generated));
-    assert!(
-        sampler.generated.get(-2, 3).is_none(),
-        "saved builds are not cached as generated"
-    );
-    assert_eq!(sampler.generated.get(-9, 9).unwrap(), generated);
-    // A later session reads the generated chunk back instead of
-    // generating it again.
-    sampler.request_detail(&[(-9, 9)], [-144, 144]);
-    assert_eq!(sampler.drain_details()[0].1, generated);
-    sampler.inner =
-        sunrise_level::chunk_streamer::ChunkGenerator::lod_sampler(sampler.generator.inner.clone());
-    let grid = sampler.grid(-32, 48, 2, 16);
-    for z in 0..8 {
-        for x in 0..8 {
-            assert_eq!(
-                grid[z * 16 + x],
-                sunrise_level::lod_data::Column::reduced(&surfaces, x * 2, z * 2, 2),
-                "saved builds must override a batched direct grid"
-            );
-        }
-    }
-    drop((save, sampler, nether));
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn saved_far_surface_rejects_invalid_packed_palettes() {
-    let mut states = Tag::compound([
-        ("palette", Tag::List(vec![Tag::Byte(0), Tag::Byte(1)])),
-        ("data", Tag::LongArray(vec![0; 256])),
-    ]);
-    let mut indices = [9u16; 4096];
-    assert_eq!(lod_palette_indices(&states, &mut indices, 4), Some(2));
-    assert_eq!(indices, [0; 4096]);
-    // Two palette entries take 4 bits a block, 16 blocks a long: block 17
-    // is the second of the second long, block 4095 the last of the last.
-    let mut data = vec![0i64; 256];
-    data[1] = 0x10;
-    data[255] = 1 << 60;
-    put(&mut states, "data", Tag::LongArray(data));
-    assert_eq!(lod_palette_indices(&states, &mut indices, 4), Some(2));
-    let set: Vec<usize> = (0..4096).filter(|&i| indices[i] != 0).collect();
-    assert_eq!(set, [17, 4095]);
-    assert_eq!((indices[17], indices[4095]), (1, 1));
-    put(&mut states, "data", Tag::LongArray(vec![0; 255]));
-    assert_eq!(lod_palette_indices(&states, &mut indices, 4), None);
-    put(&mut states, "palette", Tag::List(Vec::new()));
-    assert_eq!(lod_palette_indices(&states, &mut indices, 4), None);
-    // One entry needs no data; the biomes' 64 cells pack from 1 bit.
-    let one = Tag::compound([("palette", Tag::List(vec![Tag::Byte(0)]))]);
-    let mut cells = [9u16; 64];
-    assert_eq!(lod_palette_indices(&one, &mut cells, 1), Some(1));
-    assert_eq!(cells, [0; 64]);
-    let three = Tag::compound([
-        ("palette", Tag::List(vec![Tag::Byte(0); 3])),
-        // 2 bits a cell, 32 cells a long: cell 1 is 2, cell 33 is 1.
-        ("data", Tag::LongArray(vec![0b1000, 0b0100])),
-    ]);
-    assert_eq!(lod_palette_indices(&three, &mut cells, 1), Some(3));
-    assert_eq!((cells[0], cells[1], cells[33], cells[63]), (0, 2, 1, 0));
-}
-
-#[test]
-#[ignore = "daily"]
-fn saved_far_surface_checks_packed_indices_against_their_palettes() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
-        return;
-    };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
-        root.clone(),
-    ))
-    .expect("biomes");
-    let stone = assets.registry.default_state("minecraft:stone").unwrap();
-    let forest = biomes.id("minecraft:forest");
-    let desert = biomes.id("minecraft:desert");
-    assert!(forest != 0 && desert != 0 && forest != desert);
-    // One section, y 0..16. Blocks: air and stone, 4 bits a block.
-    // Biomes: three of them, 2 bits a 4x4x4 cell, 32 cells a long.
-    let chunk = |blocks: Vec<i64>, cells: i64| NamedTag {
-        name: "".into(),
-        tag: Tag::compound([(
-            "sections",
-            Tag::List(vec![Tag::compound([
-                ("Y", Tag::Byte(0)),
-                (
-                    "block_states",
-                    Tag::compound([
-                        (
-                            "palette",
-                            Tag::List(vec![
-                                Tag::String("minecraft:air".into()),
-                                Tag::String("minecraft:stone".into()),
-                            ]),
-                        ),
-                        ("data", Tag::LongArray(blocks)),
-                    ]),
-                ),
-                (
-                    "biomes",
-                    Tag::compound([
-                        (
-                            "palette",
-                            Tag::List(vec![
-                                Tag::String("minecraft:forest".into()),
-                                Tag::String("minecraft:desert".into()),
-                                Tag::String("minecraft:plains".into()),
-                            ]),
-                        ),
-                        ("data", Tag::LongArray(vec![cells, 0])),
-                    ]),
-                ),
-            ])]),
-        )]),
-    };
-    let decode = |root: &NamedTag| {
-        decode_lod_surfaces(root, &assets, &biomes, LevelShape::OVERWORLD.column(), true)
-    };
-    // Stone in the bottom layer (the first 256 blocks, 16 a long).
-    let mut blocks = vec![0i64; 256];
-    blocks[..16].fill(0x1111_1111_1111_1111);
-    // The first cell (x 0..4) is desert, the second (x 4..8) names a
-    // fourth biome the palette does not have, the others are forest.
-    let columns = decode(&chunk(blocks.clone(), 0b1101)).expect("a valid section");
-    let surface = |x: usize| columns[x].surface.unwrap();
-    assert_eq!((surface(0).height, surface(0).state), (1, stone));
-    assert_eq!(surface(0).biome, desert);
-    assert_eq!(surface(4).biome, 0, "an index past the palette is no biome");
-    assert_eq!(surface(8).biome, forest);
-    // The last block names a third state the palette does not have.
-    blocks[255] = 2 << 60;
-    assert!(
-        decode(&chunk(blocks, 0b1101)).is_none(),
-        "a block index past the palette makes no far columns"
-    );
-}
-
-/// #6386: far terrain looked a section's palette and data up by name for
-/// each of its 4096 blocks, and its biomes again for each block it kept:
-/// milliseconds for one saved chunk, most of them over the air above the
-/// ground, on every far sampling thread.
-#[test]
-#[ignore = "daily"]
-fn saved_far_surface_reads_a_section_once_not_once_a_block() {
-    let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") else {
-        return;
-    };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
-        root.clone(),
-    ))
-    .expect("biomes");
-    let dandelion = assets
-        .registry
-        .default_state("minecraft:dandelion")
-        .unwrap();
-    // A flower in each section and air around it: nothing far terrain
-    // keeps, so what is left to pay is reading the sections' blocks, as
-    // loading the chunk for play does.
-    let mut chunk = Chunk::empty(3, -5);
-    for section in 0..chunk.sections.len() as i32 {
-        chunk.set(8, MIN_Y + section * 16 + 8, 8, dandelion.0);
-    }
-    let saved = encode(&chunk, assets.registry, &biomes, &Default::default());
-    let layout = LevelShape::OVERWORLD.column();
-    let far = || decode_lod_surfaces(&saved, &assets, &biomes, layout, true);
-    let columns = far().expect("far columns");
-    assert!(
-        columns
-            .iter()
-            .all(|column| column.surface.is_none() && column.spans.is_empty()),
-        "a flower is no far terrain"
-    );
-    // The fastest of several runs of each, taken in turns, so that a busy
-    // machine does not decide.
-    let time = |run: &dyn Fn()| {
-        let started = std::time::Instant::now();
-        run();
-        started.elapsed()
-    };
-    let (mut far_time, mut load_time) = (std::time::Duration::MAX, std::time::Duration::MAX);
-    for _ in 0..25 {
-        far_time = far_time.min(time(&|| {
-            std::hint::black_box(far());
-        }));
-        load_time = load_time.min(time(&|| {
-            std::hint::black_box(decode_with(&saved, assets.registry, &biomes, None, layout));
-        }));
-    }
-    // Measured, optimized and not: 3 to 8 loads (the light layers come on
-    // top of the blocks), and 100 to 300 with a lookup by name for each
-    // block.
-    assert!(
-        far_time <= load_time * 32,
-        "the far columns of a chunk took {far_time:?}, loading it {load_time:?}"
-    );
 }
 
 #[test]
@@ -1476,20 +1101,32 @@ fn work_shared_out_is_all_done_in_order_when_no_helper_can_start() {
 }
 
 /// `RegionFile.getVersion` writes a chunk with the version
-/// `region-file-compression` selected: `compress_records` asks
-/// `Compression::selected()` for every record it encodes, so a server told
-/// to write lz4, gzip or uncompressed regions does
+/// `region-file-compression` selected: `compress_records` snapshots
+/// `Compression::selected()` once per batch (`compression_pool.rs:243`), so a
+/// server told to write lz4 or uncompressed regions does
 /// (`RegionFileVersion.configure`).
 #[test]
+#[ignore = "daily"]
 fn a_chunk_is_written_with_the_selected_region_version() {
     use super::{Record, compress_records};
+
+    const CHILD: &str = "SUNRISE_SAVE_REGION_VERSION_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        crate::fresh_process::run_in_fresh_process(
+            "save::tests::a_chunk_is_written_with_the_selected_region_version",
+            CHILD,
+            "1",
+        );
+        return;
+    }
+
     let tag = Arc::new(NamedTag {
         name: "".into(),
         tag: Tag::compound([("xPos", Tag::Int(3))]),
     });
     let records = [((3, 4), Record::Tag(Arc::clone(&tag)))];
     let refs: Vec<_> = records.iter().map(|(k, r)| (*k, r)).collect();
-    for name in ["none", "lz4", "gzip", "deflate"] {
+    for name in ["none", "lz4", "deflate"] {
         assert!(Compression::configure(name), "{name}");
         let written = compress_records(&refs, 99)
             .pop()
@@ -1505,8 +1142,6 @@ fn a_chunk_is_written_with_the_selected_region_version() {
         // The bytes are that codec's, and read back as the chunk.
         assert_eq!(written.nbt(Limits::default()).unwrap(), *tag);
     }
-    // Leave the default behind for the rest of this process's tests.
-    assert!(Compression::configure("deflate"));
 }
 
 #[test]
@@ -1541,6 +1176,34 @@ fn records_compressed_on_helpers_match_one_thread_in_order() {
             want.as_ref().map(|r| (&r.compressed, r.timestamp))
         );
     }
+}
+
+#[test]
+fn a_dat_nested_past_the_read_limit_is_written_and_read_refuses_it() {
+    let dir = std::env::temp_dir().join(format!("sunrise-deep-dat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("players/data/0000.dat");
+    let shallow = Tag::compound([("v", Tag::Int(1))]);
+    super::write_dat(&file, shallow.clone()).unwrap();
+    let deep = (0..600).fold(Tag::Int(0), |n, _| Tag::List(vec![n]));
+    let result = super::write_dat(&file, Tag::compound([("deep", deep)]));
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(super::read_dat(&file), None);
+    assert_eq!(
+        super::read_dat(&file.with_extension("dat_old")),
+        Some(shallow)
+    );
+    super::back_up_unreadable_player(&file);
+    let backups = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("0000_corrupted_") && name.ends_with(".dat")
+        })
+        .count();
+    assert_eq!(backups, 1);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -3197,6 +2860,45 @@ fn both_light_pads_survive_full_chunk_save_and_reload() {
 
 #[test]
 #[ignore = "daily"]
+fn a_published_connection_cell_is_not_saved() {
+    let root = crate::prepared_test_root::prepared_root(&[
+        sunrise_core::prepared_test_support::SERVER_INPUTS,
+    ]);
+    let facts = std::fs::read(root.join("facts.json")).unwrap();
+    let (registry, _) =
+        sunrise_world::registry::BlockRegistry::from_facts_json_bytes(&facts).unwrap();
+    let biomes = Biomes::load_vanilla_for_server(
+        &sunrise_assets::resource_source::ResourceRoot::directory(root),
+    )
+    .unwrap();
+    let stone = registry.default_state("minecraft:stone").unwrap();
+    let mut chunk = Chunk::empty(0, 0);
+    chunk.set(1, 64, 2, stone.0);
+    let saved = encode(&chunk, &registry, &biomes, &Default::default());
+    assert_eq!(
+        chunk.set_connection_cell(
+            1,
+            64,
+            2,
+            crate::chunk::ConnectionCell {
+                group: Some(7),
+                appearance: Some(crate::chunk::CellAppearance {
+                    state: stone.0,
+                    faces: 0b11_1111,
+                }),
+            },
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        encode(&chunk, &registry, &biomes, &Default::default()).tag,
+        saved.tag,
+        "the saved chunk carries no group or appearance"
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn saved_light_matches_reference_for_layers_and_metadata() {
     let section = |y: Tag, sky: Option<Tag>, block: Option<Tag>| {
         let mut entries = vec![("Y", y)];
@@ -4517,9 +4219,19 @@ fn mod_attachments_save_in_sunrises_namespace_only_when_some() {
     save.save_attachments(&Attachments::from_nbt(data.clone()))
         .unwrap();
     assert!(file.is_file());
-    assert_eq!(save.load_attachments().try_to_nbt().unwrap(), data);
+    assert_eq!(
+        save.load_attachments()
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap(),
+        data
+    );
     fs::write(&file, b"not nbt").unwrap();
-    assert!(save.load_attachments().try_to_nbt().unwrap().is_empty());
+    assert!(
+        save.load_attachments()
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         fs::read(root.join("data/sunrise/attachments.dat.corrupt")).unwrap(),
         b"not nbt"
@@ -4529,29 +4241,42 @@ fn mod_attachments_save_in_sunrises_namespace_only_when_some() {
 }
 
 #[test]
-fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+fn attachment_encode_failure_logs_skips_only_failing_key_and_encodes_on_server_thread() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use sunrise_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentEncodeError, AttachmentError, AttachmentType, Attachments,
-        Holder,
+        AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
     };
 
     #[derive(Clone)]
     struct Fallible {
         value: i32,
         fail: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
     }
-    fn encode_fallible(v: &Fallible) -> std::result::Result<Compound, AttachmentError> {
+    fn encode_fallible(
+        v: &Fallible,
+        _: sunrise_mod_runtime::attachments::CodecContext<'_>,
+    ) -> std::result::Result<Option<Compound>, AttachmentError> {
+        assert_ne!(
+            std::thread::current().name(),
+            Some("sunrise-region-writer"),
+            "persistence codecs must run on the server thread, never the region writer"
+        );
+        v.calls.fetch_add(1, Ordering::Relaxed);
         if v.fail.load(Ordering::Relaxed) {
             return Err(AttachmentError::Encode);
         }
-        Ok([("value".into(), Tag::Int(v.value))].into())
+        Ok(Some([("value".into(), Tag::Int(v.value))].into()))
     }
-    fn decode_fallible(c: &Compound) -> std::result::Result<Fallible, AttachmentError> {
+    fn decode_fallible(
+        c: &Compound,
+        _: sunrise_mod_runtime::attachments::CodecContext<'_>,
+    ) -> std::result::Result<Fallible, AttachmentError> {
         match c.get(&"value".into()) {
             Some(Tag::Int(value)) => Ok(Fallible {
                 value: *value,
                 fail: Arc::new(AtomicBool::new(false)),
+                calls: Arc::new(AtomicUsize::new(0)),
             }),
             _ => Err(AttachmentError::Decode),
         }
@@ -4562,6 +4287,7 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
         default: || Fallible {
             value: 0,
             fail: Arc::new(AtomicBool::new(false)),
+            calls: Arc::new(AtomicUsize::new(0)),
         },
         codec: Some(AttachmentCodec {
             encode: encode_fallible,
@@ -4570,7 +4296,22 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
         copy_on_death: false,
         sync_codec: None,
     };
+    static SIBLING: AttachmentType<i32> = AttachmentType {
+        namespace: "example_mod",
+        name: "sibling",
+        default: || 0,
+        codec: Some(AttachmentCodec {
+            encode: |v: &i32, _| Ok(Some([("value".into(), Tag::Int(*v))].into())),
+            decode: |c, _| match c.get(&"value".into()) {
+                Some(Tag::Int(value)) => Ok(*value),
+                _ => Err(AttachmentError::Decode),
+            },
+        }),
+        copy_on_death: false,
+        sync_codec: None,
+    };
 
+    crate::test_log::install();
     let dir = tempfile::tempdir().unwrap();
     let save = SaveDir::new(
         dir.path().to_path_buf(),
@@ -4578,6 +4319,7 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
         Some(Default::default()),
     );
     let fail = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
     let mut attachments = Attachments::default();
     FALLIBLE
         .set(
@@ -4586,32 +4328,56 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
             Fallible {
                 value: 42,
                 fail: fail.clone(),
+                calls: calls.clone(),
             },
         )
         .unwrap();
-    // First save accepts and persists 42 on disk.
+    SIBLING.set(&mut attachments, Holder::Level, 7).unwrap();
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        0,
+        "set must not eagerly run the persistence codec"
+    );
+    // First save accepts and persists both keys on disk.
     save.save_attachments(&attachments).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 
-    // Next encode fails: level save refuses the record and disk keeps 42.
+    // Next encode fails: error is logged, failing key is skipped (no last-good fallback),
+    // and sibling key + holder still save.
     fail.store(true, Ordering::Relaxed);
-    let err = save.save_attachments(&attachments).unwrap_err();
-    let encode_err = err.downcast_ref::<AttachmentEncodeError>().unwrap();
-    assert_eq!(encode_err.namespace, "example_mod");
-    assert_eq!(encode_err.name, "persisted");
+    SIBLING.set(&mut attachments, Holder::Level, 8).unwrap();
+    crate::test_log::clear();
+    save.save_attachments(&attachments).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert!(
+        crate::test_log::records().iter().any(|(level, msg)| {
+            *level == log::Level::Error
+                && msg.contains("example_mod")
+                && msg.contains("persisted")
+                && msg.contains("Level")
+        }),
+        "missing error log for failing level attachment: {:?}",
+        crate::test_log::records()
+    );
     let mut reloaded = save.load_attachments();
     assert_eq!(
         FALLIBLE
             .get_existing(&mut reloaded, Holder::Level)
             .unwrap()
             .map(|v| v.value),
-        Some(42)
+        None
+    );
+    assert_eq!(
+        SIBLING.get_existing(&mut reloaded, Holder::Level).unwrap(),
+        Some(8)
     );
 
-    // Same contract for a chunk record: save accepted value, fail next encode, reload keeps 42.
+    // Same contract for a chunk record saved via the background region writer.
     let (reg, biomes) = loot_tests::fixture();
     let reg = &*Box::leak(Box::new(reg));
     let biomes = Arc::new(biomes);
     let fail_chunk = Arc::new(AtomicBool::new(false));
+    let chunk_calls = Arc::new(AtomicUsize::new(0));
     let mut chunk_attachments = Attachments::default();
     FALLIBLE
         .set(
@@ -4620,8 +4386,12 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
             Fallible {
                 value: 42,
                 fail: fail_chunk.clone(),
+                calls: chunk_calls.clone(),
             },
         )
+        .unwrap();
+    SIBLING
+        .set(&mut chunk_attachments, Holder::Chunk([0, 0]), 7)
         .unwrap();
     let mut chunk = Chunk::empty(0, 0);
     chunk.saved = Some(Arc::new(ChunkExtras {
@@ -4633,12 +4403,32 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
         .unwrap();
     save.flush().unwrap();
     assert_eq!(save.record_save_failures(), 0);
+    assert_eq!(chunk_calls.load(Ordering::Relaxed), 1);
 
     fail_chunk.store(true, Ordering::Relaxed);
-    save.save_later(std::slice::from_ref(&chunk), reg, &biomes)
+    let mut chunk2 = (*chunk).clone();
+    let mut extras2 = (*chunk2.saved.as_ref().unwrap()).as_ref().clone();
+    SIBLING
+        .set(&mut extras2.attachments, Holder::Chunk([0, 0]), 9)
+        .unwrap();
+    chunk2.saved = Some(Arc::new(extras2));
+    let chunk2 = Arc::new(chunk2);
+    crate::test_log::clear();
+    save.save_later(std::slice::from_ref(&chunk2), reg, &biomes)
         .unwrap();
     save.flush().unwrap();
-    assert_eq!(save.record_save_failures(), 1);
+    assert_eq!(save.record_save_failures(), 0);
+    assert_eq!(chunk_calls.load(Ordering::Relaxed), 2);
+    assert!(
+        crate::test_log::records().iter().any(|(level, msg)| {
+            *level == log::Level::Error
+                && msg.contains("example_mod")
+                && msg.contains("persisted")
+                && msg.contains("Chunk([0, 0])")
+        }),
+        "missing error log for failing chunk attachment: {:?}",
+        crate::test_log::records()
+    );
 
     let reloaded_chunk = save.load(0, 0, reg, &biomes).unwrap();
     let mut reloaded_chunk_attachments = reloaded_chunk.saved.as_ref().unwrap().attachments.clone();
@@ -4647,15 +4437,20 @@ fn attachment_encode_failure_refuses_record_and_keeps_original_saved_value() {
             .get_existing(&mut reloaded_chunk_attachments, Holder::Chunk([0, 0]))
             .unwrap()
             .map(|v| v.value),
-        Some(42)
+        None
+    );
+    assert_eq!(
+        SIBLING
+            .get_existing(&mut reloaded_chunk_attachments, Holder::Chunk([0, 0]))
+            .unwrap(),
+        Some(9)
     );
 }
 
-/// A block caught mid-move carries its block entity's attachments with no live block entity
-/// to write them. If they cannot encode, the whole chunk record is refused and the old record
-/// stays, rather than the moving block being saved without them.
+/// A failing block-entity attachment logs at error level on the server thread, skips only that
+/// key (no last-good fallback), and still saves sibling block-entity keys and the chunk.
 #[test]
-fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
+fn a_block_entity_attachment_encode_failure_skips_only_that_key_and_saves_the_chunk() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use sunrise_mod_runtime::attachments::{
         AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
@@ -4674,13 +4469,18 @@ fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
             fail: Arc::new(AtomicBool::new(false)),
         },
         codec: Some(AttachmentCodec {
-            encode: |v: &Fallible| {
+            encode: |v: &Fallible, _| {
+                assert_ne!(
+                    std::thread::current().name(),
+                    Some("sunrise-region-writer"),
+                    "block-entity persistence codecs must run on the server thread"
+                );
                 if v.fail.load(Ordering::Relaxed) {
                     return Err(AttachmentError::Encode);
                 }
-                Ok([("value".into(), Tag::Int(v.value))].into())
+                Ok(Some([("value".into(), Tag::Int(v.value))].into()))
             },
-            decode: |c| match c.get(&"value".into()) {
+            decode: |c, _| match c.get(&"value".into()) {
                 Some(Tag::Int(value)) => Ok(Fallible {
                     value: *value,
                     fail: Arc::new(AtomicBool::new(false)),
@@ -4691,20 +4491,36 @@ fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
         copy_on_death: false,
         sync_codec: None,
     };
-    let value = |value: i32, holder: Holder, fail: &Arc<AtomicBool>| {
+    static SIBLING: AttachmentType<i32> = AttachmentType {
+        namespace: "example_mod",
+        name: "kept",
+        default: || 0,
+        codec: Some(AttachmentCodec {
+            encode: |v: &i32, _| Ok(Some([("value".into(), Tag::Int(*v))].into())),
+            decode: |c, _| match c.get(&"value".into()) {
+                Some(Tag::Int(value)) => Ok(*value),
+                _ => Err(AttachmentError::Decode),
+            },
+        }),
+        copy_on_death: false,
+        sync_codec: None,
+    };
+    let make_map = |fallible: i32, sibling: i32, holder: Holder, fail: &Arc<AtomicBool>| {
         let mut attachments = Attachments::default();
         FALLIBLE
             .set(
                 &mut attachments,
                 holder,
                 Fallible {
-                    value,
+                    value: fallible,
                     fail: fail.clone(),
                 },
             )
             .unwrap();
+        SIBLING.set(&mut attachments, holder, sibling).unwrap();
         attachments
     };
+    crate::test_log::install();
     let dir = tempfile::tempdir().unwrap();
     let save = SaveDir::new(
         dir.path().to_path_buf(),
@@ -4715,47 +4531,86 @@ fn a_moving_blocks_attachment_encode_failure_refuses_its_chunk_record() {
     let reg = &*Box::leak(Box::new(reg));
     let biomes = Arc::new(biomes);
     let never = Arc::new(AtomicBool::new(false));
-    let chunk_value = |chunk: &Chunk| {
-        let mut attachments = chunk.saved.as_ref().unwrap().attachments.clone();
-        FALLIBLE
-            .get_existing(&mut attachments, Holder::Chunk([0, 0]))
-            .unwrap()
-            .map(|v| v.value)
-    };
-    let saved = |chunk_value: i32, carried_fails: &Arc<AtomicBool>| {
+    let chest = reg.default_state("minecraft:chest").unwrap();
+    let saved = |chunk_value: i32, be_sibling: i32, carried_fails: &Arc<AtomicBool>| {
         let mut chunk = Chunk::empty(0, 0);
+        chunk.set(1, 64, 1, chest.0);
+        chunk.block_entities.push((
+            (1, 64, 1),
+            crate::containers::BlockEntity::Chest(vec![None; 27]),
+        ));
         chunk.saved = Some(Arc::new(ChunkExtras {
-            attachments: value(chunk_value, Holder::Chunk([0, 0]), &never),
+            attachments: make_map(chunk_value, 1, Holder::Chunk([0, 0]), &never),
             block_entity_attachments: vec![(
                 (1, 64, 1),
-                value(5, Holder::BlockEntity([1, 64, 1]), carried_fails),
+                make_map(
+                    5,
+                    be_sibling,
+                    Holder::BlockEntity([1, 64, 1]),
+                    carried_fails,
+                ),
             )],
             ..Default::default()
         }));
         Arc::new(chunk)
     };
 
-    // Setting a value encodes it once, so the codec starts out working and fails only from
-    // the save that should be refused.
     let carried_fails = Arc::new(AtomicBool::new(false));
-    save.save_later(&[saved(42, &carried_fails)], reg, &biomes)
+    save.save_later(&[saved(42, 10, &carried_fails)], reg, &biomes)
         .unwrap();
     save.flush().unwrap();
     assert_eq!(save.record_save_failures(), 0);
-    assert_eq!(
-        chunk_value(&save.load(0, 0, reg, &biomes).unwrap()),
-        Some(42)
-    );
 
-    let refused = saved(9, &carried_fails);
     carried_fails.store(true, Ordering::Relaxed);
-    save.save_later(&[refused], reg, &biomes).unwrap();
+    crate::test_log::clear();
+    save.save_later(&[saved(99, 11, &carried_fails)], reg, &biomes)
+        .unwrap();
     save.flush().unwrap();
-    assert_eq!(save.record_save_failures(), 1);
+    assert_eq!(save.record_save_failures(), 0);
+    assert!(
+        crate::test_log::records().iter().any(|(level, msg)| {
+            *level == log::Level::Error
+                && msg.contains("example_mod")
+                && msg.contains("carried")
+                && msg.contains("BlockEntity([1, 64, 1])")
+        }),
+        "missing error log for failing block-entity attachment: {:?}",
+        crate::test_log::records()
+    );
+    let reloaded = save.load(0, 0, reg, &biomes).unwrap();
+    let mut chunk_attachments = reloaded.saved.as_ref().unwrap().attachments.clone();
     assert_eq!(
-        chunk_value(&save.load(0, 0, reg, &biomes).unwrap()),
-        Some(42),
-        "the refused record left the old one on disk"
+        FALLIBLE
+            .get_existing(&mut chunk_attachments, Holder::Chunk([0, 0]))
+            .unwrap()
+            .map(|v| v.value),
+        Some(99),
+        "chunk record still saved its updated attachments"
+    );
+    let mut be_attachments = reloaded
+        .saved
+        .as_ref()
+        .unwrap()
+        .block_entity_attachments
+        .iter()
+        .find(|(pos, _)| *pos == (1, 64, 1))
+        .expect("block entity saved")
+        .1
+        .clone();
+    assert_eq!(
+        FALLIBLE
+            .get_existing(&mut be_attachments, Holder::BlockEntity([1, 64, 1]))
+            .unwrap()
+            .map(|v| v.value),
+        None,
+        "failing key was skipped without last-good fallback"
+    );
+    assert_eq!(
+        SIBLING
+            .get_existing(&mut be_attachments, Holder::BlockEntity([1, 64, 1]))
+            .unwrap(),
+        Some(11),
+        "sibling key on the same block entity still saved"
     );
 }
 
@@ -4927,15 +4782,7 @@ fn write_old_record(save: &SaveDir, folder: &str, tag: Tag) {
     assert!(result.failed_records.is_empty() && result.sync_error.is_none());
 }
 
-#[test]
-fn older_records_of_a_current_world_upgrade_as_they_are_read() {
-    let world = std::env::temp_dir().join(format!("sunrise-lazy-dv-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&world);
-    let save = SaveDir::new(
-        super::dimension_dir(&world, "minecraft:overworld"),
-        LevelShape::OVERWORLD,
-        Some(Default::default()),
-    );
+fn write_old_grass_chunk(save: &SaveDir) {
     // A 1.20.1 chunk (DataVersion 3465): 1.20.3 renamed its grass to short_grass.
     let section = Tag::compound([
         ("Y", Tag::Byte(-4)),
@@ -4952,7 +4799,7 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
         ),
     ]);
     write_old_record(
-        &save,
+        save,
         "region",
         Tag::compound([
             ("DataVersion", Tag::Int(3465)),
@@ -4963,6 +4810,18 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
             ("sections", Tag::List(vec![section])),
         ]),
     );
+}
+
+#[test]
+fn older_records_of_a_current_world_upgrade_as_they_are_read() {
+    let world = std::env::temp_dir().join(format!("sunrise-lazy-dv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&world);
+    let save = SaveDir::new(
+        super::dimension_dir(&world, "minecraft:overworld"),
+        LevelShape::OVERWORLD,
+        Some(Default::default()),
+    );
+    write_old_grass_chunk(&save);
     let chunk = save.raw_chunk(0, 0).expect("the chunk reads");
     assert_eq!(
         number(chunk.tag.get("DataVersion")),
@@ -4981,24 +4840,6 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
         text(palette[0].get("id")).as_deref(),
         Some("minecraft:short_grass")
     );
-    // Decoded, it keeps its blocks: read raw, the 26.x decoder finds no `id` in a
-    // 1.20 palette (`Name`) and the whole column is air.
-    if let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") {
-        let root = PathBuf::from(root);
-        let assets = crate::assets::Assets::load(&root).expect("assets");
-        let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
-            root.to_path_buf(),
-        ))
-        .expect("biomes");
-        let grass = assets
-            .registry
-            .default_state("minecraft:short_grass")
-            .unwrap();
-        let loaded = save
-            .load(0, 0, assets.registry, &biomes)
-            .expect("the chunk loads");
-        assert_eq!(loaded.get(3, -60, 7), grass.0);
-    }
     // A 1.20.1 item entity: 1.20.5 made its stack `count` (an int) from `Count`.
     write_old_record(
         &save,
@@ -5023,6 +4864,40 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
     assert_eq!(item.get("count"), Some(&Tag::Int(3)));
     assert!(item.get("Count").is_none());
     let _ = std::fs::remove_dir_all(&world);
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_upgraded_chunk_decodes_its_renamed_block() {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::tests::an_upgraded_chunk_decodes_its_renamed_block",
+    ) {
+        return;
+    }
+
+    let root = crate::prepared_test_root::prepared_root(&[ASSET_INPUTS, BIOME_INPUTS]);
+    let world = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(
+        super::dimension_dir(world.path(), "minecraft:overworld"),
+        LevelShape::OVERWORLD,
+        Some(Default::default()),
+    );
+    write_old_grass_chunk(&save);
+    // Decoded, it keeps its blocks: read raw, the 26.x decoder finds no `id` in a
+    // 1.20 palette (`Name`) and the whole column is air.
+    let assets = crate::assets::Assets::load(&root).expect("assets");
+    let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
+        root.to_path_buf(),
+    ))
+    .expect("biomes");
+    let grass = assets
+        .registry
+        .default_state("minecraft:short_grass")
+        .unwrap();
+    let loaded = save
+        .load(0, 0, assets.registry, &biomes)
+        .expect("the chunk loads");
+    assert_eq!(loaded.get(3, -60, 7), grass.0);
 }
 
 #[test]

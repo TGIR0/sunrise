@@ -256,7 +256,6 @@ fn retained_mod_gpu_handles_follow_the_device_lifetime() {
             let replacement = game
                 .renderer_for(
                     window,
-                    &game.common.pack,
                     &game.client.client_pack,
                     &game.client.gui,
                     Some(opened),

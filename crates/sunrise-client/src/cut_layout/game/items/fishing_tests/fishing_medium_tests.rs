@@ -85,8 +85,10 @@ fn caster(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
     game.world
         .chunks
         .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
-    game.player =
-        Some(PlayerMotion::new(game.motion, Vec3::new(FEET[0], FEET[1], FEET[2])).unwrap());
+    game.player = Some(PlayerMotion::new(
+        game.motion,
+        Vec3::new(FEET[0], FEET[1], FEET[2]),
+    ));
     game.common.inventory[game.common.selected] = Some(ItemStack::new("minecraft:fishing_rod", 1));
     game.server.lan_acting_uuid = Some(7);
     game.server.lan_acting_entity = Some(20);
@@ -174,13 +176,13 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
             // Its catch rolls the junk table, which has no fish (vanilla's mostly does).
             let rod = ItemStack::new("minecraft:fishing_rod", 1);
             let mut hook = game.hook.extract().unwrap();
-            let before = game.dropped.len();
+            let before = game.entities.dropped.len();
             for _ in 0..6 {
                 hook.nibble = 1;
                 game.retrieve_hook_extracted(&rod, &mut hook);
             }
             game.hook.put_back(hook);
-            let caught: Vec<String> = game.dropped[before..]
+            let caught: Vec<String> = game.entities.dropped[before..]
                 .iter()
                 .map(|item| item.stack.item.to_string())
                 .collect();

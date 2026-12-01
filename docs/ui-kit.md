@@ -40,7 +40,7 @@ and an area. There are two kinds:
 | `StatusRows` | the survival rows above the hotbar (health with its absorption rows, armour, food or the mount's hearts, air), from the top of the highest visible row to the view's bottom (`run_gui_layer` passes the layer body's clipped top to `keep_status_rows`); `room.bottom()` is the lowest y an overlay may reach |
 
 `ClientGame::hud_room` (`crates/sunrise-client-gameplay/src/game/interface/hud_room.rs`) gathers what is showing.
-Nothing shows while F1 or Replay Studio hides the HUD, or off a world. `hud` empties `ui.room` at
+Nothing shows while F1 hides the HUD, or off a world. `hud` empties `ui.room` at
 the start of every frame, and `hud_layers` fills it in before the world's HUD draws, so every
 overlay in the frame reads the same room and never a stale one.
 
@@ -60,7 +60,7 @@ let room = Room::new(320.0, 240.0).with(Keep::BossBars, [69.0, 0.0, 182.0, 36.0]
 assert_eq!(room.below_top(18.0), 38.0); // below two bars
 ```
 
-The other HUD boxes (the PvP & HUD widgets, mods' corner panels) don't use the room
+Mods' corner panels don't use the room
 yet. Chat, the hotbar, effect icons and subtitles aren't keep-outs yet either. #10125 asks for
 these push-aside points for mods.
 
@@ -385,8 +385,7 @@ Each overlay's captions now fit their room:
 A settings screen on the shell describes its pages, groups and rows, and says what a press does. The
 shell (`settings_shell::Shell`) does the rest: drawing, the mouse, one scroll path, the keyboard's focus
 and the controller's targets, the search, the strip that describes a row, Undo, and a binding's wait. A
-fix there reaches every screen on it. `extras_ui.rs` is the smallest example, `graphics_ui.rs` has
-sliders, costs and greyed rows, `controller_ui.rs` has bindings and lines to read, `shader_ui.rs` has
+fix there reaches every screen on it. `extras_ui.rs` is the smallest example, `shader_ui.rs` has
 pages read from a shader pack, rows that link to pages out of the page list, and Apply, and
 `pack_options_ui.rs` (Pack Options) edits values of its own rather than `Settings`: a resource pack's
 Polytone config entries, a page per section, with Undo from a snapshot taken when it opens.
@@ -454,8 +453,8 @@ A press gives `Output::Bind(capture)`; the host's `shell_events` starts the wait
 on back to `Hosted::draw`.
 
 ```rust
-// A key, as Extras' sort key has it:
-Row::new(row, name, Value::Binding(Binding::key(extras::SORT_KEY, key_name)))
+// A key, as Extras' shader-pack key has it:
+Row::new(row, name, Value::Binding(Binding::key(extras::SHADER_PACK_KEY, key_name)))
 
 // A controller button, as Controller Settings > Bindings has each action, in the player's
 // `Glyphs` the game hands the screen (`ui.options.pad_glyphs`):

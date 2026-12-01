@@ -41,7 +41,7 @@ fn game<'a>(resources: &'a mut Option<Arc<Resources>>) -> sunrise_gameplay::game
         crate::game::profile_resolver,
     )
     .unwrap();
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
     // Facing the goat, which stands to the south.
     game.yaw = 0.0;
     game.build_registries();
@@ -60,7 +60,7 @@ fn game<'a>(resources: &'a mut Option<Arc<Resources>>) -> sunrise_gameplay::game
 fn a_shield_halves_the_push_of_a_ram() {
     let mut resources = None;
     let mut game = game(&mut resources);
-    let goat = game.mobs[0].id;
+    let goat = game.entities.mobs[0].core.id;
     let from = [0.5, 64.0, 1.5];
     let ram = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
         game.handle_mob_events(vec![MobEvent::Knockback {

@@ -22,10 +22,10 @@ impl Taken {
     /// The render state's position: the entity's at partial tick 1.
     fn position(&self) -> [f64; 3] {
         let p = match self {
-            Taken::Item(i) => i.position,
-            Taken::Orb(o) => o.position,
-            Taken::Arrow(a) => a.position,
-            Taken::Trident(t) => t.position,
+            Taken::Item(i) => i.core.position,
+            Taken::Orb(o) => o.core.position,
+            Taken::Arrow(a) => a.core.position,
+            Taken::Trident(t) => t.core.position,
         };
         [p.x, p.y, p.z]
     }
@@ -41,6 +41,10 @@ pub(in crate::game) enum Collector {
 
 pub struct Pickup {
     pub(in crate::game) taken: Taken,
+    /// Extracted render state for `Taken::Item` (`(scene_light, on_fire)`), captured when
+    /// `ClientPacketListener.handleTakeItemEntity` calls `extractEntity(from, 1.0F)` to build the
+    /// `ItemPickupParticle`.
+    pub(in crate::game::client_side) item_render: Option<(u8, bool)>,
     collector: Collector,
     life: u32,
     target: [f64; 3],
@@ -87,8 +91,8 @@ impl ClientGame<'_> {
                 (p.position, f64::from(p.dimensions.eye_height))
             }
             Collector::Mob(id) => {
-                let m = self.common.mobs.iter().find(|m| m.id == id)?;
-                (m.position, m.eye_height())
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
+                (m.core.position, m.eye_height())
             }
         };
         Some([p.x, (p.y + (p.y + eye)) / 2.0, p.z])
@@ -107,6 +111,18 @@ impl ClientGame<'_> {
         collector: Collector,
         target: [f64; 3],
     ) {
+        let item_render = match &taken {
+            Taken::Item(item) => {
+                let scene_light = self.dropped_item_eye_light([
+                    item.core.position.x,
+                    item.core.position.y,
+                    item.core.position.z,
+                ]);
+                let on_fire = self.dropped_item_is_on_fire(item);
+                Some((scene_light, on_fire))
+            }
+            _ => None,
+        };
         let kind = match taken {
             Taken::Item(_) => "item",
             Taken::Orb(_) => "orb",
@@ -116,6 +132,7 @@ impl ClientGame<'_> {
         *self.client.pickups.0.made.entry(kind).or_default() += 1;
         self.client.pickups.0.added.push(Pickup {
             taken,
+            item_render,
             collector,
             life: 0,
             target,
@@ -153,12 +170,13 @@ mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(
+                0,
+                at,
+                sunrise_core::geometry::Vec3::new(0.0, 0.0, 0.0),
+            ),
             no_gravity: false,
-            id: 0,
-            position: at,
             previous: at,
-            velocity: sunrise_core::geometry::Vec3::new(0.0, 0.0, 0.0),
             value: 1,
             age: 0,
             ground: Default::default(),
@@ -175,6 +193,7 @@ mod tests {
     fn flies_along_the_square_of_its_age_to_the_moving_target() {
         let mut p = Pickup {
             taken: orb_at(0.0, 64.0, 0.0),
+            item_render: None,
             collector: Collector::Player,
             life: 0,
             target: [3.0, 65.0, 0.0],

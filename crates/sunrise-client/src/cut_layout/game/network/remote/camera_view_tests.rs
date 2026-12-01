@@ -3,9 +3,13 @@
 //! other living entities' effects for it (`ClientPacketListener.handleUpdateMobEffect`).
 #![cfg(feature = "client")]
 use crate::game::server_side::native_entity_refs::tests::with_client_game;
+#[cfg(test)]
 use std::sync::Arc;
-use sunrise_client::{gfx::pack_uniforms::ViewEntity, level_loading::Reason, options_file::V};
+#[cfg(test)]
+use sunrise_client::gfx::pack_uniforms::ViewEntity;
+use sunrise_client::{level_loading::Reason, options_file::V};
 use sunrise_core::geometry::Vec3;
+#[cfg(test)]
 use sunrise_level::chunk::Chunk;
 use sunrise_protocol::{
     connection::Pipe,
@@ -50,11 +54,11 @@ pub(crate) fn with_spectator(
         let remote = game.client.remote.as_mut().unwrap();
         remote.logged_in = true;
         remote.entity_id = OWN;
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
         add(game, ZOMBIE, "minecraft:zombie", [10.0, 64.0, 12.0]);
         add(game, BOAT, "minecraft:oak_boat", [-6.5, 64.0, 3.5]);
-        assert_eq!(game.mobs.len(), 1);
-        assert_eq!(game.boats.len(), 1);
+        assert_eq!(game.entities.mobs.len(), 1);
+        assert_eq!(game.entities.boats.len(), 1);
         test(game);
     });
 }
@@ -89,6 +93,7 @@ pub(crate) fn registry_id(
     remote.builtin.get(registry).unwrap().id(name).unwrap()
 }
 
+#[cfg(test)]
 pub(crate) fn update(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
     id: i32,
@@ -123,6 +128,7 @@ pub(crate) fn set_camera(game: &mut sunrise_client_gameplay::game::ClientGame<'_
 }
 
 /// The view's values but its light, read at the partial tick 0.25.
+#[cfg(test)]
 pub(crate) fn view(game: &sunrise_client_gameplay::game::ClientGame<'_>) -> ViewEntity {
     ViewEntity {
         eye_light: [0; 2],
@@ -132,18 +138,20 @@ pub(crate) fn view(game: &sunrise_client_gameplay::game::ClientGame<'_>) -> View
 
 /// The effects the client keeps for the entity `id` (a mob, another player or an armor stand),
 /// `None` when the level holds no such entity or it has none.
+#[cfg(test)]
 pub(crate) fn kept(
     game: &sunrise_client_gameplay::game::ClientGame<'_>,
     id: i32,
 ) -> Option<Vec<(&'static str, i32)>> {
     let id = id as u32;
-    let list = match game.mobs.iter().find(|m| m.id == id) {
+    let list = match game.entities.mobs.iter().find(|m| m.core.id == id) {
         Some(m) => &m.extra.client_effects.list,
         None => {
             &game
+                .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)?
+                .find(|a| a.core.id == id)?
                 .client_effects
                 .list
         }
@@ -151,6 +159,7 @@ pub(crate) fn kept(
     (!list.is_empty()).then(|| list.iter().map(|e| (e.id, e.duration)).collect())
 }
 
+#[cfg(test)]
 pub(crate) const PLAYER_VIEW: ViewEntity = ViewEntity {
     living: true,
     blindness: 1.0,
@@ -238,6 +247,7 @@ fn other_entities_effects_go_with_the_entity() {
 }
 
 /// Puts `light` (`sky << 4 | block`) at one block, every other block of its section dark.
+#[cfg(test)]
 pub(crate) fn set_light(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
     at: glam::IVec3,
@@ -465,7 +475,12 @@ fn effects_count_down_on_the_ticks_their_entity_ticks() {
         game.world.set(3, 64, 3, water.unwrap()).unwrap();
         game.tick_remote_entities(false);
         assert_eq!(left(game), [99, 98, 97, 98, 98]);
-        let pig = game.mobs.iter().find(|m| m.id == PIG as u32).unwrap();
+        let pig = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == PIG as u32)
+            .unwrap();
         assert!(pig.fluids.in_water);
         game.tick_remote_entities(true);
         assert_eq!(left(game), [98, 97, 96, 97, 97]);
@@ -480,10 +495,14 @@ fn a_driven_mounts_effects_count_down_in_its_own_tick() {
     const HORSE: i32 = 37;
     with_spectator(|game| {
         add(game, HORSE, "minecraft:horse", [3.0, 64.0, 3.0]);
-        let horse = game.mobs.iter_mut().find(|m| m.id == HORSE as u32);
+        let horse = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == HORSE as u32);
         horse.unwrap().extra.set_saddled(true);
         ride(game, HORSE, vec![OWN]);
-        assert_eq!(game.driven_mount().map(|m| m.id), Some(HORSE as u32));
+        assert_eq!(game.driven_mount().map(|m| m.core.id), Some(HORSE as u32));
         update(game, HORSE, "minecraft:speed", 100, 0);
         assert!(game.remote_ride(sunrise_sim::sprint::Keys::default()));
         assert_eq!(kept(game, HORSE), Some(vec![("speed", 99)]));
@@ -561,10 +580,13 @@ fn a_canceled_tick_counts_no_effect_down() {
     });
 }
 
+#[cfg(test)]
 pub(crate) const FRAME_NAME: &str = "cut_layout::game::client_side::remote_client::camera_view_tests::the_frame_reads_the_eye_light_in_first_and_third_person";
+#[cfg(test)]
 pub(crate) const FRAME_CASE: &str = "SUNRISE_CAMERA_VIEW_FRAME_CASE";
 
 /// What a game's frame gives the pack: its camera, its `eyePosition` and the view's light.
+#[cfg(test)]
 pub(crate) fn framed(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
 ) -> (glam::DVec3, glam::DVec3, [i32; 2]) {
@@ -575,4 +597,107 @@ pub(crate) fn framed(
     })
     .unwrap();
     seen.expect("no frame was built")
+}
+
+/// #4126: the camera entity's `blindness`, `nightVision` and `darknessFactor` against vanilla
+/// 26.3's, frame by frame. `tools/test_camera_effects_parity.py` runs
+/// `VanillaCameraEffectsOracle` on its corpus (effect packets added and removed, ticks in a
+/// running and a frozen level, the player mounting the camera entity) and hands this fixture the
+/// witness in `SUNRISE_CAMERA_EFFECTS_WITNESS`: each case's steps go through this client's packet
+/// handlers and its entity tick, and after each step the view is read at each partial tick and
+/// compared with vanilla's float bits exactly.
+#[test]
+#[ignore = "run by tools/test_camera_effects_parity.py"]
+fn the_camera_entitys_effects_match_vanilla_frame_by_frame() {
+    run_the_camera_entitys_effects_match_vanilla_frame_by_frame();
+}
+
+pub(crate) fn run_the_camera_entitys_effects_match_vanilla_frame_by_frame() {
+    use serde_json::Value;
+    let path = std::env::var_os("SUNRISE_CAMERA_EFFECTS_WITNESS").unwrap_or_else(|| {
+        panic!(
+            "SUNRISE_CAMERA_EFFECTS_WITNESS is unset; run through tools/test_camera_effects_parity.py, which records the 26.3 witness"
+        )
+    });
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", std::path::Path::new(&path).display()));
+    let witness: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(witness["minecraft"].as_str(), Some("26.3"));
+    let cases = witness["cases"].as_array().unwrap();
+    assert!(!cases.is_empty(), "the witness holds no case");
+    let int = |v: &Value| i32::try_from(v.as_i64().unwrap()).unwrap();
+    let bits = |v: &Value| u32::try_from(v.as_u64().unwrap()).unwrap();
+    let mut frames = 0;
+    with_spectator(|game| {
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let id = int(&case["id"]);
+            let kind = format!("minecraft:{}", case["entity"].as_str().unwrap());
+            add(game, id, &kind, [2.5, 64.0, 2.5]);
+            set_camera(game, id);
+            let scale = case["darkness_scale"].as_f64().unwrap();
+            game.client
+                .settings
+                .file
+                .set("darknessEffectScale", V::Double(scale));
+            let partials: Vec<f32> = case["partials"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| f32::from_bits(bits(p)))
+                .collect();
+            let steps = case["steps"].as_array().unwrap();
+            let reads = case["reads"].as_array().unwrap();
+            assert_eq!(steps.len(), reads.len(), "{name}");
+            for (n, (step, read)) in steps.iter().zip(reads).enumerate() {
+                let effect = |step: &Value| step["effect"].as_str().unwrap().to_owned();
+                match step["op"].as_str().unwrap() {
+                    "update" => {
+                        let effect = registry_id(game, "minecraft:mob_effect", &effect(step));
+                        game.handle_packet(C::UpdateMobEffect(play::UpdateMobEffect {
+                            id,
+                            effect,
+                            amplifier: int(&step["amplifier"]),
+                            duration: int(&step["duration"]),
+                            flags: i8::try_from(int(&step["flags"])).unwrap(),
+                        }))
+                        .unwrap();
+                    }
+                    "remove" => remove(game, id, &effect(step)),
+                    "tick" => game.tick_remote_entities(!step["frozen"].as_bool().unwrap()),
+                    "carry" => {
+                        let on = step["on"].as_bool().unwrap();
+                        ride(game, id, if on { vec![OWN] } else { Vec::new() });
+                    }
+                    other => panic!("{name}: unknown step {other}"),
+                }
+                let expected = read.as_array().unwrap();
+                assert_eq!(expected.len(), partials.len(), "{name} step {n}");
+                for (&partial, frame) in partials.iter().zip(expected) {
+                    let want: Vec<u32> = frame.as_array().unwrap().iter().map(bits).collect();
+                    let v = game.pack_view_entity(glam::DVec3::new(0.5, 65.62, 0.5), partial);
+                    let got = vec![
+                        v.blindness.to_bits(),
+                        v.night_vision.to_bits(),
+                        v.darkness.to_bits(),
+                    ];
+                    assert_eq!(
+                        got,
+                        want,
+                        "{name}, after step {n} ({step}), partial {partial}: \
+                         [blindness, nightVision, darknessFactor] {:?}, vanilla {:?}",
+                        got.iter().map(|b| f32::from_bits(*b)).collect::<Vec<_>>(),
+                        want.iter().map(|b| f32::from_bits(*b)).collect::<Vec<_>>(),
+                    );
+                    frames += 1;
+                }
+            }
+            ride(game, id, Vec::new());
+            set_camera(game, OWN);
+        }
+    });
+    println!(
+        "camera effects: {} cases, {frames} frames match vanilla",
+        cases.len()
+    );
 }

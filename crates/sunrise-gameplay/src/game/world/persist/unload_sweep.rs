@@ -38,53 +38,103 @@ impl crate::game::ServerGame<'_> {
         };
         let leaving: HashSet<u32> = self
             .mob_objects()
-            .filter(|m| leaves(m.id, m.position, m.extra.mount))
-            .map(|m| m.id)
+            .filter(|m| leaves(m.core.id, m.core.position, m.extra.mount))
+            .map(|m| m.core.id)
             .chain(
                 self.common
-                    .resident_entities
+                    .entities
                     .general
                     .rows
                     .iter()
-                    .filter(|r| leaves(r.id, r.position, r.mount))
-                    .map(|r| r.id),
+                    .filter(|r| leaves(r.core.id, r.core.position, r.mount))
+                    .map(|r| r.core.id),
             )
             .collect();
-        self.common.boats.retain(|b| {
-            let keep = !gone(b.position) || ridden_roots.contains(&b.id);
+        #[cfg(feature = "state-digest")]
+        let dim = self.common.dim;
+        self.common.entities.boats.retain(|b| {
+            let keep = !gone(b.core.position) || ridden_roots.contains(&b.core.id);
             if !keep {
-                removed.push(b.id);
+                crate::game::record_departure!(
+                    dim,
+                    b.core.id,
+                    sunrise_gameplay_common::game::entity::Entity::native_type(b).as_ref(),
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(b.core.id);
             }
             keep
         });
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            for c in self.common.entities.crystals.iter() {
+                if gone(c.position) {
+                    crate::game::state_transcript::record_departure(
+                        dim,
+                        c.id,
+                        "minecraft:end_crystal",
+                        Some("unloaded_to_chunk"),
+                    );
+                }
+            }
+        }
         self.common
+            .entities
             .crystals
             .retain(|c| keep_row(c.id, c.position, &mut self.common.persist.transient));
-        self.common.ominous_spawners.retain(|s| {
+        self.common.entities.ominous_spawners.retain(|s| {
             let keep = !gone(Vec3::new(s.position[0], s.position[1], s.position[2]));
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    s.id,
+                    "minecraft:ominous_item_spawner",
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(s.id);
             }
             keep
         });
         if self
             .common
+            .entities
             .dragon
             .as_ref()
             .is_some_and(|d| gone(d.position))
         {
+            #[cfg(feature = "state-digest")]
+            if let Some(d) = self.common.entities.dragon.as_ref() {
+                crate::game::record_departure!(
+                    dim,
+                    d.id,
+                    "minecraft:ender_dragon",
+                    Some("unloaded_to_chunk")
+                );
+            }
             self.discard_resident_dragon();
         }
-        self.common.carts.retain(|c| {
-            let keep = !gone(c.position) || ridden_roots.contains(&c.id);
+        self.common.entities.carts.retain(|c| {
+            let keep = !gone(c.core.position) || ridden_roots.contains(&c.core.id);
             if !keep {
-                removed.push(c.id);
+                crate::game::record_departure!(
+                    dim,
+                    c.core.id,
+                    c.kind.id(),
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(c.core.id);
             }
             keep
         });
-        self.common.fangs.list.retain(|f| {
+        self.common.entities.fangs.list.retain(|f| {
             let keep = !gone(Vec3::new(f.pos[0], f.pos[1], f.pos[2]));
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    f.id,
+                    "minecraft:evoker_fangs",
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(f.id);
             }
             keep
@@ -92,18 +142,30 @@ impl crate::game::ServerGame<'_> {
         self.server.others.0.retain(|o| {
             let keep = !gone(o.position) || ridden_roots.contains(&o.id);
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    o.id,
+                    o.kind.as_str(),
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(o.id);
             }
             keep
         });
-        self.common.armor_stands.retain(|a| {
-            let keep = !gone(a.position) || ridden_roots.contains(&a.id);
+        self.common.entities.armor_stands.retain(|a| {
+            let keep = !gone(a.core.position) || ridden_roots.contains(&a.core.id);
             if !keep {
-                removed.push(a.id);
+                crate::game::record_departure!(
+                    dim,
+                    a.core.id,
+                    "minecraft:armor_stand",
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(a.core.id);
             }
             keep
         });
-        self.common.item_frames.retain(|f| {
+        self.common.entities.item_frames.retain(|f| {
             let (lo, hi) = f.bounds();
             let keep = !gone(Vec3::new(
                 (lo[0] + hi[0]) / 2.0,
@@ -111,117 +173,229 @@ impl crate::game::ServerGame<'_> {
                 (lo[2] + hi[2]) / 2.0,
             ));
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    f.id,
+                    if f.glow {
+                        "minecraft:glow_item_frame"
+                    } else {
+                        "minecraft:item_frame"
+                    },
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(f.id);
             }
             keep
         });
-        self.common.paintings.retain(|p| {
+        self.common.entities.paintings.retain(|p| {
             let keep = !gone(painting_center(p));
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    p.id,
+                    "minecraft:painting",
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(p.id);
             }
             keep
         });
-        self.common.cushions.retain(|c| {
+        self.common.entities.cushions.retain(|c| {
             let keep = !gone(c.position);
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    c.id,
+                    "minecraft:cushion",
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(c.id);
             }
             keep
         });
         // The potion clouds written above leave with their chunk; a
         // dragon's breath (no potion) was not written and stays.
-        self.common.breath_clouds.retain(|c| {
+        self.common.entities.breath_clouds.retain(|c| {
             let keep = c.potion.is_none() || !gone(Vec3::new(c.at[0], c.at[1], c.at[2]));
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    c.id,
+                    "minecraft:area_effect_cloud",
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(c.id);
             }
             keep
         });
         // Lightning bolts never save (`EntityType.noSave()`); drop them when their chunk unloads.
-        self.common.bolts.retain(|b| {
+        self.common.entities.bolts.retain(|b| {
             let keep = !gone(Vec3::new(b.at[0], b.at[1], b.at[2]));
             if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    b.id,
+                    "minecraft:lightning_bolt",
+                    Some("unloaded_to_chunk")
+                );
                 removed.push(b.id);
             }
             keep
         });
-        self.common.mobs.retain(|m| {
-            let keep = !leaving.contains(&m.id);
+        self.common.entities.mobs.retain(|m| {
+            let keep = !leaving.contains(&m.core.id);
             if !keep {
-                removed.push(m.id);
+                crate::game::record_departure!(
+                    dim,
+                    m.core.id,
+                    crate::game::native_hooks::mob_kind(m),
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(m.core.id);
             }
             keep
         });
-        self.common.persist.off_level.retain(|id, _| {
-            let keep = !leaving.contains(id);
+        self.evict_refused_admission_objects(&leaving, &ridden_roots, &mut removed);
+        self.common.entities.dropped.retain(|e| {
+            let keep = !gone(e.core.position);
             if !keep {
-                removed.push(*id);
+                crate::game::record_departure!(
+                    dim,
+                    e.core.id,
+                    "minecraft:item",
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(e.core.id);
             }
             keep
         });
-        if !self.common.persist.off_level.is_empty() {
-            // A retained boat or cart root is in no section and never saved:
-            // it lives only while a passenger or player still rides it.
-            let ridden: HashSet<u32> = self
-                .mob_objects()
-                .filter_map(|m| m.extra.mount)
-                .chain(
-                    self.common
-                        .resident_entities
-                        .general
-                        .rows
-                        .iter()
-                        .filter(|row| !leaving.contains(&row.id))
-                        .filter_map(|row| row.mount),
-                )
-                .chain(ridden_roots.iter().copied())
-                .collect();
-            self.common.persist.off_level.retain(|id, object| {
-                let keep = object.as_mob().is_some() || ridden.contains(id);
-                if !keep {
-                    removed.push(*id);
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            for o in self.common.entities.orbs.iter() {
+                if gone(o.core.position) {
+                    crate::game::state_transcript::record_departure(
+                        dim,
+                        o.core.id,
+                        "minecraft:experience_orb",
+                        Some("unloaded_to_chunk"),
+                    );
                 }
-                keep
-            });
-        }
-        self.common.dropped.retain(|e| {
-            let keep = !gone(e.position);
-            if !keep {
-                removed.push(e.id);
             }
-            keep
+        }
+        self.common.entities.orbs.retain(|o| {
+            keep_row(
+                o.core.id,
+                o.core.position,
+                &mut self.common.persist.transient,
+            )
         });
-        self.common
-            .orbs
-            .retain(|o| keep_row(o.id, o.position, &mut self.common.persist.transient));
         // Unloaded with their chunk: PersistentEntitySectionManager.stopTracking.
         self.native_leaves_flush();
         // the ones saved with the chunk go with it (a trident too, unsaved).
-        self.common.creatures.projectiles.retain(|p| {
+        self.common.entities.projectiles.retain(|p| {
             let leaves = entity_nbt::saved_with_chunk(p) || p.arrow.is_some();
-            let keep = !leaves || !gone(p.position);
+            let keep = !leaves || !gone(p.core.position);
             if !keep {
-                removed.push(p.id);
+                crate::game::record_departure!(
+                    dim,
+                    p.core.id,
+                    p.entity_type(),
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(p.core.id);
             }
             keep
         });
-        self.common
-            .falling
-            .retain(|f| keep_row(f.id, f.position, &mut self.common.persist.transient));
-        self.common
-            .rockets
-            .retain(|r| keep_row(r.id, r.position, &mut self.common.persist.transient));
-        self.common
-            .tridents
-            .retain(|t| keep_row(t.id, t.position, &mut self.common.persist.transient));
-        self.common
-            .tnts
-            .retain(|t| keep_row(t.id, t.position, &mut self.common.persist.transient));
-        self.common.resident_entities.general.rows.retain(|row| {
-            let keep = !leaving.contains(&row.id);
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            for f in self.common.entities.falling.iter() {
+                if gone(f.core.position) {
+                    crate::game::state_transcript::record_departure(
+                        dim,
+                        f.core.id,
+                        "minecraft:falling_block",
+                        Some("unloaded_to_chunk"),
+                    );
+                }
+            }
+        }
+        self.common.entities.falling.retain(|f| {
+            keep_row(
+                f.core.id,
+                f.core.position,
+                &mut self.common.persist.transient,
+            )
+        });
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            for r in self.common.entities.rockets.iter() {
+                if gone(r.core.position) {
+                    crate::game::state_transcript::record_departure(
+                        dim,
+                        r.core.id,
+                        "minecraft:firework_rocket",
+                        Some("unloaded_to_chunk"),
+                    );
+                }
+            }
+        }
+        self.common.entities.rockets.retain(|r| {
+            keep_row(
+                r.core.id,
+                r.core.position,
+                &mut self.common.persist.transient,
+            )
+        });
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            for t in self.common.entities.tridents.iter() {
+                if gone(t.core.position) {
+                    crate::game::state_transcript::record_departure(
+                        dim,
+                        t.core.id,
+                        "minecraft:trident",
+                        Some("unloaded_to_chunk"),
+                    );
+                }
+            }
+        }
+        self.common.entities.tridents.retain(|t| {
+            keep_row(
+                t.core.id,
+                t.core.position,
+                &mut self.common.persist.transient,
+            )
+        });
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            for t in self.common.entities.tnts.iter() {
+                if gone(t.core.position) {
+                    crate::game::state_transcript::record_departure(
+                        dim,
+                        t.core.id,
+                        "minecraft:tnt",
+                        Some("unloaded_to_chunk"),
+                    );
+                }
+            }
+        }
+        self.common.entities.tnts.retain(|t| {
+            keep_row(
+                t.core.id,
+                t.core.position,
+                &mut self.common.persist.transient,
+            )
+        });
+        self.common.entities.general.rows.retain(|row| {
+            let keep = !leaving.contains(&row.core.id);
             if !keep {
-                removed.push(row.id);
+                crate::game::record_departure!(
+                    dim,
+                    row.core.id,
+                    sunrise_gameplay_common::game::entity::Entity::native_type(row).as_ref(),
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(row.core.id);
             }
             keep
         });
@@ -232,5 +406,120 @@ impl crate::game::ServerGame<'_> {
         for id in removed {
             self.forget_entity(id);
         }
+    }
+
+    #[inline(always)]
+    fn evict_refused_admission_objects(
+        &mut self,
+        leaving: &HashSet<u32>,
+        ridden_roots: &HashSet<u32>,
+        removed: &mut Vec<u32>,
+    ) {
+        self.common.persist.retain_off_level_payloads(|id, _| {
+            let keep = !leaving.contains(id);
+            if !keep {
+                removed.push(*id);
+            }
+            keep
+        });
+        if !self.common.persist.off_level.is_empty() {
+            // Rejected boats and carts have no section and survive only while ridden.
+            let ridden: HashSet<u32> = self
+                .mob_objects()
+                .filter_map(|m| m.extra.mount)
+                .chain(
+                    self.common
+                        .entities
+                        .general
+                        .rows
+                        .iter()
+                        .filter(|row| !leaving.contains(&row.core.id))
+                        .filter_map(|row| row.mount),
+                )
+                .chain(ridden_roots.iter().copied())
+                .collect();
+            self.common.persist.retain_off_level_payloads(|id, object| {
+                let keep = object.as_mob().is_some() || ridden.contains(id);
+                if !keep {
+                    removed.push(*id);
+                }
+                keep
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod departure_order_tests {
+    use super::*;
+    use crate::game::native_entity_refs::tests::with_resident_game;
+    use sunrise_gameplay_common::game::boats_common::Boat;
+
+    #[test]
+    #[ignore = "daily"]
+    fn refused_vehicle_eviction_uses_only_surviving_riders() {
+        with_resident_game(|game| {
+            let mob_type = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mut setup = |x| {
+                let at = Vec3::new(x, 64.0, 0.5);
+                let boat = game.take_entity_id();
+                let rider = game.take_entity_id();
+                game.retain_refused_admission(
+                    boat,
+                    OffLevel::Boat(Boat::new(boat, "oak".into(), at, 0.0)),
+                );
+                let mut mob = Mob::new(rider, mob_type.clone(), at, 0.0);
+                mob.extra.mount = Some(boat);
+                game.common.entities.mobs.push(mob);
+                (boat, rider)
+            };
+            let (leaving, leaving_rider) = setup(0.5);
+            let (staying, staying_rider) = setup(32.5);
+            let orphan = game.take_entity_id();
+            game.retain_refused_admission(
+                orphan,
+                OffLevel::Boat(Boat::new(orphan, "oak".into(), Vec3::ZERO, 0.0)),
+            );
+            game.common
+                .persist
+                .unknown
+                .insert((0, 0), vec![Tag::Int(1)]);
+            game.common
+                .persist
+                .unknown
+                .insert((2, 0), vec![Tag::Int(2)]);
+            for id in [leaving, leaving_rider, staying, orphan] {
+                game.common.persist.uuids.insert(id, [0, 0, 0, id as i32]);
+            }
+
+            game.remove_unloading_entities(&HashSet::from([(0, 0)]));
+
+            assert_eq!(
+                game.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .map(|mob| mob.core.id)
+                    .collect::<Vec<_>>(),
+                [staying_rider]
+            );
+            assert_eq!(
+                game.common
+                    .persist
+                    .off_level
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [staying]
+            );
+            for id in [leaving, leaving_rider, orphan] {
+                assert!(!game.common.persist.uuids.contains_key(&id));
+            }
+            assert!(game.common.persist.uuids.contains_key(&staying));
+            assert_eq!(
+                game.common.persist.unknown,
+                HashMap::from([((2, 0), vec![Tag::Int(2)])])
+            );
+        });
     }
 }

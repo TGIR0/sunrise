@@ -49,7 +49,7 @@ pub(crate) fn game<'a>(
         crate::game::profile_resolver,
     )
     .unwrap();
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
     game.build_registries();
     game.set_allow_commands(true);
     game.world
@@ -74,7 +74,11 @@ pub(crate) fn portal_on(game: &mut sunrise_gameplay::game::ServerGame<'_>, floor
 }
 
 pub(crate) fn spawned(game: &sunrise_gameplay::game::ServerGame<'_>) -> Vec<String> {
-    game.mobs.iter().map(|m| m.kind.id.clone()).collect()
+    game.entities
+        .mobs
+        .iter()
+        .map(|m| m.kind.id.clone())
+        .collect()
 }
 
 /// `BlockState.isValidSpawn` is "sturdy top face and `getLightEmission() < 14`"

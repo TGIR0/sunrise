@@ -1,26 +1,37 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
+#[cfg(test)]
 use mod_api::ExplosionStart;
+#[cfg(test)]
 use sunrise_core::geometry::Vec3;
+#[cfg(test)]
 use sunrise_core::position::BlockPos;
+#[cfg(test)]
 use sunrise_game_data::text::Text;
+#[cfg(test)]
 use sunrise_gameplay::game::server_side::explosion::{
     BlockInteraction, ExplicitBlastSource, ExplosionCause, ExplosionSource,
 };
-use sunrise_items::items::ItemStack;
-use sunrise_world::registry::BlockStateId;
 #[cfg(test)]
+use sunrise_items::items::ItemStack;
+#[cfg(test)]
+use sunrise_world::registry::BlockStateId;
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod tests {
 
+    #[cfg(test)]
     use sunrise_core::random::RandomSource;
+    #[cfg(test)]
     use sunrise_gameplay::game::server_side::explosion::tests::exploded_positions_stepwise;
 
+    #[cfg(test)]
     use super::*;
 
     #[test]
     #[ignore = "daily"]
     fn rays_reusing_their_last_block_explode_what_each_step_did() {
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let registry = &game.pack.assets.registry;
         let states: Vec<BlockStateId> = [
             "minecraft:stone",
@@ -48,7 +59,7 @@ pub(crate) mod tests {
         let center = [8.3, 64.6, 7.9];
         for (radius, resists) in [(4.0, None), (6.0, None), (4.0, Some(([8, 64, 8], 1200.0)))] {
             game.world.random.set_seed(7);
-            let expected = exploded_positions_stepwise(&mut game, center, radius, resists);
+            let expected = exploded_positions_stepwise(game, center, radius, resists);
             game.world.random.set_seed(7);
             let start = ExplosionStart::from(mod_api::__private::built::ExplosionStart {
                 dimension: mod_api::DimensionKey::OVERWORLD,
@@ -101,7 +112,8 @@ mod shulker_lock_drop_tests {
     #[ignore = "daily"]
     fn destruction_captures_the_external_shulker_lock_before_removal() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.block_ticks
@@ -179,7 +191,7 @@ mod shulker_lock_drop_tests {
                     Some(&Tag::String("Box".into()))
                 );
             }
-            let start = game.dropped.len();
+            let start = game.entities.dropped.len();
             match route {
                 "command" => {
                     assert!(game.run_command(&format!("setblock {x} 200 {z} air destroy")))
@@ -206,7 +218,7 @@ mod shulker_lock_drop_tests {
                 "actual external source was removed"
             );
             let item_id = format!("minecraft:{kind}");
-            let drops: Vec<_> = game.dropped[start..]
+            let drops: Vec<_> = game.entities.dropped[start..]
                 .iter()
                 .filter(|d| *d.stack.item == item_id)
                 .collect();
@@ -273,15 +285,15 @@ mod explicit_source_tests {
             for mode in 0..5 {
                 let nested = mode == 4;
                 game.server.combat.0 = Default::default();
-                game.mobs.clear();
-                game.orbs.clear();
-                game.dropped.clear();
-                game.player =
-                    Some(PlayerMotion::new(game.motion, Vec3::new(10.5, 64.0, 8.5)).unwrap());
+                game.entities.mobs.clear();
+                game.entities.orbs.clear();
+                game.entities.dropped.clear();
+                game.player = Some(PlayerMotion::new(game.motion, Vec3::new(10.5, 64.0, 8.5)));
                 let kind = game.res.mob_types().get("minecraft:husk").unwrap().clone();
                 let species = kind.species;
                 if mode == 2 || nested {
-                    game.mobs
+                    game.entities
+                        .mobs
                         .push(Mob::new(43, kind, Vec3::new(40.0, 64.0, 40.0), 0.0));
                 }
                 // An enclosing blast must not leak its owner into an explicit source.
@@ -401,6 +413,8 @@ mod explicit_source_tests {
 #[cfg(test)]
 #[path = "tests/explosion_mob_source_tests.rs"]
 mod explosion_mob_source_tests;
+#[cfg(test)]
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
 
+#[cfg(test)]
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;

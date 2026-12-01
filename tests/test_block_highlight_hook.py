@@ -70,11 +70,12 @@ impl Extra {
     }
 }
 
-struct Mob { id: u32, extra: Extra }
+struct Core { id: u32 }
+struct Mob { core: Core, extra: Extra }
 struct MobIndex;
 impl MobIndex {
     fn find_ref(&self, mobs: &[Mob], id: u32) -> Option<usize> {
-        mobs.iter().position(|m| m.id == id)
+        mobs.iter().position(|m| m.core.id == id)
     }
 }
 
@@ -86,9 +87,11 @@ struct DetachedPlayerHud {
 struct ChatUi { hide_gui: bool }
 struct ClientState { chat_ui: ChatUi }
 
+struct EntityStore { mobs: Vec<Mob> }
+
 struct CommonGame {
     world: World,
-    mobs: Vec<Mob>,
+    entities: EntityStore,
     mob_index: MobIndex,
     spectator_mode: bool,
     local_held: Option<ItemStack>,
@@ -157,7 +160,7 @@ fn base_game() -> ClientGame {
     ClientGame {
         common: CommonGame {
             world: World,
-            mobs: Vec::new(),
+            entities: EntityStore { mobs: Vec::new() },
             mob_index: MobIndex,
             spectator_mode: false,
             local_held: None,

@@ -35,8 +35,14 @@ fn saved_heights(save: &SaveDir, x: i32, z: i32) -> Option<Option<Vec<u32>>> {
         _ => None,
     })
 }
-fn resources() -> Option<(crate::assets::Assets, Arc<Biomes>)> {
-    let root = PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES")?);
+fn resources() -> (crate::assets::Assets, Arc<Biomes>) {
+    let root = crate::prepared_test_root::prepared_root(&[&[
+        "sunrise-resources.json",
+        "facts.json",
+        "block-tags.json",
+        "assets",
+        "data/minecraft/worldgen/biome",
+    ]]);
     let assets = crate::assets::Assets::load(&root).expect("assets");
     let biomes = Arc::new(
         Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
@@ -44,7 +50,7 @@ fn resources() -> Option<(crate::assets::Assets, Arc<Biomes>)> {
         ))
         .expect("biomes"),
     );
-    Some((assets, biomes))
+    (assets, biomes)
 }
 fn folder(name: &str, assets: &crate::assets::Assets) -> (PathBuf, SaveDir) {
     let dir = std::env::temp_dir().join(format!("sunrise-h077-{name}-{}", std::process::id()));
@@ -75,10 +81,15 @@ fn hook(save: &SaveDir, at: (i32, i32), owner: &Arc<Owner>) {
 /// The real `save_later` path writes the calculated heights, and only for
 /// the chunk the lookup has them for.
 #[test]
+#[ignore = "daily"]
 fn save_later_writes_the_calculated_heights_of_a_hooked_folder() {
-    let Some((assets, biomes)) = resources() else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::calculated_blending_save_tests::save_later_writes_the_calculated_heights_of_a_hooked_folder",
+    ) {
         return;
-    };
+    }
+
+    let (assets, biomes) = resources();
     let (dir, save) = folder("later", &assets);
     let owner = Arc::new(Owner(calculated(-4, 20)));
     hook(&save, (12, 0), &owner);
@@ -99,10 +110,15 @@ fn save_later_writes_the_calculated_heights_of_a_hooked_folder() {
 /// keeps the snapshot taken at the request (a lookup at encoding would
 /// find nothing).
 #[test]
+#[ignore = "daily"]
 fn a_queued_record_keeps_its_snapshot_after_the_owner_is_dropped() {
-    let Some((assets, biomes)) = resources() else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::calculated_blending_save_tests::a_queued_record_keeps_its_snapshot_after_the_owner_is_dropped",
+    ) {
         return;
-    };
+    }
+
+    let (assets, biomes) = resources();
     let (dir, save) = folder("owner", &assets);
     let owner = Arc::new(Owner(calculated(-4, 20)));
     hook(&save, (12, 0), &owner);
@@ -143,10 +159,15 @@ fn a_queued_record_keeps_its_snapshot_after_the_owner_is_dropped() {
 /// lookup whose section range differs from the saved record: the raw
 /// compound stays.
 #[test]
+#[ignore = "daily"]
 fn an_unhooked_folder_or_another_section_range_keeps_the_raw_compound() {
-    let Some((assets, biomes)) = resources() else {
+    if !crate::fresh_process::in_fresh_test_process(
+        "save::calculated_blending_save_tests::an_unhooked_folder_or_another_section_range_keeps_the_raw_compound",
+    ) {
         return;
-    };
+    }
+
+    let (assets, biomes) = resources();
     let (dir, nether) = folder("nether", &assets);
     let owner = Arc::new(Owner(calculated(-4, 20)));
     nether

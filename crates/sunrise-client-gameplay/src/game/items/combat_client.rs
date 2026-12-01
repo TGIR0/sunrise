@@ -44,11 +44,12 @@ impl ClientGame<'_> {
             })
         } else {
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id as u32)
+                .find(|m| m.core.id == id as u32)
                 .map(|m| {
-                    let (at, v) = (m.position, m.velocity);
+                    let (at, v) = (m.core.position, m.core.velocity);
                     ([at.x, at.y, at.z], [v.x, v.y, v.z])
                 })
         };

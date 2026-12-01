@@ -14,6 +14,20 @@ pub trait EntityDataBackend {
     /// to convert them to UTF-8.
     fn entity_tags(&self, entity: EntityRef) -> Option<EntityTags<'_>>;
 }
+/// The handles' client reads of the `entity_data` area, reached through [`Backend`].
+// hidden: the client-read backend of the entity_data area, reached through Backend; not a mod surface.
+#[doc(hidden)]
+#[sunrise_mod_api_macros::host_area]
+pub trait EntityDataClientBackend {
+    /// Side: client.
+    /// Saves the client replica as `Entity.saveWithoutId` does, without the root `id`.
+    /// This is not a copy of server NBT: it uses the replica's own state and defaults
+    /// for data the server never synced. Saved passengers have their own `id` and
+    /// follow the same nesting rules as [`EntityRef::nbt`].
+    /// Returns `None` for a stale or unmaterialised entity, a player, a dragon part,
+    /// or a fishing hook. Does not assign a UUID or send a packet.
+    fn entity_client_nbt(&self, entity: EntityRef) -> Option<Compound>;
+}
 /// The handles' writes of the `entity_data` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
 #[doc(hidden)]
@@ -28,11 +42,12 @@ pub trait EntityDataBackendMut {
     /// Merges `nbt` into the entity's data and loads the entity from it, as `/data merge
     /// entity` does (`EntityDataAccessor.setData`): true when it changed. False for a player
     /// (vanilla refuses them too), a kind Sunrise cannot reload yet (end crystals, the dragon
-    /// and its parts, cushions, ominous item spawners, area effect clouds, fishing hooks, leash
-    /// knots and general entity rows), data nested too deep, or data that changes nothing. An
+    /// and its parts, cushions, ominous item spawners, fishing hooks, leash knots and general
+    /// entity rows), data nested too deep, or data that changes nothing. An
     /// arrow, spectral arrow or trident reloads as `AbstractArrow.readAdditionalSaveData` reads
     /// it (`life`, `inGround`, `pickup`, ...); other projectiles take only their position,
-    /// motion, rotation and flags. API 386.
+    /// motion, rotation and flags. A resident area effect cloud reloads its saved fields in
+    /// place, keeping its id, UUID, victims and tick. API 386.
     fn entity_merge_nbt(&mut self, entity: EntityRef, nbt: Compound) -> bool;
     /// Side: server.
     /// Adds tag `tag` (`Entity.addTag`): false when it has it already, holds

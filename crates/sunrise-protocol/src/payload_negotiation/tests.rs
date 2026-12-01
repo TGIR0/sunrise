@@ -13,8 +13,10 @@ fn idle_and_explicit_barrier() {
     let mut n = Negotiation::new(Manifest::default());
     assert_eq!(n.initial(), None);
     assert_eq!(n.accepted(), None);
+    assert!(!n.peer_negotiated());
     n.finish_without_offer().unwrap();
     assert_eq!(n.accepted(), Some([].as_slice()));
+    assert!(!n.peer_negotiated());
     let mut n = Negotiation::new(manifest(false, "v", Flow::ToClient));
     assert!(matches!(
         n.finish_without_offer(),
@@ -23,6 +25,7 @@ fn idle_and_explicit_barrier() {
             ..
         })
     ));
+    assert!(!n.peer_negotiated());
 }
 #[test]
 fn crossed_queries_and_frozen_offer() {
@@ -31,9 +34,13 @@ fn crossed_queries_and_frozen_offer() {
     let mut b = Negotiation::new(m);
     let ao = a.receive(b.initial().unwrap()).unwrap().unwrap();
     let bo = b.receive(a.initial().unwrap()).unwrap().unwrap();
+    assert!(!a.peer_negotiated());
+    assert!(!b.peer_negotiated());
     assert_eq!(a.receive(Control::Query).unwrap(), None);
     assert_eq!(a.receive(bo.clone()).unwrap(), None);
     assert_eq!(b.receive(ao).unwrap(), None);
+    assert!(a.peer_negotiated());
+    assert!(b.peer_negotiated());
     assert_eq!(a.accepted().unwrap().len(), 2);
     assert_eq!(a.receive(bo), Err(Error::UnexpectedOffer));
 }

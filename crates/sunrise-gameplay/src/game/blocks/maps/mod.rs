@@ -571,6 +571,7 @@ impl ServerGame<'_> {
         if now % 10 == 0 && host.hub.here(g) {
             let framed: Vec<(i32, Framed, bool)> = self
                 .common
+                .entities
                 .item_frames
                 .iter()
                 // ServerEntity.sendChanges: only a framed MapItem (a filled
@@ -923,7 +924,7 @@ use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
 #[cfg(test)]
 pub(in crate::game) mod native_read_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(in crate::game) mod save_tests;
 
 #[cfg(test)]

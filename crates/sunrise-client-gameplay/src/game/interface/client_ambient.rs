@@ -27,7 +27,7 @@ impl ClientGame<'_> {
         let following = self.client.remote.is_some();
         let mut events = Vec::new();
         let random = self.client.particles.0.level_random();
-        for m in self.common.mobs.iter_mut().filter(|m| !m.removed) {
+        for m in self.common.entities.mobs.iter_mut().filter(|m| !m.removed) {
             ambient::client_ai_step(m, &mut events);
             ambient::client_particles(m, random, &mut events);
             if following && m.species() == sunrise_sim::mobs::Species::Wither {
@@ -99,28 +99,34 @@ impl ClientGame<'_> {
         // IronGolem.canSpawnSprintParticle replaces the sprinting test: one
         // tick in five while it moves at all, in water or not, drawn from the
         // golem's own random as its client copy's Entity.baseTick does.
-        for (i, m) in self.common.mobs.iter_mut().enumerate() {
+        for (i, m) in self.common.entities.mobs.iter_mut().enumerate() {
             if &*m.kind.id != "minecraft:iron_golem" {
                 continue;
             }
-            let movement = m.position.subtract(m.previous);
+            let movement = m.core.position.subtract(m.previous);
             let moving =
                 movement.x * movement.x + movement.z * movement.z > f64::from(2.5000003E-7_f32);
             if moving && m.random.next_int_bound(5).unwrap_or(1) == 0 {
-                runners.push((m.position, movement, None, f64::from(m.width()), Some(i)));
+                runners.push((
+                    m.core.position,
+                    movement,
+                    None,
+                    f64::from(m.width()),
+                    Some(i),
+                ));
             }
         }
-        for (i, m) in self.common.mobs.iter().enumerate() {
+        for (i, m) in self.common.entities.mobs.iter().enumerate() {
             // Another player's fluids aren't known here: none where they stand.
             let feet = [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ];
             if &*m.kind.id == "minecraft:iron_golem" {
                 continue;
             }
-            let movement = m.position.subtract(m.previous);
+            let movement = m.core.position.subtract(m.previous);
             if m.extra.sprinting
                 && !m.extra.crouching
                 && m.alive()
@@ -133,7 +139,7 @@ impl ClientGame<'_> {
                     .fluid_level
                     == 0
             {
-                runners.push((m.position, movement, None, f64::from(0.6f32), Some(i)));
+                runners.push((m.core.position, movement, None, f64::from(0.6f32), Some(i)));
             }
         }
         for (position, movement, support, width, mob) in runners {
@@ -142,7 +148,7 @@ impl ClientGame<'_> {
                 // the particles' random alone. The window's player has none of
                 // its own here; the particles' random stands in for it.
                 let r = match mob {
-                    Some(i) => &mut game.mobs.get_mut(i)?.random,
+                    Some(i) => &mut game.entities.mobs.get_mut(i)?.random,
                     None => game.client.particles.0.random(),
                 };
                 Some((r.next_double(), r.next_double()))
@@ -161,7 +167,7 @@ impl ClientGame<'_> {
         let Some([x, y, z]) = self.entity_position(entity) else {
             return false;
         };
-        let Some([vx, vy, vz]) = self.entity_velocity(entity) else {
+        let Some([vx, vy, vz]) = self.entity_delta_movement(entity) else {
             return false;
         };
         let Some([min, max]) = self.entity_bounding_box(entity) else {
@@ -176,9 +182,10 @@ impl ClientGame<'_> {
                 .map(|p| [p.x, p.y, p.z]),
             Target::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(|m| m.ground.supporting_block)
                 .map(|p| [p.x, p.y, p.z]),
             _ => None,
@@ -198,7 +205,7 @@ impl ClientGame<'_> {
                         &mut game
                             .common
                             .mob_index
-                            .get_mut(&mut game.common.mobs, id)?
+                            .get_mut(&mut game.common.entities.mobs, id)?
                             .random
                     }
                     None => game.client.particles.0.random(),
@@ -304,7 +311,7 @@ impl ClientGame<'_> {
                 invisible,
             );
         }
-        for m in self.common.mobs.iter() {
+        for m in self.common.entities.mobs.iter() {
             // A mob with no effects swirls nothing: skipped before its size
             // is worked out, which every mob in a crowded world would pay
             // for (#14053).
@@ -325,7 +332,7 @@ impl ClientGame<'_> {
                 swirl(
                     &mut self.client.particles.0,
                     &level,
-                    m.position,
+                    m.core.position,
                     size,
                     &list,
                     false,
@@ -337,7 +344,7 @@ impl ClientGame<'_> {
                 swirl(
                     &mut self.client.particles.0,
                     &level,
-                    m.position,
+                    m.core.position,
                     size,
                     list,
                     ambient,
@@ -399,7 +406,7 @@ mod sprint_handle_tests {
             remote.logged_in = true;
             remote.entity_id = 7;
             remote.profile = 42;
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));

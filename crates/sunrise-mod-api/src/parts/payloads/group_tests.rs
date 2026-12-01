@@ -3,8 +3,8 @@
 use super::*;
 use crate::{
     Backend, BackendMut, ChunkRef, DimensionKey, EntityReadError, EntityRef, Host, IPayloadContext,
-    LevelReadError, LevelRef, PayloadAccepted, PayloadBytes, PayloadSendError, PayloadToken,
-    PlayerRef, Players, ServerHost, ToClient, Wire, WorldEpoch,
+    LevelReadError, LevelRef, PAYLOAD_BUNDLE_LIMIT, PayloadAccepted, PayloadBundle, PayloadBytes,
+    PayloadSendError, PayloadToken, PlayerRef, Players, ServerHost, ToClient, Wire, WorldEpoch,
 };
 use core::ops::ControlFlow;
 use std::collections::HashMap;
@@ -45,6 +45,7 @@ struct Double {
     /// Players whose send is refused, as one who left after the list was read.
     refused: Vec<PlayerRef>,
     sent: Vec<(u32, Vec<u8>)>,
+    sent_bundles: Vec<(u32, Vec<(String, Vec<u8>)>)>,
 }
 
 impl Host for Double {
@@ -152,6 +153,58 @@ impl crate::prelude::PayloadsBackendMut for Double {
         self.sent.push((player.entity().id(), bytes.0));
         Ok(PayloadAccepted::Queued)
     }
+    fn player_send_bundled_payloads(
+        &mut self,
+        player: PlayerRef,
+        bundle: &PayloadBundle,
+    ) -> Result<PayloadAccepted, PayloadSendError> {
+        let entries = self.validate_bundle(bundle)?;
+        if self.refused.contains(&player) {
+            return Err(PayloadSendError::StaleEpoch);
+        }
+        self.sent_bundles.push((player.entity().id(), entries));
+        Ok(PayloadAccepted::Queued)
+    }
+}
+impl Double {
+    fn validate_bundle(
+        &self,
+        bundle: &PayloadBundle,
+    ) -> Result<Vec<(String, Vec<u8>)>, PayloadSendError> {
+        let raw = mod_vocab::__private::game::bundled_payloads(bundle);
+        if raw.len() > PAYLOAD_BUNDLE_LIMIT {
+            return Err(PayloadSendError::BundleTooLarge {
+                count: raw.len() as u64,
+                limit: PAYLOAD_BUNDLE_LIMIT as u64,
+            });
+        }
+        let mut entries = Vec::with_capacity(raw.len());
+        for (id, bytes, token) in raw {
+            if let Some(token) = token {
+                self.table.check_token(token)?;
+            }
+            if self.table.drop_counters(&id.0).is_some() {
+                return Err(PayloadSendError::DroppableInBundle(id.clone()));
+            }
+            entries.push((id.0.clone(), bytes.to_vec()));
+        }
+        Ok(entries)
+    }
+    fn deliver_bundle_entries(
+        &mut self,
+        players: &[PlayerRef],
+        entries: &[(String, Vec<u8>)],
+    ) -> u32 {
+        let mut accepted = 0u32;
+        for &player in players {
+            if !self.refused.contains(&player) {
+                self.sent_bundles
+                    .push((player.entity().id(), entries.to_vec()));
+                accepted += 1;
+            }
+        }
+        accepted
+    }
 }
 crate::impl_backend_mut_areas!(Double, except(payloads));
 impl crate::prelude::PayloadsServerHost for Double {
@@ -174,6 +227,15 @@ impl crate::prelude::PayloadsServerHost for Double {
                 .is_ok()
             })
             .count() as u32
+    }
+    fn send_bundled_payloads(
+        &mut self,
+        players: &[PlayerRef],
+        bundle: &PayloadBundle,
+    ) -> Result<u32, PayloadSendError> {
+        assert!(!self.tracking_unavailable, "tried delivery after a refusal");
+        let entries = self.validate_bundle(bundle)?;
+        Ok(self.deliver_bundle_entries(players, &entries))
     }
 }
 
@@ -223,6 +285,7 @@ fn setup() -> (Double, ToClient<Counter>, ToClient<Counter>) {
         tracking_unavailable: false,
         refused: Vec::new(),
         sent: Vec::new(),
+        sent_bundles: Vec::new(),
     };
     (double, down, forged)
 }
@@ -396,4 +459,264 @@ fn an_empty_tracking_view_is_a_successful_send_to_zero_players() {
         Ok(0)
     );
     assert!(host.sent.is_empty());
+}
+
+fn bundle_recipients(host: &Double) -> Vec<u32> {
+    host.sent_bundles.iter().map(|(id, _)| *id).collect()
+}
+
+#[test]
+fn payload_bundle_reaches_every_target_and_reuses_staged_entries() {
+    let (mut host, down, _) = setup();
+    let mut bundle = PayloadBundle::new();
+    bundle
+        .push(&down, &Counter { counter: 7 })
+        .unwrap()
+        .push_raw(&PayloadId("test:raw".into()), PayloadBytes(vec![9, 10]))
+        .push(&down, &Counter { counter: 8 })
+        .unwrap();
+    assert_eq!(bundle.len(), 3);
+    assert!(!bundle.is_empty());
+    let expected = vec![
+        ("test:down".to_owned(), vec![7]),
+        ("test:raw".to_owned(), vec![9, 10]),
+        ("test:down".to_owned(), vec![8]),
+    ];
+
+    assert_eq!(
+        bundle.send(&mut host, player(2)),
+        Ok(PayloadAccepted::Queued)
+    );
+    assert_eq!(bundle_recipients(&host), [2]);
+    assert_eq!(host.sent_bundles[0].1, expected);
+    host.sent_bundles.clear();
+
+    // Arbitrary player slice via PayloadsServerHost::send_bundled_payloads.
+    assert_eq!(
+        crate::prelude::PayloadsServerHost::send_bundled_payloads(
+            &mut host,
+            &[player(1), player(3), player(1)],
+            &bundle,
+        ),
+        Ok(3)
+    );
+    assert_eq!(bundle_recipients(&host), [1, 3, 1]);
+    assert!(
+        host.sent_bundles
+            .iter()
+            .all(|(_, entries)| *entries == expected)
+    );
+    host.sent_bundles.clear();
+    assert_eq!(
+        crate::prelude::PayloadsServerHost::send_bundled_payloads(&mut host, &[], &bundle),
+        Ok(0)
+    );
+    assert!(host.sent_bundles.is_empty());
+
+    assert_eq!(bundle.send_to_all(&mut host), Ok(4));
+    assert_eq!(bundle_recipients(&host), [1, 2, 3, 4]);
+    assert!(
+        host.sent_bundles
+            .iter()
+            .all(|(_, entries)| *entries == expected)
+    );
+    host.sent_bundles.clear();
+
+    assert_eq!(bundle.send_in_level(&mut host, overworld()), Ok(3));
+    assert_eq!(bundle_recipients(&host), [1, 2, 3]);
+    host.sent_bundles.clear();
+
+    assert_eq!(
+        bundle.send_near(
+            &mut host,
+            overworld(),
+            [0.0, 64.0, 0.0],
+            5.5,
+            Some(player(1)),
+        ),
+        Ok(1)
+    );
+    assert_eq!(bundle_recipients(&host), [2]);
+    host.sent_bundles.clear();
+
+    let chunk = ChunkRef::new(overworld(), [0, 0]);
+    assert_eq!(bundle.send_tracking_chunk(&mut host, chunk), Ok(2));
+    assert_eq!(bundle_recipients(&host), [2, 4]);
+    host.sent_bundles.clear();
+
+    let entity = |id| EntityRef::new(WorldEpoch::new(1), id);
+    assert_eq!(
+        bundle.send_tracking_entity(&mut host, entity(9), false),
+        Ok(3)
+    );
+    assert_eq!(bundle_recipients(&host), [1, 2, 3]);
+    host.sent_bundles.clear();
+
+    assert_eq!(
+        bundle.send_tracking_entity(&mut host, entity(2), true),
+        Ok(3)
+    );
+    assert_eq!(bundle_recipients(&host), [1, 3, 2]);
+    assert!(
+        host.sent_bundles
+            .iter()
+            .all(|(_, entries)| *entries == expected)
+    );
+}
+
+#[test]
+fn payload_bundle_allows_empty_and_refuses_over_limit_or_stale_token_before_lookup() {
+    let (mut host, down, stale) = setup();
+    let empty = PayloadBundle::new();
+    assert_eq!(empty.len(), 0);
+    assert!(empty.is_empty());
+    assert_eq!(
+        empty.send(&mut host, player(1)),
+        Ok(PayloadAccepted::Queued)
+    );
+    assert_eq!(host.sent_bundles, vec![(1, Vec::new())]);
+    host.sent_bundles.clear();
+    assert_eq!(empty.send_to_all(&mut host), Ok(4));
+    assert_eq!(bundle_recipients(&host), [1, 2, 3, 4]);
+    assert!(
+        host.sent_bundles
+            .iter()
+            .all(|(_, entries)| entries.is_empty())
+    );
+    host.sent_bundles.clear();
+
+    let chunk = ChunkRef::new(overworld(), [0, 0]);
+    let entity = EntityRef::new(WorldEpoch::new(1), 9);
+
+    // Pin 4097 and 4096 independently of PAYLOAD_BUNDLE_LIMIT.
+    let mut oversized = PayloadBundle::new();
+    let raw = PayloadId("test:raw".into());
+    for _ in 0..4097 {
+        oversized.push_raw(&raw, PayloadBytes(vec![1]));
+    }
+    let too_large = PayloadSendError::BundleTooLarge {
+        count: 4097,
+        limit: 4096,
+    };
+    assert_eq!(oversized.send(&mut host, player(1)).unwrap_err(), too_large);
+    assert_eq!(
+        crate::prelude::PayloadsServerHost::send_bundled_payloads(
+            &mut host,
+            &[player(1)],
+            &oversized,
+        )
+        .unwrap_err(),
+        too_large
+    );
+    assert_eq!(
+        crate::prelude::PayloadsServerHost::send_bundled_payloads(&mut host, &[], &oversized,)
+            .unwrap_err(),
+        too_large
+    );
+    assert_eq!(oversized.send_to_all(&mut host).unwrap_err(), too_large);
+    assert_eq!(
+        oversized.send_in_level(&mut host, overworld()).unwrap_err(),
+        too_large
+    );
+    assert_eq!(
+        oversized
+            .send_near(&mut host, overworld(), [0.0; 3], 9.0, None)
+            .unwrap_err(),
+        too_large
+    );
+    assert_eq!(
+        oversized.send_tracking_chunk(&mut host, chunk).unwrap_err(),
+        too_large
+    );
+    assert_eq!(
+        oversized
+            .send_tracking_entity(&mut host, entity, true)
+            .unwrap_err(),
+        too_large
+    );
+    assert!(host.sent_bundles.is_empty());
+
+    let mut with_stale = PayloadBundle::new();
+    with_stale.push(&down, &Counter { counter: 1 }).unwrap();
+    with_stale.push(&stale, &Counter { counter: 2 }).unwrap();
+    let stale_err = PayloadSendError::StaleToken(PayloadId("test:stale".into()));
+    assert_eq!(
+        with_stale.send(&mut host, player(1)).unwrap_err(),
+        stale_err
+    );
+    assert_eq!(
+        crate::prelude::PayloadsServerHost::send_bundled_payloads(
+            &mut host,
+            &[player(1)],
+            &with_stale,
+        )
+        .unwrap_err(),
+        stale_err
+    );
+    assert_eq!(with_stale.send_to_all(&mut host).unwrap_err(), stale_err);
+    assert_eq!(
+        with_stale
+            .send_in_level(&mut host, overworld())
+            .unwrap_err(),
+        stale_err
+    );
+    assert_eq!(
+        with_stale
+            .send_near(&mut host, overworld(), [0.0; 3], 9.0, None)
+            .unwrap_err(),
+        stale_err
+    );
+    assert_eq!(
+        with_stale
+            .send_tracking_chunk(&mut host, chunk)
+            .unwrap_err(),
+        stale_err
+    );
+    assert_eq!(
+        with_stale
+            .send_tracking_entity(&mut host, entity, true)
+            .unwrap_err(),
+        stale_err
+    );
+    assert!(host.sent_bundles.is_empty());
+}
+
+#[test]
+fn payload_bundle_skips_refused_players_and_reports_unavailable_tracking() {
+    let (mut host, down, _) = setup();
+    let mut bundle = PayloadBundle::new();
+    bundle.push(&down, &Counter { counter: 3 }).unwrap();
+
+    host.refused = vec![player(2), player(9)];
+    host.everyone.0.push(player(9));
+    assert_eq!(
+        bundle.send(&mut host, player(2)),
+        Err(PayloadSendError::StaleEpoch)
+    );
+    assert_eq!(bundle.send_to_all(&mut host), Ok(3));
+    assert_eq!(bundle_recipients(&host), [1, 3, 4]);
+    host.sent_bundles.clear();
+
+    let stale_level = LevelRef::new(WorldEpoch::new(2), DimensionKey::OVERWORLD);
+    assert_eq!(bundle.send_in_level(&mut host, stale_level), Ok(0));
+    assert_eq!(
+        bundle.send_near(&mut host, stale_level, [0.0; 3], 10.0, None),
+        Ok(0)
+    );
+    assert_eq!(
+        bundle.send_tracking_entity(&mut host, EntityRef::new(WorldEpoch::new(1), 77), true),
+        Ok(0)
+    );
+    assert!(host.sent_bundles.is_empty());
+
+    host.tracking_unavailable = true;
+    assert_eq!(
+        bundle.send_tracking_chunk(&mut host, ChunkRef::new(overworld(), [0, 0])),
+        Err(PayloadSendError::Unavailable)
+    );
+    assert_eq!(
+        bundle.send_tracking_entity(&mut host, player(2).entity(), true),
+        Err(PayloadSendError::Unavailable)
+    );
+    assert!(host.sent_bundles.is_empty());
 }

@@ -127,10 +127,6 @@ impl ClientGame<'_> {
         let Some(options) = self.received_particle(&p.particle, p.pos) else {
             return;
         };
-        // Combat feel Legacy draws a hit as 1.8.9 did: no sweep, no damage hearts.
-        if self.pvp_hides_particle(options.ty) {
-            return;
-        }
         let Some(remote) = &mut self.client.remote else {
             return;
         };
@@ -228,14 +224,15 @@ impl ClientGame<'_> {
             NetworkPositionSource::Entity { id, y_offset } => {
                 let id = u32::try_from(*id).ok()?;
                 self.common
+                    .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                     .map(|m| {
                         [
-                            m.position.x,
-                            m.position.y + f64::from(*y_offset),
-                            m.position.z,
+                            m.core.position.x,
+                            m.core.position.y + f64::from(*y_offset),
+                            m.core.position.z,
                         ]
                     })
             }

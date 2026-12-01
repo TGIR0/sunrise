@@ -652,6 +652,49 @@ pub enum ItemModelNode {
         models: Vec<(String, ItemModelNode)>,
     },
 }
+
+impl ItemModelNode {
+    /// Whether this model node depends only on the stack's own components,
+    /// `bundle_selected`, display context, and immutable pack/registry tables
+    /// (never on entity owner, world/level state, time, or mod callbacks).
+    pub fn is_static(&self) -> bool {
+        match self {
+            Self::Empty | Self::BundleSelectedItem => true,
+            Self::Model(leaf) => leaf.tints.iter().all(TintSource::is_static),
+            Self::Composite { models, .. } => models.iter().all(Self::is_static),
+            Self::Condition {
+                property,
+                on_true,
+                on_false,
+                ..
+            } => property.is_static() && on_true.is_static() && on_false.is_static(),
+            Self::Select {
+                property,
+                cases,
+                fallback,
+                ..
+            } => {
+                property.is_static()
+                    && cases.iter().all(|c| c.model.is_static())
+                    && fallback.as_deref().is_none_or(Self::is_static)
+            }
+            Self::RangeDispatch {
+                property,
+                entries,
+                fallback,
+                ..
+            } => {
+                property.is_static()
+                    && entries.iter().all(|(_, m)| m.is_static())
+                    && fallback.as_deref().is_none_or(Self::is_static)
+            }
+            Self::Special { .. }
+            | Self::RegisteredSpecial { .. }
+            | Self::FluidContainer(_)
+            | Self::Registered { .. } => false,
+        }
+    }
+}
 /// One `when` value on a [`SwitchCase`]: canonical JSON for built-in properties, or a typed
 /// [`RegisteredSelectKey`] decoded by a registered select property's case decoder.
 #[derive(Clone, Debug)]
@@ -935,6 +978,12 @@ pub enum TintSource {
     Registered(RegisteredTintSource),
 }
 impl TintSource {
+    /// Whether this tint source depends only on the item's own components and
+    /// immutable pack tables (never on entity owner, world state, or a mod callback).
+    pub fn is_static(&self) -> bool {
+        !matches!(self, Self::Team(_) | Self::Registered(_))
+    }
+
     fn decode_with(v: &Value, decoders: &ItemModelDecoders<'_>) -> Result<Self> {
         let m = object(v)?;
         let kind = ident(required(m, "type")?)?;
@@ -1001,6 +1050,26 @@ pub enum ConditionProperty {
     Component(Value),
 }
 impl ConditionProperty {
+    /// Whether this condition reads only the stack's own components and immutable
+    /// pack/registry tables (never owner, world, input, or mod callbacks).
+    pub fn is_static(&self) -> bool {
+        match self {
+            Self::CustomModelData(_)
+            | Self::Broken
+            | Self::Damaged
+            | Self::HasComponent { .. }
+            | Self::BundleHasSelectedItem
+            | Self::Component(_) => true,
+            Self::Custom(_)
+            | Self::UsingItem
+            | Self::FishingRodCast
+            | Self::Selected
+            | Self::Carried
+            | Self::ExtendedView
+            | Self::KeybindDown(_)
+            | Self::ViewEntity => false,
+        }
+    }
     fn decode(m: &Map<String, Value>) -> Result<Self> {
         Ok(match ident(required(m, "property")?)?.as_str() {
             "minecraft:custom_model_data" => {
@@ -1047,6 +1116,23 @@ pub enum SelectProperty {
     Component(String),
 }
 impl SelectProperty {
+    /// Whether this select property reads only the stack's own components and display
+    /// context (never owner, level, wall-clock time, or mod callbacks).
+    pub fn is_static(&self) -> bool {
+        match self {
+            Self::CustomModelData(_)
+            | Self::ChargeType
+            | Self::TrimMaterial
+            | Self::BlockState(_)
+            | Self::DisplayContext
+            | Self::Component(_) => true,
+            Self::Registered(_)
+            | Self::MainHand
+            | Self::LocalTime { .. }
+            | Self::ContextEntityType
+            | Self::ContextDimension => false,
+        }
+    }
     /// Decode a `minecraft:select` property, checking registered decoders ahead of built-ins.
     /// Returns `Ok(None)` only for an unregistered foreign property, which collapses to its
     /// fallback.
@@ -1203,6 +1289,23 @@ pub enum NumericProperty {
     },
 }
 impl NumericProperty {
+    /// Whether this range property reads only the stack's own components
+    /// (never owner, level, needle wobbler state, cooldown, or mod callbacks).
+    pub fn is_static(&self) -> bool {
+        match self {
+            Self::BundleFullness
+            | Self::Count { .. }
+            | Self::CustomModelData(_)
+            | Self::Damage { .. } => true,
+            Self::Registered(_)
+            | Self::Compass { .. }
+            | Self::Cooldown
+            | Self::CrossbowPull
+            | Self::Time { .. }
+            | Self::UseCycle(_)
+            | Self::UseDuration { .. } => false,
+        }
+    }
     /// Decode a `minecraft:range_dispatch` property, checking registered decoders ahead of
     /// built-ins. Returns `Ok(None)` only for an unregistered foreign property, which reads 0.
     fn decode_with(
@@ -1345,6 +1448,9 @@ pub struct GlobalPos {
 /// The living entity holding the item (`ItemOwner`).
 #[derive(Clone, Debug, Default)]
 pub struct OwnerState {
+    /// Network entity ID of the actual entity holding or displaying this item, if any.
+    /// `None` for ownerless previews (GUI slots, block entities, fake items).
+    pub entity_id: Option<u32>,
     pub position: [f64; 3],
     pub visual_rotation_y_degrees: f32,
     pub entity_type: String,
@@ -1638,6 +1744,38 @@ impl ItemModels {
     /// `ItemModelResolver.swapAnimationScale`.
     pub fn swap_animation_scale(&self, stack: &StackView) -> f32 {
         self.properties(stack).2
+    }
+    /// Whether the item model definition `model_id` is context-free
+    /// ([`ItemModelNode::is_static`]).
+    pub fn is_static_model(&self, model_id: &str) -> bool {
+        let definition = match model_id.split_once(':') {
+            Some((namespace, _)) if !namespace.is_empty() => self.definitions.get(model_id),
+            _ => identifier(model_id)
+                .ok()
+                .and_then(|k| self.definitions.get(&k)),
+        };
+        definition.is_some_and(|d| d.model.is_static())
+    }
+    /// Whether `item` (with optional `minecraft:item_model` component override) has a
+    /// context-free model tree whose layers depend only on the stack, `bundle_selected`,
+    /// display context, and immutable pack/registry tables.
+    pub fn is_static_item(&self, item: &str, model_override: Option<&str>) -> bool {
+        if let Some(id) = model_override {
+            return self.is_static_model(id);
+        }
+        let Some(Value::String(id)) = self
+            .prototypes
+            .get(item)
+            .and_then(|p| p.get("minecraft:item_model"))
+        else {
+            return false;
+        };
+        self.is_static_model(id)
+    }
+    /// Whether a plain stack of `item` (default components, zero damage) has a
+    /// context-free model tree.
+    pub fn is_static_plain_item(&self, item: &str) -> bool {
+        self.is_static_item(item, None)
     }
     /// The skull kind a `minecraft:head` model at the top of `item`'s default item model names
     /// (`minecraft:item_model`): how a native mod's skull item, whose block the game does not

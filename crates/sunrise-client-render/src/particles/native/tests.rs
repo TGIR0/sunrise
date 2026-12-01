@@ -640,7 +640,7 @@ fn typed_factory_initializes_each_admitted_request_before_tick_and_can_decline()
         "no-flag overload keeps the distance gate"
     );
     e.camera = [1.0, 64.0, 3.0];
-    e.level_random = LegacyRandom::new(1);
+    *e.level_random() = LegacyRandom::new(1);
     e.add_always_visible_with_level(&level, &options, [1.0, 64.0, 3.0], [0.125, 0.25, 0.75]);
     assert!(
         calls.lock().unwrap().is_empty(),

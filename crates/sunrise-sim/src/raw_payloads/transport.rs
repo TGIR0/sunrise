@@ -63,14 +63,26 @@ impl Transport {
             .as_ref()
             .and_then(|connection| connection.epoch())
     }
+    pub fn connection_type(&self) -> Option<mod_api::ConnectionType> {
+        self.connection
+            .as_ref()
+            .and_then(|connection| connection.connection_type())
+    }
     pub fn begin_configuration(&self) {
         if let Some(connection) = &self.connection {
             connection.begin_configuration();
         }
     }
     pub fn accept(&self, entries: &[Entry]) -> Result<(), String> {
+        self.accept_peer(entries, mod_api::ConnectionType::Sunrise)
+    }
+    pub fn accept_peer(
+        &self,
+        entries: &[Entry],
+        connection_type: mod_api::ConnectionType,
+    ) -> Result<(), String> {
         if let Some(connection) = &self.connection {
-            connection.accept(entries)?;
+            connection.accept_peer(entries, connection_type)?;
         }
         Ok(())
     }
@@ -96,7 +108,10 @@ impl Transport {
         publish: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         match &self.connection {
-            Some(connection) => connection.commit_play(connection.accept(&[])?, publish),
+            Some(connection) => connection.commit_play(
+                connection.accept_peer(&[], mod_api::ConnectionType::Other)?,
+                publish,
+            ),
             None => publish(),
         }
     }

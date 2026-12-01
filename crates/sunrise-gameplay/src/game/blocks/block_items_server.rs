@@ -84,11 +84,11 @@ impl ServerGame<'_> {
         replacement.or(stack)
     }
 
-    /// `PlayerRef::clone_item_stack`: [`Self::acting_clone_stack`] with `player` acting, in
-    /// the level in place. None on a client, for a stale or dead player, another level and an
-    /// unloaded position.
+    /// `PlayerRef::clone_item_stack`: `BlockState.getCloneItemStack` at `pos` for `player` on the
+    /// server (running the `clone_item_stack` block Part hook with `player`). None for a stale or
+    /// dead player, another level, or an unloaded position.
     pub(in crate::game) fn player_clone_item_stack(
-        &mut self,
+        &self,
         player: mod_api::PlayerRef,
         level: mod_api::LevelRef,
         pos: [i32; 3],
@@ -101,11 +101,19 @@ impl ServerGame<'_> {
         {
             return None;
         }
-        let mut answer = None;
-        self.native_as_player_handle(player, |game| {
-            answer = game.acting_clone_stack(pos, include_data);
-        });
-        answer
+        self.player_handle_turn(player, true)?;
+        let stack = self.clone_stack(pos, include_data);
+        let state = self.common.world.block(pos[0], pos[1], pos[2]);
+        let mut replacement = None;
+        self.native_clone_item_stack(
+            self.common.dim.level(),
+            sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]),
+            state,
+            include_data,
+            player,
+            &mut replacement,
+        );
+        replacement.or(stack)
     }
 
     /// `BlockItem.updateCustomBlockEntityTag` and `updateBlockEntityComponents`
@@ -116,14 +124,22 @@ impl ServerGame<'_> {
         self.common.pending.clear(pos);
         let state = self.common.world.block(pos[0], pos[1], pos[2]);
         self.sculk_place_entity(state);
+        let was_auto = self.command_block_auto(key);
         if let Some(custom_data_loaded) = self.apply_placed_item_common(pos, stack, game_master) {
             if custom_data_loaded {
                 self.notify_block_entity_load_additional(key);
+                // `CommandBlockEntity.loadAdditional` ends in `setAutomatic`: data that
+                // turns the block automatic schedules its first tick, as `/setblock` does.
+                self.command_block_loaded(key, was_auto);
             }
             self.side_update_spawner_display(key);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "command_block_placement_tests.rs"]
+mod command_block_placement_tests;
 
 use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt as _;
 

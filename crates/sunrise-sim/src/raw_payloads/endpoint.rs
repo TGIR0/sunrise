@@ -39,6 +39,20 @@ pub trait Admission: Send {
         body: Vec<u8>,
         id: &PayloadId,
     ) -> Result<Box<dyn PreparedSend>, PayloadSendError>;
+    /// Reserve a whole bundle of encoded packet bodies (opening delimiter, `bodies`, closing
+    /// delimiter) as one atomic publication. Only server play outputs support bundles.
+    fn prepare_bundle(
+        self: Box<Self>,
+        _delimiter: Vec<u8>,
+        bodies: Vec<(&PayloadId, Vec<u8>)>,
+    ) -> Result<Box<dyn PreparedSend>, PayloadSendError> {
+        let id = bodies
+            .into_iter()
+            .next()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| PayloadId("minecraft:bundle_delimiter".into()));
+        Err(PayloadSendError::WrongProtocol(id))
+    }
 }
 
 /// A reserved outgoing frame: publishing it is the only thing a reply can do.
@@ -131,6 +145,51 @@ impl Prepared {
                 Ok(())
             }
         }
+    }
+}
+
+/// A [`mod_api::PayloadBundle`] whose entry count (at most [`mod_api::PAYLOAD_BUNDLE_LIMIT`])
+/// and typed payload tokens have been validated once at the host send boundary.
+///
+/// [`Self::validate`] is its only constructor, so [`Endpoint::prepare_bundle`] and the host
+/// send paths never repeat input validation per recipient.
+pub struct ValidatedBundle<'a> {
+    entries: Vec<(&'a PayloadId, &'a [u8])>,
+}
+
+impl<'a> ValidatedBundle<'a> {
+    /// Validate `bundle`'s entry count, `Droppable` channel refusal, and all typed tokens once
+    /// against the installed payload table.
+    pub fn validate(bundle: &'a mod_api::PayloadBundle) -> Result<Self, PayloadSendError> {
+        let raw_entries = mod_api::__private::game::bundled_payloads(bundle);
+        if raw_entries.len() > mod_api::PAYLOAD_BUNDLE_LIMIT {
+            return Err(PayloadSendError::BundleTooLarge {
+                count: raw_entries.len() as u64,
+                limit: mod_api::PAYLOAD_BUNDLE_LIMIT as u64,
+            });
+        }
+        let installed = mod_api::__private::game::installed_payloads();
+        let mut entries = Vec::with_capacity(raw_entries.len());
+        for (id, bytes, token) in raw_entries {
+            if let Some(token) = token {
+                match installed.as_ref() {
+                    Some(table) => table.check_token(token)?,
+                    None => return Err(PayloadSendError::StaleToken(token.id.clone())),
+                }
+            }
+            if installed
+                .as_ref()
+                .is_some_and(|table| table.drop_counters(&id.0).is_some())
+            {
+                return Err(PayloadSendError::DroppableInBundle(id.clone()));
+            }
+            entries.push((id, bytes));
+        }
+        Ok(Self { entries })
+    }
+
+    pub fn entries(&self) -> &[(&'a PayloadId, &'a [u8])] {
+        &self.entries
     }
 }
 
@@ -259,6 +318,80 @@ impl Endpoint {
         preflight(admission.framing(), admission.capacity(), len, id)?;
         let body = encode(epoch.phase, self.side(), id, bytes);
         admission.prepare(body, id).map(Prepared::Frame)
+    }
+    /// Prepare a whole validated clientbound play bundle (`ClientboundBundlePacket`) atomically.
+    ///
+    /// Empty bundles are allowed; sends outside play return [`PayloadSendError::WrongProtocol`];
+    /// `Droppable` channels return [`PayloadSendError::DroppableInBundle`]. No partial bundle is
+    /// ever queued. Entry count and typed tokens were already checked by [`ValidatedBundle::validate`].
+    pub fn prepare_bundle(
+        &self,
+        epoch: &Arc<Epoch>,
+        bundle: &ValidatedBundle<'_>,
+    ) -> Result<Prepared, PayloadSendError> {
+        let entries = bundle.entries();
+        if !epoch.active() {
+            return Err(PayloadSendError::StaleEpoch);
+        }
+        #[cfg(any(test, feature = "test-payload-probe"))]
+        if let Some((id, _)) = entries.first() {
+            super::staging_probe::capture(&id.0, self);
+        }
+        let first_id = entries
+            .first()
+            .map(|&(id, _)| id.clone())
+            .unwrap_or_else(|| PayloadId("minecraft:bundle_delimiter".into()));
+        if epoch.phase != Phase::Play {
+            return Err(PayloadSendError::WrongProtocol(first_id));
+        }
+        if self.side() != Side::Server {
+            return Err(PayloadSendError::WrongDirection(first_id));
+        }
+        let raw_limit = sunrise_protocol::packets::custom_payload::CLIENTBOUND_LIMIT;
+        for &(id, bytes) in entries {
+            epoch.can_send(id)?;
+            if epoch.peer.local.has_droppable() && epoch.peer.local.droppable(&id.0).is_some() {
+                return Err(PayloadSendError::DroppableInBundle(id.clone()));
+            }
+            if epoch.peer.local.is_raw(&id.0) && bytes.len() > raw_limit {
+                return Err(PayloadSendError::PayloadTooLarge {
+                    id: id.clone(),
+                    size: bytes.len() as u64,
+                    limit: raw_limit as u64,
+                });
+            }
+        }
+        let admission = self.output.admit(epoch.phase, &first_id)?;
+        let framing = admission.framing();
+        let capacity = admission.capacity();
+        let delimiter = sunrise_protocol::packets::play::Clientbound::BundleDelimiter(
+            sunrise_protocol::packets::Empty,
+        )
+        .encode();
+        let mut total_len = delimiter
+            .len()
+            .checked_mul(2)
+            .ok_or(PayloadSendError::Backpressure)?;
+        for &(id, bytes) in entries {
+            let len = encoded_len(Phase::Play, Side::Server, id, bytes.len());
+            preflight(framing, capacity, len, id)?;
+            total_len = total_len
+                .checked_add(len)
+                .ok_or(PayloadSendError::Backpressure)?;
+        }
+        if total_len > capacity {
+            return Err(PayloadSendError::Backpressure);
+        }
+        let mut encoded = Vec::with_capacity(entries.len());
+        for &(id, bytes) in entries {
+            encoded.push((
+                id,
+                encode(Phase::Play, Side::Server, id, PayloadBytes(bytes.to_vec())),
+            ));
+        }
+        admission
+            .prepare_bundle(delimiter, encoded)
+            .map(Prepared::Frame)
     }
     /// A `Droppable` send takes no reservation: it is bounded by its own queue. Frame limits
     /// still refuse here, so no waiting send can fail framing later.

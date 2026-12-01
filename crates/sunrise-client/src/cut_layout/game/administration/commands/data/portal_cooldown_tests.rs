@@ -75,7 +75,7 @@ pub(crate) fn run_a_mob_saves_its_live_portal_cooldown() {
     let expected = &witness.expected;
     with_game(|game| {
         // A player's tickets make the chunks around the origin entity-ticking.
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
         game.update_chunk_tickets();
         let initial = witness.inputs.initial_cooldown;
         let pig = game
@@ -97,13 +97,18 @@ pub(crate) fn run_a_mob_saves_its_live_portal_cooldown() {
         let Target::Mob(id) = pig else {
             panic!("{pig:?}")
         };
-        let i = game.mobs.iter().position(|m| m.id == id).unwrap();
+        let i = game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap();
         let saved = game.mob_tree_nbt(i);
         assert_eq!(
             saved.get("PortalCooldown"),
             Some(&Tag::Int(expected.after_chunk_reload))
         );
-        game.mobs.retain(|m| m.id != id);
+        game.entities.mobs.retain(|m| m.core.id != id);
         game.forget_entity(id);
         let reloaded = Target::Mob(game.load_mob(saved, None).unwrap());
         assert_eq!(

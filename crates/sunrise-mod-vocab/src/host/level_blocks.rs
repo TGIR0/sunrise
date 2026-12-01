@@ -36,6 +36,40 @@ pub trait LevelBlocksBackend {
         state: BlockState,
     ) -> Result<bool, LevelReadError>;
     /// Side: both.
+    /// Ask `Block.getStateForPlacement(BlockPlaceContext)` without placing the block.
+    /// The placement-state parts see `block`'s default state, as in a real placement.
+    /// A registered answer belonging to another block is returned as given; an unknown
+    /// answer falls back to the block's own rule, as in a real placement.
+    /// The context is taken as written, with no target or click re-resolution, except that a
+    /// `PlacementSource::Directional` context's `replace_clicked` is worked out from the block
+    /// at `hit_pos`, as `DirectionalPlaceContext.replacingClickedOnBlock()` is. Nothing is
+    /// written, notified or loaded. No additional survival, obstruction or permission check
+    /// from `BlockItem.place` runs.
+    /// Only the level in play is queried (on a client, the loaded local level). Returns
+    /// `Err(PlacementStateError::Stale)` for a stale handle or closed level, and
+    /// `Err(PlacementStateError::Unavailable)` for a parked level, an unavailable host or load
+    /// phase, or a state that the API cannot represent.
+    /// A directional question vanilla throws on is refused, not answered:
+    /// `Err(PlacementStateError::NoVerticalLook)` when the block's own rule reads the
+    /// placer's vertical look (pointed dripstone), and
+    /// `Err(PlacementStateError::ReplacingClickedCycle)` when the clicked block's
+    /// `canBeReplaced` asks `replacingClickedOnBlock` (a single slab or a snow layer clicked
+    /// with its own item), which is settled before any Part is asked. A Part's answer
+    /// replaces the block's rule, so a block whose Part answers is never `NoVerticalLook`.
+    ///
+    /// Returns `Ok(None)` for vanilla's `null`, a part's `Some(None)`, an unknown block
+    /// or item key, an unloaded or out-of-bounds destination, or a non-finite hit or
+    /// player rotation. `context.source` selects between player (`BlockPlaceContext`)
+    /// and directional (`DirectionalPlaceContext`) placement rules. `None` in
+    /// `context.item` means an empty hand.
+    #[game_method(native_level_state_for_placement)]
+    fn level_state_for_placement(
+        &self,
+        level: LevelRef,
+        block: BlockKey,
+        context: &PlacementContext,
+    ) -> Result<Option<BlockState>, PlacementStateError>;
+    /// Side: both.
     /// The fire odds of the supplied `state` at `pos`, asked from its side `face`, the one
     /// facing the fire or the air fire may take: `(ignite, burn)` as fire itself reads them
     /// (`FireBlock.getIgniteOdds` and `getBurnOdds`; NeoForge's
@@ -144,6 +178,18 @@ pub trait LevelBlocksBackend {
         level: LevelRef,
         pos: [i32; 3],
     ) -> Result<Option<u64>, LevelReadError>;
+    /// Side: both.
+    /// The appearance the block at `pos` presents to its neighbours' connected textures, or
+    /// `Ok(None)` when none is published, the position is unloaded or out of height. Errors as
+    /// `connection_group`. It is stored in the same per-position cell as the connection group,
+    /// so it is derived visual state, synced to Sunrise clients, never saved, and cleared when
+    /// the block at `pos` is replaced by a different block.
+    #[forward_api_output]
+    fn level_appearance(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<Option<Appearance>, LevelReadError>;
 }
 /// The handles' writes of the `level_blocks` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -234,38 +280,6 @@ pub trait LevelBlocksBackendMut {
         pos: [i32; 3],
         state: BlockState,
     ) -> Result<BlockState, LevelWriteError>;
-    /// Side: server.
-    /// Ask `Block.getStateForPlacement(BlockPlaceContext)` without placing the block.
-    /// The placement-state parts see `block`'s default state, as in a real placement.
-    /// A registered answer belonging to another block is returned as given; an unknown
-    /// answer falls back to the block's own rule, as in a real placement.
-    /// The context is taken as written, with no target or click re-resolution, except that a
-    /// `PlacementSource::Directional` context's `replace_clicked` is worked out from the block
-    /// at `hit_pos`, as `DirectionalPlaceContext.replacingClickedOnBlock()` is. Nothing is
-    /// written, notified or loaded. No additional survival, obstruction or permission check
-    /// from `BlockItem.place` runs.
-    /// Only the level in play is queried. Returns `Err(PlacementStateError::Stale)` for a
-    /// stale handle or closed level, and `Err(PlacementStateError::Unavailable)` for a parked
-    /// level, an unavailable host or load phase, or a state that the API cannot represent.
-    /// A directional question vanilla throws on is refused, not answered:
-    /// `Err(PlacementStateError::NoVerticalLook)` when the block's own rule reads the
-    /// placer's vertical look (pointed dripstone), and
-    /// `Err(PlacementStateError::ReplacingClickedCycle)` when the clicked block's
-    /// `canBeReplaced` asks `replacingClickedOnBlock` (a single slab or a snow layer clicked
-    /// with its own item), which is settled before any Part is asked. A Part's answer
-    /// replaces the block's rule, so a block whose Part answers is never `NoVerticalLook`.
-    ///
-    /// Returns `Ok(None)` for vanilla's `null`, a part's `Some(None)`, an unknown block
-    /// or item key, an unloaded or out-of-bounds destination, or a non-finite hit or
-    /// player rotation. `context.source` selects between player (`BlockPlaceContext`)
-    /// and directional (`DirectionalPlaceContext`) placement rules. `None` in
-    /// `context.item` means an empty hand.
-    fn level_state_for_placement(
-        &mut self,
-        level: LevelRef,
-        block: BlockKey,
-        context: &PlacementContext,
-    ) -> Result<Option<BlockState>, PlacementStateError>;
     /// Side: server.
     /// Write `state` at `pos` as a placement does and run `Block.setPlacedBy` for it, with no
     /// player: a bed places its head, a door its upper half, a tall plant its top. The write
@@ -408,5 +422,31 @@ pub trait LevelBlocksBackendMut {
         level: LevelRef,
         pos: [i32; 3],
         group: Option<u64>,
+    ) -> Result<bool, LevelWriteError>;
+    /// Side: server.
+    /// Set or clear the appearance the block at `pos` presents to its neighbours (`None` clears).
+    /// A connected-texture rule that reads a neighbour at `pos` reads `appearance.state` in
+    /// place of the neighbour's own state when a side of `pos` that faces the drawn block is in
+    /// `appearance.faces`: NeoForge's `BlockState.getAppearance`, with its directional part as
+    /// data. A copycat publishes its material this way.
+    ///
+    /// The appearance affects connected textures only: not culling, light, collision, selection
+    /// or the block's own model. It stays a known residual that one mask cannot express the
+    /// checks Create's copycat steps and panels also make on the neighbour's offset along the
+    /// facing axis.
+    ///
+    /// It follows the connection group's rules because it lives in the same cell: derived visual
+    /// state, never saved, synced to negotiated clients with the cell, cleared when the block is
+    /// replaced by a different block (a same-block state change keeps it), counted in the same
+    /// per-client cell limit, and part of open `Host` transactions. A change remeshes the cell's
+    /// section and its borders. Returns `Ok(true)` if the stored appearance changed, and
+    /// `Ok(false)` as `set_connection_group` does, or when the state is not a known block state.
+    /// Errors as `set_connection_group`.
+    #[forward_api_inputs]
+    fn level_set_appearance(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        appearance: Option<Appearance>,
     ) -> Result<bool, LevelWriteError>;
 }

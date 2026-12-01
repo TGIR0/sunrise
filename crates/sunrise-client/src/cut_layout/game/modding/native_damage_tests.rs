@@ -84,9 +84,10 @@ fn brainless_villager_wakes_before_damage_listeners() {
                 .get("minecraft:villager")
                 .unwrap()
                 .clone();
-            game.mobs
+            game.entities
+                .mobs
                 .push(Mob::new(id, kind, Vec3::new(3.5, 100.0, 4.5), 0.0));
-            let mob = game.mobs.last_mut().unwrap();
+            let mob = game.entities.mobs.last_mut().unwrap();
             let job = [2, 100, 4];
             let meeting = [3, 100, 4];
             mob.extra.bed = Some(SLEEPING_BED);
@@ -105,7 +106,7 @@ fn brainless_villager_wakes_before_damage_listeners() {
                 "damage @e[type=villager,limit=1] 2 minecraft:generic at 2.5 100 4.5"
             ));
             assert_eq!(&*heard.lock().unwrap(), &["pre", "post"]);
-            let mob = game.mobs.last_mut().unwrap();
+            let mob = game.entities.mobs.last_mut().unwrap();
             assert_eq!(mob.health, 18.0);
             assert!(!villager::sleeping(mob));
             assert!(villager::ext(mob).unwrap().brain.is_none());
@@ -349,9 +350,9 @@ fn a_hit_on_the_dragon_fires_pre_and_post() {
     let heard = heard(|game| {
         let mut dragon = Dragon::new(Vec3::ZERO, 0.0, 0);
         dragon.id = 225009;
-        game.dragon.replace(dragon);
+        game.entities.dragon.replace(dragon);
         let _ = game.hit_special(SPECIAL, 6.0, true, DamageKind::Generic, None);
-        assert_eq!(game.dragon.as_ref().unwrap().health, 194.0);
+        assert_eq!(game.entities.dragon.as_ref().unwrap().health, 194.0);
     });
     assert_eq!(heard.pre, [(225009, 6.0, 6.0, 0.0)]);
     assert_eq!(heard.post, [(225009, 6.0)]);
@@ -382,11 +383,11 @@ fn mob_and_dragon_post_records_fresh_hit_decision() {
         assert_eq!(pig.health, 6.0);
         let mut dragon = Dragon::new(Vec3::ZERO, 0.0, 0);
         dragon.id = 225015;
-        game.dragon.replace(dragon);
+        game.entities.dragon.replace(dragon);
         for amount in [2.0, 4.0, 3.0] {
             let _ = game.hit_special(SPECIAL, amount, true, DamageKind::Generic, None);
         }
-        assert_eq!(game.dragon.as_ref().unwrap().health, 196.0);
+        assert_eq!(game.entities.dragon.as_ref().unwrap().health, 196.0);
     });
     assert_eq!(
         heard.post,
@@ -404,7 +405,7 @@ fn mob_and_dragon_post_records_fresh_hit_decision() {
 }
 
 fn survival_player(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32) {
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
     bind_local_player(game, id, u128::from(id));
     game.set_game_mode(GameMode::Survival);
 }
@@ -495,13 +496,13 @@ fn post_fires_once_for_a_killing_blow_on_a_mob() {
                 .chunks
                 .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
             let pig = mob(game, 225016, "minecraft:pig");
-            game.mobs.push(pig);
+            game.entities.mobs.push(pig);
             let victim = game.entity(225016).unwrap();
             assert_eq!(
                 victim.hurt(game, "minecraft:generic", 100.0, None, None),
                 Some(true),
             );
-            assert_eq!(game.mobs[0].health, 0.0);
+            assert_eq!(game.entities.mobs[0].health, 0.0);
             assert_eq!(log.lock().unwrap().post, [(225016, 100.0)]);
             game.tick_creature_entities().unwrap();
             assert_eq!(log.lock().unwrap().post, [(225016, 100.0)]);
@@ -590,7 +591,7 @@ impl Hooks for DeathProbe {
         if event.kind == "minecraft:dolphin" && event.source.damage_type == "minecraft:dry_out" {
             *self.0.dry_out_velocity.lock().unwrap() = host
                 .entity(event.entity)
-                .and_then(|entity| entity.velocity(host));
+                .and_then(|entity| entity.delta_movement(host));
         }
         if self.0.cancel.load(std::sync::atomic::Ordering::Relaxed) {
             if self.0.revive.load(std::sync::atomic::Ordering::Relaxed) {
@@ -624,7 +625,7 @@ fn killing_blow(cancel: bool) -> (Vec<(&'static str, i64)>, f32) {
                 .chunks
                 .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
             let pig = mob(game, 225017, "minecraft:pig");
-            game.mobs.push(pig);
+            game.entities.mobs.push(pig);
             let victim = game.entity(225017).unwrap();
             assert_eq!(
                 victim.hurt(game, "minecraft:magic", 100.0, None, None),
@@ -632,7 +633,13 @@ fn killing_blow(cancel: bool) -> (Vec<(&'static str, i64)>, f32) {
             );
             game.tick_creature_entities().unwrap();
             game.tick_creature_entities().unwrap();
-            health = game.mobs.iter().find(|m| m.id == 225017).unwrap().health;
+            health = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == 225017)
+                .unwrap()
+                .health;
         });
     });
     let heard = std::mem::take(&mut *probe.heard.lock().unwrap());
@@ -766,7 +773,7 @@ fn a_sweep_finishes_its_lethal_hit_before_the_next_hit() {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
-            let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+            let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
             player.entity_id = 7;
             game.player = Some(player);
             game.common.inventory[game.common.selected] =
@@ -774,8 +781,8 @@ fn a_sweep_finishes_its_lethal_hit_before_the_next_hit() {
             let mut first = mob(game, 225031, "minecraft:pig");
             first.health = 0.5;
             let second = mob(game, 225032, "minecraft:pig");
-            game.mobs.push(first);
-            game.mobs.push(second);
+            game.entities.mobs.push(first);
+            game.entities.mobs.push(second);
             let area = sunrise_core::geometry::Aabb::new(
                 Vec3::new(-1.0, -1.0, -1.0),
                 Vec3::new(1.0, 2.0, 2.0),
@@ -834,15 +841,15 @@ fn projectile_killing_hit_posts_before_its_follow_up() {
             let center = Vec3::new(4.5, 80.0, 4.5);
             let (direct, blast) = (225034, 225035);
             let mut target = mob(game, direct, "minecraft:pig");
-            target.position = center;
+            target.core.position = center;
             target.health = 0.5;
-            game.mobs.push(target);
+            game.entities.mobs.push(target);
             let mut bystander = mob(game, blast, "minecraft:pig");
-            bystander.position = center.add_vector(Vec3::new(1.5, 0.0, 0.0));
-            game.mobs.push(bystander);
+            bystander.core.position = center.add_vector(Vec3::new(1.5, 0.0, 0.0));
+            game.entities.mobs.push(bystander);
             let mut shot =
                 Projectile::new(ProjectileKind::LargeFireball { power: 1 }, center, None);
-            shot.id = 225036;
+            shot.core.id = 225036;
             game.projectile_hit(
                 &shot,
                 Hit::Entity {
@@ -897,7 +904,7 @@ fn mounted_fall_posts_before_the_next_rider() {
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
             let (horse, _packets) = guest_horse_at_start_of_fall(game);
-            game.mobs[0].health = 0.5;
+            game.entities.mobs[0].health = 0.5;
             let rider = game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                 g.health = 0.5;
                 g.entity_id
@@ -935,8 +942,8 @@ fn mounted_fall_posts_before_the_next_rider() {
                 "the horse settles its own hurt before calling causeFallDamage on its rider",
             );
             assert_eq!(game.server.lan.as_ref().unwrap().hub.guests[0].health, 5.0);
-            assert_eq!(game.mobs[0].health, 5.0);
-            assert_eq!(game.mobs[0].fall_distance, 0.0);
+            assert_eq!(game.entities.mobs[0].health, 5.0);
+            assert_eq!(game.entities.mobs[0].fall_distance, 0.0);
         });
     });
 }
@@ -959,8 +966,8 @@ fn splash_water_finishes_a_lethal_hit_before_the_next_target() {
             let mut first = mob(game, 225041, "minecraft:blaze");
             first.health = 0.5;
             let second = mob(game, 225042, "minecraft:blaze");
-            game.mobs.push(first);
-            game.mobs.push(second);
+            game.entities.mobs.push(first);
+            game.entities.mobs.push(second);
             let water = ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:water");
             game.affect_entities_around(&water, Vec3::ZERO, false);
             assert_eq!(
@@ -997,7 +1004,7 @@ fn squid_finishes_the_lethal_hit_its_subclass_reports_false() {
                 .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
             let mut squid = mob(game, 225045, "minecraft:squid");
             squid.health = 0.5;
-            game.mobs.push(squid);
+            game.entities.mobs.push(squid);
             assert!(!game.mob_hits_mob(225045, 1.0, Damage::of(DamageKind::Magic)));
             assert_eq!(
                 *trace.heard.lock().unwrap(),
@@ -1060,8 +1067,8 @@ fn a_death_listener_without_post_runs_before_the_next_hurt() {
             let mut squid = mob(game, 225046, "minecraft:squid");
             squid.health = 0.5;
             let pig = mob(game, 225047, "minecraft:pig");
-            game.mobs.push(squid);
-            game.mobs.push(pig);
+            game.entities.mobs.push(squid);
+            game.entities.mobs.push(pig);
             let source = Damage::of(DamageKind::Magic);
             // The squid can return false after its superclass accepted the hit.
             assert!(!game.mob_hits_mob(225046, 1.0, source));
@@ -1097,17 +1104,16 @@ fn a_falling_block_finishes_each_hit_before_the_next_victim() {
             let at = Vec3::new(0.5, 64.0, 0.5);
             let mut first = mob(game, 225048, "minecraft:pig");
             first.health = 0.5;
-            first.position = at;
+            first.core.position = at;
             let mut second = mob(game, 225049, "minecraft:pig");
-            second.position = at;
-            game.mobs.push(first);
-            game.mobs.push(second);
+            second.core.position = at;
+            game.entities.mobs.push(first);
+            game.entities.mobs.push(second);
             let mut anvil = sunrise_gameplay_common::game::FallingBlock {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
-                join: Default::default(),
-                id: 225050,
+                core: sunrise_sim::entity_core::EntityCore::new(225050, at, Vec3::ZERO),
                 blocks_building: true,
                 state: game
                     .pack
@@ -1116,9 +1122,7 @@ fn a_falling_block_finishes_each_hit_before_the_next_victim() {
                     .default_state("minecraft:anvil")
                     .unwrap(),
                 start_pos: BlockPos::containing(at),
-                position: at,
                 previous: at,
-                velocity: Vec3::ZERO,
                 age: 1,
                 no_gravity: false,
                 portal: Default::default(),
@@ -1274,21 +1278,21 @@ fn borrowed_pufferfish_posts_before_poison_and_the_next_sting() {
             );
             // Same chunk/section, in the order the contact query visits them.
             let mut puffer = mob(game, fish, "minecraft:pufferfish");
-            puffer.position = Vec3::new(1.5, 80.0, 1.5);
+            puffer.core.position = Vec3::new(1.5, 80.0, 1.5);
             puffer.extra.size = 2;
             puffer.no_ai = true;
             puffer.no_gravity = true;
             let age = puffer.age;
-            game.mobs.push(puffer);
+            game.entities.mobs.push(puffer);
             for (id, x) in [(first, 1.25), (second, 1.75)] {
                 let mut pig = mob(game, id, "minecraft:pig");
-                pig.position = Vec3::new(x, 80.0, 1.5);
+                pig.core.position = Vec3::new(x, 80.0, 1.5);
                 pig.no_ai = true;
                 pig.no_gravity = true;
                 if id == first {
                     pig.health = 0.5;
                 }
-                game.mobs.push(pig);
+                game.entities.mobs.push(pig);
             }
 
             game.tick_creature_entities().unwrap();
@@ -1305,9 +1309,19 @@ fn borrowed_pufferfish_posts_before_poison_and_the_next_sting() {
                     FishTickPost(vec![(120, 0)])
                 ]
             );
-            let revived = game.mobs.iter().find(|m| m.id == first).unwrap();
+            let revived = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == first)
+                .unwrap();
             assert!(revived.alive(), "the death veto revived the first victim");
-            let puffer = game.mobs.iter().find(|m| m.id == fish).unwrap();
+            let puffer = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == fish)
+                .unwrap();
             assert_eq!(
                 puffer.age,
                 age + 1,
@@ -1440,7 +1454,7 @@ fn borrowed_bee_posts_at_both_server_ai_hurts() {
                 .unwrap();
             game.world.set(1, 80, 1, water).unwrap();
             let mut body = mob(game, id, "minecraft:bee");
-            body.position = Vec3::new(1.5, 80.0, 1.5);
+            body.core.position = Vec3::new(1.5, 80.0, 1.5);
             body.health = 0.5;
             body.ai.goals.clear();
             body.ai.targets.clear();
@@ -1456,12 +1470,12 @@ fn borrowed_bee_posts_at_both_server_ai_hurts() {
                 bee.anger_end = game.world.game_time + 100;
                 body.set_target(departed);
             }
-            game.mobs.push(body);
+            game.entities.mobs.push(body);
             game.entity_section_joined(id, [1.5, 80.0, 1.5]);
 
             game.tick_creature_entities().unwrap();
 
-            let body = game.mobs.iter().find(|m| m.id == id).unwrap();
+            let body = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             let bee = bee::get(body).unwrap();
             use BeeAiMoment::*;
             if snapshot {
@@ -1532,8 +1546,8 @@ fn borrowed_base_tick_damage_settles_before_the_next_mob_tick() {
                     },
                 );
                 let mut second = mob(game, 225044, "minecraft:axolotl");
-                first.position = Vec3::new(1.0, 80.0, 1.0);
-                second.position = Vec3::new(3.0, 80.0, 1.0);
+                first.core.position = Vec3::new(1.0, 80.0, 1.0);
+                second.core.position = Vec3::new(3.0, 80.0, 1.0);
                 first.health = 0.5;
                 match hazard {
                     "burn" => first.fire_ticks = 20,
@@ -1547,10 +1561,10 @@ fn borrowed_base_tick_damage_settles_before_the_next_mob_tick() {
                             .default_state("minecraft:stone")
                             .unwrap();
                         game.world.set(1, 79, 1, stone).unwrap();
-                        first.position = Vec3::new(1.5, 80.0, 1.5);
+                        first.core.position = Vec3::new(1.5, 80.0, 1.5);
                         // Travel lands on stone before dry-out, with no gravity
                         // or AI speed to change the settled velocity again.
-                        first.velocity = Vec3::new(0.0, -0.1, 0.0);
+                        first.core.velocity = Vec3::new(0.0, -0.1, 0.0);
                         first.no_gravity = true;
                         first.attrs.speed = 0.0;
                         first.extra.counter = 1;
@@ -1558,8 +1572,8 @@ fn borrowed_base_tick_damage_settles_before_the_next_mob_tick() {
                     _ => first.air = -19,
                 }
                 second.air = -19;
-                game.mobs.push(first);
-                game.mobs.push(second);
+                game.entities.mobs.push(first);
+                game.entities.mobs.push(second);
                 game.tick_creature_entities().unwrap();
                 assert_eq!(
                     *trace.heard.lock().unwrap(),
@@ -1577,8 +1591,13 @@ fn borrowed_base_tick_damage_settles_before_the_next_mob_tick() {
                 );
                 if hazard == "dolphin dry-out" {
                     assert_eq!(*trace.dry_out_velocity.lock().unwrap(), Some([0.0; 3]));
-                    let dolphin = game.mobs.iter().find(|m| m.id == 225043).unwrap();
-                    assert_eq!(dolphin.velocity.y, 0.5, "one hop after death and Post");
+                    let dolphin = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == 225043)
+                        .unwrap();
+                    assert_eq!(dolphin.core.velocity.y, 0.5, "one hop after death and Post");
                     assert!(!dolphin.ground.on_ground);
                     assert_eq!(dolphin.extra.counter, 0, "dry-out ran only once");
                 }
@@ -1623,7 +1642,7 @@ fn borrowed_mod_effect_posts_before_the_next_action() {
         pig.health = 0.5;
         let effect = sunrise_level::brewing::effect("test:effect").unwrap().id;
         pig.add_effect(effect, 10, 4);
-        game.mobs.push(pig);
+        game.entities.mobs.push(pig);
 
         game.tick_creature_entities().unwrap();
 
@@ -1640,7 +1659,12 @@ fn borrowed_mod_effect_posts_before_the_next_action() {
             ]
         );
         assert_eq!(applied.load(Relaxed), 1);
-        let pig = game.mobs.iter().find(|m| m.id == 225046).unwrap();
+        let pig = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == 225046)
+            .unwrap();
         assert_eq!(pig.health, 4.0, "revived to 5, lost 2, healed once for 1");
         assert_eq!(
             sunrise_gameplay_common::game::creatures::source_damage_type(
@@ -1733,7 +1757,7 @@ fn guest_burning_hit_posts_before_the_void_hurt_in_the_same_tick() {
                 .chunks
                 .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
             let at = Vec3::new(1.0, game.world.below_world_y() - 1.0, 1.0);
-            let mut body = PlayerMotion::new(game.motion, at).unwrap();
+            let mut body = PlayerMotion::new(game.motion, at);
             body.fire_ticks = 20;
             game.server
                 .lan
@@ -1821,7 +1845,7 @@ impl Hooks for MobLandingProbe {
                 .unwrap()
                 .get(&"fall_distance".into())
                 .cloned();
-            let velocity = entity.velocity(host);
+            let velocity = entity.delta_movement(host);
             self.trace
                 .lock()
                 .unwrap()
@@ -1904,18 +1928,18 @@ fn borrowed_mob_landing_posts_before_the_travel_tail() {
                 .unwrap();
             game.world.set(1, 63, 1, block).unwrap();
             let mut pig = mob(game, id, "minecraft:pig");
-            pig.position = Vec3::new(1.5, 64.125, 1.5);
-            pig.velocity.y = -0.5;
+            pig.core.position = Vec3::new(1.5, 64.125, 1.5);
+            pig.core.velocity.y = -0.5;
             pig.fall_distance = 6.0;
             pig.health = 0.5;
             pig.ai.goals = Default::default();
             pig.ai.targets = Default::default();
-            game.mobs.push(pig);
+            game.entities.mobs.push(pig);
             game.entity_section_joined(id, [1.5, 64.125, 1.5]);
             let mut drying = mob(game, next_hit, "minecraft:axolotl");
-            drying.position = Vec3::new(3.5, 64.125, 1.5);
+            drying.core.position = Vec3::new(3.5, 64.125, 1.5);
             drying.air = -19;
-            game.mobs.push(drying);
+            game.entities.mobs.push(drying);
 
             game.tick_creature_entities().unwrap();
 
@@ -1939,10 +1963,10 @@ fn borrowed_mob_landing_posts_before_the_travel_tail() {
                 MobLandingMoment::NextHit,
             ]);
             assert_eq!(*trace.lock().unwrap(), expected);
-            let pig = &game.mobs[0];
-            assert_eq!(pig.position.y, 64.0);
+            let pig = &game.entities.mobs[0];
+            assert_eq!(pig.core.position.y, 64.0);
             assert_eq!(
-                pig.velocity.y,
+                pig.core.velocity.y,
                 -0.08 * f64::from(0.98_f32),
                 "one travel tail after the hurt"
             );
@@ -2083,10 +2107,10 @@ fn a_dolphin_goal_move_posts_before_the_next_goal() {
                     at,
                     0.0,
                 );
-                boat.velocity.x = 0.2;
-                game.riding = Some(boat.id);
-                game.boats.push(boat);
-                game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+                boat.core.velocity.x = 0.2;
+                game.riding = Some(boat.core.id);
+                game.entities.boats.push(boat);
+                game.player = Some(PlayerMotion::new(game.motion, at));
             }
 
             let kind = if target {
@@ -2095,8 +2119,8 @@ fn a_dolphin_goal_move_posts_before_the_next_goal() {
                 "minecraft:dolphin"
             };
             let mut mover = mob(game, id, kind);
-            mover.position = Vec3::new(1.5, 80.0, 1.5);
-            mover.velocity.y = -0.5;
+            mover.core.position = Vec3::new(1.5, 80.0, 1.5);
+            mover.core.velocity.y = -0.5;
             mover.fall_distance = 6.0;
             mover.health = 0.5;
             mover.ai.goals.clear();
@@ -2119,12 +2143,12 @@ fn a_dolphin_goal_move_posts_before_the_next_goal() {
                     target: false,
                 },
             );
-            game.mobs.push(mover);
+            game.entities.mobs.push(mover);
             game.entity_section_joined(id, [1.5, 80.0, 1.5]);
             if target {
                 let handle = game.mob(game.entity(id).unwrap()).unwrap();
                 assert!(handle.add_target_goal(game, 0, &mod_api::GoalSpec::BreathAir));
-                game.mobs[0].ai.targets.add(
+                game.entities.mobs[0].ai.targets.add(
                     1,
                     FollowingGoal {
                         trace: Arc::clone(&trace),
@@ -2253,7 +2277,7 @@ fn guest_landing_posts_before_its_ground_hit() {
             let landing = Vec3::new(15.5, 78.9375, 1.5);
             let start = Vec3::new(landing.x, landing.y + 0.25, landing.z);
             let next = [16.5, landing.y, landing.z];
-            let mut body = PlayerMotion::new(game.motion, start).unwrap();
+            let mut body = PlayerMotion::new(game.motion, start);
             body.fall_distance = 10.0;
             game.server
                 .lan
@@ -2357,7 +2381,7 @@ fn ordinary_guest_move_settles_fall_before_resuming() {
             game.world.set(1, 78, 1, honey).unwrap();
             let start = Vec3::new(1.5, 79.25, 1.5);
             let landing = Vec3::new(1.5, 78.9375, 1.5);
-            let mut body = PlayerMotion::new(game.motion, start).unwrap();
+            let mut body = PlayerMotion::new(game.motion, start);
             body.fall_distance = 10.0;
             game.server
                 .lan
@@ -2402,7 +2426,7 @@ fn ordinary_guest_move_settles_fall_before_resuming() {
 #[ignore = "daily"]
 fn player_pre_keeps_live_damage_when_resistance_does_not_record_a_reduction() {
     let heard = heard(|game| {
-        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
         player.entity_id = 225033;
         player.status.resistance = Some(4);
         game.player = Some(player);
@@ -2455,13 +2479,13 @@ fn a_game_built_level_has_every_damage_hook() {
 #[ignore = "daily"]
 fn player_melee_hit_preserves_the_attackers_position_and_direct_entity() {
     let heard = heard(|game| {
-        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
         player.entity_id = 225020;
         game.player = Some(player);
         game.set_game_mode(GameMode::Survival);
         let mut zombie = mob(game, 42, "minecraft:zombie");
-        zombie.position = Vec3::new(0.0, 0.0, -2.0);
-        game.mobs.push(zombie);
+        zombie.core.position = Vec3::new(0.0, 0.0, -2.0);
+        game.entities.mobs.push(zombie);
         assert!(game.hurt_player_from(
             8.0,
             Some([0.0, 0.0, -2.0]),
@@ -2512,22 +2536,28 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
         (Who::Mob(43), Some(Who::Mob(42)), true, 43, 42),
     ] {
         let heard = heard(|game| {
-            let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+            let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
             player.entity_id = 7;
             game.player = Some(player);
             game.set_game_mode(GameMode::Survival);
-            game.common.mobs.push(mob(game, 42, "minecraft:skeleton"));
-            game.mobs[0]
+            game.common
+                .entities
+                .mobs
+                .push(mob(game, 42, "minecraft:skeleton"));
+            game.entities.mobs[0]
                 .extra
                 .set_main_hand_stack(Some(ItemStack::new("minecraft:stone_sword", 1)));
             *game.held_mut() = Some(ItemStack::new("minecraft:stone_sword", 1));
             game.offhand = Some(ItemStack::new("minecraft:crossbow", 1));
-            game.common.mobs.push(mob(game, 43, "minecraft:pig"));
+            game.common
+                .entities
+                .mobs
+                .push(mob(game, 43, "minecraft:pig"));
             let mut dragon = Dragon::new(Vec3::ZERO, 0.0, 0);
             // Hover is a sitting phase and correctly shrugs off arrows.
             dragon.set_native_phase(mod_api::DragonPhase::HoldingPattern);
             dragon.id = 44;
-            game.dragon.replace(dragon);
+            game.entities.dragon.replace(dragon);
             let mut arrow = Projectile::new(
                 ProjectileKind::Arrow {
                     base_damage: 2.0,
@@ -2537,17 +2567,17 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
                 Vec3::new(0.0, 1.0, 0.5),
                 owner,
             );
-            arrow.id = 912;
+            arrow.core.id = 912;
             arrow.arrow.as_mut().unwrap().fired_from_weapon =
                 Some(ItemStack::new("minecraft:crossbow", 1));
-            arrow.velocity = Vec3::new(0.0, 0.0, -2.0);
+            arrow.core.velocity = Vec3::new(0.0, 0.0, -2.0);
             // Equipment changes after launch: only the saved crossbow belongs to the arrow.
             *game.held_mut() = Some(ItemStack::new("minecraft:iron_sword", 1));
-            game.mobs[0]
+            game.entities.mobs[0]
                 .extra
                 .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
             if gone {
-                game.mobs.retain(|m| m.id != 42);
+                game.entities.mobs.retain(|m| m.core.id != 42);
             }
             game.projectile_hit(
                 &arrow,
@@ -2568,12 +2598,28 @@ fn arrow_hits_name_the_projectile_on_players_mobs_and_the_dragon() {
                         assert!(health < 19.0, "ownerless arrows do not use the weapon rule");
                     }
                 }
-                Who::Mob(SPECIAL) => assert!(game.dragon.as_ref().unwrap().health < 200.0),
+                Who::Mob(SPECIAL) => assert!(game.entities.dragon.as_ref().unwrap().health < 200.0),
                 Who::Mob(_) => {
                     if owner.is_some() && !gone {
-                        assert_eq!(game.mobs.iter().find(|m| m.id == 43).unwrap().health, 9.0);
+                        assert_eq!(
+                            game.entities
+                                .mobs
+                                .iter()
+                                .find(|m| m.core.id == 43)
+                                .unwrap()
+                                .health,
+                            9.0
+                        );
                     } else {
-                        assert!(game.mobs.iter().find(|m| m.id == 43).unwrap().health < 9.0);
+                        assert!(
+                            game.entities
+                                .mobs
+                                .iter()
+                                .find(|m| m.core.id == 43)
+                                .unwrap()
+                                .health
+                                < 9.0
+                        );
                     }
                 }
             }
@@ -2634,7 +2680,10 @@ fn guest_projectile_uses_current_main_hand_or_none_after_departure() {
                         guest.inventory[3] = Some(ItemStack::new("minecraft:stone_sword", 1));
                     })
                     .unwrap();
-                game.common.mobs.push(mob(game, 43, "minecraft:pig"));
+                game.common
+                    .entities
+                    .mobs
+                    .push(mob(game, 43, "minecraft:pig"));
                 let mut arrow = Projectile::new(
                     ProjectileKind::Arrow {
                         base_damage: 2.0,
@@ -2644,11 +2693,11 @@ fn guest_projectile_uses_current_main_hand_or_none_after_departure() {
                     Vec3::new(0.0, 1.0, 0.5),
                     Some(Who::Player),
                 );
-                arrow.id = 912;
+                arrow.core.id = 912;
                 arrow.guest = Some(12);
                 arrow.arrow.as_mut().unwrap().fired_from_weapon =
                     Some(ItemStack::new("minecraft:crossbow", 1));
-                arrow.velocity = Vec3::new(0.0, 0.0, -2.0);
+                arrow.core.velocity = Vec3::new(0.0, 0.0, -2.0);
                 game.server
                     .lan
                     .as_mut()
@@ -2676,7 +2725,13 @@ fn guest_projectile_uses_current_main_hand_or_none_after_departure() {
                     },
                 )
                 .unwrap();
-                let health = game.mobs.iter().find(|m| m.id == 43).unwrap().health;
+                let health = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 43)
+                    .unwrap()
+                    .health;
                 if gone {
                     assert!(health < 9.0);
                 } else {
@@ -2730,7 +2785,7 @@ fn snapshot_crosses_the_real_damage_hook_with_reductions() {
 #[ignore = "daily"]
 fn a_player_blast_names_its_direct_entity_and_centre() {
     let heard = heard(|game| {
-        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
         player.entity_id = 225020;
         game.player = Some(player);
         game.set_game_mode(GameMode::Survival);
@@ -2740,7 +2795,8 @@ fn a_player_blast_names_its_direct_entity_and_centre() {
             .get("minecraft:creeper")
             .unwrap()
             .clone();
-        game.mobs
+        game.entities
+            .mobs
             .push(Mob::new(42, kind, Vec3::new(10.0, 0.0, 0.0), 0.0));
         game.server.combat.0.explosion_source = Some(42);
         let blast = sunrise_gameplay::game::server_side::explosion::ExplosionSource::default()
@@ -2784,10 +2840,12 @@ fn a_mob_blast_keeps_its_direct_entity_and_centre() {
             .get("minecraft:creeper")
             .unwrap()
             .clone();
-        game.mobs
+        game.entities
+            .mobs
             .push(Mob::new(42, kind, Vec3::new(10.0, 0.0, 0.0), 0.0));
         let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-        game.mobs
+        game.entities
+            .mobs
             .push(Mob::new(43, kind, Vec3::new(0.0, 0.0, 0.0), 0.0));
         game.server.combat.0.explosion_source = Some(42);
         let blast = sunrise_gameplay::game::server_side::explosion::ExplosionSource::default()
@@ -2798,7 +2856,12 @@ fn a_mob_blast_keeps_its_direct_entity_and_centre() {
             );
         game.explode(Some(42), [0.0, 0.0, 0.0], 3.0, blast).unwrap();
         game.server.combat.0.explosion_source = None;
-        assert!(game.mobs.iter().any(|m| m.id == 43 && m.health < 10.0));
+        assert!(
+            game.entities
+                .mobs
+                .iter()
+                .any(|m| m.core.id == 43 && m.health < 10.0)
+        );
     });
     assert_eq!(
         heard.sources,
@@ -2826,11 +2889,15 @@ fn lingering_and_splash_potions_name_themselves_as_the_direct_entity() {
     let cloud = heard(|game| {
         game.player = None;
         let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-        game.mobs.push(Mob::new(43, kind, Vec3::ZERO, 0.0));
+        game.entities.mobs.push(Mob::new(43, kind, Vec3::ZERO, 0.0));
         game.cloud_affect(
             Victim::Mob(43),
-            &[("instant_damage", 1, 0)],
-            (&[], &[], 1.0),
+            &[sunrise_level::effects::EffectInstance::new(
+                "instant_damage",
+                1,
+                0,
+            )],
+            1.0,
             [0.0, 0.0, 0.0],
             &sunrise_game_data::text::Text::literal("Cloud"),
             (Some(sunrise_sim::mobs::Who::Mob(50)), None),
@@ -2849,14 +2916,18 @@ fn lingering_and_splash_potions_name_themselves_as_the_direct_entity() {
     );
 
     let cloud_player = heard(|game| {
-        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
         player.entity_id = 225020;
         game.player = Some(player);
         game.set_game_mode(GameMode::Survival);
         game.cloud_affect(
             Victim::Player(sunrise_gameplay_common::game::dragon_common::FightWho::Host),
-            &[("instant_damage", 1, 0)],
-            (&[], &[], 1.0),
+            &[sunrise_level::effects::EffectInstance::new(
+                "instant_damage",
+                1,
+                0,
+            )],
+            1.0,
             [0.0, 0.0, 0.0],
             &sunrise_game_data::text::Text::literal("Cloud"),
             (Some(sunrise_sim::mobs::Who::Mob(50)), None),
@@ -2885,7 +2956,7 @@ fn lingering_and_splash_potions_name_themselves_as_the_direct_entity() {
     let splash = heard(|game| {
         game.player = None;
         let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-        game.mobs.push(Mob::new(43, kind, Vec3::ZERO, 0.0));
+        game.entities.mobs.push(Mob::new(43, kind, Vec3::ZERO, 0.0));
         let mut potion = ItemStack::new("minecraft:splash_potion", 1);
         potion.data_mut().potion = Some("minecraft:harming".into());
         let owner = game.potion_owner(Some(sunrise_sim::mobs::Who::Mob(50)));
@@ -2913,7 +2984,7 @@ fn lingering_and_splash_potions_name_themselves_as_the_direct_entity() {
     );
 
     let splash_player = heard(|game| {
-        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
         player.entity_id = 225020;
         game.player = Some(player);
         game.set_game_mode(GameMode::Survival);
@@ -2959,13 +3030,13 @@ fn damage_by_a_non_mob_cause_keeps_the_causing_entity() {
     use sunrise_gameplay_common::game::commands_common::Target;
 
     let heard = heard(|game| {
-        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
         player.entity_id = 225020;
         game.player = Some(player);
         game.set_game_mode(GameMode::Survival);
         let mut dragon = Dragon::new(Vec3::ZERO, 0.0, 0);
         dragon.id = 44;
-        game.dragon.replace(dragon);
+        game.entities.dragon.replace(dragon);
         assert!(game.hurt_target(
             Target::Player,
             2.0,
@@ -2996,7 +3067,7 @@ fn an_ownerless_wither_skull_has_no_causing_entity() {
     use sunrise_sim::projectiles::{Hit, Projectile, ProjectileKind};
 
     let heard = heard(|game| {
-        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+        let mut player = PlayerMotion::new(game.motion, Vec3::ZERO);
         player.entity_id = 225020;
         game.player = Some(player);
         game.set_game_mode(GameMode::Survival);
@@ -3007,7 +3078,7 @@ fn an_ownerless_wither_skull_has_no_causing_entity() {
             Vec3::ZERO,
             Some(Who::Mob(50)),
         );
-        skull.id = 913;
+        skull.core.id = 913;
         game.projectile_hit(
             &skull,
             Hit::Entity {

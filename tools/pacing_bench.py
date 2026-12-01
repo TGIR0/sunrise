@@ -111,9 +111,17 @@ def frame_line(row):
     """A `ticks` row as a line, spans with cpu after wall when it is under 90%: `slow frame 130.0 ms, cpu 18.0 ms: submit 110.0/1.0`."""
     spans = []
     for name, _depth, wall, cpu in row["spans"]:
-        if wall >= SPAN_MIN_MS:
-            spans.append(f"{name} {wall:.1f}/{cpu:.1f}" if cpu < wall * 0.9 else f"{name} {wall:.1f}")
-    return f"slow frame {row['wall_ms']:.1f} ms, cpu {row['cpu_ms']:.1f} ms: " + ", ".join(spans)
+        if wall < SPAN_MIN_MS:
+            continue
+        span = f"{name} {wall:.1f}"
+        if cpu is None:
+            span += " (CPU not measured)"
+        elif cpu < wall * 0.9:
+            span += f"/{cpu:.1f}"
+        spans.append(span)
+    cpu = row["cpu_ms"]
+    cpu_text = "not measured" if cpu is None else f"{cpu:.1f} ms"
+    return f"slow frame {row['wall_ms']:.1f} ms, cpu {cpu_text}: " + ", ".join(spans)
 
 
 def slowest_frames(reply, count, over_ms):

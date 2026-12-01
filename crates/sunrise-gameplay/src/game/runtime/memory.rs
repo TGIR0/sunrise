@@ -7,12 +7,20 @@ use crate::game::ServerGame;
 use std::collections::BTreeMap;
 use std::mem::size_of;
 use std::sync::Arc;
+use sunrise_gameplay_common::game::memory_common::{
+    Cached, ChunkSend, Entities, Generation, MemoryInputs, MemoryReport, Players, Queue,
+    ServerSide, TOP, TOP_PLAYERS, mb,
+};
+#[cfg(test)]
+use sunrise_gameplay_common::game::memory_common::{PendingMemory, shared, unattributed};
 use sunrise_level::chunk::Chunk;
 use sunrise_sim::lan::hub::Hub;
 #[cfg(test)]
 use sunrise_sim::server_perf::MemoryCost;
 
-pub(in crate::game) use sunrise_gameplay_common::game::memory_common::*;
+pub(in crate::game) use sunrise_gameplay_common::game::memory_common::{
+    MEMORY_EVERY_S, flatten_report,
+};
 
 pub(in crate::game::server_side) fn vec_bytes<T>(v: &Vec<T>) -> usize {
     v.capacity() * size_of::<T>()
@@ -41,14 +49,15 @@ pub(in crate::game::server_side) fn player_census(hub: &Hub) -> Players {
         let (packets, queued) = g.sender.queued();
         bytes += queued
             + set(g.sent_chunks.capacity())
-            + vec_bytes(&g.chunk_queue)
+            + g.pending_chunks.heap_bytes()
+            + vec_bytes(&g.recheck_chunks)
             + g.tracker.heap_bytes();
         rows.push((
             g.name.clone(),
             [
                 queued,
                 packets,
-                g.chunk_queue.len(),
+                g.pending_chunks.len() + g.recheck_chunks.len(),
                 g.sent_chunks.len(),
                 g.tracker.len(),
             ],
@@ -142,13 +151,13 @@ impl ServerGame<'_> {
             }
         };
         level(
-            &self.common.mobs,
+            &self.common.entities.mobs,
             [
-                self.common.dropped.len(),
-                self.common.orbs.len(),
-                self.common.creatures.projectiles.len(),
-                self.common.carts.len(),
-                self.common.boats.len(),
+                self.common.entities.dropped.len(),
+                self.common.entities.orbs.len(),
+                self.common.entities.projectiles.len(),
+                self.common.entities.carts.len(),
+                self.common.entities.boats.len(),
             ],
         );
         for dim in self.server.levels.0.parked_dims() {
@@ -213,7 +222,6 @@ impl ServerGame<'_> {
         MemoryInputs {
             render_distance: self.server.streaming.radius,
             client: None,
-            far: None,
         }
     }
 
@@ -326,7 +334,7 @@ pub(in crate::game) mod tests {
                 .get(&format!("minecraft:{kind}"))
                 .unwrap()
                 .clone();
-            game.mobs.push(Mob::new(
+            game.entities.mobs.push(Mob::new(
                 id,
                 kind,
                 sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5),

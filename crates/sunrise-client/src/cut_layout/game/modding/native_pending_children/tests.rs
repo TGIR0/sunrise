@@ -31,7 +31,7 @@ fn initial(game: &ServerGame<'_>, id: u32, breeding: bool) -> PendingMob {
         origin_reservation: None,
         dimension: game.dim,
         resources: game.res.clone(),
-        attributes: game.motion.attributes.clone(),
+        attributes: game.motion.attributes().clone(),
     }
 }
 
@@ -82,7 +82,7 @@ fn direct_edits_and_raii_drop_preserve_actual_mob_without_publishing() {
     with_game(|game| {
         let dim = game.dim.id();
         let before = (
-            game.mobs.len(),
+            game.entities.mobs.len(),
             game.common.persist.uuids.len(),
             game.entity_attachments.len(),
         );
@@ -98,7 +98,7 @@ fn direct_edits_and_raii_drop_preserve_actual_mob_without_publishing() {
                 action: 0,
                 children: &mut pending,
                 resources: game.res.clone(),
-                attributes: game.motion.attributes.clone(),
+                attributes: game.motion.attributes().clone(),
                 dimension: game.dim,
             };
             let mut list = MobSplitChildren::new(&mut list_backing);
@@ -139,7 +139,7 @@ fn direct_edits_and_raii_drop_preserve_actual_mob_without_publishing() {
                 .unwrap();
             assert_eq!(
                 (
-                    game.mobs.len(),
+                    game.entities.mobs.len(),
                     game.common.persist.uuids.len(),
                     game.entity_attachments.len()
                 ),
@@ -147,9 +147,9 @@ fn direct_edits_and_raii_drop_preserve_actual_mob_without_publishing() {
             );
         }
         assert_eq!(pending.len(), 3);
-        assert_eq!(pending[0].mob.id, 71);
+        assert_eq!(pending[0].mob.core.id, 71);
         assert_eq!(pending[0].mob.yaw, 90.0);
-        assert_eq!(pending[0].mob.position, Vec3::new(1.25, 65.0, -2.5));
+        assert_eq!(pending[0].mob.core.position, Vec3::new(1.25, 65.0, -2.5));
         assert!(pending[0].mob.is_baby());
         assert_eq!(pending[0].mob.extra.spawn_tags, ["test:kept"]);
         assert!(
@@ -160,7 +160,7 @@ fn direct_edits_and_raii_drop_preserve_actual_mob_without_publishing() {
                 .entries()
                 .any(|(_, name, _)| name == "NeverClone")
         );
-        assert_eq!(pending[1].mob.id, 73);
+        assert_eq!(pending[1].mob.core.id, 73);
         assert_eq!(pending[2].mob.kind.id, "minecraft:slime");
         assert_eq!(pending[2].mob.extra.size, 4);
         assert_eq!(pending[2].mob.extra.spawn_tags, ["test:detached_edit"]);
@@ -180,7 +180,7 @@ fn split_child_list_grows_unbounded_past_sixty_four_and_supports_list_ops() {
             action: 0,
             children: &mut pending,
             resources: game.res.clone(),
-            attributes: game.motion.attributes.clone(),
+            attributes: game.motion.attributes().clone(),
             dimension: game.dim,
         };
         let mut list = MobSplitChildren::new(&mut list_backing);
@@ -229,7 +229,7 @@ fn invalid_spec_and_edits_refuse_without_mutating_slot_or_list() {
                 action: 0,
                 slot: &mut slot,
                 resources: game.res.clone(),
-                attributes: game.motion.attributes.clone(),
+                attributes: game.motion.attributes().clone(),
                 dimension: game.dim,
                 constraint: ChildConstraint::BreedingAgeable,
             };
@@ -289,7 +289,7 @@ fn invalid_spec_and_edits_refuse_without_mutating_slot_or_list() {
                     action: 0,
                     children: &mut split_tmp,
                     resources: game.res.clone(),
-                    attributes: game.motion.attributes.clone(),
+                    attributes: game.motion.attributes().clone(),
                     dimension: game.dim,
                 };
                 MobSplitChildren::new(&mut list_backing)
@@ -332,7 +332,7 @@ fn invalid_spec_and_edits_refuse_without_mutating_slot_or_list() {
                 action: 0,
                 slot: &mut fox_slot,
                 resources: game.res.clone(),
-                attributes: game.motion.attributes.clone(),
+                attributes: game.motion.attributes().clone(),
                 dimension: game.dim,
                 constraint: ChildConstraint::BreedingFox,
             };
@@ -374,7 +374,7 @@ fn invalid_spec_and_edits_refuse_without_mutating_slot_or_list() {
                 action: 0,
                 children: &mut pending,
                 resources: game.res.clone(),
-                attributes: game.motion.attributes.clone(),
+                attributes: game.motion.attributes().clone(),
                 dimension: game.dim,
             };
             let mut list = MobSplitChildren::new(&mut list_backing);
@@ -432,14 +432,14 @@ fn scoped_editors_coexist_with_mutable_server_host() {
                 action: 0,
                 children: &mut pending,
                 resources: game.res.clone(),
-                attributes: game.motion.attributes.clone(),
+                attributes: game.motion.attributes().clone(),
                 dimension: game.dim,
             };
             let mut baby_backing = BabyChildSlot {
                 action: 0,
                 slot: &mut slot,
                 resources: game.res.clone(),
-                attributes: game.motion.attributes.clone(),
+                attributes: game.motion.attributes().clone(),
                 dimension: game.dim,
                 constraint: ChildConstraint::BreedingAgeable,
             };
@@ -450,7 +450,7 @@ fn scoped_editors_coexist_with_mutable_server_host() {
             );
         }
         assert_eq!(pending[0].mob.yaw, 90.0);
-        assert_eq!(pending[0].mob.position, Vec3::new(9.25, 65.0, 4.5));
+        assert_eq!(pending[0].mob.core.position, Vec3::new(9.25, 65.0, 4.5));
         assert_eq!(slot.unwrap().mob.yaw, 45.0);
     });
 }
@@ -465,7 +465,7 @@ fn nested_pending_editors_use_independent_stack_frames() {
                 action: 0,
                 children: &mut outer_children,
                 resources: game.res.clone(),
-                attributes: game.motion.attributes.clone(),
+                attributes: game.motion.attributes().clone(),
                 dimension: game.dim,
             };
             let mut outer = MobSplitChildren::new(&mut outer_backing);
@@ -478,7 +478,7 @@ fn nested_pending_editors_use_independent_stack_frames() {
                     action: 0,
                     slot: &mut inner_slot,
                     resources: game.res.clone(),
-                    attributes: game.motion.attributes.clone(),
+                    attributes: game.motion.attributes().clone(),
                     dimension: game.dim,
                     constraint: ChildConstraint::BreedingAgeable,
                 };
@@ -498,6 +498,9 @@ fn nested_pending_editors_use_independent_stack_frames() {
                 .unwrap();
         }
         assert_eq!(outer_children[0].mob.yaw, 30.0);
-        assert_eq!(outer_children[0].mob.position, Vec3::new(5.0, 65.0, 5.0));
+        assert_eq!(
+            outer_children[0].mob.core.position,
+            Vec3::new(5.0, 65.0, 5.0)
+        );
     });
 }

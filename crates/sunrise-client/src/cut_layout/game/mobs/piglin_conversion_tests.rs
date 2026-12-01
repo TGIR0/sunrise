@@ -42,11 +42,12 @@ fn a_piglin_converting_as_its_admiring_ends_drops_its_stash_and_is_replaced_befo
             }
             game.creative = false;
             let piglin = game
+                .entities
                 .mobs
                 .iter()
                 .position(|m| m.species() == Species::Piglin);
-            let m = &mut game.mobs[piglin.unwrap()];
-            let id = m.id;
+            let m = &mut game.entities.mobs[piglin.unwrap()];
+            let id = m.core.id;
             // A golden sword it won't swap for a gold block, three nuggets put away, and a gold
             // block admired in the off hand whose `ADMIRING_ITEM` runs out this tick.
             m.extra.set_main_hand(Some("minecraft:golden_sword".into()));
@@ -60,24 +61,29 @@ fn a_piglin_converting_as_its_admiring_ends_drops_its_stash_and_is_replaced_befo
             // One tick from converting, and walking.
             m.extra.counter2 = 300;
             m.ground.on_ground = true;
-            m.velocity = Vec3::new(0.3, -0.08, 0.0);
-            let before = m.position;
-            game.dropped.clear();
+            m.core.velocity = Vec3::new(0.3, -0.08, 0.0);
+            let before = m.core.position;
+            game.entities.dropped.clear();
 
             assert!(game.run_command("tick step 1"));
             game.tick_server(false).unwrap();
 
             assert!(
-                !game.mobs.iter().any(|m| m.id == id && !m.removed),
+                !game
+                    .entities
+                    .mobs
+                    .iter()
+                    .any(|m| m.core.id == id && !m.removed),
                 "the piglin converted"
             );
             let zombified = game
+                .entities
                 .mobs
                 .iter()
                 .find(|m| m.species() == Species::ZombifiedPiglin)
                 .expect("a zombified piglin took its place");
             assert_eq!(
-                zombified.position, before,
+                zombified.core.position, before,
                 "the zombified piglin stands where the piglin converted, before travel"
             );
             assert_eq!(
@@ -90,6 +96,7 @@ fn a_piglin_converting_as_its_admiring_ends_drops_its_stash_and_is_replaced_befo
                 Some("minecraft:golden_sword")
             );
             let dropped: Vec<(String, u32)> = game
+                .entities
                 .dropped
                 .iter()
                 .map(|d| (d.stack.item.to_string(), d.stack.count))

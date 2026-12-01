@@ -103,6 +103,7 @@ fn client_fields() -> Vec<Field> {
     fields.push(text(3, "chunk_upload"));
     for block in 0..2u32 {
         fields.push(Field::SpanBlock(SpanBlock {
+            cpu_unmeasured_rows: Vec::new(),
             side: CLIENT,
             thread: 1,
             block,
@@ -132,6 +133,7 @@ fn client_fields() -> Vec<Field> {
         }));
     }
     fields.push(Field::Slow(SlowEvent {
+        cpu_unmeasured: false,
         side: CLIENT,
         t: 4.0,
         unit: Unit::Frame as i32,
@@ -139,6 +141,7 @@ fn client_fields() -> Vec<Field> {
         wall_ms: 80.5,
         cpu_ms: 70.25,
         top: vec![SpanCost {
+            cpu_unmeasured: false,
             name: 3,
             wall_ms: 40.0,
             cpu_ms: 30.0,
@@ -666,4 +669,67 @@ fn what_the_cli_prints_is_what_its_types_serialize_to() {
             assert_eq!(shape.round_trip(line), line, "{name}");
         }
     }
+}
+
+#[test]
+fn unmeasured_cpu_is_null_in_queries_and_named_in_summary() {
+    let dir = TempDir::new("unmeasured-cpu");
+    let mut fields = capture(&Names::new(&NAMES));
+    for field in &mut fields {
+        match field {
+            Field::SpanBlock(block) => {
+                block.cpu_unmeasured_rows = (0..block.span.len() as u32).collect();
+                block.cpu_ms.fill(0.0);
+            }
+            Field::Spans(summary) => {
+                for span in &mut summary.spans {
+                    span.cpu_unmeasured = true;
+                    span.cpu_ms = 0.0;
+                }
+                for tick in &mut summary.worst {
+                    tick.cpu_unmeasured = true;
+                    tick.cpu_ms = 0.0;
+                    for span in &mut tick.spans {
+                        span.cpu_unmeasured = true;
+                        span.cpu_ms = 0.0;
+                    }
+                }
+            }
+            Field::Slow(event) | Field::SlowHistory(event) => {
+                event.cpu_unmeasured = true;
+                event.cpu_ms = 0.0;
+                for span in &mut event.top {
+                    span.cpu_unmeasured = true;
+                    span.cpu_ms = 0.0;
+                }
+            }
+            _ => {}
+        }
+    }
+    let paths = [("unknown", save(&dir, "unknown.hzperf", &fields))];
+    for args in [
+        &["query", "spans", "{unknown}"][..],
+        &["query", "spans", "--from", "0", "{unknown}"],
+        &["query", "spans", "--slow", "{unknown}"],
+    ] {
+        let lines = values(&run_case(args, &paths));
+        let rows = lines[0]["rows"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| row["cpu"][0].is_null() && row["waited"][0].is_null())
+        );
+    }
+    let ticks = values(&run_case(&["query", "ticks", "{unknown}"], &paths));
+    let rows = ticks[0]["rows"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| {
+        row["cpu_ms"].is_null()
+            && row["spans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|span| span[3].is_null())
+    }));
+    assert!(run_case(&["summary", "{unknown}"], &paths).contains("not measured  not measured"));
 }

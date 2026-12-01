@@ -330,11 +330,15 @@ impl ClientGame<'_> {
                     .get(&sunrise_sim::lan::playerdata::ints_uuid(*uuid))
                 && let Some(m) = self
                     .common
+                    .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id as u32 && !m.removed)
+                    .find(|m| m.core.id == id as u32 && !m.removed)
             {
-                players.push(([m.position.x, m.position.y, m.position.z], m.height()));
+                players.push((
+                    [m.core.position.x, m.core.position.y, m.core.position.z],
+                    m.height(),
+                ));
             }
         }
         if players.is_empty() {

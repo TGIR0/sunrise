@@ -654,7 +654,7 @@ impl ServerGame<'_> {
             self.sculk_unregister_listener(effects.pos);
         }
         if effects.gateway {
-            self.server.be_anims.gateway_servers.remove(&[
+            self.server.be_anims.level.gateway_servers.remove(&[
                 effects.pos.0,
                 effects.pos.1,
                 effects.pos.2,
@@ -862,9 +862,9 @@ impl ServerGame<'_> {
                         menus.menu_holds(g.menu.as_ref(), key, fields.generation)
                     })
             })
-            .filter_map(|(_, g)| {
-                let id = u32::try_from(g.entity_id).ok()?;
-                Some(player_ref(mod_api::EntityRef::new(epoch, id), g.uuid))
+            .map(|(_, g)| {
+                let id = sunrise_gameplay_common::game::entity_ids::entity_id_bits(g.entity_id);
+                player_ref(mod_api::EntityRef::new(epoch, id), g.uuid)
             })
             .collect();
         if self.level_in_place(level)
@@ -1396,7 +1396,7 @@ mod tests {
                 .insert(mod_key, Tag::String("Holder".into()));
             assert_eq!(mod_ref.set_lock(game, Some(Compound::new())), Ok(true));
             game.world.modified.clear();
-            game.dropped.clear();
+            game.entities.dropped.clear();
 
             assert_eq!(mod_ref.remove(game), Ok(()));
             assert_eq!(game.world.block(1, 64, 1), stone);
@@ -1406,7 +1406,10 @@ mod tests {
             assert_eq!(mod_ref.lock(game), None);
             assert!(!game.world.block_names.contains_key(&mod_key));
             assert!(game.world.block_lock(mod_key).is_none());
-            assert!(game.dropped.is_empty(), "preRemoveSideEffects must not run");
+            assert!(
+                game.entities.dropped.is_empty(),
+                "preRemoveSideEffects must not run"
+            );
             assert!(
                 !game.world.modified.contains(&(0, 0)),
                 "LevelChunk.removeBlockEntity does not mark the chunk unsaved"
@@ -1426,13 +1429,16 @@ mod tests {
             let chest_ref = game.block_entity(level, chest_pos).unwrap();
             assert_eq!(chest_ref.set_name(game, Some("Stash")), Ok(true));
             game.world.modified.clear();
-            game.dropped.clear();
+            game.entities.dropped.clear();
 
             assert_eq!(chest_ref.remove(game), Ok(()));
             assert_eq!(game.world.block(2, 64, 1), chest_state);
             assert!(game.block_entity(level, chest_pos).is_none());
             assert_eq!(chest_ref.remove(game), Err(BlockEntityError::Stale));
-            assert!(game.dropped.is_empty(), "chest contents must not drop");
+            assert!(
+                game.entities.dropped.is_empty(),
+                "chest contents must not drop"
+            );
             assert!(!game.world.modified.contains(&(0, 0)));
 
             // Accessing the still-chest block recreates a fresh, empty block entity.
@@ -1608,6 +1614,75 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn block_entity_remove_effects_follow_nested_transaction_level() {
+        sunrise_gameplay_common::game::in_own_process(
+            "game::server_side::native_block_entity_refs::tests::block_entity_remove_effects_follow_nested_transaction_level",
+            || {
+                use super::super::Dim;
+                use super::super::native_entity_refs::tests::with_game;
+
+                with_game(|game| {
+                    let gateway = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:end_gateway")
+                        .unwrap();
+                    let cases = [([4, 64, 4], Ok(())), ([8, 64, 4], Err(()))];
+                    for dim in [Dim::Nether, Dim::Overworld] {
+                        game.enter_level(dim).unwrap();
+                        let chunk = Chunk::with_layout(0, 0, game.world.layout());
+                        game.world.chunks.insert((0, 0), Arc::new(chunk));
+                        for ([x, y, z], _) in cases {
+                            game.world.set(x, y, z, gateway).unwrap();
+                            game.world
+                                .block_entities
+                                .insert((x, y, z), BlockEntity::EndGateway(Default::default()));
+                            assert!(game.gateway_enter([x, y, z]));
+                            assert!(!game.gateway_available([x, y, z]));
+                        }
+                    }
+                    let overworld = game.level("minecraft:overworld").unwrap();
+                    let nether = game.level("minecraft:the_nether").unwrap();
+
+                    // A gateway's cooldown is level-local and can be read without recreating its entity.
+                    let cooling_down = cases.map(|(pos, outer_outcome)| {
+                        let overworld_ref = game.block_entity(overworld, pos).unwrap();
+                        let nether_ref = game.block_entity(nether, pos).unwrap();
+                        let settled = game.storage_transaction_settled(|game, _| {
+                            game.with_effect_level(Dim::Nether, |game| {
+                                game.storage_transaction_settled(|game, _| nether_ref.remove(game))
+                                    .unwrap();
+                            })
+                            .unwrap();
+                            outer_outcome
+                        });
+                        assert_eq!(settled, outer_outcome.map_err(TransactionError::Aborted));
+                        assert!(
+                            game.block_entity(nether, pos).is_none(),
+                            "Nether removal must survive outer {outer_outcome:?}"
+                        );
+                        assert_eq!(game.block_entity(overworld, pos), Some(overworld_ref));
+                        (
+                            !game.gateway_available(pos),
+                            game.with_effect_level(Dim::Nether, |game| {
+                                !game.gateway_available(pos)
+                            })
+                            .unwrap(),
+                        )
+                    });
+                    assert_eq!(
+                        cooling_down,
+                        [(true, false), (true, false)],
+                        "gateway cooldowns (Overworld, Nether) after outer commit and outer abort"
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn block_entity_remove_transactions_and_self_removal_in_tick() {
         use super::super::native_entity_refs::tests::{run_fresh_cases, with_game_at};
         use mod_api::{
@@ -1748,7 +1823,7 @@ mod tests {
                 .block_entities
                 .insert((3, 64, 1), BlockEntity::Chest(chest_slots));
             let suppress_ref = game.block_entity(level, suppress_pos).unwrap();
-            game.dropped.clear();
+            game.entities.dropped.clear();
 
             let host: &mut dyn ServerHost = game;
             let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
@@ -1763,7 +1838,7 @@ mod tests {
             assert_eq!(game.world.block(3, 64, 1), air);
             assert!(game.block_entity(level, suppress_pos).is_none());
             assert!(
-                game.dropped.is_empty(),
+                game.entities.dropped.is_empty(),
                 "remove followed by set_block(air) in one tx must not drop chest items"
             );
 
@@ -1776,7 +1851,7 @@ mod tests {
             game.world
                 .block_entities
                 .insert((4, 64, 1), BlockEntity::Chest(replay_slots));
-            game.dropped.clear();
+            game.entities.dropped.clear();
 
             let host: &mut dyn ServerHost = game;
             let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
@@ -1798,7 +1873,8 @@ mod tests {
                 "barrel block entity removed after set_block must remain removed at commit"
             );
             assert!(
-                game.dropped
+                game.entities
+                    .dropped
                     .iter()
                     .any(|item| &*item.stack.item == "minecraft:gold_ingot"),
                 "first chest's preRemoveSideEffects must still replay at commit"

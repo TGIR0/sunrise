@@ -109,7 +109,7 @@ impl ServerGame<'_> {
         if target.id() == me.id() {
             return Err(AttackRefused::Unsupported);
         }
-        let id = i32::try_from(target.id()).map_err(|_| AttackRefused::Stale)?;
+        let id = sunrise_gameplay_common::game::entity_ids::wire_entity_id(target.id());
         // As a fake player's `perform_action`, beside a level tick listener's transaction.
         let struck = self.beside_listener_journal(|game| {
             let _acting = Acting::start_unswung(&game.server.fake_action.0);
@@ -193,7 +193,7 @@ pub(in crate::game) mod tests {
             .unwrap()
             .clone();
         let [x, y, z] = at;
-        game.common.mobs.push(sunrise_sim::mobs::Mob::new(
+        game.common.entities.mobs.push(sunrise_sim::mobs::Mob::new(
             id,
             kind,
             sunrise_core::geometry::Vec3::new(x, y, z),
@@ -203,7 +203,12 @@ pub(in crate::game) mod tests {
     }
 
     fn mob<'a>(game: &'a ServerGame<'_>, id: u32) -> &'a sunrise_sim::mobs::Mob {
-        game.common.mobs.iter().find(|m| m.id == id).unwrap()
+        game.common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == id)
+            .unwrap()
     }
 
     /// A connected player's `attack` on a zombie, holding a Knockback II, Fire Aspect diamond
@@ -248,7 +253,7 @@ pub(in crate::game) mod tests {
             let zombie = mob(game, 5000);
             assert_eq!(zombie.health, 20.0 - damage * (1.0 - armor / 25.0));
             assert_eq!(zombie.fire_ticks, 80);
-            assert!(zombie.velocity.z > 0.0 && zombie.velocity.x == 0.0);
+            assert!(zombie.core.velocity.z > 0.0 && zombie.core.velocity.x == 0.0);
             let guest = game.server.lan.as_ref().unwrap().hub.guest(conn).unwrap();
             assert_eq!(guest.inventory[guest.selected].as_ref().unwrap().damage, 1);
             assert_eq!(player.attack_strength_ticker(game), Some(0));

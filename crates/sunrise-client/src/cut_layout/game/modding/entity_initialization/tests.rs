@@ -188,7 +188,7 @@ fn borrowed_spawn_first_read_and_dimension_transfer_keep_one_initialization() {
             // A borrowed simulation pass can insert without running Game's spawn helper.
             let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
             let id = game.take_entity_id();
-            game.mobs.push(sunrise_sim::mobs::Mob::new(
+            game.entities.mobs.push(sunrise_sim::mobs::Mob::new(
                 id,
                 kind,
                 sunrise_core::geometry::Vec3::new(1.0, 70.0, 3.0),
@@ -209,7 +209,7 @@ fn borrowed_spawn_first_read_and_dimension_transfer_keep_one_initialization() {
                 .unwrap();
             // Portals move a live entity using its saved representation, retaining its map.
             let state = game.take_transferred_entity_state(id);
-            game.mobs.retain(|mob| mob.id != id);
+            game.entities.mobs.retain(|mob| mob.core.id != id);
             game.detach_entity(id);
             game.enter_level(Dim::Nether).unwrap();
             fixture_resident_column(&mut game.world, (0, 0));
@@ -221,7 +221,7 @@ fn borrowed_spawn_first_read_and_dimension_transfer_keep_one_initialization() {
             );
             assert_eq!(calls.lock().unwrap().len(), 1);
             game.forget_entity(moved);
-            game.mobs.retain(|mob| mob.id != moved);
+            game.entities.mobs.retain(|mob| mob.core.id != moved);
             let replacement = game.load_mob(tag("minecraft:cow", uuid[0]), None).unwrap();
             assert_eq!(
                 value_key.get(game, Holder::Entity(replacement), Clone::clone),
@@ -514,11 +514,34 @@ fn server_players_initialize_on_join_and_new_respawn_but_not_rebind() {
 }
 
 #[cfg(feature = "client")]
-fn encode(n: &i32) -> Result<sunrise_core::nbt::Compound, mod_api::AttachmentError> {
-    Ok([("value".into(), Tag::Int(*n))].into())
+fn encode(
+    n: &i32,
+    _: &mod_api::CodecContext,
+) -> Result<Option<sunrise_core::nbt::Compound>, mod_api::AttachmentError> {
+    Ok(Some([("value".into(), Tag::Int(*n))].into()))
 }
 #[cfg(feature = "client")]
-fn decode(c: &sunrise_core::nbt::Compound) -> Result<i32, mod_api::AttachmentError> {
+fn decode(
+    c: &sunrise_core::nbt::Compound,
+    _: &mod_api::CodecContext,
+) -> Result<i32, mod_api::AttachmentError> {
+    match c.get(&"value".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(mod_api::AttachmentError::Decode),
+    }
+}
+#[cfg(feature = "client")]
+fn encode_raw(
+    n: &i32,
+    _: sunrise_mod_runtime::attachments::CodecContext<'_>,
+) -> Result<Option<sunrise_core::nbt::Compound>, mod_api::AttachmentError> {
+    Ok(Some([("value".into(), Tag::Int(*n))].into()))
+}
+#[cfg(feature = "client")]
+fn decode_raw(
+    c: &sunrise_core::nbt::Compound,
+    _: sunrise_mod_runtime::attachments::CodecContext<'_>,
+) -> Result<i32, mod_api::AttachmentError> {
     match c.get(&"value".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(mod_api::AttachmentError::Decode),
@@ -683,7 +706,10 @@ fn player_construction_precedes_disk_load_and_clone() {
                     namespace: "constructing",
                     name: "saved",
                     default: || 0i32,
-                    codec: Some(mod_api::AttachmentCodec { encode, decode }),
+                    codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+                        encode: encode_raw,
+                        decode: decode_raw,
+                    }),
                     copy_on_death: false,
                     sync_codec: None,
                 };
@@ -691,7 +717,10 @@ fn player_construction_precedes_disk_load_and_clone() {
                     namespace: "constructing",
                     name: "copied",
                     default: || 0i32,
-                    codec: Some(mod_api::AttachmentCodec { encode, decode }),
+                    codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+                        encode: encode_raw,
+                        decode: decode_raw,
+                    }),
                     copy_on_death: true,
                     sync_codec: None,
                 };
@@ -701,7 +730,16 @@ fn player_construction_precedes_disk_load_and_clone() {
                 write_dat(
                     &playerdata::path(&game.server.world_root, 12),
                     Tag::compound([
-                        (ATTACHMENTS_KEY, Tag::Compound(saved.try_to_nbt().unwrap())),
+                        (
+                            ATTACHMENTS_KEY,
+                            Tag::Compound(
+                                saved
+                                    .try_to_nbt(
+                                        sunrise_mod_runtime::attachments::CodecContext::empty(),
+                                    )
+                                    .unwrap(),
+                            ),
+                        ),
                         ("XpLevel", Tag::Int(19)),
                     ]),
                 )
@@ -756,7 +794,10 @@ const SAVED_RAW: sunrise_mod_runtime::attachments::AttachmentType<i32> =
         namespace: "constructing",
         name: "saved",
         default: || 0,
-        codec: Some(mod_api::AttachmentCodec { encode, decode }),
+        codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+            encode: encode_raw,
+            decode: decode_raw,
+        }),
         copy_on_death: false,
         sync_codec: None,
     };
@@ -845,7 +886,11 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             if let Tag::Compound(c) = &mut pig {
                 c.insert(
                     sunrise_mod_runtime::attachments::ATTACHMENTS_KEY.into(),
-                    Tag::Compound(saved.try_to_nbt().unwrap()),
+                    Tag::Compound(
+                        saved
+                            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                            .unwrap(),
+                    ),
                 );
             }
             game.world.loaded_entities.push(((0, 0), vec![pig.into()]));
@@ -874,7 +919,11 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             if let Tag::Compound(c) = &mut child {
                 c.insert(
                     sunrise_mod_runtime::attachments::ATTACHMENTS_KEY.into(),
-                    Tag::Compound(saved.try_to_nbt().unwrap()),
+                    Tag::Compound(
+                        saved
+                            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                            .unwrap(),
+                    ),
                 );
             }
             let ghost = game.load_mob(child.clone(), Some(id)).unwrap();
@@ -907,12 +956,12 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
                 &mut child,
                 ghost,
                 &game.entity_attachments,
-            )
-            .unwrap();
+                sunrise_mod_runtime::attachments::CodecContext::empty(),
+            );
             let child_state = game.take_transferred_entity_state(ghost);
             let parent_state = game.take_transferred_entity_state(id);
             game.persist.off_level.remove(&ghost);
-            game.mobs.retain(|mob| mob.id != id);
+            game.entities.mobs.retain(|mob| mob.core.id != id);
             game.detach_entity(ghost);
             game.detach_entity(id);
             game.enter_level(Dim::Nether).unwrap();
@@ -958,7 +1007,7 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             assert!(rows.try_next().unwrap().is_some());
             assert!(rows.try_next().unwrap().is_none());
             game.forget_entity(arrived);
-            game.mobs.retain(|mob| mob.id != arrived);
+            game.entities.mobs.retain(|mob| mob.core.id != arrived);
             let rebuilt = game.load_mob(tag("minecraft:pig", 200), None).unwrap();
             assert_eq!(
                 saved_key.get(game, Holder::Entity(rebuilt), Clone::clone),
@@ -996,9 +1045,10 @@ fn mob_constructor_first_store_binds_only_the_resident_lifetime() {
                 )
                 .unwrap();
             assert!(
-                game.mobs
+                game.entities
+                    .mobs
                     .iter()
-                    .find(|mob| mob.id == id)
+                    .find(|mob| mob.core.id == id)
                     .unwrap()
                     .attachment_lifetime
                     .is_bound()
@@ -1125,12 +1175,12 @@ fn dragon_part_constructor_first_read_indexes_payload_and_same_id_replacement_re
                 .clone()
                 .expect("Listener registered");
             let remove_dragon = |game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32| {
-                if game.dragon.as_ref().is_some_and(|d| d.id == id) {
+                if game.entities.dragon.as_ref().is_some_and(|d| d.id == id) {
                     for part in 0..8 {
                         game.forget_entity(id + 1 + part);
                     }
                     game.forget_entity(id);
-                    game.dragon.discard();
+                    game.entities.dragon.discard();
                 }
             };
             let spawn_dragon = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
@@ -1146,10 +1196,10 @@ fn dragon_part_constructor_first_read_indexes_payload_and_same_id_replacement_re
                 d.id = id;
                 d.phase = sunrise_gameplay_common::game::dragon_common::Phase::from_id(10);
                 d.join = sunrise_sim::join_seq::JoinSeq::next();
-                if let Some(old) = game.dragon.as_ref().map(|d| d.id) {
+                if let Some(old) = game.entities.dragon.as_ref().map(|d| d.id) {
                     remove_dragon(game, old);
                 }
-                game.dragon.replace(d);
+                game.entities.dragon.replace(d);
                 game.place_dragon_parts();
             };
             game.options.dedicated = Some(Vec::new());
@@ -1163,7 +1213,7 @@ fn dragon_part_constructor_first_read_indexes_payload_and_same_id_replacement_re
                 value_key.get_existing(game, holder, |value| value.cloned()),
                 Ok(Some(41))
             );
-            assert!(game.dragon.as_mut().unwrap().parts[0].2.is_bound());
+            assert!(game.entities.dragon.as_mut().unwrap().parts[0].2.is_bound());
             let batch = game.query(&value_key).unwrap();
             let mut rows = batch.iter();
             let row = rows.try_next().unwrap().unwrap();

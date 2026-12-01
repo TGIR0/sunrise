@@ -13,9 +13,44 @@ use sunrise_client::{
     window::{FrameContext, InactivityFpsLimit, framerate_limit},
 };
 use sunrise_game_data::{Result, lang, text::Text};
+use sunrise_gameplay_common::game::minecarts::MinecartRailGameExt as _;
+use sunrise_gameplay_common::game::mods::ModGameExt1 as _;
+use sunrise_gameplay_common::game::pack_finders_common::CommonGameExt1 as _;
 use winit::{event::MouseButton, keyboard::KeyCode, window::Fullscreen};
 
 const UNLIMITED_FRAMERATE: i32 = 260;
+
+/// A Sunrise setting that lowers the frame limit below vanilla's own (#7242), for the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum FrameCap {
+    /// The graphics settings' battery mode: 60 in a world, 30 elsewhere.
+    Battery,
+    /// A mod's `framerate_limit` hook.
+    Mod,
+}
+
+impl FrameCap {
+    /// How the debug overlay names it, after the limit.
+    pub(in crate::game) fn label(self) -> &'static str {
+        match self {
+            Self::Battery => "battery mode",
+            Self::Mod => "a mod",
+        }
+    }
+}
+
+/// Which Sunrise setting lowered `vanilla` (vanilla's own limit) to `hooked`: battery mode when
+/// it took the limit down to `battery`, else a mod's hook when that lowered it further. A limit
+/// no Sunrise setting lowered names nothing, nor does a mod that raised it.
+fn frame_cap(vanilla: i32, battery: i32, hooked: i32) -> Option<FrameCap> {
+    if hooked < battery {
+        Some(FrameCap::Mod)
+    } else if battery < vanilla && hooked == battery {
+        Some(FrameCap::Battery)
+    } else {
+        None
+    }
+}
 const SKIPPED_FRAME_RATE: i32 = 10;
 
 /// `CommonLinks.ACCESSIBILITY_HELP`, the Accessibility page's footer link.
@@ -128,6 +163,13 @@ impl crate::game::ClientGame<'_> {
     /// were opened: the recipe book's settings, World Options, the title or
     /// the pause menu.
     pub fn leave_options(&mut self) {
+        if let Some(crate::game::client_side::ParentScreen::Mod(parent_mod)) =
+            self.client.screen_parent_stack.pop()
+        {
+            self.apply_screen_keeping_parents(Screen::Mod, Some(&parent_mod));
+            self.show_calibration((0.0, 0.0));
+            return;
+        }
         let to_game = self.client.options_from_title;
         let back = if let Some(screen) = self.client.panel.recipes_settings_return.take() {
             screen
@@ -157,19 +199,33 @@ impl crate::game::ClientGame<'_> {
         // Gameplay keys must not stay held behind the options screen, where
         // bindings can also change before the physical key is released.
         self.clear_device_keys();
-        self.set_screen(Screen::Options);
         self.client.options_from_title = from_title;
         let minecart_improvements = self.minecart_improvements();
-        // Restore fullbright when leaving another server.
-        self.hold_fullbright();
         let ui = &mut self.client.chat_ui.options;
         ui.open_at(!from_title && self.client.title.0.is_none(), page);
         ui.capture_video_atlas(&self.client.settings);
         ui.minecart_improvements = minecart_improvements;
         ui.languages = lang::available(&[&self.common.pack.source]);
+        self.set_screen(Screen::Options);
         self.refresh_pack_lists();
         if let Page::NativeMod(index) = page {
             self.native_settings_refresh(index);
+        }
+    }
+    /// Per-tick options work (`PackSelectionScreen.tick` at `PackSelectionScreen.java:175-180`):
+    /// polls the resource-pack and data-pack folder watchers outside `draw_options`.
+    pub(in crate::game::client_side) fn tick_options(&mut self) {
+        if self.client.screen != Screen::Options {
+            self.client.pack_folder = None;
+            return;
+        }
+        self.watch_pack_folder();
+        if self.client.chat_ui.options.page() == Page::Packs {
+            let size = self.gui_size();
+            self.client
+                .chat_ui
+                .options
+                .watch_data_packs(&self.client.gui.atlas, size);
         }
     }
     /// While the resource pack screen is open, `resourcepacks/` is looked at once a second
@@ -225,11 +281,6 @@ impl crate::game::ClientGame<'_> {
             self.client.chat_ui.options.discard_draw();
             return;
         }
-        self.watch_pack_folder();
-        let context = self.controller_settings_context();
-        if self.client.chat_ui.options.controller_open() {
-            self.client.chat_ui.options.set_controller_context(context);
-        }
         let output = self
             .client
             .renderer
@@ -255,18 +306,6 @@ impl crate::game::ClientGame<'_> {
             &self.client.gui.atlas,
             self.client.cursor,
         );
-        self.show_calibration((batch.width, batch.height));
-    }
-    fn controller_settings_context(&self) -> sunrise_client::controller_ui::Context {
-        sunrise_client::controller_ui::Context {
-            player: self.common.options.player_name(),
-            device: self.client.pad.0.device_or_virtual(),
-            detected: detected_controller_style(
-                self.client.pad.0.device.as_ref(),
-                self.client.pad.0.style,
-            ),
-            glyphs: self.client.chat_ui.options.pad_glyphs,
-        }
     }
     /// HDR calibration's test picture to the renderer, full screen while it runs: the
     /// window goes fullscreen for it and back after, as it was (maximized, say).
@@ -326,7 +365,11 @@ impl crate::game::ClientGame<'_> {
             if right {
                 return Ok(false);
             }
-            let (events, handled) = self.client.chat_ui.options.release_with_outcome();
+            let size = self.gui_size();
+            let mut ui = std::mem::take(&mut self.client.chat_ui.options);
+            let (events, handled) =
+                ui.release_with_outcome(&self.client.settings, &self.client.gui.atlas, size);
+            self.client.chat_ui.options = ui;
             self.handle_option_events(events)?;
             return Ok(handled);
         }
@@ -373,6 +416,11 @@ impl crate::game::ClientGame<'_> {
         key: KeyCode,
         text: Option<&str>,
     ) -> Result<bool> {
+        let handled = self.with_screen_input_overrides(|game| game.options_key_inner(key, text))?;
+        self.refresh_screen_widgets();
+        Ok(handled)
+    }
+    fn options_key_inner(&mut self, key: KeyCode, text: Option<&str>) -> Result<bool> {
         let size = self.gui_size();
         let shift = self.has_shift_down();
         let framebuffer = self.client.renderer.0.as_ref().map_or([1280, 720], |r| {
@@ -391,7 +439,6 @@ impl crate::game::ClientGame<'_> {
         );
         self.client.chat_ui.options = ui;
         self.handle_option_events(events)?;
-        self.refresh_screen_widgets();
         Ok(handled)
     }
     pub(in crate::game::client_side) fn options_key_released(
@@ -420,16 +467,6 @@ impl crate::game::ClientGame<'_> {
         )
     }
     pub(in crate::game::client_side) fn options_scroll(&mut self, amount: f32) -> Result<bool> {
-        if self.pad_stick_scroll() {
-            let size = self.gui_size();
-            self.client.chat_ui.options.scroll_at(
-                &self.client.settings,
-                size,
-                self.client.cursor,
-                amount,
-            );
-            return Ok(true);
-        }
         let framebuffer = self.client.renderer.0.as_ref().map_or([1280, 720], |r| {
             [r.config.width as i32, r.config.height as i32]
         });
@@ -556,16 +593,6 @@ impl crate::game::ClientGame<'_> {
                         &additional,
                     );
                 }
-                // Sunrise's own Add button: the screen picked a hit, the game
-                // owns the folder it lands in.
-                Event::DownloadPack(i) => {
-                    let dir = super::packs::packs_dir();
-                    if let Some(screen) = &mut self.client.chat_ui.options.pack_screen
-                        && let Some(browser) = &mut screen.browser
-                    {
-                        browser.download(i, &dir, sunrise_core::VANILLA_VERSION);
-                    }
-                }
                 Event::DataPacks(ids) => {
                     let resources = self.common.vanilla_root();
                     if let Some(title) = &mut self.client.title.0 {
@@ -592,6 +619,7 @@ impl crate::game::ClientGame<'_> {
                     self.client.settings.shader_packs =
                         sunrise_client::shader_pack_list::scan(&Self::shader_packs_dir());
                     self.client.native_shaders.pick_hdr.get_mut().forget();
+                    self.refresh_identity();
                 }
                 // Saved; the next frame's `shader_pack_inputs` loads the pick.
                 Event::ShaderPack => self
@@ -619,7 +647,7 @@ impl crate::game::ClientGame<'_> {
                     };
                     match mod_api::__private::create_config_screen(self, &id) {
                         Some(Ok(true)) => {
-                            self.client.native_mod_screen_parent = self.mod_screen_open(&id);
+                            self.mod_screen_open_child(&id);
                         }
                         Some(Err(reason)) => log::error!("mod {id}: {reason}"),
                         Some(Ok(false)) | None => {}
@@ -627,26 +655,17 @@ impl crate::game::ClientGame<'_> {
                 }
                 Event::NativeSetting(i, j) => self.native_setting_event(i, j),
                 Event::Credits => self.open_win_screen(false, super::win::Finish::Options),
-                Event::HudEditor => self.open_hud_editor(true),
                 // AccessibilityOptionsScreen's link button: ConfirmLinkScreen
                 // back to the options screen.
                 Event::AccessibilityHelp => {
                     self.confirm_trusted_link(ACCESSIBILITY_HELP_LINK, Screen::Options)
                 }
                 Event::Narrator => self.narrator_status_changed(),
-                Event::OpenStudioReplay(path) => {
-                    let path = path.to_string_lossy().to_string();
-                    if let Err(e) = self.open_studio_replay(&path) {
-                        log::warn!("Sunrise Studio: could not open {path}: {e}");
-                    }
-                }
-                Event::OpenStudioFolder => {
-                    let dir = std::path::PathBuf::from("recordings");
-                    let _ = std::fs::create_dir_all(&dir);
-                    super::packs::open_folder(&dir);
-                }
             }
         }
+        // Settle any deferred Options subscreen transition immediately so input and drawing
+        // see the exact same identity, including the first click before the next draw.
+        self.settle_options_page();
         Ok(())
     }
     /// LanguageManager.setSelected + reload: translations, then re-wrap chat.
@@ -655,6 +674,9 @@ impl crate::game::ClientGame<'_> {
         self.refresh_remote_language();
         self.client.chat_ui.chat.rescale(&self.client.gui.atlas);
         self.client.creative_screen.0.forget_items();
+        // Text meshes keep the old language's translations and direction: they go stale, as on
+        // the resource reload vanilla's language switch is.
+        self.client.text_meshes.get_mut().clear();
     }
     /// Window.updateFullscreenIfChanged: only a changed option asks the
     /// window to change, so applying settings never undoes a fullscreen
@@ -703,7 +725,6 @@ impl crate::game::ClientGame<'_> {
         {
             self.client.settings.sunrise.save(dir);
         }
-        self.hold_fullbright();
         let vsync = self.effective_vsync();
         let s = &self.client.settings;
         if let Some(r) = self.client.renderer.0.as_mut() {
@@ -886,6 +907,13 @@ impl crate::game::ClientGame<'_> {
     }
     /// `FramerateLimitTracker.getFramerateLimit` plus the mod override, where zero skips this render.
     pub(in crate::game) fn framerate_limit(&self) -> i32 {
+        self.framerate_limit_and_cap().0
+    }
+    /// [`Self::framerate_limit`], and the Sunrise setting that lowered it below what vanilla's
+    /// own limiter asks, if one did (#7242): battery mode, or a mod's framerate hook. Vanilla's
+    /// throttles (a menu without a world, an idle player, a minimized window) name nothing, as in
+    /// vanilla's overlay.
+    pub(in crate::game) fn framerate_limit_and_cap(&self) -> (i32, Option<FrameCap>) {
         let context = FrameContext {
             inactivity: if self.client.settings.inactivity_fps_limit == "minimized" {
                 InactivityFpsLimit::Minimized
@@ -917,9 +945,9 @@ impl crate::game::ClientGame<'_> {
                 || self.client.screen != super::Screen::Playing,
             has_overlay: false,
         };
-        let limit = framerate_limit(self.client.settings.max_fps as i32, context);
+        let vanilla = framerate_limit(self.client.settings.max_fps as i32, context);
         let limit = self.client.settings.sunrise.battery_limit(
-            limit,
+            vanilla,
             self.client.title.0.is_none(),
             self.client.focused,
         );
@@ -930,11 +958,12 @@ impl crate::game::ClientGame<'_> {
             self.client.title.0.is_none(),
             &mut hooked,
         );
-        if hooked >= 0 {
+        let hooked = if hooked >= 0 {
             hooked.min(UNLIMITED_FRAMERATE)
         } else {
             limit
-        }
+        };
+        (hooked, frame_cap(vanilla, limit, hooked))
     }
     /// `Minecraft.runTick`'s frame limiter: `FramerateLimiter.limitDisplayFPS`
     /// below 260 frames per second, sleeping then spin-waiting until the
@@ -966,93 +995,23 @@ impl crate::game::ClientGame<'_> {
     }
 }
 
-#[cfg(feature = "client")]
-impl crate::game::ClientGame<'_> {
-    /// Fullbright as this window may draw it (`fullbright_held`): the renderer's flag and the
-    /// graphics screen's row. Each tick (`tick_frame_visuals`) and when settings apply, so
-    /// joining or leaving a server needs no call of its own.
-    pub(in crate::game::client_side) fn hold_fullbright(&mut self) {
-        let held = fullbright_held(
-            self.client
-                .remote
-                .as_ref()
-                .map(|_| self.client.integrated.is_some()),
-            self.client.replay.playing(),
-        );
-        self.client.settings.fullbright_held = held;
-        if let Some(r) = self.client.renderer.0.as_mut() {
-            r.fullbright = self.client.settings.extras.fullbright && !held;
-        }
-    }
-}
-
-/// Fullbright is held off on another's server, where it would light what the server shows
-/// dark: a connection without this window's integrated server, as a multiplayer server
-/// or a LAN guest has. Single player, a LAN host and Replay Studio keep it.
-/// `connection`: none, or whether it plays on this window's integrated server.
-fn fullbright_held(connection: Option<bool>, studio: bool) -> bool {
-    connection == Some(false) && !studio
-}
-
-/// The named device can be a connected pad that has not driven the game yet.
-fn detected_controller_style(
-    device: Option<&sunrise_client::controller_ui::Device>,
-    fallback: sunrise_client::gamepad::GlyphStyle,
-) -> sunrise_client::gamepad::GlyphStyle {
-    device.map_or(fallback, |d| {
-        sunrise_client::gamepad::GlyphStyle::of_device(d.vendor, d.product)
-    })
-}
-
-#[cfg(feature = "client")]
 #[cfg(test)]
-mod fullbright_tests {
-    use super::fullbright_held;
+mod frame_cap_tests {
+    use super::{FrameCap, frame_cap};
 
+    /// The overlay names the Sunrise setting that lowered vanilla's limit (#7242): battery mode
+    /// taking an unlimited 260 to 60, a mod lowering it further, and nothing for a limit vanilla's
+    /// own limiter set, a mod that raised it, or battery mode that changed nothing.
     #[test]
-    fn fullbright_is_held_only_on_another_servers_world() {
-        // The title screen, with no connection.
-        assert!(!fullbright_held(None, false));
-        // Single player and a LAN host play their own save.
-        assert!(!fullbright_held(Some(true), false));
-        // A multiplayer server, or another player's world opened to LAN.
-        assert!(fullbright_held(Some(false), false));
-        // Replay Studio plays a recording, not a server.
-        assert!(!fullbright_held(Some(false), true));
+    fn the_cap_names_the_sunrise_setting_that_lowered_the_limit() {
+        assert_eq!(frame_cap(260, 60, 60), Some(FrameCap::Battery));
+        assert_eq!(frame_cap(260, 60, 30), Some(FrameCap::Mod));
+        assert_eq!(frame_cap(260, 260, 120), Some(FrameCap::Mod));
+        assert_eq!(frame_cap(260, 260, 260), None);
+        // Vanilla's own menu throttle, and battery mode with nothing to lower.
+        assert_eq!(frame_cap(60, 60, 60), None);
+        assert_eq!(frame_cap(30, 30, 30), None);
+        // A mod that raises the limit caps nothing.
+        assert_eq!(frame_cap(30, 30, 120), None);
     }
 }
-
-#[cfg(feature = "client")]
-#[cfg(test)]
-mod controller_context_tests {
-    use super::detected_controller_style;
-    use sunrise_client::{controller_ui::Device, gamepad::GlyphStyle};
-
-    #[test]
-    fn detected_style_follows_the_named_device_even_before_it_is_used() {
-        let mut device = Device {
-            name: "pad".into(),
-            vendor: Some(0x054c),
-            product: None,
-        };
-        assert_eq!(
-            detected_controller_style(Some(&device), GlyphStyle::Xbox),
-            GlyphStyle::PlayStation
-        );
-        device.vendor = Some(0x057e);
-        assert_eq!(
-            detected_controller_style(Some(&device), GlyphStyle::PlayStation),
-            GlyphStyle::Nintendo
-        );
-        assert_eq!(
-            detected_controller_style(None, GlyphStyle::PlayStation),
-            GlyphStyle::PlayStation
-        );
-    }
-}
-
-use sunrise_gameplay_common::game::mods::ModGameExt1 as _;
-
-use sunrise_gameplay_common::game::pack_finders_common::CommonGameExt1 as _;
-
-use sunrise_gameplay_common::game::minecarts::MinecartRailGameExt as _;

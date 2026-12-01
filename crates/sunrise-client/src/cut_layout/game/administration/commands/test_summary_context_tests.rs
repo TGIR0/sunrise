@@ -39,7 +39,8 @@ fn chats(receiver: &mpsc::Receiver<sunrise_sim::lan::Out>) -> Vec<sunrise_core::
 #[ignore = "daily"]
 fn added_issuer_actor_missing_guest_and_restoration_controls() {
     let mut resources = None;
-    let mut game = tests::server_game(&mut resources);
+    let mut fixture = tests::server_game(&mut resources);
+    let game = fixture.game_mut();
     game.build_registries();
     game.set_allow_commands(true);
     game.level.health = 20.0;
@@ -50,10 +51,12 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
     assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
     assert!(game.run_command("summon pig 2.5 200.0 2.5 {UUID:[I;0,0,0,99],NoAI:1b}"));
     let actor = game
+        .entities
         .mobs
         .iter()
-        .find(|m| game.persist.uuid_of(m.id) == Some([0, 0, 0, 99]))
+        .find(|m| game.persist.uuid_of(m.core.id) == Some([0, 0, 0, 99]))
         .unwrap()
+        .core
         .id;
     for line in [
         "scoreboard objectives add context dummy",
@@ -62,7 +65,7 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
     ] {
         assert!(game.run_command(line));
     }
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(1.5, 200.0, 1.5)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(1.5, 200.0, 1.5)));
     game.lan_host(
         sunrise_gameplay::game::lan::LanSettings {
             port: 0,

@@ -33,7 +33,6 @@ Progress, and the end of a failed check's output, go to stderr (--verbose: all o
 """
 
 import argparse
-import datetime
 import hashlib
 import json
 import os
@@ -57,7 +56,7 @@ FLEET_SHARED = Path.home() / "code" / "sunrise-parity" / "shared-local" / "parit
 if "PARITY_SHARED" not in os.environ and not (ROOT / ".local" / "minecraft").exists() and FLEET_SHARED.is_dir():
     # A fleet worktree without vanilla data still knows each harness's dependencies.
     os.environ["PARITY_SHARED"] = str(FLEET_SHARED)
-from tools import parity, process_tree, release_train  # noqa: E402
+from tools import lab, parity, process_tree, release_train  # noqa: E402
 from tools.ci import check_launcher_mirrors as launcher_mirrors  # noqa: E402
 
 RBUILD = Path.home() / "fleet" / "rbuild"
@@ -82,19 +81,18 @@ ln -sfn "$state/parity-runner" .local/parity-runner && ln -sfn "$state/parity-ta
 }
 ROOT_RUST = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml"}
 # Standalone workspaces under crates/ that the root Cargo.toml excludes: the main workspace never builds them
-# (the registry has its own steps below; the telemetry server is tested by its own workflow).
-SEPARATE_WORKSPACES = ("crates/sunrise-mod-registry/", "crates/sunrise-telemetry-server/")
+# (the telemetry server is tested by its own workflow).
+SEPARATE_WORKSPACES = ("crates/sunrise-telemetry-server/",)
 
 
 # Build-script inputs outside the crates: catalog-only edits still need to build and test their consumers.
 MOD_API_INPUTS = ("crates/sunrise-mod-vocab/src/hooks/",)
-# The generated dispatch surface: edits here change what the dispatch tests compile and run. The registry is its
-# own crate with its own suite; a `--manifest-path` run keeps both out of the workspace selection above.
+# The generated dispatch surface: edits here change what the dispatch tests compile and run. They are their own crate
+# with their own suite; a `--manifest-path` run keeps them out of the workspace selection above.
 DISPATCH_TESTS = "crates/sunrise-mod-api-gen/dispatch-tests/Cargo.toml"
 DISPATCH_TEST_INPUTS = ("crates/sunrise-mod-api-gen/", "crates/sunrise-mod-api-macros/",
                         "crates/sunrise-mod-api/",
                         "crates/sunrise-mod-vocab/", *MOD_API_INPUTS)
-MOD_REGISTRY = "crates/sunrise-mod-registry/Cargo.toml"
 # What decides the mod API surface report. The crates are sunrise-stage and everything it depends on in the workspace
 # (surface_crates): the generator and the crates whose source it reads. Besides them (crates/sunrise-mod-api-gen/src:
 # surface/mod.rs `export_here`, `OutsideSeam::read`, loops.rs `collect`): the change notes, the workspace manifest
@@ -443,17 +441,21 @@ def parity_summary(output):
 # CI's lint job (.github/workflows/dyna-ci.yml): collect warnings across the whole graph before rejecting them.
 CI_CLIPPY = "python3 tools/ci/check_warnings.py cargo clippy --keep-going --workspace --all-targets --locked"
 CI_CLIPPY_SERVER = "python3 tools/ci/check_warnings.py cargo clippy --keep-going -p sunrise-client -p sunrise-game -p sunrise-mod-host --all-targets --locked --no-default-features"
+CI_CLIPPY_VANILLA = ("python3 tools/ci/check_warnings.py cargo clippy --keep-going -p sunrise-game --all-targets --locked "
+                     + " ".join(lab.VANILLA_GAME))
 
 
-# CI installs the current stable each run (rustup toolchain install stable), and Rust ships one every six weeks
-# since 1.85.0 on 2025-02-20: so CI's version follows from the date, without the network.
-RUST_TRAIN = (85, datetime.date(2025, 2, 20))
+# CI installs the Rust pinned here through tools/ci/rustup_install.sh, not the current stable.
+RUST_PIN = ROOT / "tools/ci/rust-version"
 
 
-def ci_rust(today):
-    """The minor version of the stable Rust CI runs on this date."""
-    minor, released = RUST_TRAIN
-    return minor + (today - released).days // 42
+def ci_rust(pin=RUST_PIN):
+    """The Rust CI runs, as (major, minor, patch), read from its pin; None when the pin is missing or unreadable."""
+    try:
+        match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?", pin.read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeError):
+        return None
+    return tuple(int(part or 0) for part in match.groups()) if match else None
 
 
 def rust_version():
@@ -466,12 +468,14 @@ def rust_version():
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def old_rust(version, today):
-    """A warning when this Rust is older than CI's: an older clippy flags lints CI's no longer does."""
-    if version is None or version[:1] != (1,) or version[1] >= ci_rust(today):
+def old_rust(version, ci):
+    """A warning when this Rust is older than CI's pinned one: an older clippy flags lints CI's no longer does."""
+    if version is None or ci is None or version >= ci:
         return None
-    return (f"{'.'.join(map(str, version))} is older than CI's stable (1.{ci_rust(today)}): clippy may flag lints "
-            "CI doesn't, update with `rustup update`")
+    pinned = ".".join(map(str, ci))
+    return (f"{'.'.join(map(str, version))} is older than CI's pinned Rust ({pinned}, tools/ci/rust-version): clippy "
+            f"may flag lints CI doesn't. Install with `rustup toolchain install {pinned}` and rerun with "
+            f"`RUSTUP_TOOLCHAIN={pinned} python3 tools/pr_ready.py --quick`")
 
 
 def mark_old_rust(steps, warning):
@@ -531,7 +535,7 @@ def _is_exact_int(value, low, high):
 
 def prepared_stamp_problems(root):
     """Why root is not a current full-profile prepared root, worded as Manifest::version_problems and
-    test_resources.rs `stamp_problems` word it; empty when it is."""
+    prepared_test_support.rs `stamp_problems` word it; empty when it is."""
     if not (root / "sunrise-resources.json").is_file():
         return ["sunrise-resources.json is missing"]
     manifest = read_json_object(root / "sunrise-resources.json")
@@ -569,7 +573,7 @@ def prepared_stamp_problems(root):
 
 def refuse_stale_prepared(args, steps):
     """Fail `content root tests` before cargo starts when a local run would read a stale prepared root: the
-    test boundary (test_resources.rs `prepared_root`) refuses it after minutes of building. A root that is not
+    test boundary (prepared_test_root.rs `prepared_root`) refuses it after minutes of building. A root that is not
     there is left to that boundary, which names every missing input."""
     step = next((step for step in steps if step.name == "content root tests"), None)
     if args.host != "local" or step is None or step.skip:
@@ -581,7 +585,7 @@ def refuse_stale_prepared(args, steps):
         root = ROOT / ".local" / "sunrise-client" / expected_prepared_stamp()["minecraft"]
     else:
         # CONTENT_ROOT_TESTS runs under `cargo test -p sunrise-client-lib`, whose tests start in that crate's
-        # directory: a relative override names a root there (as test_resources.rs `prepared_root` reads it),
+        # directory: a relative override names a root there (as prepared_test_root.rs `prepared_root` reads it),
         # not relative to this script's cwd.
         path = Path(override)
         root = path if path.is_absolute() else ROOT / "crates" / "sunrise-client-lib" / path
@@ -621,8 +625,9 @@ def plan(args, base, changed, crates_of, libraries, dependencies, merge_base=Non
     # unused import behind a feature passed here and failed in CI (#1895). Warm, the workspace run costs about what
     # the touched crates and their dependents did (14-32 s against 14-17 s on the Mac mini, 2026-10-26).
     clippy = CI_CLIPPY
-    if crates is None or "sunrise-client" in crates:
-        clippy = f'status=0\n{CI_CLIPPY} || status=$?\n{CI_CLIPPY_SERVER} || status=$?\nexit "$status"'
+    if crates is None or {"sunrise-client", "sunrise-game"} & set(crates):
+        clippy = (f'status=0\n{CI_CLIPPY} || status=$?\n{CI_CLIPPY_SERVER} || status=$?\n'
+                  f'{CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
     test_skip = None if crates is None or crates else "no crate touched"
     doc_crates = sorted(libraries if crates is None else libraries.intersection(crates))
     doc_selection = "--workspace" if crates is None else " ".join(f"-p {shlex.quote(c)}" for c in doc_crates)
@@ -682,18 +687,14 @@ def plan(args, base, changed, crates_of, libraries, dependencies, merge_base=Non
     ]
     dispatch_skip = None if any(path.startswith(DISPATCH_TEST_INPUTS) for path in changed) \
         else "dispatch surface untouched"
-    registry_skip = None if any(path.startswith("crates/sunrise-mod-registry/") for path in changed) \
-        else "mod registry untouched"
-    for name, manifest, skip in (("dispatch tests", DISPATCH_TESTS, dispatch_skip),
-                                 ("mod registry tests", MOD_REGISTRY, registry_skip)):
-        steps.extend([
-            Step(f"{name} clippy",
-                 f"CARGO_BUILD_JOBS=${{CARGO_BUILD_JOBS:-4}} python3 tools/ci/check_warnings.py cargo clippy --keep-going --manifest-path {manifest}"
-                 " --all-targets --locked", skip=skip),
-            Step(f"{name} tests",
-                 f"CARGO_BUILD_JOBS=${{CARGO_BUILD_JOBS:-4}} cargo test --manifest-path {manifest}"
-                 " --locked -- --test-threads=4", skip=skip, summary=tests_passed),
-        ])
+    steps.extend([
+        Step("dispatch tests clippy",
+             f"CARGO_BUILD_JOBS=${{CARGO_BUILD_JOBS:-4}} python3 tools/ci/check_warnings.py cargo clippy --keep-going --manifest-path {DISPATCH_TESTS}"
+             " --all-targets --locked", skip=dispatch_skip),
+        Step("dispatch tests tests",
+             f"CARGO_BUILD_JOBS=${{CARGO_BUILD_JOBS:-4}} cargo test --manifest-path {DISPATCH_TESTS}"
+             " --locked -- --test-threads=4", skip=dispatch_skip, summary=tests_passed),
+    ])
     harness = Step("Parity", summary=parity_summary)
     affected = affected_here(changed)
     local_data = (ROOT / ".local" / "minecraft").exists() and (ROOT / ".local" / "sunrise-client").exists()
@@ -1007,7 +1008,7 @@ def main():
     lock.status, lock.detail = ("fail", problem) if problem else ("pass", "unchanged" if not any(
         p.endswith("Cargo.lock") for p in changed) else "changes with a Cargo.toml")
     run_checks(steps, args.host, args.verbose)
-    warning = old_rust(rust_version(), datetime.date.today()) if args.host == "local" else None
+    warning = old_rust(rust_version(), ci_rust()) if args.host == "local" else None
     if warning and any(step.name.endswith("clippy") and step.skip is None for step in steps):
         print(f"pr_ready: Rust {warning}", file=sys.stderr)
     mark_old_rust(steps, warning)

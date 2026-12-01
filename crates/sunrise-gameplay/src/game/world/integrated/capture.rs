@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Instant;
 use sunrise_gameplay_common::game::profile_capture_common::{
-    Live, Phase, Target, reply_text, shown,
+    Live, Phase, Target, reply_text, shown, stopped_reply,
 };
 use sunrise_level::spans;
 use sunrise_perf_format::{
@@ -33,7 +33,7 @@ pub(in crate::game) struct ServerSide {
     viewer: Option<fn() -> Option<String>>,
     /// The `profile stop` waiting for the file, on an owner.
     reply: Option<Sender<String>>,
-    spans_were_on: bool,
+    spans_were_on: spans::RecordingMode,
 }
 
 impl ServerSide {
@@ -47,7 +47,7 @@ impl ServerSide {
             owner: false,
             viewer: None,
             reply: None,
-            spans_were_on: false,
+            spans_were_on: spans::RecordingMode::default(),
         }
     }
 
@@ -71,12 +71,12 @@ impl ServerSide {
 }
 
 impl crate::game::ServerGame<'_> {
-    /// Begins this side of a capture, between two ticks; the path of the file.
+    /// Begins this side between ticks; returns its path and whether zero RTTIME forced wall-clock sampling.
     pub(in crate::game) fn start_server_capture(
         &mut self,
         target: Target,
         live: Arc<Live>,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<(PathBuf, bool), String> {
         let slow_ms = self.common.options.spikes.unwrap_or(SLOW_TICK_MS);
         let mut side = self
             .server
@@ -100,8 +100,9 @@ impl crate::game::ServerGame<'_> {
             live.set(Phase::Running);
             side.live = Some(live);
         }
+        let rttime_wall_only = side.perf.rttime_wall_only();
         self.server.profile.server = Some(side);
-        began
+        began.map(|path| (path, rttime_wall_only))
     }
 
     fn begin_server_capture(
@@ -125,8 +126,7 @@ impl crate::game::ServerGame<'_> {
         };
         let capture = self.server_capture_options(&options, trigger);
         let t = side.now();
-        let was_on = spans::recording_here();
-        spans::record_here(true);
+        let was_on = spans::record_here_with_cpu();
         let (began, window) = match target {
             Target::Join(join) => {
                 let origin = side.at(join.origin);
@@ -148,7 +148,7 @@ impl crate::game::ServerGame<'_> {
         let path = match began {
             Ok(path) => path,
             Err(e) => {
-                spans::record_here(was_on);
+                spans::restore_here(was_on);
                 return Err(e.to_string());
             }
         };
@@ -245,7 +245,7 @@ impl crate::game::ServerGame<'_> {
             .recording
             .take()
             .map_or_else(CaptureEnd::default, |r| self.capture_end(&r));
-        spans::record_here(side.spans_were_on);
+        spans::restore_here(side.spans_were_on);
         side.window = None;
         let t = side.now();
         side.perf.begin_stop(t, reason, end);
@@ -287,6 +287,7 @@ impl crate::game::ServerGame<'_> {
         tick_profile::set_sampling(sampled);
         let mut detail = None;
         let started = Instant::now();
+        let guest_views = capturing.then(tick_profile::capture_guest_views);
         let result = self.tick_server_spans(paused, |timing| {
             if capturing || timing.wall_ms > slow_ms {
                 detail = Some(TickDetail {
@@ -295,6 +296,7 @@ impl crate::game::ServerGame<'_> {
                 });
             }
         });
+        drop(guest_views);
         let wall_ms = started.elapsed().as_secs_f32() * 1000.0;
         tick_profile::set_sampling(false);
         if let Some(recording) = &mut side.recording {
@@ -360,13 +362,16 @@ fn server_saved(side: &mut ServerSide, saved: io::Result<server_perf::Saved>) ->
             log::info!("Sunrise: {}", files::saved_line(&saved.path));
             let removed: Vec<String> = saved.deleted.iter().map(|p| shown(p)).collect();
             if let Some(reply) = reply {
-                let _ = reply.send(reply_text(&Stopped {
-                    ok: true,
-                    sides: vec![ProfileSide::Server],
-                    path: shown(&saved.path),
-                    open_at: side.viewer.take().and_then(|lookup| lookup()),
-                    removed: removed.clone(),
-                }));
+                let _ = reply.send(stopped_reply(
+                    Stopped {
+                        ok: true,
+                        sides: vec![ProfileSide::Server],
+                        path: shown(&saved.path),
+                        open_at: side.viewer.take().and_then(|lookup| lookup()),
+                        removed: removed.clone(),
+                    },
+                    saved.samples_missing,
+                ));
             }
             Some(Done::Saved {
                 path: shown(&saved.path),

@@ -248,6 +248,9 @@ pub struct WorldgenOverrides {
     /// Winning stems, with `None` for an implicit built-in. `MappedRegistry.entrySet`
     /// traverses hash buckets, not registration or filename order.
     level_stems: HashMap<String, Option<String>>,
+    /// Winning pack id for each `(bundle, entry_id)` added by [`Self::add_file`], so
+    /// condition diagnostics can name pack, file and condition ID.
+    sources: HashMap<(String, String), String>,
     /// Tag bundle name → (tag id, pack id, tag file text), lowest pack first.
     tags: BTreeMap<String, Vec<(String, String, String)>>,
 }
@@ -304,15 +307,19 @@ impl WorldgenOverrides {
     /// conditions (`TagLoader`), unparseable JSON is kept for the owning decoder's error,
     /// and biomes are admitted by their own load. A file whose conditions fail to decode is
     /// dropped here and reported by `allows`; its owning load refuses the registry.
-    pub fn admit_conditions(&mut self, allows: impl Fn(&Value, &str, &str) -> bool) {
-        let admit = |kind: &str, id: &str, json: &mut String| {
+    pub fn admit_conditions(&mut self, allows: impl Fn(&Value, Option<&str>, &str, &str) -> bool) {
+        let sources = &self.sources;
+        let admit = |bundle: &str, kind: &str, id: &str, json: &mut String| {
             let Ok(value) = serde_json::from_str::<Value>(json) else {
                 return true;
             };
             if !crate::conditions::has_conditions(&value) {
                 return true;
             }
-            if !allows(&value, kind, id) {
+            let pack = sources
+                .get(&(bundle.to_owned(), id.to_owned()))
+                .map(String::as_str);
+            if !allows(&value, pack, kind, id) {
                 return false;
             }
             *json = crate::conditions::into_payload(value).to_string();
@@ -321,11 +328,11 @@ impl WorldgenOverrides {
         for (kind, bundle) in KINDS.iter().filter(|(kind, _)| *kind != "worldgen/biome") {
             if *bundle == DIMENSIONS {
                 self.level_stems.retain(|id, stem| match stem {
-                    Some(json) => admit(kind, id, json),
+                    Some(json) => admit(bundle, kind, id, json),
                     None => true,
                 });
             } else if let Some(entries) = self.entries.get_mut(*bundle) {
-                entries.retain(|id, json| admit(kind, id, json));
+                entries.retain(|id, json| admit(bundle, kind, id, json));
             }
         }
     }
@@ -392,6 +399,8 @@ impl WorldgenOverrides {
                 return PackFile::Unreadable;
             };
             self.set(bundle, &id, json);
+            self.sources
+                .insert(((*bundle).to_owned(), id), pack.to_owned());
             PackFile::Read
         } else if let Some((bundle, id)) = TAG_KINDS
             .iter()
@@ -1059,7 +1068,7 @@ mod admit_conditions_tests {
         o.set("placed_features", "a:never", never.to_string());
         o.set("placed_features", "a:always", always.to_string());
         o.set("placed_features", "a:plain", r#"{"feature":"a:z"}"#.into());
-        o.admit_conditions(|file, kind, _| {
+        o.admit_conditions(|file, _, kind, _| {
             kind == "worldgen/placed_feature"
                 && file["neoforge:conditions"][0]["type"] == "neoforge:always"
         });
@@ -1103,7 +1112,8 @@ mod admit_conditions_tests {
                     .into(),
             )
         });
-        o.admit_conditions(|file, _, _| {
+        o.admit_conditions(|file, pack, _, _| {
+            assert_eq!(pack, Some("high"));
             file["neoforge:conditions"][0]["type"] == "neoforge:always"
         });
         assert_eq!(
@@ -1130,7 +1140,14 @@ mod admit_conditions_tests {
         o.add_file("high", "data/demo/dimension/bad_dim.json", || {
             Some(bad.into())
         });
-        o.admit_conditions(|file, kind, id| conditions.allows_id(file, kind, id));
+        o.admit_conditions(|file, pack, kind, id| {
+            let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+            let path_str = format!("data/{ns}/{kind}/{path}.json");
+            match pack {
+                Some(pack) => conditions.allows_file(file, &format!("pack {pack}: {path_str}")),
+                None => conditions.allows_file(file, &path_str),
+            }
+        });
         assert!(o.entries("features").next().is_none());
         assert!(o.entries("dimensions").next().is_none());
         let error = conditions.check_errors().unwrap_err();
@@ -1139,7 +1156,9 @@ mod admit_conditions_tests {
             "data/demo/dimension/bad_dim.json",
         ] {
             assert!(
-                error.contains(file) && error.contains("unknown:bogus"),
+                error.contains("pack high")
+                    && error.contains(file)
+                    && error.contains("unknown:bogus"),
                 "{error}"
             );
         }

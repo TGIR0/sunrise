@@ -119,6 +119,7 @@ pub mod tests {
                     owner: "test",
                     slots: 27,
                     player_inventory: true,
+                    player_equipment: false,
                     data_slots: 0,
                     owned_slots: None,
                     results: Vec::new(),
@@ -143,6 +144,7 @@ pub mod tests {
                     );
                     let host = game.server.lan.as_mut().unwrap();
                     host.hub.open_container(
+                        &game.common.world,
                         12,
                         "minecraft:generic_9x3",
                         sunrise_core::nbt::Tag::String("test".into()),
@@ -569,7 +571,7 @@ pub mod tests {
                 );
             };
             let take_signals = |game: &mut crate::game::ServerGame<'_>| {
-                let lids = std::mem::take(&mut game.server.lan_block_events)
+                let lids = std::mem::take(&mut game.server.lan_queues.block_events)
                     .into_iter()
                     .filter_map(|(p, id, count, _)| (p == at && id == 1).then_some(count))
                     .collect::<Vec<_>>();
@@ -603,6 +605,7 @@ pub mod tests {
                     if block == "shulker_box" {
                         game.server
                             .be_anims
+                            .level
                             .shulkers
                             .get(&at)
                             .map_or(0, |s| s.open_count)
@@ -1228,11 +1231,8 @@ pub(in crate::game) mod pickup_xp_tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id: 40,
-            position: p,
+            core: sunrise_sim::entity_core::EntityCore::new(40, p, Vec3::ZERO),
             previous: p,
-            velocity: Vec3::ZERO,
             value,
             age: 0,
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -1257,9 +1257,9 @@ pub(in crate::game) mod pickup_xp_tests {
             g.loaded = true;
             g.position = [0.5, 70.0, 0.5];
             game.server.lan.as_mut().unwrap().hub.guests.push(g);
-            game.orbs.push(make_orb(7, 1));
+            game.entities.orbs.push(make_orb(7, 1));
             game.guest_orbs(0);
-            let left = game.orbs.iter().any(|o| o.id == 40);
+            let left = game.entities.orbs.iter().any(|o| o.core.id == 40);
             out = (
                 left,
                 game.server.lan.as_ref().unwrap().hub.guests[0].xp_total,
@@ -1283,9 +1283,11 @@ pub(in crate::game) mod pickup_xp_tests {
                 g.position = [0.5, 70.0, 0.5];
                 g.xp_total = initial_xp;
                 game.server.lan.as_mut().unwrap().hub.guests.push(g);
-                game.orbs.push(make_orb(initial_value, initial_count));
+                game.entities
+                    .orbs
+                    .push(make_orb(initial_value, initial_count));
                 game.guest_orbs(0);
-                let surviving = game.orbs.iter().find(|o| o.id == 40);
+                let surviving = game.entities.orbs.iter().find(|o| o.core.id == 40);
                 let saved = surviving.map(|o| orb_to_nbt(o, [0; 4]));
                 let state = surviving.map(|o| (o.value, o.count));
                 let host = game.server.lan.as_ref().unwrap();
@@ -1510,7 +1512,7 @@ pub(in crate::game) mod pickup_xp_tests {
                 g.loaded = true;
                 g.position = [0.5, 70.0, 0.5];
                 game.server.lan.as_mut().unwrap().hub.guests.push(g);
-                game.orbs.push(make_orb(7, 2));
+                game.entities.orbs.push(make_orb(7, 2));
 
                 game.guest_orbs(0);
                 assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -1528,7 +1530,7 @@ pub(in crate::game) mod pickup_xp_tests {
                 assert_eq!(calls.load(Ordering::Relaxed), 2);
                 assert_eq!(game.server.lan.as_ref().unwrap().hub.guests[0].xp_total, 14);
                 assert_eq!(game.server.lan.as_ref().unwrap().play[&1].xp_delay, 2);
-                assert!(game.orbs.is_empty());
+                assert!(game.entities.orbs.is_empty());
             });
         });
 
@@ -1558,6 +1560,83 @@ pub(in crate::game) mod pickup_xp_tests {
         );
         assert_eq!(*seen.lock().unwrap(), [(7, 1), (15, 3)]);
         assert_eq!((orb, xp, delay), (Some((21, 2)), 21, 2));
+    }
+
+    /// The host's own player takes the orb it stands in through its pass (`tick_experience`),
+    /// with `mods` installed: the orb left, the player's total experience and `takeXpDelay`.
+    fn host_take_orb(
+        initial_value: i32,
+        initial_count: u32,
+        mods: Vec<ModEntry>,
+    ) -> (Option<(i32, u32)>, i32, u32) {
+        let mut out = (None, 0, 0);
+        mod_platform::testing::with_mods(mods.into(), || {
+            with_game(|game| {
+                game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(0.5, 70.0, 0.5),
+                ));
+                crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                game.server.xp_delay = 0;
+                game.experience = Default::default();
+                game.entities
+                    .orbs
+                    .push(make_orb(initial_value, initial_count));
+                game.tick_experience();
+                let surviving = game.entities.orbs.iter().find(|o| o.core.id == 40);
+                out = (
+                    surviving.map(|o| (o.value, o.count)),
+                    game.experience.total,
+                    game.server.xp_delay,
+                );
+            });
+        });
+        out
+    }
+
+    /// `PlayerXpEvent.PickupXp` on the host's (integrated server, LAN host) own pass, as on a
+    /// guest's: the same pickup with no listener and with one that changes nothing, a cancel
+    /// keeps the orb and leaves `takeXpDelay` at 0, and a listener's live edit is what the
+    /// player takes.
+    #[test]
+    #[ignore = "daily"]
+    fn pickup_xp_hears_and_can_veto_the_host_players_own_pickup() {
+        let none = host_take_orb(7, 2, Vec::new());
+        assert_eq!(none, (Some((7, 1)), 7, 2));
+        let listen = vec![ModEntry::new("listen", Box::new(Listen(false)))];
+        assert_eq!(host_take_orb(7, 2, listen), none);
+        let cancel = vec![ModEntry::new("cancel", Box::new(Listen(true)))];
+        assert_eq!(host_take_orb(7, 2, cancel), (Some((7, 2)), 0, 0));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let edit = vec![ModEntry::new(
+            "edit",
+            Box::new(Edit {
+                value: Some(15),
+                count: None,
+                expect_count_err: None,
+                kill: false,
+                cancel: false,
+                calls: Arc::clone(&calls),
+            }),
+        )];
+        assert_eq!(host_take_orb(7, 1, edit), (None, 15, 2));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let kill = vec![ModEntry::new(
+            "kill",
+            Box::new(Edit {
+                value: None,
+                count: None,
+                expect_count_err: None,
+                kill: true,
+                cancel: false,
+                calls: Arc::clone(&calls),
+            }),
+        )];
+        assert_eq!(host_take_orb(7, 3, kill), (None, 0, 0));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }
 

@@ -55,14 +55,22 @@ impl ClientGame<'_> {
             ),
         }
     }
-    /// A client-local level request without a packet seed. LocalPlayer.playSound
-    /// asks AtEntity but still creates a positional, not entity-bound, instance.
+    /// A client-side `Level.playSound(Entity, ...)` request (draws `Level.soundSeedGenerator.nextLong`,
+    /// then plays via `ClientLevel.playSeededSound` as a positional instance).
     pub(in crate::game) fn play_client_local_sound(&mut self, sound: LevelSound<'_>) {
         assert!(
             !self.is_logical_server(),
             "play_client_local_sound called on Server role"
         );
         let seed = self.client.audio.0.next_sound_seed();
+        self.play_client_positional_sound(sound, seed);
+    }
+    /// Ask client `PlayLevelSoundEvent` hooks and play a positional sound with a caller-chosen seed.
+    fn play_client_positional_sound(&mut self, sound: LevelSound<'_>, seed: i64) {
+        assert!(
+            !self.is_logical_server(),
+            "play_client_positional_sound called on Server role"
+        );
         let at = sound.at;
         if let Some(heard) = self.client_ask_level_sound(self.common.dim.id(), sound) {
             self.play_audio_on_seeded(
@@ -159,7 +167,10 @@ impl ClientGame<'_> {
             pitch: pitch_now,
         })
     }
-    /// `LocalPlayer.playSound`, including inherited step, fall and consume sounds.
+    /// `LocalPlayer.playSound`, including inherited step, fall, consume, hurt, death and bundle
+    /// menu sounds: delegates to `ClientLevel.playLocalSound`, drawing its seed from
+    /// `ClientLevel.random.nextLong()`. Asks `AtEntity` for level-sound hooks while still creating
+    /// a positional, not entity-bound, instance.
     pub(in crate::game) fn play_client_player_sound(
         &mut self,
         name: &str,
@@ -175,7 +186,8 @@ impl ClientGame<'_> {
         };
         let mut sound = LevelSound::new(name, at, volume, pitch).in_source(SoundSource::Players);
         sound.emitter = Some(remote.entity_id as u32);
-        self.play_client_local_sound(sound);
+        let seed = self.next_client_level_random_long();
+        self.play_client_positional_sound(sound, seed);
     }
 }
 

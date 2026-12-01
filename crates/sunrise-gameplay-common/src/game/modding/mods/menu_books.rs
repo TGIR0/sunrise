@@ -40,6 +40,7 @@ mod tests {
             id: "demo:pot".into(),
             slots: 3,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![2],

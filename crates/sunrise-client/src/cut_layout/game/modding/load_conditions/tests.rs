@@ -1,7 +1,6 @@
-use mod_api::__private::{game::RegistrationContextNew, reload::ReloadStageError};
+use mod_api::__private::reload::ReloadStageError;
 use mod_api::{
-    ConditionError, Hooks, Identifier, LoadCondition, ModEntry, RegisterLoadConditionsEvent,
-    RegistrationContext,
+    ConditionError, Hooks, Identifier, LoadCondition, ModEntry, Registrar, RegistrationContext,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -29,18 +28,8 @@ struct Registrant {
 }
 #[mod_api::__subscriptions]
 impl Hooks for Registrant {
-    fn register_load_conditions(
-        &self,
-        _: &RegistrationContext,
-        event: &mut RegisterLoadConditionsEvent<'_>,
-    ) {
-        event
-            .conditions
-            .register(
-                Identifier::parse("testmod:flag").unwrap(),
-                Flag(self.count.clone(), self.mode.clone()),
-            )
-            .unwrap();
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        r.register_load_condition("testmod:flag", Flag(self.count.clone(), self.mode.clone()));
     }
     fn data_pack_files(
         &self,
@@ -345,15 +334,8 @@ fn load_conditions_recipe_reload_counts_and_failed_candidates_keep_old_recipes()
 struct NamedCondition(&'static str);
 #[mod_api::__subscriptions]
 impl Hooks for NamedCondition {
-    fn register_load_conditions(
-        &self,
-        _: &RegistrationContext,
-        event: &mut RegisterLoadConditionsEvent<'_>,
-    ) {
-        let _ = event.conditions.register(
-            Identifier::parse(self.0).unwrap(),
-            Flag(Arc::default(), Arc::default()),
-        );
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        r.register_load_condition(self.0, Flag(Arc::default(), Arc::default()));
     }
 }
 #[test]
@@ -365,43 +347,33 @@ fn load_conditions_registration_allows_shared_namespaces() {
         ]
         .into(),
         || {
-            let mut registrar = mod_api::LoadConditionDeclarations::new(
-                sunrise_world::conditions::is_builtin_condition,
-            );
-            mod_api::dispatch_register_load_conditions(&RegistrationContext::new(), |listen| {
-                registrar.register_listener(listen)
-            });
-            let entries = registrar.finish().unwrap();
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
+            let entries = mod_api::__private::installed_load_conditions();
             assert_eq!(entries.len(), 2);
             for (name, owner, value) in [("a:y", "a", true), ("a:x", "b", false)] {
-                let (registered_owner, handler) =
-                    entries.get(&Identifier::parse(name).unwrap()).unwrap();
-                assert_eq!(*registered_owner, owner);
-                assert_eq!(handler.test(&json!({"value": value})), Ok(value));
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry.id == Identifier::parse(name).unwrap())
+                    .unwrap();
+                assert_eq!(entry.owner_mod, owner);
+                assert_eq!(entry.condition.test(&json!({"value": value})), Ok(value));
             }
         },
     );
 }
 
 #[test]
-fn load_conditions_registration_refuses_duplicate_ids_even_if_ignored() {
-    mod_platform::testing::with_mods(
-        vec![
-            ModEntry::new("a", Box::new(NamedCondition("a:x"))),
-            ModEntry::new("b", Box::new(NamedCondition("a:x"))),
-        ]
-        .into(),
-        || {
-            let mut registrar = mod_api::LoadConditionDeclarations::new(
-                sunrise_world::conditions::is_builtin_condition,
-            );
-            mod_api::dispatch_register_load_conditions(&RegistrationContext::new(), |listen| {
-                registrar.register_listener(listen)
-            });
-            let error = registrar.finish().err().unwrap().message;
-            assert!(error.contains("condition a:x"), "{error}");
-            assert!(error.contains("both a and b"), "{error}");
-        },
+fn load_conditions_registration_refuses_duplicate_ids_at_startup() {
+    let err = mod_platform::__private::part_tests::install_parts_fixture(&[
+        ModEntry::new("a", Box::new(NamedCondition("a:x"))),
+        ModEntry::new("b", Box::new(NamedCondition("a:x"))),
+    ])
+    .unwrap_err();
+    assert!(
+        err.iter()
+            .any(|msg| msg.contains("condition a:x") && msg.contains("both a and b")),
+        "{err:?}"
     );
 }
 
@@ -412,29 +384,10 @@ fn a_panicking_load_condition_registrar_leaves_neither_handlers_nor_errors() {
     struct Failing(Arc<AtomicBool>);
     #[mod_api::__subscriptions]
     impl Hooks for Failing {
-        fn register_load_conditions(
-            &self,
-            _: &RegistrationContext,
-            event: &mut RegisterLoadConditionsEvent<'_>,
-        ) {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
             let handler = || Flag(Arc::default(), Arc::default());
-            let shared = Identifier::parse("a:shared").unwrap();
-            event
-                .conditions
-                .register(shared.clone(), handler())
-                .unwrap();
-            event
-                .conditions
-                .register(Identifier::parse("a:leaked").unwrap(), handler())
-                .unwrap();
-            assert_eq!(
-                event
-                    .conditions
-                    .register(shared, handler())
-                    .unwrap_err()
-                    .message,
-                "condition a:shared registered by both a and a",
-            );
+            r.register_load_condition("a:shared", handler());
+            r.register_load_condition("a:leaked", handler());
             self.0.store(true, Ordering::Relaxed);
             panic!("load condition registrar fixture failed");
         }
@@ -448,40 +401,38 @@ fn a_panicking_load_condition_registrar_leaves_neither_handlers_nor_errors() {
         ]
         .into(),
         || {
-            let mut registrar = mod_api::LoadConditionDeclarations::new(
-                sunrise_world::conditions::is_builtin_condition,
-            );
-            sunrise_gameplay_common::game::native_hooks::native_register_load_conditions(
-                &RegistrationContext::new(),
-                &mut registrar,
-            );
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
             assert!(reached.load(Ordering::Relaxed));
-            let entries = registrar.finish().unwrap();
+            let entries = mod_api::__private::installed_load_conditions();
             assert_eq!(entries.len(), 1);
-            let (owner, handler) = &entries[&Identifier::parse("a:shared").unwrap()];
-            assert_eq!(*owner, "b");
-            assert_eq!(handler.test(&json!({"value": false})), Ok(false));
+            assert_eq!(entries[0].id, Identifier::parse("a:shared").unwrap());
+            assert_eq!(entries[0].owner_mod, "b");
+            assert_eq!(
+                entries[0].condition.test(&json!({"value": false})),
+                Ok(false)
+            );
         },
     );
 }
 
 #[test]
-fn load_conditions_refuse_a_builtin_id_at_startup_even_if_ignored() {
-    for name in ["neoforge:always", "neoforge:never", "neoforge:mod_loaded"] {
-        mod_platform::testing::with_mods(
-            vec![ModEntry::new("compat", Box::new(NamedCondition(name)))].into(),
-            || {
-                let sources = sunrise_gameplay_common::game::mods::ModsState::default();
-                let inventory = sunrise_mod_package::enabled::EnabledMods::default();
-                let error = sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
-                    &sources, &inventory,
-                )
-                .unwrap_err();
-                assert_eq!(
-                    error,
-                    format!("mod compat cannot register condition {name}: that ID is built in")
-                );
-            },
+fn load_conditions_refuse_a_builtin_id_at_startup() {
+    for name in [
+        "neoforge:always",
+        "neoforge:never",
+        "neoforge:mod_loaded",
+        "fabric:all_mods_loaded",
+    ] {
+        let err = mod_platform::__private::part_tests::install_parts_fixture(&[ModEntry::new(
+            "compat",
+            Box::new(NamedCondition(name)),
+        )])
+        .unwrap_err();
+        assert!(
+            err.iter().any(|msg| msg
+                == &format!("mod compat cannot register condition {name}: that ID is built in")),
+            "{err:?}"
         );
     }
 }
@@ -497,12 +448,13 @@ fn load_conditions_admit_registered_foreign_ids_but_refuse_every_unknown_id() {
         ]
         .into(),
         || {
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
             let sources = sunrise_gameplay_common::game::mods::ModsState::default();
             let inventory = sunrise_mod_package::enabled::EnabledMods::default();
             let conditions = sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
                 &sources, &inventory,
-            )
-            .unwrap();
+            );
             let file = |id: &str| json!({"neoforge:conditions":[{"type":id, "value":true}]});
             assert!(conditions.allows_file(&file("c:config"), "data/demo/advancement/known.json"));
             assert!(conditions.allows_file(
@@ -536,6 +488,8 @@ fn load_conditions_disabled_owner_does_not_execute_registered_handler() {
         )]
         .into(),
         || {
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
             let sources = sunrise_gameplay_common::game::mods::ModsState::default();
             let inventory = sunrise_mod_package::enabled::EnabledMods::default();
             let file = json!({"neoforge:conditions":[{"type":"testmod:flag","value":true}]});
@@ -543,14 +497,12 @@ fn load_conditions_disabled_owner_does_not_execute_registered_handler() {
                 sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
                     &sources, &inventory
                 )
-                .unwrap()
                 .allows_file(&file, "flag.json")
             );
             assert!(mod_api::__private::set_mod_enabled("testmod", false));
             let disabled = sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
                 &sources, &inventory,
-            )
-            .unwrap();
+            );
             assert!(!disabled.allows_file(&file, "flag.json"));
             assert_eq!(disabled.check_errors(), Ok(()));
             assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -559,7 +511,6 @@ fn load_conditions_disabled_owner_does_not_execute_registered_handler() {
                 sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
                     &sources, &inventory
                 )
-                .unwrap()
                 .allows_file(&file, "flag.json")
             );
             assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -574,19 +525,12 @@ fn load_condition_panic_disables_only_that_handler_across_generations() {
     struct Pair(Arc<AtomicUsize>);
     #[mod_api::__subscriptions]
     impl Hooks for Pair {
-        fn register_load_conditions(
-            &self,
-            _: &RegistrationContext,
-            event: &mut RegisterLoadConditionsEvent<'_>,
-        ) {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
             for (id, count) in [
                 ("foreign:faulty", self.0.clone()),
                 ("foreign:healthy", Arc::default()),
             ] {
-                event
-                    .conditions
-                    .register(Identifier::parse(id).unwrap(), Flag(count, Arc::default()))
-                    .unwrap();
+                r.register_load_condition(id, Flag(count, Arc::default()));
             }
         }
     }
@@ -599,12 +543,13 @@ fn load_condition_panic_disables_only_that_handler_across_generations() {
         )]
         .into(),
         || {
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
             let sources = sunrise_gameplay_common::game::mods::ModsState::default();
             let inventory = sunrise_mod_package::enabled::EnabledMods::default();
             let load = sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
                 &sources, &inventory,
-            )
-            .unwrap();
+            );
             let faulty = json!({"neoforge:conditions":[{"type":"foreign:faulty","value":"panic"}]});
             let path = "data/foreign/recipe/faulty.json";
             assert!(!load.allows_file(&faulty, path));
@@ -624,8 +569,7 @@ fn load_condition_panic_disables_only_that_handler_across_generations() {
 
             let next = sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
                 &sources, &inventory,
-            )
-            .unwrap();
+            );
             let error = next.allows_file_isolated(&faulty, path).unwrap_err();
             assert_eq!(
                 error,
@@ -1226,7 +1170,8 @@ fn worldgen_load_conditions_binds_static_layer_tags_and_vanilla_features() {
         &sunrise_world::conditions::LoadConditions::vanilla(),
         &resources,
         &[&pack],
-    );
+    )
+    .unwrap();
     let (overrides, _) = worldgen_overrides(
         &sunrise_level::datapack::DataPacks::new(&[&pack]),
         &conditions,
@@ -1368,6 +1313,311 @@ fn trade_files_with_unknown_load_condition_report_errors() {
     assert!(
         err.contains("data/boiler/trade_set/bad_set.json") && err.contains("unknown:bogus_set"),
         "expected trade_set file path and unknown condition id, got: {err}"
+    );
+}
+
+/// PR 5b: `worldgen_load_conditions` exposes frozen mod custom static registries to
+/// `neoforge:registered` and binds custom-registry tags (from resources and packs, including
+/// bound-empty tags for `fabric:tags_populated`) plus built-in and pack `c:` convention tags
+/// for `neoforge:tag_empty`.
+#[test]
+fn worldgen_load_conditions_wires_custom_registries_custom_tags_and_c_tags() {
+    use sunrise_assets::resource_source::ResourceSource;
+    use sunrise_level::datapack::{DataPack, DataPacks, worldgen_overrides};
+
+    struct Gas;
+    const GASES: mod_api::RegistryKey<Gas> = mod_api::RegistryKey::new("chemlib:gas");
+    struct ChemReg;
+    #[mod_api::__subscriptions]
+    impl Hooks for ChemReg {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.declare_registry(GASES, mod_api::RegistryOptions::new());
+            r.register_entry(GASES, "chemlib:oxygen", Gas);
+        }
+    }
+
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new("chemlib", Box::new(ChemReg))].into(),
+        || {
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
+
+            let scratch = tempfile::tempdir().unwrap();
+            let resources = scratch.path().join("resources");
+            std::fs::create_dir_all(resources.join("data/chemlib/tags/chemlib/gas")).unwrap();
+            std::fs::create_dir_all(resources.join("data/minecraft/tags/point_of_interest_type"))
+                .unwrap();
+            std::fs::create_dir_all(resources.join("data/minecraft/tags/entity_type")).unwrap();
+            std::fs::write(
+                resources.join("registries.json"),
+                json!({
+                    "minecraft:item": {
+                        "entries": {
+                            "minecraft:iron_ingot": {"protocol_id": 0}
+                        }
+                    },
+                    "minecraft:point_of_interest_type": {
+                        "entries": {
+                            "minecraft:farmer": {"protocol_id": 0}
+                        }
+                    },
+                    "minecraft:entity_type": {
+                        "entries": {
+                            "minecraft:zombie": {"protocol_id": 0}
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                resources
+                    .join("data/minecraft/tags/point_of_interest_type/acquirable_job_site.json"),
+                json!({"values": ["minecraft:farmer"]}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                resources.join("data/minecraft/tags/entity_type/undead.json"),
+                json!({"values": ["minecraft:zombie"]}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                resources.join("data/chemlib/tags/chemlib/gas/breathable.json"),
+                json!({"values": ["chemlib:oxygen"]}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                resources.join("data/chemlib/tags/chemlib/gas/empty_gas.json"),
+                json!({"values": []}).to_string(),
+            )
+            .unwrap();
+
+            let pack_dir = scratch.path().join("pack");
+            std::fs::create_dir_all(pack_dir.join("data/boiler/tags/chemlib/gas")).unwrap();
+            std::fs::create_dir_all(pack_dir.join("data/c/tags/item/ingots")).unwrap();
+            std::fs::create_dir_all(pack_dir.join("data/demo/worldgen/feature")).unwrap();
+            std::fs::create_dir_all(pack_dir.join("data/demo/dimension")).unwrap();
+            std::fs::write(
+                pack_dir.join("data/boiler/tags/chemlib/gas/pack_hot.json"),
+                json!({"values": ["chemlib:oxygen"]}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                pack_dir.join("data/c/tags/item/ingots/tin.json"),
+                json!({"values": ["minecraft:iron_ingot"]}).to_string(),
+            )
+            .unwrap();
+
+            let write_feature = |name: &str, doc: Value| {
+                std::fs::write(
+                    pack_dir.join(format!("data/demo/worldgen/feature/{name}.json")),
+                    doc.to_string(),
+                )
+                .unwrap();
+            };
+            let write_neoforge = |name: &str, cond: Value| {
+                write_feature(
+                    name,
+                    json!({
+                        "neoforge:conditions": [cond],
+                        "type": "minecraft:no_op",
+                        "config": {}
+                    }),
+                );
+            };
+
+            write_neoforge(
+                "custom_reg_present",
+                json!({"type": "neoforge:registered", "registry": "chemlib:gas", "value": "chemlib:oxygen"}),
+            );
+            write_neoforge(
+                "custom_reg_absent",
+                json!({"type": "neoforge:registered", "registry": "chemlib:gas", "value": "chemlib:helium"}),
+            );
+            write_neoforge(
+                "custom_tag_from_resources",
+                json!({
+                    "type": "neoforge:not",
+                    "value": {"type": "neoforge:tag_empty", "registry": "chemlib:gas", "tag": "chemlib:breathable"}
+                }),
+            );
+            write_neoforge(
+                "custom_tag_from_pack",
+                json!({
+                    "type": "neoforge:not",
+                    "value": {"type": "neoforge:tag_empty", "registry": "chemlib:gas", "tag": "boiler:pack_hot"}
+                }),
+            );
+            write_neoforge(
+                "custom_tag_empty_is_empty",
+                json!({"type": "neoforge:tag_empty", "registry": "chemlib:gas", "tag": "chemlib:empty_gas"}),
+            );
+            write_neoforge(
+                "custom_tag_absent_empty",
+                json!({"type": "neoforge:tag_empty", "registry": "chemlib:gas", "tag": "boiler:missing"}),
+            );
+            write_feature(
+                "custom_tag_empty_is_bound",
+                json!({
+                    "fabric:load_conditions": [{
+                        "condition": "fabric:tags_populated",
+                        "registry": "chemlib:gas",
+                        "values": ["chemlib:empty_gas"]
+                    }],
+                    "type": "minecraft:no_op",
+                    "config": {}
+                }),
+            );
+            write_feature(
+                "custom_tag_absent_not_bound",
+                json!({
+                    "fabric:load_conditions": [{
+                        "condition": "fabric:tags_populated",
+                        "registry": "chemlib:gas",
+                        "values": ["boiler:missing"]
+                    }],
+                    "type": "minecraft:no_op",
+                    "config": {}
+                }),
+            );
+            write_neoforge(
+                "c_builtin_tag_present",
+                json!({
+                    "type": "neoforge:not",
+                    "value": {"type": "neoforge:tag_empty", "registry": "minecraft:item", "tag": "c:ingots/iron"}
+                }),
+            );
+            write_neoforge(
+                "c_pack_tag_present",
+                json!({
+                    "type": "neoforge:not",
+                    "value": {"type": "neoforge:tag_empty", "registry": "minecraft:item", "tag": "c:ingots/tin"}
+                }),
+            );
+            write_neoforge(
+                "c_absent_tag_empty",
+                json!({"type": "neoforge:tag_empty", "registry": "minecraft:item", "tag": "c:ingots/platinum"}),
+            );
+            // Discovered static registry outside the old 7-entry list: point_of_interest_type.
+            write_neoforge(
+                "poi_tag_present",
+                json!({
+                    "type": "neoforge:not",
+                    "value": {
+                        "type": "neoforge:tag_empty",
+                        "registry": "minecraft:point_of_interest_type",
+                        "tag": "minecraft:acquirable_job_site"
+                    }
+                }),
+            );
+            write_neoforge(
+                "entity_tag_present",
+                json!({
+                    "type": "neoforge:not",
+                    "value": {
+                        "type": "neoforge:tag_empty",
+                        "registry": "minecraft:entity_type",
+                        "tag": "minecraft:undead"
+                    }
+                }),
+            );
+            // Positive and negative dimension gates on discovered static registries/tags.
+            std::fs::write(
+                pack_dir.join("data/demo/dimension/dim_present.json"),
+                json!({
+                    "neoforge:conditions": [{
+                        "type": "neoforge:not",
+                        "value": {
+                            "type": "neoforge:tag_empty",
+                            "registry": "minecraft:point_of_interest_type",
+                            "tag": "minecraft:acquirable_job_site"
+                        }
+                    }],
+                    "type": "minecraft:overworld",
+                    "generator": {"type": "minecraft:flat", "settings": {}}
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                pack_dir.join("data/demo/dimension/dim_absent.json"),
+                json!({
+                    "neoforge:conditions": [{
+                        "type": "neoforge:registered",
+                        "registry": "chemlib:gas",
+                        "value": "chemlib:helium"
+                    }],
+                    "type": "minecraft:overworld",
+                    "generator": {"type": "minecraft:flat", "settings": {}}
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let pack =
+                DataPack::from_source("file/demo".into(), ResourceSource::directory(pack_dir));
+            let conditions =
+                sunrise_gameplay_common::game::load_conditions::worldgen_load_conditions(
+                    &sunrise_world::conditions::LoadConditions::vanilla(),
+                    &resources,
+                    &[&pack],
+                )
+                .unwrap();
+            let (overrides, _) = worldgen_overrides(&DataPacks::new(&[&pack]), &conditions);
+            let features: Vec<&str> = overrides.entries("features").map(|(id, _)| id).collect();
+            let dimensions: Vec<&str> = overrides.entries("dimensions").map(|(id, _)| id).collect();
+            assert!(
+                features.contains(&"demo:custom_reg_present"),
+                "{features:?}"
+            );
+            assert!(
+                !features.contains(&"demo:custom_reg_absent"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:custom_tag_from_resources"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:custom_tag_from_pack"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:custom_tag_empty_is_empty"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:custom_tag_absent_empty"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:custom_tag_empty_is_bound"),
+                "{features:?}"
+            );
+            assert!(
+                !features.contains(&"demo:custom_tag_absent_not_bound"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:c_builtin_tag_present"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:c_pack_tag_present"),
+                "{features:?}"
+            );
+            assert!(
+                features.contains(&"demo:c_absent_tag_empty"),
+                "{features:?}"
+            );
+            assert!(features.contains(&"demo:poi_tag_present"), "{features:?}");
+            assert!(
+                features.contains(&"demo:entity_tag_present"),
+                "{features:?}"
+            );
+            assert!(dimensions.contains(&"demo:dim_present"), "{dimensions:?}");
+            assert!(!dimensions.contains(&"demo:dim_absent"), "{dimensions:?}");
+        },
     );
 }
 

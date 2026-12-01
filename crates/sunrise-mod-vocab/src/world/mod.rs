@@ -19,6 +19,7 @@ pub(crate) mod chunk_snapshot;
 pub(crate) mod clock_adjustment;
 pub(crate) mod convention_tags;
 pub(crate) mod criteria;
+pub(crate) mod custom_registries;
 pub(crate) mod custom_spawners;
 pub(crate) mod data_maps;
 pub(crate) mod datapack_registry;
@@ -31,6 +32,7 @@ pub(crate) mod explosion_settings;
 pub(crate) mod feature_type;
 pub(crate) mod fluid_interaction;
 pub(crate) mod game_rule_value;
+pub(crate) mod holder_set_types;
 pub(crate) mod place_feature_refusal;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
@@ -47,6 +49,10 @@ pub mod mirror;
 pub mod mod_chunk_tickets;
 pub(crate) mod package_details;
 pub(crate) mod package_files;
+pub(crate) mod particle_keys;
+mod particle_stacks;
+pub(crate) mod particle_types;
+pub(crate) mod particles;
 pub(crate) mod passage;
 pub(crate) mod phase;
 pub(crate) mod portal;

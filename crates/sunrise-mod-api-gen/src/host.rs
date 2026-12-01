@@ -8,6 +8,7 @@ use heck::ToUpperCamelCase;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use syn::visit::Visit;
 
 /// Reads implemented by the scoped goal context over the active mob and its
@@ -16,7 +17,7 @@ use syn::visit::Visit;
 pub(super) const GOAL_VIEW_READS: &[&str] = &[
     "entity_position",
     "entity_block_position",
-    "entity_velocity",
+    "entity_delta_movement",
     "entity_rotation",
     "entity_head_yaw",
     "entity_body_yaw",
@@ -287,6 +288,8 @@ pub(crate) struct Area {
     tables: BTreeMap<Tier, String>,
     /// Tiers carrying `#[server_only]` on the trait itself.
     server_only_tiers: std::collections::BTreeSet<Tier>,
+    /// Tiers carrying `#[doc(hidden)]` on the trait itself.
+    doc_hidden_tiers: std::collections::BTreeSet<Tier>,
 }
 
 impl Area {
@@ -296,6 +299,13 @@ impl Area {
     fn trait_path(&self, tier: Tier) -> String {
         format!("crate::host::{}::{}", self.stem, self.trait_name(tier))
     }
+}
+
+fn has_doc_hidden(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        matches!(&attr.meta, syn::Meta::List(list)
+            if list.path.is_ident("doc") && list.tokens.to_string() == "hidden")
+    })
 }
 
 /// The traits of one area file by tier. Only `<Camel><Tier>` and the explicitly listed draw
@@ -419,20 +429,64 @@ fn server_only_tiers(camel: &str, file: &syn::File) -> std::collections::BTreeSe
     set
 }
 
-/// The area files, `base` first and then by name, as the catalog's are.
+/// Tiers carrying `#[doc(hidden)]` on the trait declaration itself.
+fn doc_hidden_tiers(camel: &str, file: &syn::File) -> std::collections::BTreeSet<Tier> {
+    let mut set = std::collections::BTreeSet::new();
+    for item in &file.items {
+        let Item::Trait(item) = item else { continue };
+        if !has_doc_hidden(&item.attrs) {
+            continue;
+        }
+        let name = item.ident.to_string();
+        if let Some(tier) = Tier::ALL
+            .into_iter()
+            .find(|tier| name == format!("{camel}{}", tier.suffix()))
+        {
+            set.insert(tier);
+        }
+    }
+    set
+}
+
+/// Every handle backend trait in the head tree must carry `#[doc(hidden)]` so it does not leak
+/// into the public API surface. Kept out of [`load`] so catalog readers stay permissive when
+/// auditing an older base tree.
+pub(crate) fn check_backend_visibility(root: &Path, areas: &[Area]) -> Result<(), String> {
+    let dir = root.join(DIRECTORY);
+    for area in areas {
+        for &tier in area.tiers.keys() {
+            if tier.backend() && !area.doc_hidden_tiers.contains(&tier) {
+                let path = dir.join(format!("{}.rs", area.stem));
+                let name = area.trait_name(tier);
+                return Err(format!(
+                    "{}: handle backend trait `{name}` must carry `#[doc(hidden)]` so it does not leak into the public API surface",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The area files, sorted by name, as the catalog's are.
 pub(crate) fn load(root: &Path) -> Result<Vec<Area>, String> {
+    load_tracked(root, &mut crate::Inputs::default())
+}
+
+pub(crate) fn load_tracked(root: &Path, inputs: &mut crate::Inputs) -> Result<Vec<Area>, String> {
     let dir = root.join(DIRECTORY);
     let mut areas = Vec::new();
-    for stem in sunrise_game_discovery::module_files(&dir)? {
+    for stem in inputs.module_files(&dir)? {
         let path = dir.join(format!("{stem}.rs"));
-        crate::rerun_if_changed(&path.display());
-        let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let source = inputs
+            .read_to_string(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let file = syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))?;
         let camel = stem.to_upper_camel_case();
         let tables =
             table_backends(&camel, &file).map_err(|e| format!("{}: {e}", path.display()))?;
         let server_only_tiers = server_only_tiers(&camel, &file);
+        let doc_hidden_tiers = doc_hidden_tiers(&camel, &file);
         let tiers = area_tiers(&camel, file).map_err(|e| format!("{}: {e}", path.display()))?;
         areas.push(Area {
             stem,
@@ -440,9 +494,9 @@ pub(crate) fn load(root: &Path) -> Result<Vec<Area>, String> {
             tiers,
             tables,
             server_only_tiers,
+            doc_hidden_tiers,
         });
     }
-    crate::rerun_if_changed(&dir.display());
     Ok(areas)
 }
 
@@ -450,12 +504,19 @@ pub(crate) fn load(root: &Path) -> Result<Vec<Area>, String> {
 /// them (`impl_host_areas!`, `impl_server_host_areas!`...) that implements the area traits of that
 /// union with their defaults, except the areas a double overrides: what a test double or a startup
 /// host writes instead of an `impl` for each area.
-pub(super) fn areas_source(root: &Path) -> Result<String, String> {
-    let areas = load(root)?;
+pub(super) fn areas_source_tracked(
+    root: &Path,
+    inputs: &mut crate::Inputs,
+) -> Result<String, String> {
+    let areas = load_tracked(root, inputs)?;
+    areas_source_from(root, &areas)
+}
+
+pub(super) fn areas_source_from(root: &Path, areas: &[Area]) -> Result<String, String> {
     let dir = root.join(DIRECTORY);
     let mut modules = String::new();
     let mut prelude = String::new();
-    for area in &areas {
+    for area in areas {
         let path =
             fs::canonicalize(dir.join(format!("{}.rs", area.stem))).map_err(|e| e.to_string())?;
         modules.push_str(&format!("#[path = {path:?}] pub mod {};\n", area.stem));
@@ -467,7 +528,7 @@ pub(super) fn areas_source(root: &Path) -> Result<String, String> {
     // unqualified: absolute paths to include!-expanded macro_export definitions
     // otherwise trigger macro_expanded_macro_exports_accessed_by_absolute_paths.
     let mut macros = String::new();
-    for area in &areas {
+    for area in areas {
         macros.push_str(&format!(
             "#[doc(hidden)]\n#[macro_export]\nmacro_rules! __mod_api_skip_{stem} {{ ([] $body:item) => {{ $body }}; ([{stem} $($rest:ident)*] $body:item) => {{}}; ([$other:ident $($rest:ident)*] $body:item) => {{ $crate::__skip_{stem}!([$($rest)*] $body); }}; }}\n#[doc(hidden)]\npub use __mod_api_skip_{stem} as __skip_{stem};\n",
             stem = area.stem
@@ -479,7 +540,7 @@ pub(super) fn areas_source(root: &Path) -> Result<String, String> {
     let mut choices = String::new();
     let mut partial_impls = String::new();
     let mut read_names = std::collections::BTreeSet::new();
-    for area in &areas {
+    for area in areas {
         for tier in [Tier::Backend, Tier::ClientBackend] {
             let Some(entries) = area.tiers.get(&tier) else {
                 continue;
@@ -1051,6 +1112,28 @@ fn split_table(package: GameplayPackage, table: &str) -> Result<String, String> 
     Ok(format!("{}::{relative}", package.common()))
 }
 
+/// The forwarder call of a host route whose callee borrows as the host signature does, and the
+/// kind the audit counts it as.
+fn routed_call<'a>(
+    route: &'a HostRoute,
+    borrow: Borrow,
+    package: GameplayPackage,
+    method: &str,
+) -> Result<(ForwarderCall<'a>, &'static str), String> {
+    if route.borrow != borrow {
+        return Err("declared callee borrows differently from the host signature".into());
+    }
+    route.call(package, method, "")?;
+    let kind = match route.kind {
+        RouteKind::Local => "local",
+        RouteKind::Common => "common_inherent",
+        RouteKind::SharedTrait => "shared_trait",
+        RouteKind::SideOperation => "side_operation",
+        RouteKind::Static => "static",
+    };
+    Ok((ForwarderCall::Routed(route), kind))
+}
+
 pub(crate) fn gameplay_forwarders(
     areas: &[Area],
     package: GameplayPackage,
@@ -1088,7 +1171,19 @@ fn gameplay_forwarder_plan<'a>(
                     ForwarderCall::Service => (call, "service"),
                     ForwarderCall::Table(table) => {
                         split_table(package, table)?;
-                        (call, "table")
+                        // A read of tables a world's data packs change, which each side's state
+                        // owns, has a side row naming the callee that reads them; the others read
+                        // the common state's view.
+                        match routing.host_route(package, &key) {
+                            Some(route) => {
+                                let borrow = match entry.sig.receiver().and_then(|r| r.mutability) {
+                                    Some(_) => Borrow::Mutable,
+                                    None => Borrow::Shared,
+                                };
+                                routed_call(route, borrow, package, &game_method(entry)?)?
+                            }
+                            None => (call, "table"),
+                        }
                     }
                     ForwarderCall::Inherent { receiver, .. } => {
                         if let ForwarderTarget::Table(table) = target {
@@ -1100,21 +1195,7 @@ fn gameplay_forwarder_plan<'a>(
                                 Some(ForwarderBorrow::Shared) => Borrow::Shared,
                                 Some(ForwarderBorrow::Mutable) => Borrow::Mutable,
                             };
-                            if route.borrow != borrow {
-                                return Err(
-                                    "declared callee borrows differently from the host signature"
-                                        .into(),
-                                );
-                            }
-                            route.call(package, &game_method(entry)?, "")?;
-                            let kind = match route.kind {
-                                RouteKind::Local => "local",
-                                RouteKind::Common => "common_inherent",
-                                RouteKind::SharedTrait => "shared_trait",
-                                RouteKind::SideOperation => "side_operation",
-                                RouteKind::Static => "static",
-                            };
-                            (ForwarderCall::Routed(route), kind)
+                            routed_call(route, borrow, package, &game_method(entry)?)?
                         } else if receiver.is_some() {
                             (call, "local_default")
                         } else {
@@ -1757,26 +1838,91 @@ fn handle_method(
     )))
 }
 
+/// Domain `*/types.rs` (or `*/types/mod.rs`) files imported at the API root, in deterministic order.
+fn domain_type_files(src_root: &Path, api_source: &str) -> Result<Vec<PathBuf>, String> {
+    fn collect_types_domains(tree: &syn::UseTree, domains: &mut BTreeSet<String>) {
+        let mut tree = tree;
+        if let syn::UseTree::Path(path) = tree
+            && matches!(path.ident.to_string().as_str(), "crate" | "self")
+        {
+            tree = &path.tree;
+        }
+        let syn::UseTree::Path(domain) = tree else {
+            return;
+        };
+        let names_types = |node: &syn::UseTree| match node {
+            syn::UseTree::Path(path) => path.ident == "types",
+            syn::UseTree::Name(name) => name.ident == "types",
+            syn::UseTree::Rename(rename) => rename.ident == "types",
+            syn::UseTree::Group(group) => group.items.iter().any(|item| match item {
+                syn::UseTree::Path(path) => path.ident == "types",
+                syn::UseTree::Name(name) => name.ident == "types",
+                syn::UseTree::Rename(rename) => rename.ident == "types",
+                _ => false,
+            }),
+            syn::UseTree::Glob(_) => false,
+        };
+        if names_types(&domain.tree) {
+            domains.insert(domain.ident.to_string());
+        }
+    }
+
+    let parsed = syn::parse_file(api_source).map_err(|e| e.to_string())?;
+    let mut domains = BTreeSet::new();
+    for item in &parsed.items {
+        if let Item::Use(use_item) = item {
+            collect_types_domains(&use_item.tree, &mut domains);
+        }
+    }
+    let mut files = Vec::new();
+    for domain in domains {
+        let dir = src_root.join(domain);
+        let file = dir.join("types.rs");
+        if file.is_file() {
+            files.push(file);
+        } else {
+            let dir_mod = dir.join("types/mod.rs");
+            if dir_mod.is_file() {
+                files.push(dir_mod);
+            }
+        }
+    }
+    Ok(files)
+}
+
 /// The unions, the handles' methods and the hidden backends' side of the host.
-pub(super) fn generate(root: &Path) -> Result<String, String> {
-    let areas = load(root)?;
-    let api_source = fs::read_to_string(root.join("crates/sunrise-mod-vocab/src/lib.rs"))
+pub(super) fn generate_with(
+    root: &Path,
+    areas: &[Area],
+    exports_map: Option<&BTreeMap<String, String>>,
+) -> Result<String, String> {
+    generate_tracked(root, areas, exports_map, &mut crate::Inputs::default())
+}
+
+pub(super) fn generate_tracked(
+    root: &Path,
+    areas: &[Area],
+    exports_map: Option<&BTreeMap<String, String>>,
+    inputs: &mut crate::Inputs,
+) -> Result<String, String> {
+    let src_root = root.join("crates/sunrise-mod-vocab/src");
+    let lib_path = src_root.join("lib.rs");
+    let api_source = inputs
+        .read_to_string(&lib_path)
         .map_err(|e| e.to_string())?;
-    let api_source = super::exports::expand(root, &api_source)?;
+    let api_source = match exports_map {
+        Some(generated) => super::exports::expand_with(&api_source, generated)?,
+        None => super::exports::expand(root, &api_source)?,
+    };
     let mut types = api_types(&api_source)?;
     // Parse domain files separately: their inner docs and attributes belong to
     // that file, not to the middle of a concatenated API root.
-    for entry in
-        fs::read_dir(root.join("crates/sunrise-mod-vocab/src")).map_err(|e| e.to_string())?
-    {
-        let path = entry.map_err(|e| e.to_string())?.path().join("types.rs");
-        if path.is_file() {
-            let source = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let domain = api_types(&source).map_err(|e| format!("{}: {e}", path.display()))?;
-            for (receiver, name) in domain.handles {
-                if types.handles.insert(receiver.clone(), name).is_some() {
-                    return Err(format!("duplicate handle receiver {receiver}"));
-                }
+    for path in domain_type_files(&src_root, &api_source)? {
+        let source = inputs.read_to_string(&path).map_err(|e| e.to_string())?;
+        let domain = api_types(&source).map_err(|e| format!("{}: {e}", path.display()))?;
+        for (receiver, name) in domain.handles {
+            if types.handles.insert(receiver.clone(), name).is_some() {
+                return Err(format!("duplicate handle receiver {receiver}"));
             }
         }
     }
@@ -1794,7 +1940,7 @@ pub(super) fn generate(root: &Path) -> Result<String, String> {
     };
     let mut methods = String::new();
     let mut by_handle = BTreeMap::<String, String>::new();
-    for area in &areas {
+    for area in areas {
         for (tier, entries) in &area.tiers {
             for entry in entries {
                 if tier.backend()
@@ -1839,7 +1985,7 @@ pub(super) fn generate(root: &Path) -> Result<String, String> {
         supertraits("ClientBackendMut"),
     );
     let host = format!(
-        "// @generated by cargo run -p xtask -- mod-api; do not edit.\nuse super::*;\n{imports}/// Services supplied by the game to trait mods.\n/// Each method's default panics with its name, so a test double implements only what its test calls; the game implements every one.\n/// The backend accessors are the exception: they default to None, so a double without a backend answers every handle's typed refusal.\n/// Its methods are declared by area in `host/<area>.rs`; `use mod_api::prelude::*` names every area trait.\npub trait Host: {host_supers} {{\n#[doc(hidden)] fn backend(&self) -> Option<BackendRef<'_>> {{ None }}\n#[doc(hidden)] fn capability_providers(&self) -> &'static dyn CapabilityProviders {{ &InstalledProviders }}\n}}\n/// What only the server's hooks are given: writes to the world.\npub trait ServerHost: Host + {server_supers} {{\n#[doc(hidden)] fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {{ None }}\n/// Runs `callback` inside one scoped transaction on this host, committing on `true` and aborting on `false` or unwind.\n/// Returns `Ok(true)` on commit and `Ok(false)` on callback abort. `Err` distinguishes a scope that could not open from a refused commit.\n/// Most callers use [`HostTransaction::transaction`], which wraps this in a typed `Result<T, TransactionError<E>>`.\nfn with_transaction_scope(&mut self, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext) -> bool) -> Result<bool, TransactionScopeError> {{ Err(TransactionScopeError::Unavailable) }}\n/// Runs `callback` inside one scoped transaction with a lent single-slot scratch [`ItemPlace`] initialised from `stack`, committing on `true` and aborting on `false` or unwind.\n/// Returns `Ok(Some(final_stack))` on commit, `Ok(None)` on abort, or a typed `Err` when opening or committing is refused or `stack` fails write validation.\n/// Most callers use [`HostTransaction::scratch_stack`], which wraps this in a typed `Result<(T, Option<ItemStack>), ScratchError<E>>`.\nfn with_scratch_stack_scope(&mut self, _stack: ItemStack, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext, &'loan ItemPlace) -> bool) -> Result<Option<Option<ItemStack>>, ScratchScopeError> {{ Err(ScratchScopeError::Transaction(TransactionScopeError::Unavailable)) }}\n/// Runs `callback` inside one scoped transaction with a lent two-slot scratch [`ItemPlace`] initialised with `stack` in its first slot, committing on `true` and aborting on `false` or unwind.\n/// Returns `Ok(Some((first, second)))` on commit, `Ok(None)` on abort, or a typed `Err` when opening or committing is refused or `stack` fails write validation.\n/// Most callers use [`HostTransaction::scratch_slots`], which wraps this in a typed `Result<(T, (Option<ItemStack>, Option<ItemStack>)), ScratchError<E>>`.\nfn with_scratch_slots_scope(&mut self, _stack: ItemStack, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext, &'loan ItemPlace) -> bool) -> Result<Option<(Option<ItemStack>, Option<ItemStack>)>, ScratchScopeError> {{ Err(ScratchScopeError::Transaction(TransactionScopeError::Unavailable)) }}\n/// Borrows the already-open innermost transaction without closing it or opening a new frame.\n/// Returns `Err(TransactionUnavailable)` if there is no transaction to borrow.\nfn with_current_transaction_scope(&mut self, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext)) -> Result<(), TransactionUnavailable> {{ Err(TransactionUnavailable) }}\n/// Whether `tx` names the innermost open transaction on this host (`None` matching when no transaction is open).\nfn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {{ tx.is_none() }}\n}}\n/// What only the client's hooks are given: the client's own services.\npub trait ClientHost: Host + {client_supers} {{\n#[doc(hidden)] fn client_backend_mut(&mut self) -> Option<ClientBackendMutRef<'_>> {{ None }}\n}}\n{sides}#[doc(hidden)] pub trait Backend: {backend_supers} {{}}\n#[doc(hidden)] pub trait BackendMut: {backend_mut_supers} {{}}\n#[doc(hidden)] pub trait ClientBackendMut: {client_backend_mut_supers} {{}}\n{methods}"
+        "// @generated by cargo run -p xtask -- mod-api; do not edit.\nuse super::*;\n{imports}/// Services supplied by the game to trait mods.\n/// Each method's default panics with its name, so a test double implements only what its test calls; the game implements every one.\n/// The backend accessors are the exception: they default to None, so a double without a backend answers every handle's typed refusal.\n/// Its methods are declared by area in `host/<area>.rs`; `use mod_api::prelude::*` names every area trait.\npub trait Host: {host_supers} {{\n#[doc(hidden)] fn backend(&self) -> Option<BackendRef<'_>> {{ None }}\n#[doc(hidden)] fn capability_providers(&self) -> &'static dyn CapabilityProviders {{ &InstalledProviders }}\n}}\n/// What only the server's hooks are given: writes to the world.\npub trait ServerHost: Host + {server_supers} {{\n#[doc(hidden)] fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {{ None }}\n/// Runs `callback` inside one scoped transaction on this host, committing on `true` and aborting on `false` or unwind.\n/// Returns `Ok(true)` on commit and `Ok(false)` on callback abort. `Err` distinguishes a scope that could not open from a refused commit.\n/// Most callers use [`HostTransaction::transaction`], which wraps this in a typed `Result<T, TransactionError<E>>`.\nfn with_transaction_scope(&mut self, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext) -> bool) -> Result<bool, TransactionScopeError> {{ Err(TransactionScopeError::Unavailable) }}\n/// Runs `callback` inside one scoped transaction with a lent single-slot scratch [`ItemPlace`] initialised from `stack`, committing on `true` and aborting on `false` or unwind.\n/// Returns `Ok(Some(final_stack))` on commit, `Ok(None)` on abort, or a typed `Err` when opening or committing is refused or `stack` fails write validation.\n/// Most callers use [`HostTransaction::scratch_stack`], which wraps this in a typed `Result<(T, Option<ItemStack>), ScratchError<E>>`.\nfn with_scratch_stack_scope(&mut self, _stack: ItemStack, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext, &'loan ItemPlace) -> bool) -> Result<Option<Option<ItemStack>>, ScratchScopeError> {{ Err(ScratchScopeError::Transaction(TransactionScopeError::Unavailable)) }}\n/// Runs `callback` inside one scoped transaction with a lent two-slot scratch [`ItemPlace`] initialised with `stack` in its first slot, committing on `true` and aborting on `false` or unwind.\n/// Returns `Ok(Some((first, second)))` on commit, `Ok(None)` on abort, or a typed `Err` when opening or committing is refused or `stack` fails write validation.\n/// Most callers use [`HostTransaction::scratch_slots`], which wraps this in a typed `Result<(T, (Option<ItemStack>, Option<ItemStack>)), ScratchError<E>>`.\nfn with_scratch_slots_scope(&mut self, _stack: ItemStack, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext, &'loan ItemPlace) -> bool) -> Result<Option<(Option<ItemStack>, Option<ItemStack>)>, ScratchScopeError> {{ Err(ScratchScopeError::Transaction(TransactionScopeError::Unavailable)) }}\n/// Borrows the already-open innermost transaction without closing it or opening a new frame.\n/// Returns `Err(TransactionUnavailable)` if there is no transaction to borrow.\nfn with_current_transaction_scope(&mut self, _callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext)) -> Result<(), TransactionUnavailable> {{ Err(TransactionUnavailable) }}\n/// Whether `tx` names the innermost open transaction on this host (`None` matching when no transaction is open).\nfn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {{ tx.is_none() }}\n/// Enlists a mod-owned [`SnapshotJournal`] participant in the innermost open transaction.\n#[doc(hidden)] fn enlist_snapshot_journal(&mut self, _tx: &TransactionContext, _id: crate::__private::SnapshotJournalId, _capture: &mut dyn FnMut() -> crate::__private::SnapshotEntry) -> Result<(), InvalidTransactionContext> {{ Err(InvalidTransactionContext) }}\n}}\n/// What only the client's hooks are given: the client's own services.\npub trait ClientHost: Host + {client_supers} {{\n#[doc(hidden)] fn client_backend_mut(&mut self) -> Option<ClientBackendMutRef<'_>> {{ None }}\n}}\n{sides}#[doc(hidden)] pub trait Backend: {backend_supers} {{}}\n#[doc(hidden)] pub trait BackendMut: {backend_mut_supers} {{}}\n#[doc(hidden)] pub trait ClientBackendMut: {client_backend_mut_supers} {{}}\n{methods}"
     );
     syn::parse_file(&host).map_err(|e| format!("generated Host: {e}"))?;
     Ok(host)
@@ -2068,6 +2214,52 @@ mod tests {
         }
     }
 
+    /// The block-state reads of tables a world's data packs change forward to the side's own
+    /// tables on both sides; the other table reads keep the common state's view.
+    #[test]
+    fn data_pack_table_reads_forward_to_the_sides_tables() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let areas = load(&root).unwrap();
+        let routing = Routing::load(&root).unwrap();
+        let side = "::native_block_tables::SideBlockTables<'_>";
+        let common = "::sunrise_gameplay_common::game::native_block_tables::BlockTables";
+        for package in [GameplayPackage::Server, GameplayPackage::Client] {
+            let callees = host_callees(&areas, package, &routing).unwrap();
+            for read in [
+                "block_state_is_suffocating",
+                "block_state_correct_tool_for_drops",
+            ] {
+                assert!(
+                    callees.iter().any(|callee| {
+                        callee.label == format!("BlockStatesBackend::{read}")
+                            && callee.method == read
+                            && callee.kind == RouteKind::SharedTrait
+                            && callee.borrow == Borrow::Shared
+                            && callee.owner.ends_with(side)
+                    }),
+                    "{package:?}: {read}"
+                );
+            }
+            let generated = crate::gameplay::host_source(&root, package).unwrap();
+            // The source is formatted: drop whitespace and the trailing commas the formatter
+            // puts before a closing `>` or `)` when it breaks a list over lines.
+            let generated: String = generated.chars().filter(|ch| !ch.is_whitespace()).collect();
+            let generated = generated.replace(",>", ">").replace(",)", ")");
+            assert!(
+                generated.contains(&format!("{side}>::block_state_is_suffocating(self,state)"))
+            );
+            assert!(generated.contains(&format!(
+                "{side}>::block_state_correct_tool_for_drops(self,"
+            )));
+            assert!(!generated.contains(&format!("{common}::block_state_is_suffocating(")));
+            assert!(!generated.contains(&format!("{common}::block_state_correct_tool_for_drops(")));
+            // A read of the game's own tables is unchanged.
+            assert!(generated.contains(&format!(
+                "{common}::block_state_is_solid(&{common}::of(&self.common),state)"
+            )));
+        }
+    }
+
     fn entry(source: &str) -> Entry {
         let method: syn::TraitItemFn = syn::parse_str(source).unwrap();
         Entry {
@@ -2209,6 +2401,7 @@ mod tests {
             tiers: BTreeMap::new(),
             tables: BTreeMap::new(),
             server_only_tiers: std::collections::BTreeSet::new(),
+            doc_hidden_tiers: std::collections::BTreeSet::new(),
         };
         assert_eq!(
             goal_view(&[], &[(&area, Tier::Backend, &method)], &[], false),
@@ -2345,6 +2538,7 @@ mod tests {
             ]),
             tables: BTreeMap::from([(Tier::Backend, "crate::game::Tables".into())]),
             server_only_tiers: Default::default(),
+            doc_hidden_tiers: Default::default(),
         };
         let forwards = render_forwarders(&forwarder_plan(&[area]).unwrap(), None).unwrap();
         let fixture = tempfile::tempdir().unwrap();
@@ -2533,6 +2727,41 @@ fn main() {{
     }
 
     #[test]
+    fn reader_accepts_unhidden_backend_traits_and_head_check_refuses_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let host_dir = root.join(DIRECTORY);
+        fs::create_dir_all(&host_dir).unwrap();
+        let file_path = host_dir.join("items.rs");
+
+        for name in [
+            "ItemsBackend",
+            "ItemsBackendMut",
+            "ItemsClientBackend",
+            "ItemsClientBackendMut",
+        ] {
+            fs::write(&file_path, format!("pub trait {name} {{ fn f(&self); }}\n")).unwrap();
+            let areas = load(root).unwrap();
+            let error = check_backend_visibility(root, &areas).unwrap_err();
+            assert!(error.contains(name), "{error}");
+            assert!(error.contains("#[doc(hidden)]"), "{error}");
+
+            fs::write(
+                &file_path,
+                format!("#[doc(hidden)] pub trait {name} {{ fn f(&self); }}\n"),
+            )
+            .unwrap();
+            let areas = load(root).unwrap();
+            assert!(check_backend_visibility(root, &areas).is_ok(), "{name}");
+        }
+        for name in ["ItemsHost", "ItemsServerHost", "ItemsClientHost"] {
+            fs::write(&file_path, format!("pub trait {name} {{ fn f(&self); }}\n")).unwrap();
+            let areas = load(root).unwrap();
+            assert!(check_backend_visibility(root, &areas).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
     fn an_unrecognised_area_trait_is_refused() {
         for wrong in [
             "ItemHost",
@@ -2603,6 +2832,7 @@ fn main() {{
             tiers: BTreeMap::new(),
             tables: BTreeMap::new(),
             server_only_tiers: BTreeSet::new(),
+            doc_hidden_tiers: BTreeSet::new(),
         };
         let code = goal_view(&[], &[(&area, Tier::Backend, &method)], &[], true).unwrap();
         assert!(code.contains(
@@ -2615,6 +2845,7 @@ fn main() {{
     fn every_area_file_of_the_checkout_loads() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let areas = load(&root).unwrap();
+        check_backend_visibility(&root, &areas).unwrap();
         assert!(areas.iter().any(|area| area.stem == "config"));
         assert!(
             areas

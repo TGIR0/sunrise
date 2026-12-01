@@ -64,10 +64,10 @@ fn requirements_draw_the_level_random_before_each_effect() {
             let id = game.spawn_projectile(shot, &stack).unwrap();
             assert_eq!(played(game), expected, "seed {seed}");
             let p = game
-                .creatures
+                .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .unwrap();
             assert_eq!(p.random.0.clone().next_long(), after, "seed {seed}");
             // The entity_properties requirement draws nothing and fails.
@@ -148,10 +148,10 @@ fn stack_then_weapon_in_component_order() {
         let id = game.spawn_projectile(arrow(&bow), &ammo).unwrap();
         assert_eq!(names(played(game)), order);
         let p = game
-            .creatures
+            .entities
             .projectiles
             .iter()
-            .find(|p| p.id == id)
+            .find(|p| p.core.id == id)
             .unwrap();
         // igniteForTicks keeps the longer fire: the weapon's 5 s.
         assert_eq!(p.arrow.as_ref().unwrap().fire_ticks, 100);
@@ -159,10 +159,10 @@ fn stack_then_weapon_in_component_order() {
         let id = game.spawn_projectile(arrow(&ammo), &ammo).unwrap();
         assert_eq!(names(played(game)).len(), 2);
         let p = game
-            .creatures
+            .entities
             .projectiles
             .iter()
-            .find(|p| p.id == id)
+            .find(|p| p.core.id == id)
             .unwrap();
         assert_eq!(p.arrow.as_ref().unwrap().fire_ticks, 40);
     });

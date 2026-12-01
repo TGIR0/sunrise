@@ -21,6 +21,7 @@ fn installed_slot_rules_change_mod_menu_placement() {
         owner: "test",
         slots: 1,
         player_inventory: true,
+        player_equipment: false,
         data_slots: 0,
         owned_slots: None,
         results: vec![],
@@ -323,6 +324,7 @@ fn installed_slot_rules_change_mod_menu_placement() {
             owner: "test",
             slots: 27,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: None,
             results: vec![],
@@ -344,6 +346,7 @@ fn installed_slot_rules_change_mod_menu_placement() {
         let guest = guest();
         let menu = Menu {
             window: 1,
+            active_chest: None,
             kind: 2,
             pos: Some(k),
             slots: Slots::Block(k),
@@ -360,6 +363,7 @@ fn installed_slot_rules_change_mod_menu_placement() {
             links: Vec::new(),
             asks_still_valid: asks_still_valid(mod_type, registry_id),
             opening_item: None,
+            block_openers: crate::lan::menu::Slots::Block(k).block_openers(&world, Some(k)),
             opener_block: None,
             removed: false,
             slot_changed_seen: None,
@@ -413,6 +417,7 @@ fn installed_slot_rules_change_mod_menu_placement() {
         let guest = guest();
         let menu = Menu {
             window: 1,
+            active_chest: None,
             kind: 2,
             pos: Some(far),
             slots: Slots::Native,
@@ -429,6 +434,7 @@ fn installed_slot_rules_change_mod_menu_placement() {
             links: Vec::new(),
             asks_still_valid: asks_still_valid(Some(mod_type), "test:rules"),
             opening_item: None,
+            block_openers: None,
             opener_block: None,
             removed: false,
             slot_changed_seen: None,

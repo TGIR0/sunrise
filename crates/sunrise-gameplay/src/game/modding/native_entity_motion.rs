@@ -5,8 +5,8 @@
 //! stale handle. On a client (API @API:client_entity_refs@) they read the
 //! entities the server shows the window, and nothing moves one.
 use super::commands::Target;
-use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
-use mod_api::{ClipBlock, ClipFluid, ClipHit, CollisionContext, EntityRef, LevelWriteError};
+use super::entity::{Entity as _, with_entity, with_entity_mut};
+use mod_api::{ClipBlock, ClipFluid, ClipHit, CollisionContext, EntityRef, MoveWriteError};
 use std::ops::ControlFlow;
 use sunrise_core::geometry::Vec3;
 use sunrise_core::position::BlockPos;
@@ -33,7 +33,10 @@ impl crate::game::ServerGame<'_> {
     /// entity Sunrise doesn't simulate (a display, a painting) has none, so
     /// zero. On a client, another entity's is the motion the server last
     /// sent it (`Entity.lerpMotion`). API 379.
-    pub(in crate::game) fn server_entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
+    pub(in crate::game) fn server_entity_delta_movement(
+        &self,
+        entity: EntityRef,
+    ) -> Option<[f64; 3]> {
         let t = self.native_entity_target(entity)?;
         if let Some(g) = self.native_target_guest(t) {
             return Some(std::array::from_fn(|i| {
@@ -65,7 +68,7 @@ impl crate::game::ServerGame<'_> {
             return self.native_entity_known_speed(rider);
         }
         if let Target::Dragon(_) = t {
-            let d = self.common.dragon.as_ref()?;
+            let d = self.common.entities.dragon.as_ref()?;
             return Some(d.position.subtract(d.previous));
         }
         Some(match self.common.native_walk_entity(entity.id()) {
@@ -82,9 +85,10 @@ impl crate::game::ServerGame<'_> {
             Target::Boat(_) => true,
             Target::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && sunrise_sim::mobs::equine::controlled(m)),
+                .any(|m| m.core.id == id && sunrise_sim::mobs::equine::controlled(m)),
             _ => false,
         }
     }
@@ -109,31 +113,31 @@ impl crate::game::ServerGame<'_> {
         );
         (steered && player).then_some(first)
     }
-    /// Replaces `Entity.deltaMovement`; a player also gets a motion packet.
-    pub(in crate::game) fn entity_set_velocity(
+    /// Replaces `Entity.deltaMovement` without sending a packet or setting `needsSync`.
+    pub fn entity_set_delta_movement(
         &mut self,
         entity: EntityRef,
         velocity: [f64; 3],
-    ) -> bool {
+    ) -> Result<(), MoveWriteError> {
         if !velocity.iter().all(|v| v.is_finite()) {
-            return false;
+            return Err(MoveWriteError::NotFinite);
         }
-        let Some(target) = self.native_entity_target(entity) else {
-            return false;
-        };
+        let target = self.server_entity_target_for_move_write(entity)?;
         let [x, y, z] = velocity;
         let velocity = Vec3::new(x, y, z);
         if matches!(target, Target::Player | Target::Guest(_)) {
-            return self.write_player_velocity(target, |_| Some(velocity));
+            let (_, motion) = self
+                .player_motion_mut(target)
+                .ok_or(MoveWriteError::Unavailable)?;
+            motion.velocity = velocity;
+            return Ok(());
         }
-        let Some(h) = self.common.native_walk_entity(entity.id()) else {
-            return false;
-        };
+        let h = self
+            .common
+            .native_walk_entity(entity.id())
+            .ok_or(MoveWriteError::Unavailable)?;
         with_entity_mut!(self, h, e => *e.velocity_mut() = velocity);
-        if let EntityHandle::Mob(i) = h {
-            self.common.mobs[i].needs_sync = true;
-        }
-        true
+        Ok(())
     }
     /// `Entity.fallDistance` on the server body, including the player's accepted moves.
     pub(in crate::game) fn entity_fall_distance(&self, entity: EntityRef) -> Option<f64> {
@@ -148,60 +152,42 @@ impl crate::game::ServerGame<'_> {
     }
     /// `Entity.resetFallDistance`: how far the entity has fallen is forgotten, so its next
     /// landing hurts it as a step does (a fan's or a launcher's push, a mod's soft block).
-    /// Players too, the acting one and guests. False for a stale handle or an entity not in
-    /// the level in place; true for a kind that keeps no fall distance, which has none to forget.
-    pub fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> bool {
-        let Some(target) = self.native_entity_target(entity) else {
-            return false;
-        };
+    /// Players too, the acting one and guests.
+    pub fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError> {
+        let target = self.server_entity_target_for_move_write(entity)?;
         if matches!(target, Target::Player | Target::Guest(_)) {
-            let motion = match target {
-                Target::Player => self.common.player.as_mut(),
-                Target::Guest(conn) => self
-                    .server
-                    .lan
-                    .as_mut()
-                    .and_then(|host| host.hub.guests.motion_mut(conn)),
-                _ => None,
-            };
-            let Some(motion) = motion else {
-                return false;
-            };
+            let (_, motion) = self
+                .player_motion_mut(target)
+                .ok_or(MoveWriteError::Unavailable)?;
             motion.fall_distance = 0.0;
-            return true;
+            return Ok(());
         }
-        let Some(h) = self.common.native_walk_entity(entity.id()) else {
-            return false;
-        };
-        with_entity_mut!(self, h, e => e.reset_fall_distance());
-        true
+        if let Some(h) = self.common.native_walk_entity(entity.id()) {
+            with_entity_mut!(self, h, e => e.reset_fall_distance());
+        }
+        Ok(())
     }
     /// `Entity.horizontalCollision` of a general row's last move.
     pub(in crate::game) fn entity_horizontal_collision(&self, entity: EntityRef) -> Option<bool> {
         let Target::General(id) = self.native_entity_target(entity)? else {
             return None;
         };
-        Some(self.resident_entities.general.row(id)?.horizontal_collision)
+        Some(self.entities.general.row(id)?.horizontal_collision)
     }
     /// `Entity.verticalCollision` of a general row's last move.
     pub(in crate::game) fn entity_vertical_collision(&self, entity: EntityRef) -> Option<bool> {
         let Target::General(id) = self.native_entity_target(entity)? else {
             return None;
         };
-        Some(self.resident_entities.general.row(id)?.vertical_collision)
+        Some(self.entities.general.row(id)?.vertical_collision)
     }
     /// `Entity.setOnGround` on its live server body, with no movement or fall processing.
-    pub(in crate::game) fn entity_set_on_ground(
+    pub fn entity_set_on_ground(
         &mut self,
         entity: EntityRef,
         on_ground: bool,
-    ) -> Result<bool, LevelWriteError> {
-        if !self.common.is_logical_server() {
-            return Err(LevelWriteError::Unavailable);
-        }
-        let Some(target) = self.native_entity_target(entity) else {
-            return Ok(false);
-        };
+    ) -> Result<(), MoveWriteError> {
+        let target = self.server_entity_target_for_move_write(entity)?;
         match target {
             Target::Player | Target::Guest(_) => {
                 self.set_server_player_ground(target, entity.id(), on_ground)
@@ -209,22 +195,30 @@ impl crate::game::ServerGame<'_> {
             Target::Hook(id) => self.set_fishing_hook_ground(id, on_ground),
             // A general row keeps the flag itself, with no support block to refresh.
             Target::General(id) => {
-                Ok(self
-                    .resident_entities
+                let row = self
+                    .entities
                     .general
                     .row_mut(id)
-                    .is_some_and(|row| {
-                        row.on_ground = on_ground;
-                        true
-                    }))
+                    .ok_or(MoveWriteError::Stale)?;
+                row.on_ground = on_ground;
+                Ok(())
             }
             _ => {
-                let Some(handle) = self.common.native_walk_entity(entity.id()) else {
-                    return Ok(false);
-                };
+                let handle = self
+                    .common
+                    .native_walk_entity(entity.id())
+                    .ok_or(MoveWriteError::Unavailable)?;
                 with_entity_mut!(self.common, handle, e => {
-                    e.update_retained_ground(&self.common.world, self.common.collision, &server_world_items!(self).entity_type_tags, on_ground, None)
-                        .map_err(|_| LevelWriteError::Unavailable)
+                    match e.update_retained_ground(
+                        &self.common.world,
+                        self.common.collision,
+                        &server_world_items!(self).entity_type_tags,
+                        on_ground,
+                        None,
+                    ) {
+                        Ok(true) => Ok(()),
+                        Ok(false) | Err(_) => Err(MoveWriteError::Unavailable),
+                    }
                 })
             }
         }
@@ -237,9 +231,9 @@ impl crate::game::ServerGame<'_> {
         target: Target,
         entity_id: u32,
         on_ground: bool,
-    ) -> Result<bool, LevelWriteError> {
+    ) -> Result<(), MoveWriteError> {
         let Some(body) = self.native_player_body(target) else {
-            return Ok(false);
+            return Err(MoveWriteError::Unavailable);
         };
         let (world, position, bounds, descending, held, armor, conn) = match target {
             Target::Player => (
@@ -260,7 +254,7 @@ impl crate::game::ServerGame<'_> {
             ),
             Target::Guest(conn) => {
                 let Some(guest) = self.command_guest(conn) else {
-                    return Ok(false);
+                    return Err(MoveWriteError::Stale);
                 };
                 let world = if guest.dimension == self.common.dim.id() {
                     &self.common.world
@@ -269,7 +263,7 @@ impl crate::game::ServerGame<'_> {
                         .levels
                         .0
                         .parked_world_of(&guest.dimension)
-                        .ok_or(LevelWriteError::Unavailable)?
+                        .ok_or(MoveWriteError::Unavailable)?
                 };
                 let [x, y, z] = guest.position;
                 (
@@ -282,7 +276,7 @@ impl crate::game::ServerGame<'_> {
                     Some(conn),
                 )
             }
-            _ => return Ok(false),
+            _ => return Err(MoveWriteError::Unavailable),
         };
         let mut subject = body.powder_snow_subject();
         subject.leather_boots = super::worn_boots::leather_boots(armor);
@@ -306,15 +300,14 @@ impl crate::game::ServerGame<'_> {
             ),
         );
         let Some(body) = self.native_player_body_mut(target) else {
-            return Ok(false);
+            return Err(MoveWriteError::Unavailable);
         };
         body.ground = ground;
         if let Some((conn, host)) = conn.zip(self.server.lan.as_mut()) {
             host.hub
                 .update_guest(conn, |guest| guest.on_ground = on_ground);
         }
-        scan.map(|()| true)
-            .map_err(|_| LevelWriteError::Unavailable)
+        scan.map_err(|_| MoveWriteError::Unavailable)
     }
 
     /// The entity's box (`Entity.getBoundingBox`): its lowest and highest
@@ -334,32 +327,23 @@ impl crate::game::ServerGame<'_> {
             return Some(corners(with_entity!(self, h, e => e.bounds())));
         }
         let (lo, hi) = match t {
-            Target::Other(id) => {
-                return self
-                    .server
-                    .others
-                    .0
-                    .iter()
-                    .find(|e| e.id == id)?
-                    .display_marker_or_interaction_bounds()
-                    .map(corners);
+            Target::Other(_) | Target::DragonPart(_) | Target::Crystal(_) => {
+                return crate::game::server_side::commands_server::targets::with_server_entity_projection(
+                    self,
+                    t,
+                    |entity| entity.projected_bounds(),
+                )
+                .flatten()
+                .map(corners);
             }
-            Target::DragonPart(id) => {
-                let (dragon, part) = self.resident_dragon_part(id)?;
-                return Some(corners(dragon.part_geometry(part).1));
+            Target::Cushion(_) | Target::Frame(_) | Target::Painting(_) => {
+                crate::game::server_side::commands_server::targets::with_server_entity_projection(
+                    self,
+                    t,
+                    |entity| entity.projected_raw_bounds(),
+                )
+                .flatten()?
             }
-            Target::Crystal(id) => {
-                let c = self.common.crystals.iter().find(|c| c.id == id)?;
-                return Some(corners(c.bounds()));
-            }
-            Target::Cushion(id) => self.common.cushions.iter().find(|c| c.id == id)?.bounds(),
-            Target::Frame(id) => self
-                .common
-                .item_frames
-                .iter()
-                .find(|f| f.id == id)?
-                .bounds(),
-            Target::Painting(id) => self.common.paintings.iter().find(|p| p.id == id)?.bounds(),
             _ => return None,
         };
         if lo.iter().chain(&hi).any(|v| !v.is_finite()) {
@@ -424,7 +408,12 @@ impl crate::game::ServerGame<'_> {
         // LivingEntity.getViewYRot(1.0F) is head yaw, not body yaw.
         match target {
             Target::Mob(id) => {
-                yaw = self.mobs.iter().find(|m| m.id == id)?.head_yaw;
+                yaw = self
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id)?
+                    .head_yaw;
             }
             Target::Player | Target::Guest(_) => {
                 if let Some(guest) = self.native_target_guest(target) {
@@ -479,8 +468,6 @@ impl crate::game::ServerGame<'_> {
 }
 
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
-
-use sunrise_gameplay_common::game::dragon_common::DragonCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
@@ -590,12 +577,13 @@ pub(in crate::game) mod tests {
                 .unwrap()
                 .clone();
             // A zombie 0.6 wide straddling x = 1: its box is over blocks 0 and 1.
-            game.mobs
+            game.entities
+                .mobs
                 .push(Mob::new(40, kind, Vec3::new(0.9, 65.0, 0.5), 0.0));
             let entity = game.entity(40).unwrap();
             // Only block 1 is under the box: it supports, not the block of the feet's own column.
             game.world.set(1, 64, 0, stone).unwrap();
-            let _ = game.common.mobs[0].update_retained_ground(
+            let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
                 &world_items!(game).entity_type_tags,
@@ -606,7 +594,7 @@ pub(in crate::game) mod tests {
             // Adding a nearer block doesn't change the support until the next check.
             game.world.set(0, 64, 0, stone).unwrap();
             assert_eq!(game.entity_on_block(entity), Some([1, 64, 0]));
-            let _ = game.common.mobs[0].update_retained_ground(
+            let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
                 &world_items!(game).entity_type_tags,
@@ -614,8 +602,8 @@ pub(in crate::game) mod tests {
                 None,
             );
             assert_eq!(game.entity_on_block(entity), Some([0, 64, 0]));
-            game.mobs[0].position = Vec3::new(1.1, 65.0, 0.5);
-            let _ = game.common.mobs[0].update_retained_ground(
+            game.entities.mobs[0].core.position = Vec3::new(1.1, 65.0, 0.5);
+            let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
                 &world_items!(game).entity_type_tags,
@@ -624,8 +612,8 @@ pub(in crate::game) mod tests {
             );
             assert_eq!(game.entity_on_block(entity), Some([1, 64, 0]));
             // Off the ground there is no support: the cell under the feet.
-            game.mobs[0].position = Vec3::new(0.9, 65.0, 0.5);
-            let _ = game.common.mobs[0].update_retained_ground(
+            game.entities.mobs[0].core.position = Vec3::new(0.9, 65.0, 0.5);
+            let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
                 &world_items!(game).entity_type_tags,
@@ -640,7 +628,7 @@ pub(in crate::game) mod tests {
                 .default_state("minecraft:air")
                 .unwrap();
             game.world.set(0, 64, 0, air).unwrap();
-            let _ = game.common.mobs[0].update_retained_ground(
+            let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
                 &world_items!(game).entity_type_tags,
@@ -650,7 +638,7 @@ pub(in crate::game) mod tests {
             assert_eq!(game.entity_on_block(entity), Some([1, 64, 0]));
 
             // Facing south (yaw 0) level, the eyes see a block two cells ahead.
-            game.mobs[0].position = Vec3::new(0.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(0.5, 65.0, 0.5);
             let eyes = game.entity_eye_position(entity).unwrap();
             let wall = [0, eyes[1].floor() as i32, 2];
             game.world.set(wall[0], wall[1], wall[2], stone).unwrap();
@@ -661,20 +649,20 @@ pub(in crate::game) mod tests {
             assert_near(hit.location, [0.5, eyes[1], 2.0]);
             // Too short a ray misses, as does one over an empty column.
             assert!(game.entity_pick(entity, 1.0, false).unwrap().miss);
-            game.mobs[0].position = Vec3::new(5.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 0.5);
             assert!(game.entity_pick(entity, 3.0, false).unwrap().miss);
             // A ray into a column that is not loaded has no answer, neither a miss nor a hit.
-            game.mobs[0].position = Vec3::new(5.5, 65.0, 14.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 14.5);
             assert!(game.entity_pick(entity, 3.0, false).is_none());
-            game.mobs[0].position = Vec3::new(5.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 0.5);
             // Looking straight down from the stand hits the top of its support.
-            game.mobs[0].position = Vec3::new(1.5, 65.0, 0.5);
-            game.mobs[0].head_pitch = 90.0;
+            game.entities.mobs[0].core.position = Vec3::new(1.5, 65.0, 0.5);
+            game.entities.mobs[0].head_pitch = 90.0;
             let down = game.entity_pick(entity, 3.0, false).unwrap();
             assert_eq!((down.block, down.face), ([1, 64, 0], BlockFace::Up));
             assert_near(down.location, [1.5, 65.0, 0.5]);
             // Looking down 45 degrees tilts the up vector forward.
-            game.mobs[0].head_pitch = 45.0;
+            game.entities.mobs[0].head_pitch = 45.0;
             assert_near(
                 game.entity_up_vector(entity).unwrap(),
                 [
@@ -723,7 +711,7 @@ pub(in crate::game) mod tests {
             let mut mob = Mob::new(41, kind.clone(), Vec3::new(4.5, 65.0, 4.5), 90.0);
             mob.head_yaw = 0.0;
             mob.head_pitch = 0.0;
-            game.mobs.push(mob);
+            game.entities.mobs.push(mob);
             let entity = game.entity(41).unwrap();
             let eye_y = game.entity_eye_position(entity).unwrap()[1];
             let y = eye_y.floor() as i32;
@@ -859,47 +847,51 @@ pub(in crate::game) mod tests {
             let position = Vec3::new(0.9, 65.0, 0.5);
             let velocity = Vec3::new(0.25, -0.125, 0.5);
             let mut stand = ArmorStand::new(40, position, 25.0);
-            stand.velocity = velocity;
+            stand.core.velocity = velocity;
             stand.enchantment_fall_distance = 1.5;
             stand.ground.horizontal_collision = true;
-            game.armor_stands.push(stand);
+            game.entities.armor_stands.push(stand);
             let entity = game.entity(40).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_ground(game), Some(true));
             assert_eq!(entity.on_block(game), Some(under_feet));
-            assert_eq!(entity.set_on_ground(game, false), Ok(true));
-            game.armor_stands[0].equipment[2] = Some(ItemStack::new("minecraft:leather_boots", 1));
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, false), Ok(()));
+            game.entities.armor_stands[0].equipment[2] =
+                Some(ItemStack::new("minecraft:leather_boots", 1));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(supported));
             game.world.set(1, 64, 0, air).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(supported));
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(under_feet));
             assert_eq!(entity.on_ground(game), Some(true));
             game.world.set(1, 64, 0, snow).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_block(game), Some(supported));
-            assert_eq!(entity.set_on_ground(game, false), Ok(true));
+            assert_eq!(entity.set_on_ground(game, false), Ok(()));
             assert_eq!(entity.on_block(game), Some(under_feet));
-            let stand = &game.armor_stands[0];
+            let stand = &game.entities.armor_stands[0];
             assert_eq!(stand.ground.supporting_block, None::<BlockPos>);
             assert!(!stand.ground.on_ground_no_blocks);
             assert!(stand.ground.horizontal_collision);
             assert_eq!(stand.enchantment_fall_distance, 1.5);
             assert_eq!(
-                (stand.position, stand.velocity, stand.yaw),
+                (stand.core.position, stand.core.velocity, stand.yaw),
                 (position, velocity, 25.0)
             );
             let stale = EntityRef::new(mod_api::WorldEpoch::new(entity.epoch().get() + 1), 40);
-            assert_eq!(stale.set_on_ground(game, true), Ok(false));
+            assert_eq!(
+                stale.set_on_ground(game, true),
+                Err(mod_api::MoveWriteError::Stale)
+            );
             assert_eq!(entity.on_ground(game), Some(false));
 
             // A scan with invalid bounds fails, but vanilla sets the flag before the query.
-            game.armor_stands[0].position.y = f64::INFINITY;
+            game.entities.armor_stands[0].core.position.y = f64::INFINITY;
             assert_eq!(
                 entity.set_on_ground(game, true),
-                Err(mod_api::LevelWriteError::Unavailable)
+                Err(mod_api::MoveWriteError::Unavailable)
             );
             assert_eq!(entity.on_ground(game), Some(true));
 
@@ -915,15 +907,15 @@ pub(in crate::game) mod tests {
                 feet,
                 None,
             );
-            shot.id = 41;
+            shot.core.id = 41;
             shot.arrow.as_mut().unwrap().fall_distance = 3.0;
-            game.creatures.projectiles.push(shot);
+            game.entities.projectiles.push(shot);
             let projectile = game.entity(41).unwrap();
             assert_eq!(projectile.on_ground(game), Some(false));
-            assert_eq!(projectile.set_on_ground(game, true), Ok(true));
+            assert_eq!(projectile.set_on_ground(game, true), Ok(()));
             assert_eq!(projectile.on_ground(game), Some(true));
             assert_eq!(projectile.on_block(game), Some(supported));
-            assert_eq!(projectile.set_on_ground(game, false), Ok(true));
+            assert_eq!(projectile.set_on_ground(game, false), Ok(()));
             assert_eq!(projectile.on_ground(game), Some(false));
             assert_eq!(projectile.on_block(game), Some(under_feet));
 
@@ -935,9 +927,9 @@ pub(in crate::game) mod tests {
                 0.0,
             );
             drop.fall_distance = 3.0;
-            game.dropped.push(drop);
+            game.entities.dropped.push(drop);
             let item = game.entity(42).unwrap();
-            assert_eq!(item.set_on_ground(game, true), Ok(true));
+            assert_eq!(item.set_on_ground(game, true), Ok(()));
             assert_eq!(item.on_block(game), Some(supported));
         });
     }
@@ -966,7 +958,11 @@ pub(in crate::game) mod tests {
             let stone = registry.default_state("minecraft:stone").unwrap();
             let scaffolding = registry.default_state("minecraft:scaffolding").unwrap();
             let entity = game.entity(12).unwrap();
-            assert_eq!(entity.set_on_ground(game, true), Ok(false), "no body yet");
+            assert_eq!(
+                entity.set_on_ground(game, true),
+                Err(mod_api::MoveWriteError::Unavailable),
+                "no body yet"
+            );
             game.as_guest(12, |_| {}).unwrap();
             // The hub has the latest position; the parked motion still sits elsewhere.
             game.server
@@ -983,7 +979,7 @@ pub(in crate::game) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            assert_eq!(entity.set_on_ground(game, true), Ok(true));
+            assert_eq!(entity.set_on_ground(game, true), Ok(()));
             assert_eq!(entity.on_ground(game), Some(true));
             assert_eq!(entity.on_block(game), Some([1, 64, 0]));
             game.enter_level(Dim::Overworld).unwrap();
@@ -991,7 +987,7 @@ pub(in crate::game) mod tests {
                 .as_guest(12, |game| {
                     assert_eq!(entity.on_ground(game), Some(true));
                     assert_eq!(entity.on_block(game), Some([1, 64, 0]));
-                    assert_eq!(entity.set_on_ground(game, false), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, false), Ok(()));
                     assert_eq!(entity.on_ground(game), Some(false));
                     // The sneak callback runs after assigning the hub flag, before the body tick.
                     game.world.set(1, 64, 0, scaffolding).unwrap();
@@ -1003,7 +999,7 @@ pub(in crate::game) mod tests {
                         .hub
                         .update_guest(12, |guest| guest.sneaking = true)
                         .unwrap();
-                    assert_eq!(entity.set_on_ground(game, true), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, true), Ok(()));
                     assert_eq!(entity.on_block(game), Some([0, 64, 0]));
                     game.server
                         .lan
@@ -1012,9 +1008,9 @@ pub(in crate::game) mod tests {
                         .hub
                         .update_guest(12, |guest| guest.sneaking = false)
                         .unwrap();
-                    assert_eq!(entity.set_on_ground(game, true), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, true), Ok(()));
                     assert_eq!(entity.on_block(game), Some([1, 64, 0]));
-                    assert_eq!(entity.set_on_ground(game, false), Ok(true));
+                    assert_eq!(entity.set_on_ground(game, false), Ok(()));
                     game.world.set(1, 64, 0, stone).unwrap();
 
                     // The caster's live hook moves between the acting slot and the hub.
@@ -1026,14 +1022,14 @@ pub(in crate::game) mod tests {
                         ),
                     );
                     let hook = game.entity(900).unwrap();
-                    assert_eq!(hook.set_on_ground(game, true), Ok(true));
+                    assert_eq!(hook.set_on_ground(game, true), Ok(()));
                     assert_eq!(hook.on_block(game), Some([1, 64, 0]));
                     hook
                 })
                 .unwrap();
             assert_eq!(hook.on_ground(game), Some(true));
             assert_eq!(hook.on_block(game), Some([1, 64, 0]));
-            assert_eq!(hook.set_on_ground(game, false), Ok(true));
+            assert_eq!(hook.set_on_ground(game, false), Ok(()));
             assert_eq!(hook.on_block(game), Some([0, 64, 0]));
             assert_eq!(entity.on_ground(game), Some(false));
             assert_eq!(entity.on_block(game), Some([0, 64, 0]));

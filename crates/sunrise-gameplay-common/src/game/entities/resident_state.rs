@@ -1,14 +1,9 @@
 //! Game-owned residency state; no second membership directory.
 use super::*;
-use sunrise_gameplay_common::leash_knot::Knot;
 
 pub struct ResidentEntities {
     pub table: Box<RefCell<sunrise_sim::join_seq::residency::table::EntityTable>>,
     pub local_player: sunrise_sim::join_seq::residency::member::Member,
-    pub knots: sunrise_sim::join_seq::JoinList<Knot>,
-    /// The game's general entity rows (#792), beside the knots this store
-    /// already keeps for the resident table's lookups.
-    pub general: super::general::GeneralStore,
 }
 
 pub trait ResidentStateGameExt1<'__sg>: crate::game::SideGame<'__sg> {
@@ -27,8 +22,6 @@ impl Default for ResidentEntities {
                 sunrise_sim::join_seq::residency::table::EntityTable::new(Default::default()),
             )),
             local_player: Default::default(),
-            knots: Default::default(),
-            general: Default::default(),
         }
     }
 }
@@ -40,7 +33,7 @@ macro_rules! bind_resident_list {
         $list.bind_residency_with_subtype(
             $journal,
             $owner,
-            |entity| (entity.id, entity.join_seq()),
+            |entity| (entity.core.id, entity.join_seq()),
             |entity| {
                 if matches!(
                     entity.species(),
@@ -74,7 +67,7 @@ macro_rules! bind_resident_list {
         $list.bind_residency_with_subtype(
             $journal,
             $owner,
-            |entity| (entity.id, entity.join_seq()),
+            |entity| (entity.core.id, entity.join_seq()),
             |entity| {
                 use sunrise_sim::join_seq::residency::EntitySubtype;
                 use $crate::game::minecarts::CartKind;
@@ -88,6 +81,38 @@ macro_rules! bind_resident_list {
                 }
             },
         )
+    };
+    (Item, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Orb, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Stand, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Boat, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Tnt, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Falling, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Rocket, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (General, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Trident, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (@core, $list:expr, $journal:expr, $owner:expr) => {
+        $list.bind_residency($journal, $owner, |entity| {
+            (entity.core.id, entity.join_seq())
+        })
     };
     ($kind:ident, $list:expr, $journal:expr, $owner:expr) => {
         $list.bind_residency($journal, $owner, |entity| (entity.id, entity.join_seq()))

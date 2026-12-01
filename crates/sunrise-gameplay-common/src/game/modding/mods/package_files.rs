@@ -306,7 +306,9 @@ pub(in crate::game) mod tests {
         write(&native, NATIVE_MODEL, b"{}");
 
         let mut mods = ModsState {
-            native: Arc::new(Runtime::load(&root.join("sunrise-client"), BUILT).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&root.join("sunrise-client"), BUILT, &[]).unwrap(),
+            ),
             dev: vec![demo, missing],
             ..Default::default()
         };
@@ -346,7 +348,9 @@ pub(in crate::game) mod tests {
         let native = native_folder(root);
         write(&native, foreign, b"return 2");
         let mut mods = ModsState {
-            native: Arc::new(Runtime::load(&root.join("sunrise-client"), BUILT).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&root.join("sunrise-client"), BUILT, &[]).unwrap(),
+            ),
             dev: vec![demo.clone()],
             ..Default::default()
         };
@@ -384,6 +388,59 @@ pub(in crate::game) mod tests {
         }];
         mods.report_refusals(&mut rows);
         assert!(rows[0].problem.is_some());
+    }
+
+    #[test]
+    fn builtin_assets_load_through_native_runtime_not_content_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let asset = "assets/sunrise_assets_demo/lang/en_us.json";
+        let payload = br#"{"sunrise_assets_demo.title":"Demo"}"#;
+        let builtin_dir = root.join(NATIVE_DIR).join("sunrise_assets_demo");
+        fs::create_dir_all(&builtin_dir).unwrap();
+        let manifest = "id='sunrise_assets_demo'\nname='Assets Demo'\nversion='0.1.0'\nside='client'\nbuiltin=true\n";
+        fs::write(builtin_dir.join("sunrise-mod.toml"), manifest).unwrap();
+        write(&builtin_dir, asset, payload);
+
+        // Even if placed under sunrise-mods/, content_packages excludes builtin (`is_code()`).
+        let in_mods_dir = root
+            .join(sunrise_mod_package::mod_list::DIR)
+            .join("sunrise_assets_demo");
+        fs::create_dir_all(&in_mods_dir).unwrap();
+        fs::write(in_mods_dir.join("sunrise-mod.toml"), manifest).unwrap();
+        write(&in_mods_dir, asset, payload);
+
+        const BUILTIN: &[BuiltMod] = &[BuiltMod {
+            id: "sunrise_assets_demo",
+            version: "0.1.0",
+            side: mod_api::Side::Client,
+        }];
+        let mut mods = ModsState {
+            native: Arc::new(
+                Runtime::load_with_builtins(&root.join("sunrise-client"), &[], BUILTIN).unwrap(),
+            ),
+            ..Default::default()
+        };
+        mods.select(root, &["sunrise_assets_demo".to_owned()].into());
+        assert!(
+            mods.selected.is_empty(),
+            "is_code() built-in packages never load via content_packages"
+        );
+        validate_startup_packages(&mods).unwrap();
+        let admission = mods.admit_startup_packages(&root.join("jars")).unwrap();
+        assert!(admission.registration_visible("sunrise_assets_demo"));
+        let admitted = admission
+            .package("sunrise_assets_demo", &builtin_dir)
+            .expect("built-in package admitted through ModsState.native");
+        let content = admitted
+            .read(&mods.native.packages()[0].manifest)
+            .expect("content overlay reads built-in assets from admitted native package");
+        assert_eq!(content.file(asset).unwrap(), payload);
+        with_registration(&admission, |cx| {
+            let files = cx.package_files("sunrise_assets_demo").unwrap();
+            assert_eq!(files.list("").collect::<Vec<_>>(), [asset]);
+            assert_eq!(files.read(asset).unwrap(), payload);
+        });
     }
 
     #[cfg(any())]

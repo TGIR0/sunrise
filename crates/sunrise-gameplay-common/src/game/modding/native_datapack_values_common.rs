@@ -252,6 +252,10 @@ impl HolderLookup for BlockHolderLookup<'_> {
         "block"
     }
 
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:block")
+    }
+
     fn entry(&self, id: &str) -> Result<Vec<BlockStateId>, String> {
         let canonical = Identifier::parse(id)
             .map_err(|_| format!("invalid block identifier {id:?}"))?
@@ -291,6 +295,24 @@ impl HolderLookup for BlockHolderLookup<'_> {
             }
         }
         Ok(defaults.into_iter().collect())
+    }
+
+    fn entry_keys(&self) -> Option<Result<Vec<String>, String>> {
+        let mut names = BTreeSet::new();
+        for index in 0..self.registry.len() {
+            if let Some(state) = self.registry.state(BlockStateId(index as u32)) {
+                names.insert(state.name.clone());
+            }
+        }
+        Some(Ok(names.into_iter().collect()))
+    }
+
+    fn defined_tag_keys(&self, tag: &str) -> Option<Result<Vec<String>, String>> {
+        let canonical = match Identifier::parse(tag) {
+            Ok(id) => id.to_string(),
+            Err(_) => return Some(Err(format!("invalid block tag {tag:?}"))),
+        };
+        self.tags.get(&canonical).cloned().map(Ok)
     }
 }
 
@@ -562,10 +584,13 @@ pub fn datapack_active_world_entities_unobstructed<'g, G: SideGame<'g>>(
             cell.min_position().components(),
             cell.max_position().components(),
             &mut |entity| {
-                let Some(index) = common.mob_index.find_ref(&common.mobs, entity.id()) else {
+                let Some(index) = common
+                    .mob_index
+                    .find_ref(&common.entities.mobs, entity.id())
+                else {
                     return std::ops::ControlFlow::Continue(());
                 };
-                let mob = &common.mobs[index];
+                let mob = &common.entities.mobs[index];
                 if !mob.removed && !skip_mob(mob) && obstructs(mob.bounds()) {
                     mob_obstructs = true;
                     return std::ops::ControlFlow::Break(());
@@ -576,6 +601,7 @@ pub fn datapack_active_world_entities_unobstructed<'g, G: SideGame<'g>>(
         .map_err(|_| PlacementQueryError::Unavailable)?;
     if mob_obstructs
         || common
+            .entities
             .dragon
             .as_ref()
             .is_some_and(|dragon| obstructs(dragon.body_bounds()))
@@ -586,10 +612,11 @@ pub fn datapack_active_world_entities_unobstructed<'g, G: SideGame<'g>>(
     Ok(!entities
         .non_mob_building_blocker_boxes(
             common
+                .entities
                 .carts
                 .iter()
                 .map(crate::game::minecarts::Minecart::bounds),
-            &common.crystals,
+            &common.entities.crystals,
         )
         .any(obstructs))
 }

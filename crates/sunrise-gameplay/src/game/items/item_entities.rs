@@ -1,6 +1,7 @@
 //! Dropped items and experience orbs: their tick (`tick_items`, `tick_dropped_items`,
 //! `tick_experience`), the stacks a destroyed container lets fall, and spawning and merging orbs.
 use super::*;
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use sunrise_gameplay_common::game::collision_source::Mover;
 use sunrise_gameplay_common::game::creatures;
 use sunrise_sim::{entities::ItemCells, join_seq::JoinList};
@@ -56,7 +57,7 @@ impl crate::game::ServerGame<'_> {
     pub fn tick_dropped_items(&mut self, round: &mut native_ticks::TickRound) {
         // Item update hooks can discard a drop before the pass starts.
         self.native_item_removals_flush(|_| {});
-        let mut items = self.common.dropped.lift();
+        let mut items = self.common.entities.dropped.lift();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut pass = ItemPass {
@@ -78,10 +79,10 @@ impl crate::game::ServerGame<'_> {
         let mut moves = ahead::Moves::work_out(self, &items, &obstacles, round, |item| {
             item.stack.count > 0
                 && &*item.stack.item != "minecraft:air"
-                && !self.joined_during_entity_pass(item.id)
+                && !self.joined_during_entity_pass(item.core.id)
                 && ticking(
-                    item.position.x.floor() as i32,
-                    item.position.z.floor() as i32,
+                    item.core.position.x.floor() as i32,
+                    item.core.position.z.floor() as i32,
                 )
         });
         let item_type = sunrise_threads::work::entity_id(native_ticks::ITEM);
@@ -104,74 +105,81 @@ impl crate::game::ServerGame<'_> {
             }
             // `addFreshEntity` during the entity pass: the item ticks from the
             // next tick on (`EntityTickList`).
-            if merging && self.joined_during_entity_pass(items[i].id) {
+            if merging && self.joined_during_entity_pass(items[i].core.id) {
                 continue;
             }
             if !ticking(
-                items[i].position.x.floor() as i32,
-                items[i].position.z.floor() as i32,
+                items[i].core.position.x.floor() as i32,
+                items[i].core.position.z.floor() as i32,
             ) {
                 continue;
             }
             if tell_pre || (told && update_hook) {
-                let (id, join) = (items[i].id, items[i].join);
-                let given = self.give_items_back(items, &mut pass, i, round, |game, round| {
-                    if game
-                        .common
-                        .dropped
-                        .locate(join)
-                        .is_some_and(|k| game.common.dropped[k].id == id)
-                        && (!tell_pre || game.native_tick_pre_one(round, id, native_ticks::ITEM))
-                    {
-                        if tell_pre {
-                            game.native_item_removals_flush(|_| {});
-                        }
-                        if update_hook
-                            && let Some(k) = game
-                                .common
-                                .dropped
-                                .locate(join)
-                                .filter(|&k| game.common.dropped[k].id == id)
+                let (id, join) = (items[i].core.id, items[i].core.join);
+                let given =
+                    self.give_items_back(items, &mut pass, i, round, |game, round| {
+                        if game
+                            .common
+                            .entities
+                            .dropped
+                            .locate(join)
+                            .is_some_and(|k| game.common.entities.dropped[k].core.id == id)
+                            && (!tell_pre
+                                || game.native_tick_pre_one(round, id, native_ticks::ITEM))
                         {
-                            if game.item_update_halts(k) {
-                                round.halt(id);
-                            }
-                            if tell_post {
+                            if tell_pre {
                                 game.native_item_removals_flush(|_| {});
-                                if !game
+                            }
+                            if update_hook
+                                && let Some(k) = game
                                     .common
+                                    .entities
                                     .dropped
                                     .locate(join)
-                                    .is_some_and(|k| game.common.dropped[k].id == id)
-                                {
-                                    game.native_tick_post_one(round, id, native_ticks::ITEM);
+                                    .filter(|&k| game.common.entities.dropped[k].core.id == id)
+                            {
+                                if game.item_update_halts(k) {
+                                    round.halt(id);
+                                }
+                                if tell_post {
+                                    game.native_item_removals_flush(|_| {});
+                                    if !game.common.entities.dropped.locate(join).is_some_and(|k| {
+                                        game.common.entities.dropped[k].core.id == id
+                                    }) {
+                                        game.native_tick_post_one(round, id, native_ticks::ITEM);
+                                    }
                                 }
                             }
                         }
-                    }
-                });
+                    });
                 (items, next) = (given.items, given.next);
                 let Some(at) = given.at else {
                     continue;
                 };
                 i = at;
             }
-            if round.canceled(items[i].id) {
+            if round.canceled(items[i].core.id) {
                 continue;
             }
             let mut expiry_discarded = false;
             let mut env_destroyed = None;
             'tick: {
-                if round.halted(items[i].id) {
+                if round.halted(items[i].core.id) {
                     break 'tick;
                 }
+                crate::game::record_turn!(
+                    self.common.dim,
+                    items[i].core.id,
+                    "minecraft:item",
+                    None
+                );
                 // `ItemEntity.tick`: after `onEntityItemUpdate`, an empty stack discards itself.
                 if items[i].stack.count == 0 || &*items[i].stack.item == "minecraft:air" {
-                    let (id, at) = (items[i].id, items[i].position);
+                    let (id, at) = (items[i].core.id, items[i].core.position);
                     pass.mark_removed(i, id, at, merging && !self.common.persist.live.is_empty());
                     break 'tick;
                 }
-                self.tick_saved_invulnerable_time(items[i].id);
+                self.tick_saved_invulnerable_time(items[i].core.id);
                 let (no_physics, alive, discarded, entered) = items
                     .with_one_and_rest(i, |item, before, after| {
                         let sources = |id| {
@@ -179,13 +187,13 @@ impl crate::game::ServerGame<'_> {
                                 .iter()
                                 .chain(after)
                                 .zip(pass.removed[..i].iter().chain(&pass.removed[i + 1..]))
-                                .find(|(p, removed)| p.id == id && !**removed && p.health > 0)
+                                .find(|(p, removed)| p.core.id == id && !**removed && p.health > 0)
                                 .map(|(p, _)| {
                                     (
                                         sunrise_gameplay_common::game::commands_common::Target::Item(
                                             id,
                                         ),
-                                        p.position.components(),
+                                        p.core.position.components(),
                                     )
                                 })
                         };
@@ -247,18 +255,18 @@ impl crate::game::ServerGame<'_> {
                         let damage_type = self
                             .server
                             .item_destroyed_damage
-                            .take_if(|(destroyed_id, _)| *destroyed_id == item.id)
+                            .take_if(|(destroyed_id, _)| *destroyed_id == item.core.id)
                             .map(|(_, ty)| ty)
                             .unwrap_or_else(|| "minecraft:generic".to_owned());
                         if !pass.cells_dirty {
-                            pass.cells.moved(i, item.previous, item.position);
+                            pass.cells.moved(i, item.previous, item.core.position);
                         }
-                        env_destroyed = Some((item.id, item.position, damage_type));
+                        env_destroyed = Some((item.core.id, item.core.position, damage_type));
                     } else {
                         self.server
                             .item_destroyed_damage
-                            .take_if(|(destroyed_id, _)| *destroyed_id == item.id);
-                        let (id, at) = (item.id, item.previous);
+                            .take_if(|(destroyed_id, _)| *destroyed_id == item.core.id);
+                        let (id, at) = (item.core.id, item.previous);
                         pass.mark_removed(
                             i,
                             id,
@@ -270,21 +278,21 @@ impl crate::game::ServerGame<'_> {
                 }
                 if merging && !no_physics {
                     self.item_landing_event(
-                        item.id,
+                        item.core.id,
                         item.previous,
-                        item.position,
+                        item.core.position,
                         item.ground.on_ground,
                     );
                     self.entity_powder_snow_particles(
                         item.previous,
-                        item.position,
+                        item.core.position,
                         item.bounds(),
-                        item.velocity,
+                        item.core.velocity,
                         false,
                     );
                 }
                 if !pass.cells_dirty {
-                    pass.cells.moved(i, item.previous, item.position);
+                    pass.cells.moved(i, item.previous, item.core.position);
                 }
                 // Entity.handleOnAboveBubbleColumn: the server sends the particles of
                 // the surface of a bubble column the item is at the top of.
@@ -300,13 +308,13 @@ impl crate::game::ServerGame<'_> {
                 // ItemEntity.tick: merge every 2 ticks while moving between
                 // blocks, every 40 otherwise, before the lifetime check.
                 let block = |v: Vec3| (v.x.floor(), v.y.floor(), v.z.floor());
-                let rate = if block(item.previous) == block(item.position) {
+                let rate = if block(item.previous) == block(item.core.position) {
                     40
                 } else {
                     2
                 };
                 if merging
-                    && (alive || item.age <= ItemEntity::LIFETIME && item.position.y >= void)
+                    && (alive || item.age <= ItemEntity::LIFETIME && item.core.position.y >= void)
                     && item.ticks.is_multiple_of(rate)
                 {
                     if pass.cells_dirty {
@@ -324,6 +332,12 @@ impl crate::game::ServerGame<'_> {
                         true,
                         &max_stack,
                         &mut |emptied_id| {
+                            crate::game::record_departure!(
+                                self.common.dim,
+                                emptied_id,
+                                "minecraft:item",
+                                Some("discarded")
+                            );
                             pass.any_removed = true;
                             if record_leave {
                                 pass.pending_left.push(emptied_id);
@@ -332,26 +346,24 @@ impl crate::game::ServerGame<'_> {
                     );
                 }
                 let mut alive =
-                    alive || (items[i].age < items[i].lifespan && items[i].position.y >= void);
+                    alive || (items[i].age < items[i].lifespan && items[i].core.position.y >= void);
                 if merging
                     && !pass.removed[i]
                     && items[i].age >= items[i].lifespan
-                    && items[i].position.y >= void
+                    && items[i].core.position.y >= void
                 {
                     // NeoForge `ItemEntity.tick` evaluates the left-hand `this.lifespan`
                     // before calling `EventHooks.onItemExpire(this)`.
                     let lifespan = items[i].lifespan;
                     let mut extra_life = 0;
                     if mod_api::__private::listened(mod_api::HookId::ItemExpire) {
-                        let (id, join) = (items[i].id, items[i].join);
+                        let (id, join) = (items[i].core.id, items[i].core.join);
                         let given =
                             self.give_items_back(items, &mut pass, i, round, |game, round| {
                                 if let Some(epoch) = game.common.native_lifecycle.epoch()
-                                    && game
-                                        .common
-                                        .dropped
-                                        .locate(join)
-                                        .is_some_and(|k| game.common.dropped[k].id == id)
+                                    && game.common.entities.dropped.locate(join).is_some_and(|k| {
+                                        game.common.entities.dropped[k].core.id == id
+                                    })
                                 {
                                     let item = mod_api::ItemEntityRef::new(
                                         mod_api::EntityRef::new(epoch, id),
@@ -360,12 +372,9 @@ impl crate::game::ServerGame<'_> {
                                 }
                                 if tell_post {
                                     game.native_item_removals_flush(|_| {});
-                                    if !game
-                                        .common
-                                        .dropped
-                                        .locate(join)
-                                        .is_some_and(|k| game.common.dropped[k].id == id)
-                                    {
+                                    if !game.common.entities.dropped.locate(join).is_some_and(|k| {
+                                        game.common.entities.dropped[k].core.id == id
+                                    }) {
                                         game.native_tick_post_one(round, id, native_ticks::ITEM);
                                     }
                                 }
@@ -382,26 +391,42 @@ impl crate::game::ServerGame<'_> {
                     item.lifespan = lifespan
                         .wrapping_add(extra_life)
                         .clamp(0, ItemEntity::MAX_LIFESPAN);
-                    alive =
-                        item.age < item.lifespan && item.position.y >= void && item.stack.count > 0;
+                    alive = item.age < item.lifespan
+                        && item.core.position.y >= void
+                        && item.stack.count > 0;
                     expiry_discarded = !alive;
                 }
                 if !alive || pass.removed[i] {
-                    let (id, at) = (items[i].id, items[i].position);
+                    let (id, at) = (items[i].core.id, items[i].core.position);
+                    #[cfg(feature = "state-digest")]
+                    if !pass.removed[i] {
+                        crate::game::record_departure!(
+                            self.common.dim,
+                            id,
+                            "minecraft:item",
+                            Some("discarded")
+                        );
+                    }
                     pass.mark_removed(i, id, at, merging && !self.common.persist.live.is_empty());
                     break 'tick;
                 }
                 let item = &mut items[i];
                 let from = item.previous;
-                let to = item.position;
+                let to = item.core.position;
                 if round.sections() {
                     let live = self.entity_section_step_visible(
-                        item.id,
+                        item.core.id,
                         [from.x, from.y, from.z],
                         [to.x, to.y, to.z],
                     );
                     if !live {
-                        let id = item.id;
+                        let id = item.core.id;
+                        crate::game::record_departure!(
+                            self.common.dim,
+                            id,
+                            "minecraft:item",
+                            Some("discarded")
+                        );
                         pass.mark_removed(
                             i,
                             id,
@@ -412,7 +437,7 @@ impl crate::game::ServerGame<'_> {
                     }
                 } else {
                     self.common.entity_section_entered(
-                        item.id,
+                        item.core.id,
                         [from.x, from.y, from.z],
                         [to.x, to.y, to.z],
                     );
@@ -422,13 +447,21 @@ impl crate::game::ServerGame<'_> {
                 let mut drops = Vec::new();
                 let given = self.give_items_back(items, &mut pass, i, round, |game, round| {
                     drops = if let Some(k) =
-                        native_ticks::place(&game.common.dropped, i, |item| item.id == id)
-                    {
+                        native_ticks::place(&game.common.entities.dropped, i, |item| {
+                            item.core.id == id
+                        }) {
                         game.destroy_item_entity_drops(k, &damage_type)
                     } else {
                         Vec::new()
                     };
-                    if tell_post && !game.common.dropped.iter().any(|item| item.id == id) {
+                    if tell_post
+                        && !game
+                            .common
+                            .entities
+                            .dropped
+                            .iter()
+                            .any(|item| item.core.id == id)
+                    {
                         game.native_tick_post_one(round, id, native_ticks::ITEM);
                     }
                 });
@@ -438,7 +471,7 @@ impl crate::game::ServerGame<'_> {
                 }
                 if let Some(at_idx) = given.at {
                     i = at_idx;
-                    let (id, at) = (items[i].id, items[i].position);
+                    let (id, at) = (items[i].core.id, items[i].core.position);
                     pass.mark_removed(i, id, at, merging && !self.common.persist.live.is_empty());
                 } else {
                     continue;
@@ -448,7 +481,7 @@ impl crate::game::ServerGame<'_> {
             // this turn. Restore surviving drops for the leave hook even without a Post.
             if tell_post || (expiry_discarded && leave_hook && !self.common.persist.live.is_empty())
             {
-                let id = items[i].id;
+                let id = items[i].core.id;
                 let given = self.give_items_back(items, &mut pass, i, round, |game, round| {
                     if tell_post {
                         game.native_tick_post_one(round, id, native_ticks::ITEM);
@@ -469,12 +502,12 @@ impl crate::game::ServerGame<'_> {
             });
         }
         if !pass.pending_left.is_empty() {
-            self.common.put_back_dropped(items);
-            for id in pass.pending_left {
-                self.native_entity_left(id);
-            }
-            self.native_item_removals_flush(|_| {});
-            items = self.common.dropped.lift();
+            items = self.hand_back_dropped(items, |game| {
+                for id in pass.pending_left {
+                    game.native_entity_left(id);
+                }
+                game.native_item_removals_flush(|_| {});
+            });
         }
         let Some(p) = self.common.player.as_ref() else {
             self.common.put_back_dropped(items);
@@ -505,6 +538,29 @@ impl crate::game::ServerGame<'_> {
         self.common.put_back_dropped(items);
         self.spawn_destroyed_contents(destroyed);
     }
+    #[inline(always)]
+    fn hand_back_dropped(
+        &mut self,
+        items: JoinList<ItemEntity>,
+        work: impl FnOnce(&mut Self),
+    ) -> JoinList<ItemEntity> {
+        self.common.put_back_dropped(items);
+        work(self);
+        self.common.entities.dropped.lift()
+    }
+
+    #[inline(always)]
+    fn with_lifted_orbs<R>(
+        &mut self,
+        order: sunrise_sim::join_seq::RestoreOrder,
+        work: impl FnOnce(&mut Self, &mut JoinList<ExperienceOrb>) -> R,
+    ) -> R {
+        let mut orbs = self.common.entities.orbs.lift();
+        let result = work(self, &mut orbs);
+        self.common.entities.orbs.restore(orbs, order);
+        result
+    }
+
     /// Gives the lifted items back to the level for a hook that reads them live (a named item's
     /// own Pre or Post, at item `i`), then takes them again. The items gone this pass so far
     /// leave the list first, so the hook sees the level as it stands. When none left, none
@@ -520,8 +576,8 @@ impl crate::game::ServerGame<'_> {
         round: &mut native_ticks::TickRound,
         call: impl FnOnce(&mut Self, &mut native_ticks::TickRound),
     ) -> GivenBack {
-        let (id, join) = (items[i].id, items[i].join);
-        let same_rows = self.common.dropped.is_empty();
+        let (id, join) = (items[i].core.id, items[i].core.join);
+        let same_rows = self.common.entities.dropped.is_empty();
         let compacted = pass.any_removed;
         if compacted {
             let mut k = 0;
@@ -535,7 +591,7 @@ impl crate::game::ServerGame<'_> {
         }
         let mut left = std::mem::take(&mut pass.pending_left);
         self.common.put_back_dropped(items);
-        let restored = self.common.dropped.stamp();
+        let restored = self.common.entities.dropped.stamp();
         if !left.is_empty() {
             for &left_id in &left {
                 self.native_entity_left(left_id);
@@ -546,8 +602,8 @@ impl crate::game::ServerGame<'_> {
         pass.pending_left = left;
         call(self, round);
         self.native_item_removals_flush(|_| {});
-        let unchanged = same_rows && !compacted && self.common.dropped.stamp() == restored;
-        let items = self.common.dropped.lift();
+        let unchanged = same_rows && !compacted && self.common.entities.dropped.stamp() == restored;
+        let items = self.common.entities.dropped.lift();
         if unchanged {
             return GivenBack {
                 items,
@@ -558,10 +614,10 @@ impl crate::game::ServerGame<'_> {
         pass.removed.clear();
         pass.removed.resize(items.len(), false);
         pass.cells_dirty = true;
-        let at = items.locate(join).filter(|&k| items[k].id == id);
+        let at = items.locate(join).filter(|&k| items[k].core.id == id);
         let next = match at {
             Some(at) => at + 1,
-            None => items.partition_point(|item| item.join <= join),
+            None => items.partition_point(|item| item.core.join <= join),
         };
         GivenBack { items, at, next }
     }
@@ -616,23 +672,23 @@ impl crate::game::ServerGame<'_> {
         let area = Aabb::new(centre.subtract(half), centre.add_vector(half));
         // A server's orbs are its own; a LAN or server guest only shows them.
         if self.common.is_logical_server() {
-            for i in 0..self.common.orbs.len() {
-                let o = &self.common.orbs[i];
+            for i in 0..self.common.entities.orbs.len() {
+                let o = &self.common.entities.orbs[i];
                 if !o.bounds().intersects(area) {
                     continue;
                 }
                 let vanilla = o.can_merge(merge_id as u32, value as i32);
-                let (join, id, count, age) = (o.join, o.id, o.count, o.age);
+                let (join, id, count, age) = (o.core.join, o.core.id, o.count, o.age);
                 let orb_value = o.value;
                 self.journal_orb_merge(join, (orb_value, count, age));
                 if !self.orb_merges(id, orb_value, count, 0, value as i32, 1, vanilla) {
                     self.restore_orb(join, orb_value, count, age);
                     continue;
                 }
-                let Some(i) = self.common.orbs.locate(join) else {
+                let Some(i) = self.common.entities.orbs.locate(join) else {
                     continue;
                 };
-                let o = &mut self.common.orbs[i];
+                let o = &mut self.common.entities.orbs[i];
                 // A mod's write in the merge hook is the merged orb; else one more in its count.
                 if (o.value, o.count) == (orb_value, count) {
                     if count >= sunrise_sim::orb_limits::MAX_COUNT {
@@ -655,8 +711,8 @@ impl crate::game::ServerGame<'_> {
         count: u32,
         age: i32,
     ) {
-        if let Some(i) = self.common.orbs.locate(join) {
-            let orb = &mut self.common.orbs[i];
+        if let Some(i) = self.common.entities.orbs.locate(join) {
+            let orb = &mut self.common.entities.orbs[i];
             (orb.value, orb.count, orb.age) = (value, count, age);
         }
     }
@@ -702,44 +758,47 @@ impl crate::game::ServerGame<'_> {
     /// `ExperienceOrb.tick`'s scan before movement, once every twenty ticks.
     /// Hooks can change the resident list, so retain join identities, not indices.
     pub fn merge_orb(&mut self, i: usize) {
-        if !self.common.orbs[i].ticks.is_multiple_of(20) {
+        if !self.common.entities.orbs[i].ticks.is_multiple_of(20) {
             return;
         }
-        let into_join = self.common.orbs[i].join;
-        let area = self.common.orbs[i]
+        let into_join = self.common.entities.orbs[i].core.join;
+        let area = self.common.entities.orbs[i]
             .bounds()
             .inflate(Vec3::new(0.5, 0.5, 0.5));
         let candidates: Vec<_> = self
             .common
+            .entities
             .orbs
             .iter()
-            .filter(|o| o.join != into_join && o.bounds().intersects(area))
-            .map(|o| o.join)
+            .filter(|o| o.core.join != into_join && o.bounds().intersects(area))
+            .map(|o| o.core.join)
             .collect();
         for from_join in candidates {
-            let Some(i) = self.common.orbs.locate(into_join) else {
+            let Some(i) = self.common.entities.orbs.locate(into_join) else {
                 return;
             };
-            let Some(j) = self.common.orbs.locate(from_join) else {
+            let Some(j) = self.common.entities.orbs.locate(from_join) else {
                 continue;
             };
-            let (a, b) = (&self.common.orbs[i], &self.common.orbs[j]);
-            let (into, into_value, into_count, into_age) = (a.id, a.value, a.count, a.age);
-            let (from, from_value, from_count) = (b.id, b.value, b.count);
-            let vanilla = b.can_merge(a.id, a.value);
+            let (a, b) = (&self.common.entities.orbs[i], &self.common.entities.orbs[j]);
+            let (into, into_value, into_count, into_age) = (a.core.id, a.value, a.count, a.age);
+            let (from, from_value, from_count) = (b.core.id, b.value, b.count);
+            let vanilla = b.can_merge(a.core.id, a.value);
             if !self.orb_merges(
                 into, into_value, into_count, from, from_value, from_count, vanilla,
             ) {
                 self.restore_orb(into_join, into_value, into_count, into_age);
                 continue;
             }
-            let Some(i) = self.common.orbs.locate(into_join) else {
+            let Some(i) = self.common.entities.orbs.locate(into_join) else {
                 return;
             };
-            let written =
-                (self.common.orbs[i].value, self.common.orbs[i].count) != (into_value, into_count);
-            let fresh = self.common.orbs.locate(from_join).filter(|&j| {
-                let (a, b) = (&self.common.orbs[i], &self.common.orbs[j]);
+            let written = (
+                self.common.entities.orbs[i].value,
+                self.common.entities.orbs[i].count,
+            ) != (into_value, into_count);
+            let fresh = self.common.entities.orbs.locate(from_join).filter(|&j| {
+                let (a, b) = (&self.common.entities.orbs[i], &self.common.entities.orbs[j]);
                 (b.value, b.count) == (from_value, from_count)
                     && b.bounds()
                         .intersects(a.bounds().inflate(Vec3::new(0.5, 0.5, 0.5)))
@@ -748,7 +807,7 @@ impl crate::game::ServerGame<'_> {
             // source's count. A stale source, or a count past what a save holds, refuses
             // the merge and puts a written `into` back.
             let count = if written {
-                Some(self.common.orbs[i].count)
+                Some(self.common.entities.orbs[i].count)
             } else {
                 into_count
                     .checked_add(from_count)
@@ -758,10 +817,18 @@ impl crate::game::ServerGame<'_> {
                 self.restore_orb(into_join, into_value, into_count, into_age);
                 continue;
             };
-            let age = self.common.orbs[j].age;
-            self.common.orbs[i].count = count;
-            self.common.orbs[i].age = self.common.orbs[i].age.min(age);
-            self.common.orbs.remove(j);
+            #[cfg(feature = "state-digest")]
+            let orb_id = self.common.entities.orbs[j].core.id;
+            let age = self.common.entities.orbs[j].age;
+            self.common.entities.orbs[i].count = count;
+            self.common.entities.orbs[i].age = self.common.entities.orbs[i].age.min(age);
+            self.common.entities.orbs.remove(j);
+            crate::game::record_departure!(
+                self.common.dim,
+                orb_id,
+                "minecraft:experience_orb",
+                Some("discarded")
+            );
         }
     }
     /// `Entity.unstuckIfPossible`, which `ExperienceOrb`'s constructor runs on an
@@ -811,18 +878,15 @@ impl crate::game::ServerGame<'_> {
         if len_sqr > 0.0 && dot < 0.0 {
             velocity = Vec3::new(-velocity.x, -velocity.y, -velocity.z);
         }
-        self.server.next_entity += 1;
-        self.common.orbs.push(ExperienceOrb {
+        advance_entity_id_counter(&mut self.server.next_entity);
+        self.common.entities.orbs.push(ExperienceOrb {
             size_answer: None,
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(self.server.next_entity, p, velocity),
             no_gravity: false,
-            id: self.server.next_entity,
-            position: p,
             previous: p,
-            velocity,
             // `getExperienceValue` sizes: 1 to 2477.
             value: value as i32,
             age: 0,
@@ -879,49 +943,145 @@ impl crate::game::ServerGame<'_> {
                 ],
             )
         });
-        let mut orbs = self.common.orbs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let mut gained = 0i32;
-        let mut taken = Vec::new();
-        if let Some((min, max)) = bounds {
-            orbs.retain_mut(|o| {
-                let touching = o.position.x + 0.25 > min[0]
-                    && o.position.x - 0.25 < max[0]
-                    && o.position.y + 0.5 > min[1]
-                    && o.position.y < max[1]
-                    && o.position.z + 0.25 > min[2]
-                    && o.position.z - 0.25 < max[2];
-                if touching && self.server.xp_delay == 0 {
-                    // ExperienceOrb.playerTouch: one orb every 2 ticks; a
-                    // merged orb gives its value once per count.
-                    self.server.xp_delay = 2;
-                    gained = gained.saturating_add(o.value);
-                    taken.push(o.clone());
-                    o.count -= 1;
-                    return o.count > 0;
-                }
-                true
-            });
+        // The batch is lifted while it is searched, as the pass's other kinds are; the orb is
+        // taken from the restored list, where a `pickup_xp` listener reaches it.
+        let touched = self.with_lifted_orbs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, orbs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                // ExperienceOrb.playerTouch takes nothing while takeXpDelay runs, and sets it to 2 when
+                // it takes one: at most one orb a tick.
+                bounds
+                    .filter(|_| game.server.xp_delay == 0)
+                    .and_then(|(min, max)| {
+                        orbs.iter()
+                            .find(|o| {
+                                o.core.position.x + 0.25 > min[0]
+                                    && o.core.position.x - 0.25 < max[0]
+                                    && o.core.position.y + 0.5 > min[1]
+                                    && o.core.position.y < max[1]
+                                    && o.core.position.z + 0.25 > min[2]
+                                    && o.core.position.z - 0.25 < max[2]
+                            })
+                            .map(|o| o.core.join)
+                    })
+            },
+        );
+        if let Some(index) = touched.and_then(|join| self.common.entities.orbs.locate(join)) {
+            self.host_take_orb(index);
         }
-        self.common
-            .orbs
-            .restore(orbs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+    }
+
+    /// `ExperienceOrb.playerTouch` for the host's own player, whose `takeXpDelay` is 0, and the
+    /// resident orb at `index`: `pickup_xp` (NeoForge's `PlayerXpEvent.PickupXp`), then
+    /// `takeXpDelay = 2`, the take animation and sound, Mending with the orb's signed value and
+    /// the rest as points, then one off the orb's count, discarding it at 0. False when a mod
+    /// vetoed the pickup or removed the orb.
+    pub(in crate::game) fn host_take_orb(&mut self, index: usize) -> bool {
+        let join = self.common.entities.orbs[index].core.join;
+        let orb_id = self.common.entities.orbs[index].core.id;
+        // On a server only (the guests' pass asks the same), and only when a mod hears it.
+        let server = self.common.is_logical_server()
+            || self.server.serving.is_some()
+            || self.common.options.dedicated.is_some();
+        if server
+            && mod_api::__private::listened(mod_api::HookId::PickupXp)
+            && let Some(epoch) = self.common.native_lifecycle.epoch()
+        {
+            let orb = mod_api::ExperienceOrbRef::new(mod_api::EntityRef::new(epoch, orb_id));
+            let mut canceled = false;
+            let player = self.native_acting_id();
+            let dimension = self.common.dim.id();
+            self.native_pickup_xp(player, dimension, orb, &mut canceled);
+            if canceled {
+                return false;
+            }
+        }
+        // A callback may have committed a discard: the row stays until removals flush.
+        let live = |game: &Self| {
+            !game.server.held_out.contains(&orb_id)
+                && game.resident_source_target_visible(
+                    game.common.dim.key(),
+                    crate::game::commands::Target::Orb(orb_id),
+                )
+        };
+        if !live(self) {
+            return false;
+        }
+        let Some(index) = self.common.entities.orbs.locate(join) else {
+            return false;
+        };
+        self.server.xp_delay = 2;
+        let o = self.common.entities.orbs[index].clone();
+        // ClientPacketListener.handleTakeItemEntity: every orb taken sounds at the orb, whether
+        // Mending took its points or not.
+        let mut r = random_source::create();
+        let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
+        let at = [o.core.position.x, o.core.position.y, o.core.position.z];
+        self.server_play_sound("minecraft:entity.experience_orb.pickup", at, 0.1, pitch);
+        let value = o.value;
         // ExperienceOrb.playerTouch repairs with the signed value, whatever it is.
-        if !taken.is_empty() {
-            gained = self.mending(gained);
+        let rest = self.mending(value);
+        if rest > 0 {
+            self.give_experience_points(rest);
         }
-        for o in taken {
-            // ClientPacketListener.handleTakeItemEntity: every orb taken sounds
-            // at the orb, whether mending took its points or not.
-            let mut r = random_source::create();
-            let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
-            let at = [o.position.x, o.position.y, o.position.z];
-            self.server_play_sound("minecraft:entity.experience_orb.pickup", at, 0.1, pitch);
+        if !live(self) {
+            return false;
         }
-        if gained > 0 {
-            self.give_experience_points(gained);
+        // A merged orb gives its value once per count and goes at zero.
+        if let Some(index) = self.common.entities.orbs.locate(join) {
+            if self.common.entities.orbs[index].count <= 1 {
+                self.remove_orb(index);
+            } else {
+                self.common.entities.orbs[index].count -= 1;
+            }
         }
+        true
+    }
+
+    /// `ExperienceOrb.playerTouch` now, for the player in place (the host's own, or the guest
+    /// whose turn it is) and the resident orb `id`: what the pass does for the orb it takes,
+    /// whether or not the orb is in reach. False while `takeXpDelay` runs, for a player with no
+    /// body here, and when a mod vetoes the pickup through `pickup_xp`.
+    pub(in crate::game) fn native_touch_orb_now(&mut self, id: u32) -> bool {
+        let Some(index) = self
+            .common
+            .entities
+            .orbs
+            .iter()
+            .position(|o| o.core.id == id)
+        else {
+            return false;
+        };
+        // In a guest's turn, `xp_delay` is the guest's own `takeXpDelay`.
+        if self.server.xp_delay > 0 {
+            return false;
+        }
+        if let Some(conn) = self.server.lan_acting {
+            let Some(host) = self.server.lan.as_ref() else {
+                return false;
+            };
+            let Some(guest) = host
+                .hub
+                .guests
+                .connection_index(conn)
+                .map(|gi| &host.hub.guests[gi])
+            else {
+                return false;
+            };
+            let (collector, position, uuid, name) = (
+                guest.entity_id,
+                guest.position,
+                guest.uuid,
+                guest.name.clone(),
+            );
+            return self.guest_take_orb(conn, collector, position, uuid, &name, index);
+        }
+        if self.common.player.is_none() {
+            return false;
+        }
+        self.host_take_orb(index)
     }
 
     /// `ServerLevel.addFreshEntity` of the item `id` that `push_item_entity`
@@ -944,10 +1104,11 @@ impl crate::game::ServerGame<'_> {
     ) -> bool {
         let Some((item, count)) = self
             .common
+            .entities
             .dropped
             .iter()
             .rev()
-            .find(|d| d.id == id)
+            .find(|d| d.core.id == id)
             .map(|d| (d.stack.item.clone(), d.stack.count as i32))
         else {
             return false;
@@ -1006,15 +1167,27 @@ impl crate::game::ServerGame<'_> {
 
     /// Item entity `i` leaves the level (`Entity.discard`); mods hear it.
     pub fn remove_dropped(&mut self, i: usize) -> ItemEntity {
-        let e = self.common.dropped.remove(i);
-        self.native_entity_left(e.id);
+        let e = self.common.entities.dropped.remove(i);
+        crate::game::record_departure!(
+            self.common.dim,
+            e.core.id,
+            "minecraft:item",
+            Some("discarded")
+        );
+        self.native_entity_left(e.core.id);
         e
     }
 
     /// Experience orb `i` leaves the level (`Entity.discard`); mods hear it.
     pub(in crate::game) fn remove_orb(&mut self, i: usize) -> ExperienceOrb {
-        let o = self.common.orbs.remove(i);
-        self.native_entity_left(o.id);
+        let o = self.common.entities.orbs.remove(i);
+        crate::game::record_departure!(
+            self.common.dim,
+            o.core.id,
+            "minecraft:experience_orb",
+            Some("discarded")
+        );
+        self.native_entity_left(o.core.id);
         o
     }
 
@@ -1022,7 +1195,11 @@ impl crate::game::ServerGame<'_> {
     /// out of the level (`native_entity_join_level`).
     pub(in crate::game) fn just_spawned_item(&mut self) -> Option<&mut ItemEntity> {
         let id = self.server.next_entity;
-        self.common.dropped.last_mut().filter(|d| d.id == id)
+        self.common
+            .entities
+            .dropped
+            .last_mut()
+            .filter(|d| d.core.id == id)
     }
 
     /// `new ItemEntity(level, x, y, z, stack, dx, dy, dz)`.
@@ -1191,9 +1368,15 @@ impl crate::game::ServerGame<'_> {
         } else {
             self.toss_item(thrown, at, v, uuid)?
         };
-        let item = self.common.dropped.iter_mut().rev().find(|d| d.id == id)?;
+        let item = self
+            .common
+            .entities
+            .dropped
+            .iter_mut()
+            .rev()
+            .find(|d| d.core.id == id)?;
         item.thrower = uuid;
-        Some(item.id)
+        Some(item.core.id)
     }
 
     /// `LivingEntity.createItemStackToDrop` draws the spread from the player's own random.
@@ -1260,3 +1443,5 @@ use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_ticks::NativeTicksGameExt1 as _;
+
+use sunrise_gameplay_common::game::native_hooks::ModGameExt1 as _;

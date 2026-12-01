@@ -35,7 +35,8 @@ pub(crate) mod tests {
         use mod_api::{ExperienceOrbWriteError, LevelReadError, LevelRef};
         use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         game.options.dedicated = Some(Vec::new());
         let at = sunrise_core::geometry::Vec3::new(1.0, 70.0, 1.0);
         let mk_orb = |id| sunrise_sim::entities::ExperienceOrb {
@@ -43,11 +44,12 @@ pub(crate) mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id,
-            position: at,
+            core: sunrise_sim::entity_core::EntityCore::new(
+                id,
+                at,
+                sunrise_core::geometry::Vec3::ZERO,
+            ),
             previous: at,
-            velocity: sunrise_core::geometry::Vec3::ZERO,
             value: 3,
             age: 0,
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -59,8 +61,8 @@ pub(crate) mod tests {
             no_gravity: true,
             following: None,
         };
-        game.orbs.push(mk_orb(40));
-        game.orbs.push(mk_orb(41));
+        game.entities.orbs.push(mk_orb(40));
+        game.entities.orbs.push(mk_orb(41));
         let overworld = game.level(game.dim.id()).expect("active overworld handle");
         let visit_ids =
             |game: &sunrise_gameplay::game::ServerGame<'_>, level: LevelRef, min, max| {
@@ -72,14 +74,14 @@ pub(crate) mod tests {
                 Ok::<_, LevelReadError>((flow, ids))
             };
         assert_eq!(
-            visit_ids(&game, overworld, [0.0, 69.0, 0.0], [2.0, 71.0, 2.0]),
+            visit_ids(&*game, overworld, [0.0, 69.0, 0.0], [2.0, 71.0, 2.0]),
             Ok((core::ops::ControlFlow::Continue(()), vec![40, 41]))
         );
         // Early stop on ControlFlow::Break(()).
         let mut stopped = Vec::new();
         assert_eq!(
             overworld.visit_experience_orbs(
-                &game,
+                &*game,
                 [0.0, 69.0, 0.0],
                 [2.0, 71.0, 2.0],
                 &mut |orb| {
@@ -100,7 +102,7 @@ pub(crate) mod tests {
         ] {
             let mut called = false;
             assert_eq!(
-                overworld.visit_experience_orbs(&game, min, max, &mut |_| {
+                overworld.visit_experience_orbs(&*game, min, max, &mut |_| {
                     called = true;
                     core::ops::ControlFlow::Continue(())
                 }),
@@ -110,11 +112,11 @@ pub(crate) mod tests {
             assert!(!called, "refused visit must not invoke callback");
         }
         assert_eq!(
-            visit_ids(&game, overworld, [2.0, 69.0, 0.0], [0.0, 71.0, 2.0]),
+            visit_ids(&*game, overworld, [2.0, 69.0, 0.0], [0.0, 71.0, 2.0]),
             Ok((core::ops::ControlFlow::Continue(()), vec![40, 41]))
         );
         assert_eq!(
-            visit_ids(&game, overworld, [2.0, 71.0, 2.0], [0.0, 69.0, 0.0]),
+            visit_ids(&*game, overworld, [2.0, 71.0, 2.0], [0.0, 69.0, 0.0]),
             Ok((core::ops::ControlFlow::Continue(()), vec![40, 41]))
         );
 
@@ -125,7 +127,7 @@ pub(crate) mod tests {
         let mut parked_orbs = Vec::new();
         assert_eq!(
             overworld.visit_experience_orbs(
-                &game,
+                &*game,
                 [0.0, 69.0, 0.0],
                 [2.0, 71.0, 2.0],
                 &mut |orb| {
@@ -144,34 +146,37 @@ pub(crate) mod tests {
         );
         let orb = parked_orbs[0];
         assert_eq!(game.experience_orb(orb.entity()), Ok(Some(orb)));
-        assert_eq!(orb.entity().position(&game), Some([1.0, 70.0, 1.0]));
-        assert_eq!(orb.value(&game), Ok(3));
-        assert_eq!(orb.count(&game), Ok(1));
-        assert_eq!(orb.age(&game), Ok(0));
-        assert_eq!(orb.set_value(&mut game, 50_000), Ok(()));
-        assert_eq!(orb.set_count(&mut game, 4), Ok(()));
-        assert_eq!(orb.set_age(&mut game, -12), Ok(()));
-        assert_eq!(orb.value(&game), Ok(50_000));
-        assert_eq!(orb.count(&game), Ok(4));
-        assert_eq!(orb.age(&game), Ok(-12));
+        assert_eq!(orb.entity().position(&*game), Some([1.0, 70.0, 1.0]));
+        assert_eq!(orb.value(&*game), Ok(3));
+        assert_eq!(orb.count(&*game), Ok(1));
+        assert_eq!(orb.age(&*game), Ok(0));
+        assert_eq!(orb.set_value(game, 50_000), Ok(()));
+        assert_eq!(orb.set_count(game, 4), Ok(()));
+        assert_eq!(orb.set_age(game, -12), Ok(()));
+        assert_eq!(orb.value(&*game), Ok(50_000));
+        assert_eq!(orb.count(&*game), Ok(4));
+        assert_eq!(orb.age(&*game), Ok(-12));
 
         // Client side refuses with Unavailable.
         let role = game.options.execution_role;
         game.options.execution_role =
             sunrise_gameplay_common::game::execution_role::ExecutionRole::Client;
         assert_eq!(
-            overworld.visit_experience_orbs(&game, [0.0, 69.0, 0.0], [2.0, 71.0, 2.0], &mut |_| {
-                core::ops::ControlFlow::Continue(())
-            }),
+            overworld.visit_experience_orbs(
+                &*game,
+                [0.0, 69.0, 0.0],
+                [2.0, 71.0, 2.0],
+                &mut |_| { core::ops::ControlFlow::Continue(()) }
+            ),
             Err(LevelReadError::Unavailable)
         );
         assert_eq!(
             game.experience_orb(orb.entity()),
             Err(LevelReadError::Unavailable)
         );
-        assert_eq!(orb.value(&game), Err(LevelReadError::Unavailable));
+        assert_eq!(orb.value(&*game), Err(LevelReadError::Unavailable));
         assert_eq!(
-            orb.set_value(&mut game, 1),
+            orb.set_value(game, 1),
             Err(ExperienceOrbWriteError::Unavailable)
         );
         game.options.execution_role = role;
@@ -184,7 +189,8 @@ pub(crate) mod tests {
     fn server_events_are_posted_only_on_the_dedicated_role() {
         use sunrise_gameplay_common::game::execution_role::ExecutionRole;
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         game.options.dedicated = Some(Vec::new());
         for (role, posted) in [
             (ExecutionRole::DedicatedServer, true),
@@ -233,7 +239,7 @@ pub(crate) mod tests {
                 Vec3::new(1.0, 64.0, 1.0),
             );
             cart.command.command = "origin".into();
-            game.carts.push(cart);
+            game.entities.carts.push(cart);
             test(game);
         });
     }
@@ -637,7 +643,7 @@ pub(crate) mod fake_action_tests {
                 game.player_perform_action(player, interact),
                 Ok(ActionOutcome::Consumed)
             );
-            let mob = game.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             // With no offers the menu never opens, and this test would say nothing.
             let offers = mob.extra.trade.as_ref().map_or(0, |t| t.offers.len());
             assert!(offers > 0, "a wandering trader has offers");
@@ -665,13 +671,13 @@ pub(crate) mod fake_action_tests {
                 let mut cart = Minecart::new(id, kind, at);
                 cart.items[3] = diamonds.clone();
                 vehicles.push((id, false));
-                game.carts.push(cart);
+                game.entities.carts.push(cart);
             }
             let mut boat = Boat::new(6102, "oak".into(), at, 0.0).with_chest();
             boat.items[3] = diamonds.clone();
             // ChestBoat.interact opens the chest for a sneaking player.
             vehicles.push((6102, true));
-            game.boats.push(boat);
+            game.entities.boats.push(boat);
 
             for (id, sneaking) in vehicles {
                 let target = mod_api::EntityRef::new(game.native_lifecycle.epoch().unwrap(), id);
@@ -700,11 +706,18 @@ pub(crate) mod fake_action_tests {
                     );
                     assert!(game.container.is_none());
                     let items = game
+                        .entities
                         .carts
                         .iter()
-                        .find(|c| c.id == id)
+                        .find(|c| c.core.id == id)
                         .map(|c| &c.items)
-                        .or_else(|| game.boats.iter().find(|b| b.id == id).map(|b| &b.items))
+                        .or_else(|| {
+                            game.entities
+                                .boats
+                                .iter()
+                                .find(|b| b.core.id == id)
+                                .map(|b| &b.items)
+                        })
                         .unwrap();
                     assert_eq!(items[3], diamonds, "vehicle {id} lost its items");
                 }
@@ -729,7 +742,7 @@ pub(crate) mod fake_action_tests {
             let at = sunrise_core::geometry::Vec3::new(2.5, 64.0, 0.5);
             let mut cart = Minecart::new(6110, CartKind::Chest, at);
             cart.items[3] = Some(ItemStack::new("minecraft:diamond", 5));
-            game.carts.push(cart);
+            game.entities.carts.push(cart);
             let gi = game
                 .server
                 .lan
@@ -799,7 +812,13 @@ pub(crate) mod fake_action_tests {
             assert_eq!(items[4], emerald, "the staging kept the viewer's edit");
             game.guest_close_all(real_conn);
             assert!(!game.world.block_entities.contains_key(&key));
-            let items = &game.carts.iter().find(|c| c.id == 6110).unwrap().items;
+            let items = &game
+                .entities
+                .carts
+                .iter()
+                .find(|c| c.core.id == 6110)
+                .unwrap()
+                .items;
             assert_eq!(
                 items[3],
                 Some(ItemStack::new("minecraft:diamond", 5)),
@@ -851,7 +870,7 @@ pub(crate) mod fake_action_tests {
                 .cooldowns
                 .add("minecraft:bucket".into(), 100);
             let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
-            game.mobs.push(sunrise_sim::mobs::Mob::new(
+            game.entities.mobs.push(sunrise_sim::mobs::Mob::new(
                 5000,
                 kind,
                 sunrise_core::geometry::Vec3::new(2.0, 64.0, 0.5),
@@ -925,7 +944,7 @@ pub(crate) mod fake_action_tests {
                 0.0,
             );
             stand.equipment[0] = Some(ItemStack::new("test:missing", 1));
-            game.armor_stands.push(stand);
+            game.entities.armor_stands.push(stand);
             let target = game.entity(5001).unwrap();
             let setup = PlayerActionSetup::new(
                 None,
@@ -939,17 +958,20 @@ pub(crate) mod fake_action_tests {
                 target,
                 location: [0.0, 1.5, 0.0],
             };
-            let dropped = game.dropped.len();
+            let dropped = game.entities.dropped.len();
             let result = player.perform_action_scoped(game, action, setup).unwrap();
             assert_eq!(result.outcome, ActionOutcome::Consumed);
             assert_eq!((result.held, result.other.len()), (None, 0));
             assert_eq!(result.unrepresentable, 1);
-            assert_eq!(game.armor_stands.last().unwrap().equipment[0], None);
-            assert_eq!(game.dropped.len(), dropped + 1);
-            let item = game.dropped.last().unwrap();
+            assert_eq!(
+                game.entities.armor_stands.last().unwrap().equipment[0],
+                None
+            );
+            assert_eq!(game.entities.dropped.len(), dropped + 1);
+            let item = game.entities.dropped.last().unwrap();
             assert_eq!(item.stack, ItemStack::new("test:missing", 1));
             assert_eq!(item.pickup_delay, 10);
-            assert_eq!((item.position.x, item.position.z), (0.5, 0.5));
+            assert_eq!((item.core.position.x, item.core.position.z), (0.5, 0.5));
         });
     }
     /// A join listener that keeps item entities out discards the returned stack as it would any
@@ -987,7 +1009,7 @@ pub(crate) mod fake_action_tests {
                     0.0,
                 );
                 stand.equipment[0] = Some(ItemStack::new("test:missing", 1));
-                game.armor_stands.push(stand);
+                game.entities.armor_stands.push(stand);
                 let target = game.entity(5001).unwrap();
                 let setup = PlayerActionSetup::new(
                     None,
@@ -1001,13 +1023,20 @@ pub(crate) mod fake_action_tests {
                     target,
                     location: [0.0, 1.5, 0.0],
                 };
-                let dropped = game.dropped.len();
+                let dropped = game.entities.dropped.len();
                 let result = player.perform_action_scoped(game, action, setup).unwrap();
                 assert_eq!(result.outcome, ActionOutcome::Consumed);
                 assert_eq!((result.held, result.other.len()), (None, 0));
                 assert_eq!(result.unrepresentable, 0, "the vetoed stack is not counted");
-                assert_eq!(game.armor_stands.last().unwrap().equipment[0], None);
-                assert_eq!(game.dropped.len(), dropped, "no item entity is left");
+                assert_eq!(
+                    game.entities.armor_stands.last().unwrap().equipment[0],
+                    None
+                );
+                assert_eq!(
+                    game.entities.dropped.len(),
+                    dropped,
+                    "no item entity is left"
+                );
             });
         });
     }
@@ -1077,7 +1106,7 @@ pub(crate) mod fake_action_tests {
                 held(game, 2),
                 Some(ItemStack::new("minecraft:ender_pearl", 1))
             );
-            assert!(game.creatures.projectiles.is_empty());
+            assert!(game.entities.projectiles.is_empty());
             assert_eq!(
                 game.player_perform_action(player, interact(far)),
                 Err(ActionRefused::OutOfReach)
@@ -1202,7 +1231,7 @@ pub(crate) mod fake_action_tests {
                     let start = std::time::Instant::now();
                     for _ in 0..ticks {
                         // The zombie never dies, and each break has a stone to break.
-                        game.mobs[0].health = 20.0;
+                        game.entities.mobs[0].health = 20.0;
                         for &player in &players {
                             if let Kind::BreakBlock = kind {
                                 game.world.set(1, 63, 0, stone).unwrap();
@@ -1404,6 +1433,57 @@ pub(crate) mod player_rule_tests {
                 g.info.text_filtering = false;
             });
             assert_eq!(a.text_filtering(&*game), Some(false));
+        });
+    }
+
+    /// The client's language, as its `ClientInformation` said, with `en_us` for a connectionless
+    /// acting player and `None` for a stale or unavailable player.
+    #[test]
+    #[ignore = "daily"]
+    fn language_is_what_the_clients_information_said() {
+        with_guests(|game| {
+            let (a, b) = (game.player(12).unwrap(), game.player(13).unwrap());
+            // Default `ClientInformation` language before any custom update.
+            assert_eq!(a.language(&*game), Some("en_us"));
+            assert_eq!(b.language(&*game), Some("en_us"));
+
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.info.language = "ja_jp".into();
+            });
+            assert_eq!(a.language(&*game), Some("ja_jp"));
+            assert_eq!(b.language(&*game), Some("en_us"));
+
+            // A later `ClientInformation` replaces it.
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.info.language = "de_de".into();
+            });
+            assert_eq!(a.language(&*game), Some("de_de"));
+
+            // A stale handle (wrong epoch or unknown identity) returns `None`.
+            let stale_epoch = mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(
+                    mod_api::WorldEpoch::new(a.entity().epoch().get().wrapping_add(1)),
+                    a.entity().id(),
+                ),
+                a.uuid(),
+            );
+            let unknown_id = mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(a.entity().epoch(), u32::MAX),
+                999,
+            );
+            assert_eq!(stale_epoch.language(&*game), None);
+            assert_eq!(unknown_id.language(&*game), None);
+
+            // An acting player with no connection falls back to `ClientInformation`'s default `en_us`,
+            // while a disconnected guest returns `None`.
+            game.server.lan = None;
+            assert_eq!(a.language(&*game), None);
+            game.server.lan_acting_uuid = Some(99);
+            game.server.lan_acting_entity = Some(20);
+            game.server.lan_acting_name = Some("Acting".into());
+            game.server.lan_acting_permission = Some(0);
+            let acting = game.native_acting_player().unwrap();
+            assert_eq!(acting.language(&*game), Some("en_us"));
         });
     }
 

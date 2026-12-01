@@ -315,12 +315,28 @@ pub(crate) mod tests {
                     let maps = BlockMaps::from_values(
                         [(
                             "minecraft:copper_block",
-                            BlockMapValue::Oxidizable("minecraft:oxidized_copper".into()),
+                            BlockMapValue::Oxidizable {
+                                next_oxidation_stage: "minecraft:oxidized_copper".into(),
+                                generate_block_transform: true,
+                            },
                         )],
                         |_| 0,
                     );
                     server.res.behaviours().set_block_maps(Some(Arc::new(maps)));
+                    let mobs = sunrise_world::worldgen::weighted::OptionalWeightedList::new_positive_unbounded(
+                        vec![("minecraft:creeper".to_owned(), 1)],
+                    )
+                    .unwrap();
+                    server
+                        .res
+                        .behaviours()
+                        .monster_room_mobs()
+                        .publish(Some(Arc::new(mobs)));
                     assert_eq!(next(), Some(oxidized));
+                    assert!(
+                        window.res.behaviours().monster_room_mobs().current().is_some(),
+                        "monster_room_mobs override must be visible while server is open"
+                    );
                     if failed_open {
                         Err("open failed after map publication".into())
                     } else {
@@ -338,6 +354,15 @@ pub(crate) mod tests {
                 }
                 // The window and its resource tables outlive both kinds of session.
                 assert_eq!(next(), Some(exposed), "failed_open = {failed_open}");
+                assert!(
+                    window
+                        .res
+                        .behaviours()
+                        .monster_room_mobs()
+                        .current()
+                        .is_none(),
+                    "monster_room_mobs must clear on server stop (failed_open = {failed_open})"
+                );
             }
         });
     }
@@ -592,6 +617,117 @@ pub(crate) mod tests {
                 });
             });
         }
+    }
+
+    /// The owner's memory connection starts after `server_starting` and `server_started`, so a
+    /// listener that blocks past the 10 s login timeout of `lan::conn` cannot run the owner's
+    /// login out: the owner still reaches play, on the server as well as in the window.
+    #[test]
+    #[ignore = "daily"]
+    fn a_slow_server_starting_listener_does_not_time_out_the_owner_login() {
+        use crate::game::server_side::native_entity_refs::tests::with_client_game;
+        use mod_api::{Hooks, ModEntry, ServerHost};
+        use std::sync::mpsc::{Receiver, RecvTimeoutError};
+        use sunrise_gameplay_common::game::test_fixtures::run_fresh_cases;
+        use sunrise_protocol::crypto::offline_uuid;
+        use sunrise_sim::{save::WorldPreset, world_options::WorldOptions};
+
+        /// Longer than `lan::conn`'s login timeout (10 s), by a margin that only covers the
+        /// timer, not scheduling: a connection opened before this listener runs has timed out
+        /// by the time the listener returns.
+        const BLOCK: Duration = Duration::from_secs(12);
+
+        struct Block {
+            gate: Mutex<Receiver<()>>,
+            blocked_for: Arc<Mutex<Option<Duration>>>,
+            placed_owner: Arc<Mutex<Option<u128>>>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for Block {
+            fn server_starting(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &mut mod_api::ServerStartingEvent,
+            ) {
+                let started = Instant::now();
+                // One wait on a gate nobody opens; the test keeps its sender alive.
+                let opened = self.gate.lock().unwrap().recv_timeout(BLOCK);
+                assert_eq!(opened, Err(RecvTimeoutError::Timeout));
+                *self.blocked_for.lock().unwrap() = Some(started.elapsed());
+            }
+            fn player_logged_in(
+                &self,
+                _: &mut dyn ServerHost,
+                event: &mut mod_api::PlayerLoggedInEvent<'_>,
+            ) {
+                *self.placed_owner.lock().unwrap() = Some(event.player);
+            }
+        }
+
+        const NAME: &str = "cut_layout::game::server_side::integrated::tests::a_slow_server_starting_listener_does_not_time_out_the_owner_login";
+        if run_fresh_cases(
+            NAME,
+            "SUNRISE_INTEGRATED_STARTING_BLOCK_CHILD",
+            &["blocked"],
+        ) {
+            return;
+        }
+        let (gate_open, gate) = channel();
+        let blocked_for = Arc::new(Mutex::new(None));
+        let placed_owner = Arc::new(Mutex::new(None));
+        let mods = vec![ModEntry::new(
+            "starting_block",
+            Box::new(Block {
+                gate: Mutex::new(gate),
+                blocked_for: blocked_for.clone(),
+                placed_owner: placed_owner.clone(),
+            }),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_client_game(|game| {
+                game.client.settings.render_distance = 2;
+                game.client.settings.simulation_distance = 2;
+                let options = WorldOptions {
+                    world_type: WorldPreset::Flat,
+                    ..Default::default()
+                };
+                let owner = offline_uuid(&game.common.options.player_name());
+                game.open_integrated(
+                    "slow_server_starting",
+                    Some("Slow server starting"),
+                    Some(1),
+                    true,
+                    Some(&options),
+                )
+                .unwrap();
+                assert!(
+                    blocked_for.lock().unwrap().is_some_and(|d| d >= BLOCK),
+                    "the listener held startup past the login timeout"
+                );
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !game
+                    .client
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.logged_in && r.joined)
+                    || *placed_owner.lock().unwrap() != Some(owner)
+                {
+                    if let Err(error) = game.poll_remote() {
+                        panic!("the owner's login failed after the slow start: {error}");
+                    }
+                    assert!(Instant::now() < deadline, "the owner never reached play");
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    *placed_owner.lock().unwrap(),
+                    Some(owner),
+                    "the server placed the owner in the world"
+                );
+                game.leave_server(None).unwrap();
+            });
+        });
+        drop(gate_open);
     }
 
     #[test]
@@ -945,17 +1081,22 @@ pub(crate) mod tests {
             let bystander = summon_mob(game, "minecraft:pig", "{NoAI:1b,UUID:[I;21,22,23,24]}");
             let victim_uuid = Tag::IntArray(game.persist.uuid_of(victim).unwrap().to_vec());
             let bystander_uuid = Tag::IntArray(game.persist.uuid_of(bystander).unwrap().to_vec());
-            let slot = game.mobs.iter().position(|m| m.id == victim).unwrap();
+            let slot = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == victim)
+                .unwrap();
             let ticks_since_hurt = 17;
-            assert!(game.mobs[slot].ai.last_hurt_by_ref.is_none());
-            game.mobs.update(slot, |m| {
+            assert!(game.entities.mobs[slot].ai.last_hurt_by_ref.is_none());
+            game.entities.mobs.update(slot, |m| {
                 m.age = (m.ai.last_hurt_by_time + ticks_since_hurt) as u32;
             });
             // The victim joined first, but re-enters the bystander's section last.
-            let at = game.mobs[slot].position;
+            let at = game.entities.mobs[slot].core.position;
             let outside = sunrise_core::geometry::Vec3::new(at.x, 50.0, at.z);
             for (from, to) in [(at, outside), (outside, at)] {
-                game.mobs.update(slot, |m| m.position = to);
+                game.entities.mobs.update(slot, |m| m.core.position = to);
                 game.entity_section_step(victim, [from.x, from.y, from.z], [to.x, to.y, to.z]);
             }
             let living = game
@@ -983,13 +1124,10 @@ pub(crate) mod tests {
                     },
                 ))),
             );
-            game.player = Some(
-                sunrise_sim::motion::PlayerMotion::new(
-                    game.motion,
-                    sunrise_core::geometry::Vec3::new(8.5, 64.0, 8.5),
-                )
-                .unwrap(),
-            );
+            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                sunrise_core::geometry::Vec3::new(8.5, 64.0, 8.5),
+            ));
             // The owner's file as last saved, with an experience total the panicking tick's
             // state (37) differs from.
             game.level.xp_total = 11;

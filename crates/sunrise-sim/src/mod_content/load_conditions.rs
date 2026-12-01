@@ -153,17 +153,8 @@ impl TagMerge {
     }
 }
 
-/// Build generated tables using the owning load's registered condition snapshot.
-/// Refuse invalid conditions before publishing the generated root.
-pub fn build_with_conditions(
-    base: &Path,
-    jar_store: &Path,
-    mods: &[ContentMod],
-    out: &Path,
-    inventory: &sunrise_mod_package::enabled::EnabledMods,
-    conditions: &sunrise_world::conditions::LoadConditions,
-) -> Result<Vec<String>> {
-    // Two mods owning one namespace would mix their files.
+/// Refuse two mods that claim the same resource namespace.
+fn check_namespace_clashes(mods: &[ContentMod]) -> Result<()> {
     for (i, a) in mods.iter().enumerate() {
         for b in &mods[..i] {
             let (b, a) = (
@@ -175,6 +166,39 @@ pub fn build_with_conditions(
             }
         }
     }
+    Ok(())
+}
+
+/// Whether `m` contributes registry entries, jars, or `data/` files that require
+/// rebuilding the vanilla registry/data tables. Passive `assets/` files (such as
+/// translations and textures) never enter the registry or data tables and are
+/// layered directly from each mod's source by `resolved_resources_with`
+/// (matching vanilla `ReloadableResourceManager` vs `MinecraftServer.reloadResources`).
+fn contributes_tables_or_data(m: &ContentMod) -> bool {
+    !m.jars.is_empty()
+        || !m.content.blocks.is_empty()
+        || !m.content.items.is_empty()
+        || !m.content.effects.is_empty()
+        || !m.content.fluids.is_empty()
+        || !m.content.entity_types.is_empty()
+        || !m.content.menu_types.is_empty()
+        || !m.content.creative_tabs.is_empty()
+        || !m.content.block_entity_types.is_empty()
+        || m.content.files.iter().any(|file| file.starts_with("data/"))
+}
+
+/// Build generated tables using the owning load's registered condition snapshot.
+/// Refuse invalid conditions before publishing the generated root.
+pub fn build_with_conditions(
+    base: &Path,
+    jar_store: &Path,
+    mods: &[ContentMod],
+    out: &Path,
+    inventory: &sunrise_mod_package::enabled::EnabledMods,
+    conditions: &sunrise_world::conditions::LoadConditions,
+) -> Result<Vec<String>> {
+    // Two mods owning one namespace would mix their files.
+    check_namespace_clashes(mods)?;
     // The overlay links to the base: a relative base would leave them dangling, and a
     // link through a game folder's own link to the resources would not outlive that folder.
     let base = &real_base(base)?;
@@ -284,6 +308,44 @@ pub fn build_with_conditions(
             }
         }
     }
+    // Bind static-layer registries and enabled mods' collected tag layers once before
+    // evaluating content-mod damage_type, modifier, and worldgen winners (`ConditionalOps`).
+    let mut mod_tag_files: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
+    for (file, merge) in &tags {
+        let Some(rest) = file.strip_prefix("data/") else {
+            continue;
+        };
+        let Some((ns, rest)) = rest.split_once('/') else {
+            continue;
+        };
+        let Some(rel) = rest
+            .strip_prefix("tags/")
+            .and_then(|s| s.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let layers: Vec<_> = merge
+            .layers
+            .iter()
+            .map(|(values, remove)| TagLayers { values, remove })
+            .collect();
+        let merged = merge_tag(None, &layers, merge.replaced, file, conditions)?;
+        mod_tag_files.push((format!("tags/{ns}:{rel}"), vec![merged.into_bytes()]));
+    }
+    let mod_tag_overlay = sunrise_world::loot::PackOverlay {
+        conditions,
+        files: &mod_tag_files,
+        ..sunrise_world::loot::PackOverlay::default()
+    };
+    let static_view = crate::lan::data::bind_static_layer(
+        &tables_root,
+        &mod_tag_overlay,
+        std::iter::empty::<(&str, std::iter::Empty<(&str, bool)>)>(),
+    )?;
+    let bound_conditions =
+        static_view.apply_to(&conditions.clone().with_features(["minecraft:vanilla"]));
+    let conditions = &bound_conditions;
+
     // RegistryDataLoader loads every pack's `damage_type` entries before TagLoader binds
     // `tags/damage_type`, and the tag files merged below name the mods' types. The root
     // holds their definitions too, so a loader that reads the root alone (the startup
@@ -712,13 +774,8 @@ pub fn resource_root_with_conditions(
     inventory: &sunrise_mod_package::enabled::EnabledMods,
     conditions: &sunrise_world::conditions::LoadConditions,
 ) -> Result<PathBuf> {
-    let has_content = mods.iter().any(|m| {
-        !m.jars.is_empty()
-            || !m.content.is_empty()
-            || !m.content.blocks.is_empty()
-            || !m.content.items.is_empty()
-            || !m.content.block_entity_types.is_empty()
-    });
+    check_namespace_clashes(mods)?;
+    let has_content = mods.iter().any(contributes_tables_or_data);
     if inventory.is_empty() && !has_content {
         return Ok(base.to_owned());
     }

@@ -34,10 +34,18 @@ fn sprite(name: &str) -> Option<u32> {
 }
 fn draw(faces: &[BakedFace], pose: Mat4, options: NativeModelRenderOptions<'_>) -> Vec<Vertex> {
     let mut output = Vec::new();
-    draw_model(faces, pose, 0xf0f0, options, sprite, |quad| {
-        output.extend_from_slice(&quad);
-        true
-    });
+    draw_model_tinted(
+        faces,
+        pose,
+        0xf0f0,
+        options,
+        |_| None,
+        sprite,
+        |quad| {
+            output.extend_from_slice(&quad);
+            true
+        },
+    );
     output
 }
 #[test]
@@ -68,11 +76,12 @@ fn unsupported_material_skips_only_that_quad_and_missing_sprite_uses_missingno()
     assert_eq!(output[4].layer >> 16, 1);
     // Without even a fallback sprite, only the missing quad is skipped.
     let mut partial = Vec::new();
-    draw_model(
+    draw_model_tinted(
         &faces,
         Mat4::IDENTITY,
         0xf0f0,
         Default::default(),
+        |_| None,
         |name| (name == "test:source").then_some(7),
         |quad| {
             partial.extend_from_slice(&quad);
@@ -207,11 +216,12 @@ fn flattened_pose_and_unclamped_shrink_render_while_non_finite_quads_are_isolate
     assert!(output.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
     // Returning false from emit stops after the first quad.
     let mut emitted = 0usize;
-    draw_model(
+    draw_model_tinted(
         &[face(), face()],
         Mat4::IDENTITY,
         0xf0f0,
         Default::default(),
+        |_| None,
         sprite,
         |_| {
             emitted += 1;
@@ -226,7 +236,7 @@ fn a_deduplicated_array_layer_is_not_the_same_named_source_sprite() {
     let mut alias = face();
     alias.quad.material.sprite = "test:alias".into();
     let mut output = Vec::new();
-    draw_model(
+    draw_model_tinted(
         &[face(), alias],
         Mat4::IDENTITY,
         0xf0f0,
@@ -239,6 +249,7 @@ fn a_deduplicated_array_layer_is_not_the_same_named_source_sprite() {
             }),
             ..Default::default()
         },
+        |_| None,
         |name| {
             if name == "test:alias" {
                 Some(7)
@@ -328,4 +339,56 @@ fn translucent_quads_bake_their_shade_into_the_colour() {
     assert_eq!(output[0].layer >> 16, 7);
     assert_eq!(output[0].glint_uv, [0.0; 2]);
     assert_eq!(output[0].normal, [0; 4]);
+}
+
+#[test]
+fn draw_model_tinted_applies_default_tint_before_options_tint_and_color() {
+    let mut tinted = face();
+    tinted.quad.tint_index = 0;
+    let untinted = face();
+    let mut output = Vec::new();
+    draw_model_tinted(
+        &[tinted, untinted],
+        Mat4::IDENTITY,
+        0xf0f0,
+        NativeModelRenderOptions {
+            tint: 0x80_FF_FF,
+            ..Default::default()
+        },
+        |index| (index == 0).then_some(0x7C_BD_6B),
+        sprite,
+        |quad| {
+            output.extend_from_slice(&quad);
+            true
+        },
+    );
+    assert_eq!(output.len(), 8);
+    // Tinted quad: default tint 0x7CBD6B times options.tint 0x80FFFF -> R = 0x7C*0x80/255 = 0x3E,
+    // G = 0xBD, B = 0x6B (stored as ABGR).
+    assert_eq!(output[0].color, 0xFF6B_BD3E);
+    // Untinted quad ignores both default_tint and options.tint.
+    assert_eq!(output[4].color, u32::MAX);
+}
+
+#[test]
+fn draw_model_tinted_skips_faces_with_no_sprite_or_fallback() {
+    let mut missing = face();
+    missing.quad.material.sprite = "test:missing".into();
+    missing.quad.tint_index = 0;
+    let present = face();
+    let mut output = Vec::new();
+    draw_model_tinted(
+        &[missing, present],
+        Mat4::IDENTITY,
+        0xf0f0,
+        Default::default(),
+        |index| (index == 0).then_some(0x7C_BD_6B),
+        |name| (name == "test:source").then_some(7),
+        |quad| {
+            output.extend_from_slice(&quad);
+            true
+        },
+    );
+    assert_eq!(output.len(), 4);
+    assert_eq!(output[0].layer >> 16, 7);
 }

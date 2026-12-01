@@ -40,6 +40,19 @@ impl Sequence {
     }
 }
 
+/// The pack a sequence draws, as its reply names it: the running pack's kind (`none` without
+/// one), the picked file, and the dimension (legacy id) and build number it runs as
+/// (`Renderer::running_shader_pack`, which the pack's load line names too); taken when the
+/// sequence starts, which ends with an error if the pack changes while it draws.
+fn sequence_pack(kind: Option<&str>, picked: &str, running: Option<(i32, u64)>) -> Value {
+    json!({
+        "kind": kind.unwrap_or("none"),
+        "name": (!picked.is_empty()).then_some(picked),
+        "dimension": running.map(|(dimension, _)| dimension),
+        "build": running.map(|(_, build)| build),
+    })
+}
+
 /// `FRAMES STEP_MS PATH`; the path is the rest of the line and may hold spaces.
 fn parse(args: &str) -> Result<(u32, f64, PathBuf)> {
     let usage = "screenshot-sequence FRAMES STEP_MS PATH, or screenshot-sequence cancel";
@@ -91,9 +104,6 @@ impl crate::game::ClientGame<'_> {
             || !self.common.world.dirty_sections.is_empty()
         {
             Some("screenshot-sequence needs a loaded world in play, with nothing left to load")
-        } else if self.client.lod.0.is_some() || self.far_terrain_choice().0 > 0 {
-            // Far tiles load and fade in on the wall clock.
-            Some("screenshot-sequence needs far terrain off (LOD Distance 0)")
         } else if self.client.settings.chunk_fade != 0.0 || g.shadow_cache {
             Some("screenshot-sequence needs chunk fade 0 and the shadow cache off")
         } else if g.taa || g.frame_generation != sunrise_client::graphics::FrameGeneration::Off {
@@ -174,6 +184,7 @@ impl crate::game::ClientGame<'_> {
         }
         let picked = self.client.native_shaders.picked.clone();
         let kind = renderer.shader_pack_kind();
+        let running = renderer.running_shader_pack();
         if !picked.is_empty() && kind.is_none() {
             return Err("the shader pack isn't running (still loading, or it failed)".into());
         }
@@ -188,10 +199,7 @@ impl crate::game::ClientGame<'_> {
             reply: reply.clone(),
             scene,
             camera: None,
-            pack: json!({
-                "kind": kind.unwrap_or("none"),
-                "name": (!picked.is_empty()).then_some(picked),
-            }),
+            pack: sequence_pack(kind, &picked, running),
         });
         Ok(None)
     }
@@ -413,7 +421,6 @@ mod tests {
                 game.client.view.fov_modifier = 1.0;
                 game.client.view.old_fov_modifier = 1.0;
                 game.client.settings.chunk_fade = 0.0;
-                game.client.settings.sunrise.lod_distance = 0;
                 game.client.settings.sunrise.taa = false;
                 game.client.settings.sunrise.shadow_cache = false;
                 game.client.settings.sunrise.frame_generation =
@@ -508,5 +515,17 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_reply_names_the_running_packs_dimension_and_build() {
+        assert_eq!(
+            super::sequence_pack(Some("iris"), "/g/shaderpacks/BSL.zip", Some((-1, 3))),
+            serde_json::json!({"kind": "iris", "name": "/g/shaderpacks/BSL.zip", "dimension": -1, "build": 3})
+        );
+        assert_eq!(
+            super::sequence_pack(None, "", None),
+            serde_json::json!({"kind": "none", "name": null, "dimension": null, "build": null})
+        );
     }
 }

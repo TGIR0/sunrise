@@ -19,7 +19,8 @@ impl crate::game::ServerGame<'_> {
         }
         #[cfg(any(test, feature = "test-support"))]
         ROCKET_IMPACT_PREPARES.with(|count| count.set(count.get() + 1));
-        let (id, join, position, velocity) = (r.id, r.join, r.position, r.velocity);
+        let (id, join, position, velocity) =
+            (r.core.id, r.core.join, r.core.position, r.core.velocity);
         let owner = self.rocket_owner(&r);
         let target = self.native_impact_target(hit);
         // The resident owner keeps its slot during the tick: publish the advanced
@@ -29,20 +30,26 @@ impl crate::game::ServerGame<'_> {
         }
         let canceled =
             self.native_separate_projectile_impact(id, "minecraft:firework_rocket", owner, hit);
-        let at = self.common.rockets.locate(join)?;
+        let at = self.common.entities.rockets.locate(join)?;
         if self
             .common
             .persist
             .removals
             .contains(&super::super::commands::Target::Rocket(id))
         {
-            drop(self.common.rockets.extract(join)?);
-            self.common.rockets.retire_extracted(id, join);
+            drop(self.common.entities.rockets.extract(join)?);
+            self.common.entities.rockets.retire_extracted(id, join);
+            crate::game::record_departure!(
+                self.common.dim,
+                id,
+                "minecraft:firework_rocket",
+                Some("discarded")
+            );
             return None;
         }
-        let r = self.common.rockets[at].clone();
-        let changed = r.position != position
-            || r.velocity != velocity
+        let r = self.common.entities.rockets[at].clone();
+        let changed = r.core.position != position
+            || r.core.velocity != velocity
             || target != self.native_impact_target(hit);
         Some((r, canceled || changed))
     }

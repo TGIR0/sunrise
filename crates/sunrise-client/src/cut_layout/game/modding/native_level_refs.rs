@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "client")]
@@ -1691,7 +1691,8 @@ mod tests {
             game.world = World::new(registry.default_state("minecraft:air").unwrap(), 0);
             game.world.chunks.insert((0, 0), Arc::new(chunk));
             game.server.save.0 = Arc::new(save);
-            game.server.levels.0.reset_active_closed_for_test();
+            let active = game.dim;
+            game.server.levels.0.reset_active_closed_for_test(active);
             game.native_lifecycle
                 .begin_open(Some(mod_api::Authority::IntegratedServer));
             let reopened = game.level(game.dim.id()).unwrap();
@@ -2260,7 +2261,7 @@ mod tests {
         use sunrise_sim::mobs::spawn_selection::{Category, SpawnPlayer, SpawnState};
         use sunrise_sim::motion::PlayerMotion;
         with_machines(|game| {
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
             for cx in 6..=10 {
                 for cz in 6..=10 {
                     let mut chunk = Chunk::empty(cx, cz);
@@ -2281,7 +2282,7 @@ mod tests {
                 !game.world.inhabited.contains_key(&(8, 7)),
                 "without the flag it is no spawning chunk"
             );
-            assert!(game.mobs.is_empty(), "the local cap refuses");
+            assert!(game.entities.mobs.is_empty(), "the local cap refuses");
             // The cap itself: no player within 128 blocks of the chunk.
             let players: Vec<SpawnPlayer> = game
                 .level_players()
@@ -2697,7 +2698,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod environment_read_tests {
     #[cfg(feature = "client")]
     use mod_api::{BiomeSearch, LevelRef, WorldEpoch};

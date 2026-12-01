@@ -859,7 +859,8 @@ impl Translated {
     }
 }
 
-/// A compute shader, expanded, translated and validated ([`translate_compute`]).
+/// A compute shader, expanded, translated and validated ([`translate_compute`],
+/// [`translate_compute_expanded`]).
 #[derive(Debug)]
 pub struct ComputeTranslated {
     pub module: naga::Module,
@@ -869,19 +870,24 @@ pub struct ComputeTranslated {
     /// (`max_compute_workgroup_storage_size` bounds them).
     pub workgroup_storage_bytes: u32,
     /// Whether the shader uses subgroup operations (`GL_KHR_shader_subgroup_*`, `subgroupAdd` and
-    /// the like): a device without `Features::SUBGROUP` must refuse it.
+    /// the like, or `subgroupBarrier()`): a device without `Features::SUBGROUP` must refuse it.
     pub uses_subgroup: bool,
+    /// Whether the shader has a subgroup barrier (`subgroupBarrier()`, a control or memory barrier
+    /// with `Barrier::SUB_GROUP`): a device without `Features::SUBGROUP_BARRIER` must refuse it.
+    pub uses_subgroup_barrier: bool,
     /// The bindings of group 0 the entry point reads or writes.
     pub read: Vec<u32>,
 }
 
 /// One GLSL 450 compute shader under `inputs`, whose extra bindings are in
 /// [`Inputs::extra_set`] (a compute pipeline has one bind group, the mod's, so callers use set
-/// `0`). `layout(local_size_x = ..., local_size_y = ..., local_size_z = ...) in;` declares the
-/// workgroup size; the caller checks it, [`ComputeTranslated::workgroup_storage_bytes`] and
-/// [`ComputeTranslated::uses_subgroup`] against the device's limits and features, as only it
-/// knows them. `in` and `out` variables are refused: a compute shader has no stage interface.
-/// A refusal carries the compute stage and the authored position when known ([`Error`]).
+/// `0`). Expands includes under `inputs.defines` and delegates to [`translate_compute_expanded`].
+/// `layout(local_size_x = ..., local_size_y = ..., local_size_z = ...) in;` declares the
+/// workgroup size; the caller checks it, [`ComputeTranslated::workgroup_storage_bytes`],
+/// [`ComputeTranslated::uses_subgroup`] and [`ComputeTranslated::uses_subgroup_barrier`] against
+/// the device's limits and features, as only it knows them. `in` and `out` variables are refused:
+/// a compute shader has no stage interface. A refusal carries the compute stage and the authored
+/// position when known ([`Error`]).
 pub fn translate_compute(
     text: &str,
     file: &str,
@@ -889,10 +895,32 @@ pub fn translate_compute(
     inputs: &Inputs,
     interface: InterfaceLimits,
 ) -> Result<ComputeTranslated, Vec<Error>> {
+    let expanded = expand_includes(text, file, dir, inputs.includes, Some(inputs.defines))
+        .map_err(|e| vec![Error::from(e).with_stage(ShaderStage::Compute)])?;
+    translate_compute_expanded(expanded, inputs, interface)
+}
+
+/// Translate and validate a GLSL 450 compute shader whose includes have already been expanded
+/// ([`Expanded`]).
+///
+/// The caller must produce `expanded` with [`expand_includes`] using the same ordered
+/// `Some(inputs.defines)` slice passed in `inputs`. Takes `expanded` by value and reuses it
+/// directly without reading [`Inputs::includes`] again, so callers that inspect or guard the
+/// expanded source before translation share a single include expansion with the translator.
+/// [`Inputs::defines`] is still passed to [`run_directives`] to expand macros in the rewritten
+/// shader body. Authored file, line and column locations carried by `expanded` are preserved on
+/// diagnostics where a source position is known (stage-level refusals such as binding overflow or
+/// a missing `main` report `expanded.file()` at line 0, column 0).
+///
+/// Extra bindings are placed in [`Inputs::extra_set`]; `in` and `out` variables are refused, and
+/// a refusal carries [`ShaderStage::Compute`].
+pub fn translate_compute_expanded(
+    mut expanded: Expanded,
+    inputs: &Inputs,
+    interface: InterfaceLimits,
+) -> Result<ComputeTranslated, Vec<Error>> {
     let stage = ShaderStage::Compute;
     let refused = |e: Error| vec![e.with_stage(stage)];
-    let mut expanded = expand_includes(text, file, dir, inputs.includes, Some(inputs.defines))
-        .map_err(|e| refused(e.into()))?;
     expanded.lines = glsl_fixups::fixups(expanded.lines);
     texel_fetches(&mut expanded.lines);
     let glue = Glue {
@@ -905,7 +933,8 @@ pub fn translate_compute(
         interface,
     };
     let mut names = Names::new(
-        other_binding_base(inputs).map_err(|message| refused(Error::new(file, 0, message)))?,
+        other_binding_base(inputs)
+            .map_err(|message| refused(Error::new(expanded.file(), 0, message)))?,
     );
     let code = rewrite(&expanded, stage, inputs, &glue, &mut names).map_err(refused)?;
     // The directives run on the rewritten stage, the program's defines first, as for the other
@@ -914,13 +943,14 @@ pub fn translate_compute(
     let (module, info) = compile(stage, &parsed, &names, &|_| false, interface)?;
     let Some(entry) = module.entry_points.first() else {
         return Err(refused(Error::new(
-            file,
+            expanded.file(),
             0,
             "the compute shader has no `main`",
         )));
     };
     let workgroup_size = entry.workgroup_size;
-    let uses_subgroup = module_uses_subgroup(&module);
+    let uses_subgroup_barrier = module_uses_subgroup_barrier(&module);
+    let uses_subgroup = module_uses_subgroup(&module) || uses_subgroup_barrier;
     let used = info.get_entry_point(0);
     let mut workgroup_storage_bytes = 0u32;
     let mut read = Vec::new();
@@ -941,14 +971,30 @@ pub fn translate_compute(
         workgroup_size,
         workgroup_storage_bytes,
         uses_subgroup,
+        uses_subgroup_barrier,
         read,
     })
 }
 
 /// Whether `module` has a subgroup operation (each of the ballot, gather and collective
-/// statements yields a result expression, which is what is looked for, so no statement walk is
-/// needed) or an entry point that reads a subgroup built-in.
+/// statements yields a result expression, which is what is looked for), a subgroup barrier
+/// (`subgroupBarrier`: a barrier statement with no result, found by walking every nested block,
+/// `if`, loop and switch), or an entry point that reads a subgroup built-in.
 fn module_uses_subgroup(module: &naga::Module) -> bool {
+    fn barrier(block: &naga::Block) -> bool {
+        block.iter().any(|statement| match statement {
+            naga::Statement::ControlBarrier(flags) | naga::Statement::MemoryBarrier(flags) => {
+                flags.contains(naga::Barrier::SUB_GROUP)
+            }
+            naga::Statement::Block(block) => barrier(block),
+            naga::Statement::If { accept, reject, .. } => barrier(accept) || barrier(reject),
+            naga::Statement::Loop {
+                body, continuing, ..
+            } => barrier(body) || barrier(continuing),
+            naga::Statement::Switch { cases, .. } => cases.iter().any(|case| barrier(&case.body)),
+            _ => false,
+        })
+    }
     let operation = |expression: &naga::Expression| {
         matches!(
             expression,
@@ -975,7 +1021,38 @@ fn module_uses_subgroup(module: &naga::Module) -> bool {
         .any(|function| {
             function.expressions.iter().any(|(_, e)| operation(e))
                 || function.arguments.iter().any(built_in)
+                || barrier(&function.body)
         })
+}
+
+fn block_has_subgroup_barrier(block: &naga::Block) -> bool {
+    block.iter().any(|statement| match statement {
+        naga::Statement::ControlBarrier(barrier) | naga::Statement::MemoryBarrier(barrier) => {
+            barrier.contains(naga::Barrier::SUB_GROUP)
+        }
+        naga::Statement::Block(inner) => block_has_subgroup_barrier(inner),
+        naga::Statement::If { accept, reject, .. } => {
+            block_has_subgroup_barrier(accept) || block_has_subgroup_barrier(reject)
+        }
+        naga::Statement::Switch { cases, .. } => cases
+            .iter()
+            .any(|case| block_has_subgroup_barrier(&case.body)),
+        naga::Statement::Loop {
+            body, continuing, ..
+        } => block_has_subgroup_barrier(body) || block_has_subgroup_barrier(continuing),
+        _ => false,
+    })
+}
+
+/// Whether `module` has a subgroup barrier (`subgroupBarrier()`, a control or memory barrier with
+/// `Barrier::SUB_GROUP`) in any function or entry point.
+fn module_uses_subgroup_barrier(module: &naga::Module) -> bool {
+    module
+        .functions
+        .iter()
+        .map(|(_, function)| function)
+        .chain(module.entry_points.iter().map(|entry| &entry.function))
+        .any(|function| block_has_subgroup_barrier(&function.body))
 }
 
 /// A bound on a program's includes, which are pasted every time.

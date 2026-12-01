@@ -30,9 +30,10 @@ fn counts(game: &sunrise_gameplay::game::ServerGame<'_>, x: i32, id: u32) -> (u3
         _ => 0,
     };
     let in_cart: u32 = game
+        .entities
         .carts
         .iter()
-        .find(|c| c.id == id)
+        .find(|c| c.core.id == id)
         .unwrap()
         .items
         .iter()
@@ -48,16 +49,18 @@ fn counts(game: &sunrise_gameplay::game::ServerGame<'_>, x: i32, id: u32) -> (u3
 #[ignore = "daily"]
 fn a_ridden_hopper_cart_takes_one_item_a_tick() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
-    chest(&mut game, 8);
-    chest(&mut game, 12);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
+    chest(game, 8);
+    chest(game, 12);
     let ridden = Minecart::new(1, CartKind::Hopper, Vec3::new(8.5, 64.0625, 8.5));
     let empty = Minecart::new(2, CartKind::Hopper, Vec3::new(12.5, 64.0625, 8.5));
-    game.carts.push(ridden);
-    game.carts.push(empty);
-    game.player = Some(
-        sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(8.5, 64.5, 8.5)).unwrap(),
-    );
+    game.entities.carts.push(ridden);
+    game.entities.carts.push(empty);
+    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+        game.motion,
+        Vec3::new(8.5, 64.5, 8.5),
+    ));
     // A hopper cart's interact opens its menu (`AbstractMinecartContainer.interact`),
     // so a player only gets in with `/ride`, whose `RideCommand.mount` forces
     // `startRiding` past `isRideable`. `tick_carts` then leaves that cart to
@@ -77,8 +80,8 @@ fn a_ridden_hopper_cart_takes_one_item_a_tick() {
         game.tick_carts();
     }
     assert_eq!(game.riding, Some(1), "the rider keeps its cart");
-    let (ridden_chest, ridden_cart) = counts(&game, 8, 1);
-    let (empty_chest, empty_cart) = counts(&game, 12, 2);
+    let (ridden_chest, ridden_cart) = counts(&*game, 8, 1);
+    let (empty_chest, empty_cart) = counts(&*game, 12, 2);
     assert_eq!((empty_cart, empty_chest), (20, 27 * 64 - 20));
     assert_eq!(ridden_cart, 20, "one item a tick while ridden");
     assert_eq!(ridden_chest, 27 * 64 - ridden_cart);

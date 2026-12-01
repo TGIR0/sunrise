@@ -60,6 +60,7 @@ impl Names {
 
 fn cost(n: &Names, name: &str, wall_ms: f32, cpu_ms: f32, depth: u32) -> SpanCost {
     SpanCost {
+        cpu_unmeasured: false,
         name: n.id(name),
         wall_ms,
         cpu_ms,
@@ -69,6 +70,7 @@ fn cost(n: &Names, name: &str, wall_ms: f32, cpu_ms: f32, depth: u32) -> SpanCos
 
 fn event(t: f64, counter: u64, wall_ms: f32, cpu_ms: f32, top: Vec<SpanCost>) -> SlowEvent {
     SlowEvent {
+        cpu_unmeasured: false,
         side: SERVER,
         t,
         unit: Unit::Tick as i32,
@@ -86,6 +88,7 @@ fn slow(t: f64, counter: u64, wall_ms: f32, cpu_ms: f32, top: Vec<SpanCost>) -> 
 fn block(n: &Names, index: u32, t0: f64, wall: [f32; 3], cpu: [f32; 3], seen: [u32; 3]) -> Field {
     let spans = ["tick_lan", "streaming", "spawn_natural"];
     Field::SpanBlock(SpanBlock {
+        cpu_unmeasured_rows: Vec::new(),
         side: SERVER,
         thread: n.id("tick"),
         block: index,
@@ -353,6 +356,7 @@ pub fn capture(n: &Names) -> Vec<Field> {
         ],
     }));
     f.push(Field::Spans(SpanSummary {
+        cpu_total_unmeasured: false,
         timing: None,
         side: SERVER,
         thread: n.id("tick"),
@@ -360,6 +364,7 @@ pub fn capture(n: &Names) -> Vec<Field> {
         count: 10,
         spans: vec![
             SpanTotal {
+                cpu_unmeasured: false,
                 name: n.id("tick_lan"),
                 parent: 0,
                 depth: 0,
@@ -368,6 +373,7 @@ pub fn capture(n: &Names) -> Vec<Field> {
                 seen: 10,
             },
             SpanTotal {
+                cpu_unmeasured: false,
                 name: n.id("streaming"),
                 parent: n.id("tick_lan"),
                 depth: 1,
@@ -376,6 +382,7 @@ pub fn capture(n: &Names) -> Vec<Field> {
                 seen: 10,
             },
             SpanTotal {
+                cpu_unmeasured: false,
                 name: n.id("spawn_natural"),
                 parent: n.id("tick_lan"),
                 depth: 1,
@@ -390,6 +397,7 @@ pub fn capture(n: &Names) -> Vec<Field> {
         }),
         worst: vec![
             WorstUnit {
+                cpu_unmeasured: false,
                 t: 4.0,
                 counter: 7,
                 wall_ms: 312.4,
@@ -401,6 +409,7 @@ pub fn capture(n: &Names) -> Vec<Field> {
                 ],
             },
             WorstUnit {
+                cpu_unmeasured: false,
                 t: 6.0,
                 counter: 101,
                 wall_ms: 200.0,

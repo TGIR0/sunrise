@@ -74,12 +74,16 @@ fn nested_consume_effects_follow_call_order_even_for_the_same_kind() {
                     "on_consume_effects": [{"type": kind}]
                 }))
                 .unwrap();
-                items.items.get_mut(item).unwrap().consumable = Some(Arc::new(component));
+                Arc::make_mut(&mut items.items)
+                    .get_mut(item)
+                    .unwrap()
+                    .consumable = Some(Arc::new(component));
             }
             game.server_items = Some(Arc::new(items));
             let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
             fixture_resident_column(&mut game.world, (0, 0));
-            game.mobs
+            game.entities
+                .mobs
                 .push(Mob::new(21, kind, Vec3::new(0.0, 64.0, 0.0), 0.0));
             let living = game.living(game.entity(21).unwrap()).unwrap();
             let stack = ItemStack::new("minecraft:pufferfish", 2)
@@ -126,8 +130,7 @@ fn consuming_player_is_supplied_outside_a_guest_action() {
         || {
             with_game(|game| {
                 let mut body =
-                    sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0))
-                        .unwrap();
+                    sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0));
                 body.entity_id = 7;
                 game.player = Some(body);
                 game.bind_local_player_residency();
@@ -172,8 +175,7 @@ fn replacing_the_consumed_hand_keeps_the_new_item_and_emits_no_remainder() {
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
             let mut body =
-                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0))
-                    .unwrap();
+                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0));
             body.entity_id = 7;
             game.player = Some(body);
             game.bind_local_player_residency();
@@ -196,7 +198,7 @@ fn replacing_the_consumed_hand_keeps_the_new_item_and_emits_no_remainder() {
             game.finish_consuming(&info, &consumable, &stack);
             assert_eq!(game.held(), Some(&ItemStack::new("minecraft:stick", 1)));
             assert_eq!(game.inventory.iter().flatten().count(), 1);
-            assert!(game.dropped.is_empty());
+            assert!(game.entities.dropped.is_empty());
         });
     });
 }
@@ -240,8 +242,7 @@ fn potion_finishes_with_its_patched_effects_after_potion_contents() {
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
             let mut body =
-                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0))
-                    .unwrap();
+                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0));
             body.entity_id = 7;
             game.player = Some(body);
             game.bind_local_player_residency();
@@ -312,8 +313,7 @@ fn a_consume_callback_panic_leaves_later_effects_and_other_callbacks_running() {
     mod_platform::testing::with_mods(mods.into(), || {
         with_game(|game| {
             let mut body =
-                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0))
-                    .unwrap();
+                sunrise_sim::motion::PlayerMotion::new(game.motion, Vec3::new(0.0, 65.0, 0.0));
             body.entity_id = 7;
             game.player = Some(body);
             game.bind_local_player_residency();
@@ -526,8 +526,7 @@ fn a_foxs_later_custom_effect_keeps_the_original_user_and_stack_after_discard() 
     mod_platform::testing::with_mods(mods.into(), || {
         with_game(|game| {
             let mut items = game.items().clone();
-            let consumable = items
-                .items
+            let consumable = Arc::make_mut(&mut items.items)
                 .get_mut("minecraft:chorus_fruit")
                 .unwrap()
                 .consumable
@@ -566,7 +565,7 @@ fn a_foxs_later_custom_effect_keeps_the_original_user_and_stack_after_discard() 
                 sunrise_sim::mobs::fox::decide_consumption(&fox, &game.mob_world_base(&[]))
                     .unwrap();
             fixture_resident_column(&mut game.world, (0, 0));
-            game.mobs.push(fox);
+            game.entities.mobs.push(fox);
             let user = game.entity(21).unwrap();
             assert!(!game.apply_fox_consumption(&decision));
             assert!(game.entity(21).is_none());
@@ -830,7 +829,7 @@ fn a_panicking_guest_turn_restores_cross_level_state_and_quarantines_its_join_li
                     game.for_player(
                         sunrise_gameplay_common::game::commands_common::Target::Guest(13),
                         |game| {
-                            game.creatures
+                            game.entities
                                 .projectiles
                                 .iter()
                                 .any(|projectile| projectile.guest == Some(13))

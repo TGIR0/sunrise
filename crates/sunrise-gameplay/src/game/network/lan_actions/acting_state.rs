@@ -228,13 +228,13 @@ impl ServerGame<'_> {
             self.is_logical_server(),
             "server_request_mount_menu called on Client role"
         );
-        let Some(m) = self.common.mobs.get(index) else {
+        let Some(m) = self.common.entities.mobs.get(index) else {
             return;
         };
         if !has_mount_menu(m.species()) {
             return;
         }
-        let mob_id = m.id;
+        let mob_id = m.core.id;
         self.common.station = None;
         self.common.container = None;
         self.common.craft_size = 2;
@@ -253,10 +253,16 @@ impl ServerGame<'_> {
         let Some(id) = self.common.riding else {
             return false;
         };
-        let Some(index) = self.common.mobs.iter().position(|m| m.id == id) else {
+        let Some(index) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        else {
             return false;
         };
-        let m = &self.common.mobs[index];
+        let m = &self.common.entities.mobs[index];
         if !has_mount_menu(m.species()) || !m.extra.tame || !m.alive() {
             return false;
         }

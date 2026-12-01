@@ -33,7 +33,7 @@ fn guest_player_bow_death_keeps_the_connected_shooter_without_a_local_player() {
                         guest.load_timeout = 0;
                     });
                 mob(game, 41, "minecraft:zombie", Vec3::new(6.0, 80.0, 4.5));
-                game.mobs[0].health = 1.0;
+                game.entities.mobs[0].health = 1.0;
                 let weapon = bow();
                 let expected = weapon.try_into_api().unwrap();
                 let arrow = game
@@ -68,7 +68,7 @@ fn guest_player_bow_death_keeps_the_connected_shooter_without_a_local_player() {
 }
 
 pub(crate) fn player(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 80.0, 4.5)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 80.0, 4.5)));
     bind_local_player(game, 11, 123);
     game.set_mode_id(0);
     game.server.next_entity = 100;
@@ -87,15 +87,21 @@ fn zombie_ai_melee_armor_hurt_retains_the_real_source() {
                 assert!(game.run_command("difficulty normal"));
                 assert!(game.run_command("forceload add 0 0"));
                 game.update_chunk_tickets();
-                assert!(game.server.tickets.0.levels().entity_ticking_at(5, 4));
+                assert!(
+                    game.server
+                        .chunk_ticking
+                        .tickets
+                        .levels()
+                        .entity_ticking_at(5, 4)
+                );
                 assert!(game.player.as_ref().unwrap().client_loaded);
                 game.armor[1] = Some(ItemStack::new("minecraft:iron_chestplate", 1));
                 game.apply_equipment();
                 game.refresh_armor_protection();
                 mob(game, 45, "minecraft:zombie", Vec3::new(5.0, 80.0, 4.5));
-                game.mobs[0].no_ai = false;
-                game.mobs[0].ai.speed = 0.2;
-                game.mobs[0].ai.target = Some(Who::Player);
+                game.entities.mobs[0].no_ai = false;
+                game.entities.mobs[0].ai.speed = 0.2;
+                game.entities.mobs[0].ai.target = Some(Who::Player);
                 for _ in 0..40 {
                     // MeleeAttackGoal.canUse admits a new attempt once game time reaches 20.
                     game.world.game_time += 1;

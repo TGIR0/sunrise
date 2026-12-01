@@ -19,6 +19,7 @@ pub struct Options<'a> {
     /// The package identity and internals already checked by `prebuilt::compile`.
     pub sdk: &'a prebuilt::Identity,
     pub catalog: &'a internals::Catalog,
+    pub diagnostics: super::BuildDiagnostics,
 }
 
 fn compiler_plan(
@@ -121,7 +122,7 @@ pub(super) fn stage_and_cargo(
     resolution: &dependencies::Resolution,
     options: Options<'_>,
     check_only: bool,
-) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
+) -> Result<Option<(PathBuf, Vec<PathBuf>, Vec<(PathBuf, PathBuf)>)>, String> {
     let sdk = options.sdk;
     let template = api::template(&game.join(super::api_route::TEMPLATE))?;
     check_log_template(&template, sdk.native_log)?;
@@ -547,25 +548,23 @@ pub(super) fn stage_and_cargo(
         // Not `json-render-diagnostics`: Cargo would print every diagnostic again on its standard
         // error, at the staged files. The failure shows them from the messages, at the author's.
         .arg("--message-format=json");
-    // Cargo's per-crate timings (`target/cargo-timings/`), for the check that measures where a
-    // registry build's time goes; a player's kept build folder doesn't collect them.
-    if std::env::var_os("SUNRISE_NATIVE_CARGO_TIMINGS").is_some() {
+    // Opt in to Cargo's per-unit timings in the kept target folder.
+    if options.diagnostics.timings == super::Timings::Html {
         command.arg("--timings");
     }
     let wrapper = compiler_plan(rust, game, bindings);
     wrapper.configure(&mut command, &out.join("rustc-plan.json"), options.adapter)?;
     let messages = out.join("cargo-messages.jsonl");
-    let result = super::run_checked(
+    let (result, outputs) = super::run_cargo_messages(
         command,
         if check_only {
             tr("Checking native mod libraries")
         } else {
             tr("Compiling registry mod libraries")
         },
-        Some(fs::File::create(&messages).map_err(|e| e.to_string())?),
-        None,
-    );
-    let outputs = super::registry_runtime::Outputs::read(&messages)?;
+        fs::File::create(&messages).map_err(|e| e.to_string())?,
+        options.diagnostics.stderr,
+    )?;
     if let Some(patch) = &patch {
         patch.log()?;
     }
@@ -612,7 +611,10 @@ pub(super) fn stage_and_cargo(
     }
     let binary = game.join("bin").join(crate::CLIENT);
     let release = target_dir.join(rust.target()).join("release");
-    let mut runtime = prebuilt::runtime_libraries(rust, sdk, game)?;
+    let prebuilt::RuntimeFiles {
+        libraries: mut runtime,
+        packages,
+    } = prebuilt::runtime_files(rust, sdk, game)?;
     for &index in &resolution.order {
         let project = &projects[index];
         let library = release.join(prebuilt::dylib_name(&project.crate_name()));
@@ -657,7 +659,7 @@ pub(super) fn stage_and_cargo(
             runtime.push(library);
         }
     }
-    Ok(Some((binary, runtime)))
+    Ok(Some((binary, runtime, packages)))
 }
 
 fn existing_owned_stage(stage: &Path) -> Result<bool, String> {
@@ -1298,11 +1300,12 @@ mod tests {
                 mixins: &crate::MixinsIdentity::resolve([&bundle], None).unwrap(),
                 sdk: &sdk,
                 catalog: &catalog,
+                diagnostics: super::super::BuildDiagnostics::default().with_env(),
             },
             false,
         );
         if approve {
-            let (binary, _) = result.unwrap().unwrap();
+            let (binary, _, _) = result.unwrap().unwrap();
             assert!(binary.is_file());
             eprintln!("compiled wrapper {}", binary.display());
         } else {

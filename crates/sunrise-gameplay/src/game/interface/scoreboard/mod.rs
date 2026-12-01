@@ -189,6 +189,7 @@ impl crate::game::ServerGame<'_> {
             // It keeps its UUID with itself.
             Target::Spawner(id) => self
                 .common
+                .entities
                 .ominous_spawners
                 .iter()
                 .find(|s| s.id == id)
@@ -258,15 +259,17 @@ impl crate::game::ServerGame<'_> {
             Target::Guest(conn) => self.command_guest(conn).and_then(|g| g.saved.as_ref()),
             Target::Spawner(id) => self
                 .common
+                .entities
                 .ominous_spawners
                 .iter()
                 .find(|s| s.id == id)
                 .and_then(|s| s.raw.as_deref()),
             Target::Falling(id) => self
                 .common
+                .entities
                 .falling
                 .iter()
-                .find(|f| f.id == id)
+                .find(|f| f.core.id == id)
                 .and_then(|f| f.saved.as_ref().map(|s| &s.1)),
             // A natural knot keeps no saved compound: it has no tags.
             Target::Knot(_) => None,
@@ -582,14 +585,15 @@ impl crate::game::ServerGame<'_> {
         // owner's team is the fallback.
         self.team_with_owner(id, || {
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(tame_owner)
         })
     }
     /// `mob_team_of` while the mob tick has lent its mobs out of `Game`.
-    /// The active mob and the disjoint live loan replace `self.mobs` for
+    /// The active mob and the disjoint live loan replace `self.entities.mobs` for
     /// resolving a tame owner's UUID; other live entities still use Game.
     pub(in crate::game::server_side) fn mob_team_scoped(
         &self,
@@ -600,8 +604,8 @@ impl crate::game::ServerGame<'_> {
         if self.common.score.board.teams.is_empty() {
             return None;
         }
-        let own_uuid = *self.common.persist.uuids.get(&m.id)?;
-        let own = self.scoreboard_name(m.id, own_uuid);
+        let own_uuid = *self.common.persist.uuids.get(&m.core.id)?;
+        let own = self.scoreboard_name(m.core.id, own_uuid);
         if let Some(team) = self.common.score.board.players_team(&own) {
             return Some(team);
         }
@@ -613,7 +617,7 @@ impl crate::game::ServerGame<'_> {
                 .iter()
                 .filter(|(_, found)| **found == uuid)
                 .find_map(|(&id, _)| {
-                    if id == actor.id {
+                    if id == actor.core.id {
                         (!actor.removed).then_some(actor)
                     } else {
                         world
@@ -631,13 +635,14 @@ impl crate::game::ServerGame<'_> {
                 return None;
             };
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == id)
+                .find(|mob| mob.core.id == id)
                 .and_then(tame_owner)
         });
         let owner_name = if let Some(mob) = loaned(root) {
-            self.scoreboard_name(mob.id, root)
+            self.scoreboard_name(mob.core.id, root)
         } else {
             match self.target_by_uuid(ints_uuid(root))? {
                 Target::Player => self.acting_player_name().to_owned(),
@@ -662,9 +667,10 @@ impl crate::game::ServerGame<'_> {
         // One pass over the mobs, not one per mob.
         let tame_owners: HashMap<u32, [i32; 4]> = self
             .common
+            .entities
             .mobs
             .iter()
-            .filter_map(|m| Some((m.id, tame_owner(m)?)))
+            .filter_map(|m| Some((m.core.id, tame_owner(m)?)))
             .collect();
         let host = self
             .player_identity()
@@ -705,17 +711,17 @@ impl crate::game::ServerGame<'_> {
         i: usize,
         near: &[u32],
     ) -> Vec<bool> {
-        let v = carts[i].velocity;
+        let v = carts[i].core.velocity;
         let moving =
             carts[i].kind == super::minecarts::CartKind::Rideable && v.x * v.x + v.z * v.z >= 0.01;
         if !moving {
             return vec![true; near.len()];
         }
-        let own = self.team_with_owner(carts[i].id, || None);
+        let own = self.team_with_owner(carts[i].core.id, || None);
         near.iter()
             .map(|&j| {
                 let target = &carts[j as usize];
-                sb::pushable_by(own, self.team_with_owner(target.id, || None), true)
+                sb::pushable_by(own, self.team_with_owner(target.core.id, || None), true)
             })
             .collect()
     }

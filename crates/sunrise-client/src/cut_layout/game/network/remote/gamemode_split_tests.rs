@@ -470,7 +470,6 @@ fn split_local_and_player_info_physics_matrix_26_3() {
     run_split_local_and_player_info_physics_matrix_26_3();
 }
 
-#[allow(unused_imports)]
 pub(crate) use crate::game::client_side::remote_client::abilities::gamemode_split_tests::run_split_local_and_player_info_physics_matrix_26_3;
 
 /// Real 26.3 oracle witness (`scenarios.live_player_info_transitions`):
@@ -592,7 +591,6 @@ fn resolved_player_info_retains_identity_across_remove_and_readd_26_3() {
     run_resolved_player_info_retains_identity_across_remove_and_readd_26_3();
 }
 
-#[allow(unused_imports)]
 pub(crate) use crate::game::client_side::remote_client::abilities::gamemode_split_tests::run_resolved_player_info_retains_identity_across_remove_and_readd_26_3;
 
 /// Real 26.3 oracle witness (`scenarios.respawn_keep_data_spectator_clears_y`):
@@ -705,7 +703,9 @@ fn player_info_hook_fires_after_motion_clear_and_for_tab_only_profiles() {
                     let read: &dyn mod_api::Host = host;
                     let me = host.local_player();
                     let mode = me.and_then(|p| p.game_mode(read));
-                    let vy = me.and_then(|p| p.entity().velocity(read)).map(|v| v[1]);
+                    let vy = me
+                        .and_then(|p| p.entity().delta_movement(read))
+                        .map(|v| v[1]);
                     self.0.lock().unwrap().push((
                         event.player_id,
                         event.player_uuid,
@@ -1267,7 +1267,7 @@ pub(crate) fn spawn_mob(
     let pkt = add_entity_packet(game, id, uuid, kind);
     game.handle_packet(pkt).unwrap();
     // The HUD reads the tracked entity's synced max health, not the mob's local cache.
-    let attr = game.motion.attributes.id("minecraft:max_health").unwrap();
+    let attr = game.motion.attributes().id("minecraft:max_health").unwrap();
     game.handle_packet(C::UpdateAttributes(play::UpdateAttributes {
         id,
         values: vec![play::AttributeSnapshot {
@@ -1278,9 +1278,10 @@ pub(crate) fn spawn_mob(
     }))
     .unwrap();
     let mob = game
+        .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == id as u32)
+        .find(|m| m.core.id == id as u32)
         .expect("spawned mob");
     mob.health = health;
     mob.extra.set_saddled(saddled);

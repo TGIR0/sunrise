@@ -160,9 +160,10 @@ impl crate::game::ClientGame<'_> {
         }
         self.client_team_with_owner(id, || {
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(tame_owner)
         })
     }
@@ -174,7 +175,7 @@ impl crate::game::ClientGame<'_> {
         if self.common.score.board.teams.is_empty() {
             return None;
         }
-        self.client_team_with_owner(m.id, || tame_owner(m))
+        self.client_team_with_owner(m.core.id, || tame_owner(m))
     }
     /// Client-side team snapshot for `MobWorld` (viewer, remote players, and client-tracked mobs).
     pub(in crate::game) fn client_mob_teams(&self) -> sunrise_sim::mobs::Teams<'_> {
@@ -183,9 +184,10 @@ impl crate::game::ClientGame<'_> {
         }
         let tame_owners: HashMap<u32, [i32; 4]> = self
             .common
+            .entities
             .mobs
             .iter()
-            .filter_map(|m| Some((m.id, tame_owner(m)?)))
+            .filter_map(|m| Some((m.core.id, tame_owner(m)?)))
             .collect();
         let own = self
             .client
@@ -244,9 +246,10 @@ impl crate::game::ClientGame<'_> {
                         .find_map(|(&id, &u)| (u == uuid).then_some(id))
                 })?;
             self.common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pet && m.extra.tame)?
+                .find(|m| m.core.id == pet && m.extra.tame)?
                 .extra
                 .owner
         };

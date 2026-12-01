@@ -205,6 +205,10 @@ struct Pass {
     layout: SourceLayout,
     source_root: PathBuf,
     sources: Vec<Source>,
+    // Whole-file type widening is needed by the ordinary internals walk, but a trait
+    // replacement's separately selected declarations must not bring their neighbours along.
+    selectively_loaded: BTreeSet<usize>,
+    selective_lower: bool,
     /// By path, kind and condition: a field and a method of one name are two entries, and so are
     /// two guarded alternatives of one item.
     entries: BTreeMap<EntryKey, Internal>,
@@ -218,8 +222,6 @@ struct Pass {
     /// The canonical staging root of a lower-crate pass: no source file outside it is read or
     /// edited, whether reached through `include!`, `mod` or `#[path]`.
     root: Option<PathBuf>,
-    /// A bare `include!` in the scope being widened names a shadowing macro.
-    shadowed: bool,
     /// The first fragment a whole-module pass could not read inside an inline module.
     scope_error: Option<String>,
     /// Every `macro_rules!` name the game crate defines: an import of one stays as written,
@@ -232,7 +234,7 @@ const API_CRATES: &[&str] = &["mod_api"];
 
 // Only test-only declarations are excluded. Other cfgs keep their spelling and visibility, and
 // each entry records them: changing visibility doesn't select an OS or feature for the build.
-use mod_source::modules::{conditions, include_shadowed, literal_include, may_compile, test_only};
+use mod_source::modules::{IncludeScope, conditions, literal_include, may_compile, test_only};
 
 /// The attributes a layout's signature keeps: which fields exist, and whether another crate may
 /// build it.
@@ -907,6 +909,34 @@ impl Shapes {
     }
 }
 
+/// Whether staging makes an import of `module` public, `cfg` being the conditions of the module's
+/// enclosing declarations. The patch crate's mirror reads the same answer to tell which bindings the
+/// prebuilt crate exposes.
+///
+/// - A game module's restricted import, such as `pub(super) use lower::Item;` left where an item
+///   moved to a lower crate: the game's code reaches the item through it, and so do a mixin's copy
+///   of that code and the patch crate's repeated imports, so it is widened with the game's own
+///   items. (An import of a game macro stays as written; `Pass::item` checks that.)
+/// - A lower crate's import under one of its own Cargo features: the patch crate is built with the
+///   game's features, so its mirror reaches the binding the prebuilt crate chose through the
+///   module's glob, which needs the import public.
+pub(crate) fn widens_import(
+    layout: SourceLayout,
+    module: &str,
+    cfg: &[String],
+    value: &syn::ItemUse,
+) -> bool {
+    !test_only(&value.attrs)
+        && if layout.owns(module) {
+            matches!(value.vis, Visibility::Restricted(_))
+        } else {
+            cfg.iter()
+                .cloned()
+                .chain(conditions(&value.attrs))
+                .any(|condition| crate::patch::names_feature_text(&condition))
+        }
+}
+
 /// The names a `use` tree imports, before any rename: what each binding refers to.
 fn use_names(tree: &syn::UseTree) -> Vec<String> {
     match tree {
@@ -941,8 +971,24 @@ struct SourceItems {
     file: usize,
     cfg: Vec<String>,
     items: Vec<Item>,
-    /// A bare `include!` here names a shadowing macro ([`include_shadowed`]) from outside.
-    shadowed: bool,
+    include_scope: IncludeScope,
+}
+
+impl SourceItems {
+    fn scoped_items(&self) -> impl Iterator<Item = (&Item, IncludeScope)> {
+        let mut cursor = self.include_scope.with_imports(&self.items);
+        self.items
+            .iter()
+            .map(move |item| (item, cursor.before(item)))
+    }
+}
+
+enum LowerItem<'a> {
+    Declaration,
+    Scope,
+    TraitMethod(&'a str),
+    TraitOwner,
+    TraitDeclaration,
 }
 
 impl Pass {
@@ -956,6 +1002,9 @@ impl Pass {
     // All spellings of the same source file share one edit map.
     fn load_physical(&mut self, path: &Path) -> Result<usize, String> {
         if let Some(index) = self.sources.iter().position(|source| source.path == path) {
+            if !self.selective_lower && self.selectively_loaded.remove(&index) {
+                self.widen_loaded_types(index);
+            }
             return Ok(index);
         }
         if let Some(root) = &self.root
@@ -978,11 +1027,20 @@ impl Pass {
         self.sources.push(Source {
             path: path.to_owned(),
             text,
-            parsed: parsed.clone(),
+            parsed,
             lines,
             edits: BTreeMap::new(),
             annotations: BTreeMap::new(),
         });
+        if self.selective_lower {
+            self.selectively_loaded.insert(index);
+        } else {
+            self.widen_loaded_types(index);
+        }
+        Ok(index)
+    }
+
+    fn widen_loaded_types(&mut self, index: usize) {
         // A loaded staging unit may have widened fields or methods whose signatures
         // were not catalogued (layout-only traversal). Give its concrete type declarations the
         // same visibility, independently of whether their layouts can cross the ABI.
@@ -1063,10 +1121,10 @@ impl Pass {
                 }
             }
         }
+        let parsed = self.sources[index].parsed.clone();
         if !test_only(&parsed.attrs) {
             syn::visit::Visit::visit_file(&mut StagedTypes(&mut self.sources[index]), &parsed);
         }
-        Ok(index)
     }
 
     fn entry(
@@ -1230,13 +1288,20 @@ impl Pass {
     }
 
     // Does not visit expressions or blocks: local items, macros, uses and trait impls stay intact.
-    fn items(&mut self, file: usize, module: &str, items: &[Item]) {
+    fn items(&mut self, file: usize, module: &str, items: &[Item], include_scope: IncludeScope) {
+        let mut cursor = include_scope.with_imports(items);
         for item in items {
-            self.item(file, module, item, true);
+            self.item(file, module, item, Some(cursor.before(item)));
         }
     }
 
-    fn item(&mut self, file: usize, module: &str, item: &Item, children: bool) {
+    fn item(
+        &mut self,
+        file: usize,
+        module: &str,
+        item: &Item,
+        include_scope: Option<IncludeScope>,
+    ) {
         macro_rules! expose {
             ($value:expr, $kind:literal, $start:expr, $signature:expr) => {{
                 let value = $value;
@@ -1283,7 +1348,7 @@ impl Pass {
                 let (ident, generics) = (&value.ident, &value.generics);
                 let signature = shape_signature(item).expect("a struct");
                 expose!(value, "struct", value.struct_token.span(), signature);
-                if children || self.reaching {
+                if include_scope.is_some() || self.reaching {
                     self.fields(
                         file,
                         module,
@@ -1304,7 +1369,7 @@ impl Pass {
                 };
                 signature.fields = fields;
                 expose!(value, "struct", value.union_token.span(), signature);
-                if children || self.reaching {
+                if include_scope.is_some() || self.reaching {
                     self.fields(
                         file,
                         module,
@@ -1318,7 +1383,7 @@ impl Pass {
             Item::Enum(value) => {
                 let signature = shape_signature(item).expect("an enum");
                 let path = expose!(value, "enum", value.enum_token.span(), signature);
-                if children {
+                if include_scope.is_some() {
                     for variant in &value.variants {
                         if !test_only(&variant.attrs) {
                             self.fields(
@@ -1364,16 +1429,17 @@ impl Pass {
             Item::Mod(value) => {
                 let ident = &value.ident;
                 let path = expose!(value, "mod", value.mod_token.span(), quote!(mod #ident));
-                if children && let Some((_, items)) = &value.content {
+                if let Some(include_scope) = include_scope
+                    && let Some((_, items)) = &value.content
+                {
                     let outer = self.cfg.clone();
-                    let outer_shadowed = self.shadowed;
                     let mut cfg = outer.clone();
                     cfg.extend(conditions(&value.attrs));
                     let child = SourceItems {
                         file,
                         cfg,
                         items: items.clone(),
-                        shadowed: self.shadowed,
+                        include_scope: include_scope.child(),
                     };
                     // A lower-crate pass widens the inline module's fragments in their own
                     // files, under the module's gates, as for the module's own items.
@@ -1387,45 +1453,28 @@ impl Pass {
                     };
                     for unit in scope {
                         self.cfg = unit.cfg;
-                        self.shadowed = unit.shadowed || include_shadowed(&unit.items);
-                        self.items(unit.file, &path, &unit.items);
+                        self.items(unit.file, &path, &unit.items, unit.include_scope);
                     }
                     self.cfg = outer;
-                    self.shadowed = outer_shadowed;
                 }
             }
-            // A game module's restricted import, such as `pub(super) use lower::Item;` left where
-            // an item moved to a lower crate: the game's code reaches the item through it, and so
-            // do a mixin's copy of that code and the patch crate's repeated imports, so it is
-            // widened with the game's own items.
+            // An import `widens_import` names is widened with the game's own items.
             Item::Use(value)
-                if !test_only(&value.attrs)
-                    && self.layout.owns(module)
-                    && matches!(value.vis, Visibility::Restricted(_))
-                    && !use_names(&value.tree).iter().any(|name| {
-                        self.game_macros
-                            .get(module.split("::").next().unwrap_or_default())
-                            .is_some_and(|macros| macros.contains(name))
-                    }) =>
+                if widens_import(self.layout, module, &self.cfg, value)
+                    && (!self.layout.owns(module)
+                        || !use_names(&value.tree).iter().any(|name| {
+                            self.game_macros
+                                .get(module.split("::").next().unwrap_or_default())
+                                .is_some_and(|macros| macros.contains(name))
+                        })) =>
             {
                 self.sources[file].public(&value.vis, value.use_token.span(), "use");
             }
-            // A lower crate's import under one of its own Cargo features: the patch crate is built
-            // with the game's features, so its mirror reaches the binding the prebuilt crate chose
-            // through the module's glob, which needs the import public.
-            Item::Use(value)
-                if !test_only(&value.attrs)
-                    && !self.layout.owns(module)
-                    && self
-                        .cfg
-                        .iter()
-                        .cloned()
-                        .chain(conditions(&value.attrs))
-                        .any(|condition| crate::patch::names_feature_text(&condition)) =>
+            Item::Impl(value)
+                if include_scope.is_some()
+                    && value.trait_.is_none()
+                    && !test_only(&value.attrs) =>
             {
-                self.sources[file].public(&value.vis, value.use_token.span(), "use");
-            }
-            Item::Impl(value) if children && value.trait_.is_none() && !test_only(&value.attrs) => {
                 let path = format!("{module}::{}", owner(&value.self_ty));
                 let outer = self.cfg.len();
                 self.cfg.extend(conditions(&value.attrs));
@@ -1445,14 +1494,14 @@ impl Pass {
         let mut scope = Vec::new();
         let mut pending = vec![(initial, vec![physical])];
         while let Some((unit, ancestors)) = pending.pop() {
-            let shadowed = unit.shadowed || include_shadowed(&unit.items);
             let includes: Vec<_> = unit
-                .items
-                .iter()
-                .rev()
-                .filter_map(|item| literal_include(item, shadowed))
+                .scoped_items()
+                .filter_map(|(item, scope)| {
+                    literal_include(item, scope.shadowed())
+                        .map(|(path, attrs)| (path, attrs, scope))
+                })
                 .collect();
-            for (relative, attrs) in includes {
+            for (relative, attrs, include_scope) in includes.into_iter().rev() {
                 if test_only(attrs) {
                     continue;
                 }
@@ -1483,7 +1532,7 @@ impl Pass {
                         file,
                         cfg,
                         items: parsed.items.clone(),
-                        shadowed,
+                        include_scope,
                     },
                     chain,
                 ));
@@ -1494,7 +1543,39 @@ impl Pass {
     }
 
     fn lower(&mut self, root: &Path, path: &str, whole_module: bool) -> Result<(), String> {
+        let selected = if whole_module {
+            LowerItem::Scope
+        } else {
+            LowerItem::Declaration
+        };
+        self.lower_item(root, path, selected)
+    }
+
+    fn lower_item(
+        &mut self,
+        root: &Path,
+        path: &str,
+        selected: LowerItem<'_>,
+    ) -> Result<(), String> {
+        self.selective_lower = !matches!(selected, LowerItem::Scope | LowerItem::Declaration);
+        let result = self.lower_path(root, path, selected);
+        self.selective_lower = false;
+        result
+    }
+
+    fn lower_path(
+        &mut self,
+        root: &Path,
+        path: &str,
+        selected: LowerItem<'_>,
+    ) -> Result<(), String> {
         self.cfg.clear();
+        let whole_module = matches!(selected, LowerItem::Scope | LowerItem::TraitMethod(_));
+        let trait_name = match selected {
+            LowerItem::TraitMethod(name) => Some(name),
+            _ => None,
+        };
+        let owner_fields = matches!(selected, LowerItem::TraitOwner);
         let parsed: syn::Path = syn::parse_str(path).map_err(|e| format!("invalid path: {e}"))?;
         let mut segments = parsed.segments.iter();
         let crate_name = segments.next().ok_or("empty path")?.ident.to_string();
@@ -1509,7 +1590,7 @@ impl Pass {
             file,
             cfg: conditions(&self.sources[file].parsed.attrs),
             items: self.sources[file].parsed.items.clone(),
-            shadowed: false,
+            include_scope: IncludeScope::default(),
         };
         let mut module = crate_name;
         let segments: Vec<_> = segments.collect();
@@ -1539,24 +1620,26 @@ impl Pass {
                     .iter()
                     .flat_map(|unit| unit.items.iter().map(move |item| (unit, item)))
             };
-            let child = items()
-                .find_map(|(unit, item)| child_module(item, ident).map(|child| (unit, child)));
-            if let Some((unit, child)) = child {
+            let child = scope.iter().find_map(|unit| {
+                unit.scoped_items().find_map(|(item, scope)| {
+                    child_module(item, ident).map(|child| (unit, child, scope.child()))
+                })
+            });
+            if let Some((unit, child, include_scope)) = child {
                 self.cfg.clone_from(&unit.cfg);
-                self.item(unit.file, &module, &Item::Mod(child.clone()), false);
+                self.item(unit.file, &module, &Item::Mod(child.clone()), None);
                 module = format!("{module}::{ident}");
                 if index + 1 == segments.len() {
                     return Ok(());
                 }
                 let mut cfg = unit.cfg.clone();
                 cfg.extend(conditions(&child.attrs));
-                let shadowed = unit.shadowed || include_shadowed(&unit.items);
                 if let Some((_, inner)) = &child.content {
                     initial = SourceItems {
                         file: unit.file,
                         cfg,
                         items: inner.clone(),
-                        shadowed,
+                        include_scope,
                     };
                     dir = dir.join(ident.to_string());
                 } else {
@@ -1594,7 +1677,7 @@ impl Pass {
                         file,
                         cfg,
                         items: self.sources[file].parsed.items.clone(),
-                        shadowed,
+                        include_scope,
                     };
                 }
                 continue;
@@ -1602,6 +1685,13 @@ impl Pass {
             let rest = &segments[index..];
             if rest.len() == 1 {
                 let (unit, selected) = items()
+                    .filter(|(_, item)| match selected {
+                        LowerItem::TraitOwner => {
+                            matches!(item, Item::Struct(_) | Item::Enum(_) | Item::Union(_))
+                        }
+                        LowerItem::TraitDeclaration => matches!(item, Item::Trait(_)),
+                        _ => true,
+                    })
                     .find(|(_, item)| match item {
                         Item::Fn(value) => value.sig.ident == *ident && !test_only(&value.attrs),
                         Item::Struct(value) => value.ident == *ident && !test_only(&value.attrs),
@@ -1617,15 +1707,15 @@ impl Pass {
                 if whole_module {
                     for unit in &scope {
                         self.cfg.clone_from(&unit.cfg);
-                        self.shadowed = unit.shadowed || include_shadowed(&unit.items);
-                        self.items(unit.file, &module, &unit.items);
+                        self.items(unit.file, &module, &unit.items, unit.include_scope);
                     }
                     if let Some(error) = self.scope_error.take() {
                         return Err(error);
                     }
                 } else {
                     self.cfg.clone_from(&unit.cfg);
-                    self.item(unit.file, &module, selected, false);
+                    let include_scope = owner_fields.then_some(unit.include_scope);
+                    self.item(unit.file, &module, selected, include_scope);
                 }
                 return Ok(());
             }
@@ -1634,7 +1724,13 @@ impl Pass {
                 let mut found = false;
                 for (unit, item) in items() {
                     if let Item::Impl(block) = item
-                        && block.trait_.is_none()
+                        && block
+                            .trait_
+                            .as_ref()
+                            .and_then(|(_, path, _)| path.segments.last())
+                            .map(|segment| segment.ident.to_string())
+                            .as_deref()
+                            == trait_name
                         && !test_only(&block.attrs)
                         && let syn::Type::Path(ty) = &*block.self_ty
                         && ty
@@ -1659,6 +1755,10 @@ impl Pass {
                                 _ => false,
                             };
                             if matches {
+                                if trait_name.is_some() {
+                                    found = true;
+                                    continue;
+                                }
                                 self.member(
                                     unit.file,
                                     &module,
@@ -1675,8 +1775,7 @@ impl Pass {
                     if whole_module {
                         for unit in &scope {
                             self.cfg.clone_from(&unit.cfg);
-                            self.shadowed = unit.shadowed || include_shadowed(&unit.items);
-                            self.items(unit.file, &module, &unit.items);
+                            self.items(unit.file, &module, &unit.items, unit.include_scope);
                         }
                         if let Some(error) = self.scope_error.take() {
                             return Err(error);
@@ -1688,7 +1787,7 @@ impl Pass {
                             || matches!(item, Item::Union(value) if value.ident == *ident)
                         {
                             self.cfg.clone_from(&unit.cfg);
-                            self.item(unit.file, &module, item, false);
+                            self.item(unit.file, &module, item, None);
                         }
                     }
                     return Ok(());
@@ -1858,7 +1957,12 @@ pub(crate) fn widen_generated(path: &Path, text: String) -> Result<String, Strin
         edits: BTreeMap::new(),
         annotations: BTreeMap::new(),
     });
-    pass.items(0, &format!("{}::game", ENTRY_DOMAIN.key), &parsed.items);
+    pass.items(
+        0,
+        &format!("{}::game", ENTRY_DOMAIN.key),
+        &parsed.items,
+        IncludeScope::default(),
+    );
     Ok(pass.sources.remove(0).rendered())
 }
 
@@ -1982,6 +2086,7 @@ fn collect(
             file,
             &source.module,
             &pass.sources[file].parsed.items.clone(),
+            IncludeScope::default(),
         );
     }
     pass.cfg.clear();
@@ -1995,9 +2100,43 @@ fn collect(
         }
     }
     // Each marked function where its item is: a method under its `impl`'s file module.
-    for (origin, path) in crate::replace::marked_items(root, layout)? {
-        pass.lower(root, &path, true)
-            .map_err(|e| format!("{origin}: {path}: {e}"))?;
+    for marked in crate::replace::marked(root, layout)? {
+        let result = if let Some(binding) = marked.trait_binding {
+            let target = crate::patch::target_path(&marked.target).expect("a marked method");
+            let (module, owner, trait_name) = target.qualified.expect("a marked trait method");
+            pass.lower_item(
+                root,
+                &format!("{module}::{owner}::{}", target.name),
+                LowerItem::TraitMethod(&trait_name),
+            )
+            .and_then(|()| {
+                let owner = binding.owner;
+                pass.lower_item(
+                    root,
+                    &format!("{}::{}", owner.module, owner.item),
+                    LowerItem::TraitOwner,
+                )
+            })
+            .and_then(|()| {
+                let declaration = binding.trait_decl;
+                if declaration.module.split("::").next() == module.split("::").next() {
+                    pass.lower_item(
+                        root,
+                        &format!("{}::{}", declaration.module, declaration.item),
+                        LowerItem::TraitDeclaration,
+                    )?;
+                }
+                Ok(())
+            })
+        } else {
+            pass.lower(root, &marked.source, true)
+        };
+        result.map_err(|e| {
+            format!(
+                "#[sunrise_mod_api_macros::replaceable] on {}: {e}",
+                marked.target
+            )
+        })?;
     }
     pass.shapes(root)?;
     if discovery {
@@ -3042,6 +3181,46 @@ fn on_unix() {}
         pass.finish().unwrap();
         let child = fs::read_to_string(fixture.0.join("crates/lower/src/child.rs")).unwrap();
         assert_eq!(child, "pub fn helper() {}\n");
+    }
+
+    #[test]
+    fn a_later_include_macro_does_not_hide_an_earlier_fragment() {
+        let fixture = Fixture::new("");
+        fixture.lower();
+        fixture.put(
+            "crates/lower/src/hidden.rs",
+            r#"
+include!("earlier.rs");
+macro_rules! include { ($($t:tt)*) => {}; }
+include!("absent.rs");
+"#,
+        );
+        fixture.put("crates/lower/src/earlier.rs", "fn selected() {}\n");
+        let dir = fixture.0.join("crates/lower/src");
+        let fragment = dir.join("earlier.rs");
+        let files = mod_source::modules::walk_module_files(
+            "lower".into(),
+            dir.join("lib.rs"),
+            dir,
+            false,
+            false,
+            |_, source| syn::parse_file(source).map_err(|e| e.to_string()),
+        )
+        .unwrap();
+        assert!(
+            files
+                .iter()
+                .any(|file| file.included && file.path == fragment)
+        );
+
+        let mut pass = Pass::default();
+        pass.lower(&fixture.0, "lower::hidden::selected", false)
+            .unwrap();
+        pass.finish().unwrap();
+        assert_eq!(
+            fs::read_to_string(fragment).unwrap(),
+            "pub fn selected() {}\n"
+        );
     }
 
     /// A module reached from a fragment through a link out of the root is refused, and the file

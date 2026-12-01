@@ -56,19 +56,30 @@ pub(crate) mod tests {
             }
             // Existing residents whose spawn packets were already announced.
             game.server.ordered.announced = sunrise_sim::join_seq::JoinSeq::MAX;
-            game.server.tickets.0.update(None);
+            game.server.chunk_ticking.tickets.update(None);
             game.begin_ordered_ticks();
             game.run_ordered_ticks(sunrise_sim::join_seq::JoinSeq::MAX, false)
                 .unwrap();
             assert_eq!(
-                game.tnts.iter().map(|t| t.fuse).collect::<Vec<_>>(),
+                game.entities
+                    .tnts
+                    .iter()
+                    .map(|t| t.fuse)
+                    .collect::<Vec<_>>(),
                 [79, 79]
             );
             assert_eq!(
-                game.falling.iter().map(|f| f.age).collect::<Vec<_>>(),
+                game.entities
+                    .falling
+                    .iter()
+                    .map(|f| f.age)
+                    .collect::<Vec<_>>(),
                 [2, 2]
             );
-            assert_eq!(game.orbs.iter().map(|o| o.age).collect::<Vec<_>>(), [1, 1]);
+            assert_eq!(
+                game.entities.orbs.iter().map(|o| o.age).collect::<Vec<_>>(),
+                [1, 1]
+            );
         });
     }
     /// Two text displays, which the server keeps without simulating them, through a level's
@@ -99,7 +110,7 @@ pub(crate) mod tests {
                     );
                 }
                 ids = game.server.others.0.iter().map(|o| o.id).collect();
-                game.server.tickets.0.update(None);
+                game.server.chunk_ticking.tickets.update(None);
                 game.begin_ordered_ticks();
                 game.run_ordered_ticks(sunrise_sim::join_seq::JoinSeq::MAX, false)
                     .unwrap();

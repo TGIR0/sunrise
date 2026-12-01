@@ -312,7 +312,8 @@ pub(in crate::game) mod tests {
     fn a_slot_toggled_in_the_menu_lands_on_the_crafter() {
         use crate::game::game_tests::tests::server_game;
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let key = (2, 4, 3);
         let state = game
             .pack
@@ -326,7 +327,7 @@ pub(in crate::game) mod tests {
         game.world
             .block_entities
             .insert(key, BlockEntity::Crafter(crafter));
-        crate::game::server_side::native_item_places::tests::open_to_lan(&mut game);
+        crate::game::server_side::native_item_places::tests::open_to_lan(game);
         let (mut player, _output) =
             sunrise_gameplay_common::game::server_side::native_sound_refs::tests::guest(
                 1,
@@ -335,6 +336,7 @@ pub(in crate::game) mod tests {
             );
         player.menu = Some(sunrise_sim::lan::menu::Menu {
             window: 1,
+            active_chest: None,
             kind: 0,
             registry_id: "minecraft:crafter_3x3".into(),
             pos: Some(key),
@@ -351,6 +353,8 @@ pub(in crate::game) mod tests {
             links: vec![],
             asks_still_valid: false,
             opening_item: None,
+            block_openers: sunrise_sim::lan::menu::Slots::Block(key)
+                .block_openers(&game.world, Some(key)),
             opener_block: Some("minecraft:crafter".into()),
             removed: false,
             slot_changed_seen: None,
@@ -415,24 +419,33 @@ pub(in crate::game) mod tests {
         use sunrise_gameplay_common::game::minecarts::{CartKind, Minecart};
         // One game for the three vehicles: loading the resources is the slow part.
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let at = Vec3::new(9.5, 64.0, 8.5);
         for kind in [CartKind::Chest, CartKind::Hopper] {
-            game.carts.clear();
-            game.boats.clear();
-            game.carts.push(Minecart::new(1, kind, at));
+            game.entities.carts.clear();
+            game.entities.boats.clear();
+            game.entities.carts.push(Minecart::new(1, kind, at));
             game.crafter_eject(
                 (8, 64, 8),
                 Direction::East,
                 ItemStack::new("minecraft:pumpkin_pie", 3),
                 "minecraft:pumpkin_pie",
             );
-            let cart = game.carts.first().expect("the cart is still there");
+            let cart = game
+                .entities
+                .carts
+                .first()
+                .expect("the cart is still there");
             assert_eq!(cart.items[0].as_ref().map(|s| s.count), Some(3));
-            assert!(game.dropped.is_empty(), "nothing is dropped beside it");
+            assert!(
+                game.entities.dropped.is_empty(),
+                "nothing is dropped beside it"
+            );
         }
-        game.carts.clear();
-        game.boats
+        game.entities.carts.clear();
+        game.entities
+            .boats
             .push(Boat::new(1, Arc::from("oak"), at, 0.0).with_chest());
         game.crafter_eject(
             (8, 64, 8),
@@ -440,9 +453,16 @@ pub(in crate::game) mod tests {
             ItemStack::new("minecraft:pumpkin_pie", 3),
             "minecraft:pumpkin_pie",
         );
-        let boat = game.boats.first().expect("the boat is still there");
+        let boat = game
+            .entities
+            .boats
+            .first()
+            .expect("the boat is still there");
         assert_eq!(boat.items[0].as_ref().map(|s| s.count), Some(3));
-        assert!(game.dropped.is_empty(), "nothing is dropped beside it");
+        assert!(
+            game.entities.dropped.is_empty(),
+            "nothing is dropped beside it"
+        );
     }
     /// One transfer into a composter is one item, however big the stack: the
     /// `InputContainer` is `changed` after it composts, and its
@@ -452,7 +472,8 @@ pub(in crate::game) mod tests {
     fn one_transfer_to_a_composter_adds_one_layer_and_eats_one_item() {
         use crate::game::game_tests::tests::server_game;
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let pos = (8, 63, 8);
         let state = game
             .pack
@@ -470,6 +491,7 @@ pub(in crate::game) mod tests {
         );
         assert_eq!(game.composter_level([pos.0, pos.1, pos.2]), Some(1));
         let dropped: Vec<(String, u32)> = game
+            .entities
             .dropped
             .iter()
             .map(|d| (d.stack.item.to_string(), d.stack.count))

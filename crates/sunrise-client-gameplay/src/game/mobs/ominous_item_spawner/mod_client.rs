@@ -13,7 +13,7 @@ impl ClientGame<'_> {
         alpha: f64,
         out: &mut Vec<Vertex>,
     ) {
-        for s in &self.common.ominous_spawners {
+        for s in &self.common.entities.ominous_spawners {
             if self.hides_as_camera(s.id) {
                 continue;
             }
@@ -26,6 +26,19 @@ impl ClientGame<'_> {
                 continue;
             }
             let age = s.tick_count as f32 + alpha as f32;
+            self.run_stock_render_state_modifiers("minecraft:ominous_item_spawner", s.id, || {
+                super::native_render_state_modifiers::basic_entity_render_state(
+                    s.id,
+                    alpha as f32,
+                    age,
+                    0.0,
+                    0.0,
+                    s.position,
+                    [0.25, 0.25],
+                    0.25 * 0.85,
+                    camera,
+                )
+            });
             let scale = if age <= TICKS_SCALING {
                 age.min(TICKS_SCALING) / TICKS_SCALING
             } else {
@@ -71,11 +84,13 @@ impl ClientGame<'_> {
     pub fn tick_remote_ominous_item_spawners(&mut self) {
         let at: Vec<[f64; 3]> = self
             .common
+            .entities
             .ominous_spawners
             .iter()
             .map(|s| s.position)
             .collect();
         self.common
+            .entities
             .ominous_spawners
             .for_each_mut(|s| s.tick_count += 1);
         if self.common.world.game_time % 5 == 0 {

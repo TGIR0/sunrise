@@ -63,7 +63,6 @@ sunrise-sim lan::hub::tests::collision_exclusion_tests::the_server_checks_a_gues
 sunrise-sim lan::hub::tests::entity_move_check_tests::a_happy_ghast_is_solid_to_a_reported_move_only_while_held_still lib daily resources
 sunrise-sim lan::hub::tests::entity_move_check_tests::a_report_ending_inside_a_new_solid_entity_is_refused_however_small_or_creative lib daily resources
 sunrise-sim lan::hub::tests::entity_move_check_tests::a_reported_move_through_a_shulker_is_moved_wrongly_and_one_that_stops_at_its_side_is_not lib daily resources
-sunrise-sim lan::hub::tests::requeue_matches_the_scan lib daily slow
 sunrise-sim lan::io_pool::memory_progress_tests::tcp_server_resumes_only_from_writable_readiness lib daily network
 sunrise-sim lan::io_pool::tests::a_close_ends_a_disconnect_the_client_does_not_take lib daily network
 sunrise-sim lan::io_pool::tests::a_socket_carries_packets_both_ways_in_order_then_disconnects lib daily network
@@ -71,6 +70,7 @@ sunrise-sim lan::tests::a_flood_of_silent_sockets_is_turned_away lib daily netwo
 sunrise-sim lan::tests::a_full_server_closes_the_connection_that_waited_longest lib daily network
 sunrise-sim lan::tests::a_local_server_accepts_only_the_requested_loopback_address lib daily network
 sunrise-sim lan::tests::actor_ids_never_wrap lib daily network
+sunrise-sim lan::tests::lan_and_loopback_configs_use_the_neutral_reason_without_asking_the_hooks lib daily child-process
 sunrise-sim lan::viewed_levels::tests::a_viewed_sound_reaches_a_viewer_holding_its_chunk_within_its_distance lib daily network
 sunrise-sim lan::viewed_levels::tests::with_no_viewer_no_copy_is_built lib daily network
 sunrise-sim lan::waypoints::tests::moves_by_receiver_match_the_loop lib daily slow
@@ -271,6 +271,7 @@ sunrise-sim mobs::living::climbable_tests::a_horse_in_vines_is_still_pushable li
 sunrise-sim mobs::living::climbable_tests::a_horse_pressed_into_a_ladder_gains_no_height lib daily resources
 sunrise-sim mobs::living::climbable_tests::an_equine_and_a_flying_monster_are_never_on_a_climbable lib daily resources
 sunrise-sim mobs::living::farmland_event_tests::a_mob_trampling_farmland_posts_block_change_from_it lib daily resources
+sunrise-sim mobs::living::fluid_heights::tests::a_box_over_a_chunk_border_reads_both_chunks lib daily resources
 sunrise-sim mobs::living::fluid_heights::tests::a_mob_measures_fluids_from_its_bottom_and_tracks_lava_at_its_eyes lib daily resources
 sunrise-sim mobs::living::tests::a_bubble_column_lifts_a_mob_after_travel_not_inside_it lib daily resources
 sunrise-sim mobs::living::tests::a_gliding_mob_passes_through_vines_but_not_a_ladder lib daily resources

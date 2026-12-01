@@ -13,10 +13,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 use sunrise_core::nbt::Tag;
 use sunrise_core::random::{LegacyRandom, RandomSource};
@@ -212,13 +209,6 @@ impl BoundEffects {
     }
 }
 
-/// Levels as numbers in enchantment names ("Sharpness 5"): Sunrise's PvP & HUD option, off by
-/// default (vanilla's numerals).
-static NUMERIC_LEVELS: AtomicBool = AtomicBool::new(false);
-pub fn set_numeric_levels(on: bool) {
-    NUMERIC_LEVELS.store(on, Ordering::Relaxed);
-}
-
 /// `Enchantment.Cost`: base + per_level_above_first * (level - 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cost {
@@ -286,20 +276,20 @@ pub struct ItemProps {
 pub struct Enchantments {
     pub list: Vec<Enchantment>,
     index: BTreeMap<Arc<str>, usize>,
-    bound_effects: HashMap<Arc<str>, BoundEffects>,
+    bound_effects: Arc<HashMap<Arc<str>, BoundEffects>>,
     /// Enchantment tags in vanilla `HolderSet` order (nested tags expanded in place).
     pub tags: HashMap<String, Vec<Arc<str>>>,
     pub entity_tags: Arc<HashMap<String, HashSet<String>>>,
-    pub damage_tags: HashMap<String, HashSet<String>>,
-    pub props: HashMap<Arc<str>, ItemProps>,
-    lang: HashMap<String, String>,
+    pub damage_tags: Arc<HashMap<String, HashSet<String>>>,
+    pub props: Arc<HashMap<Arc<str>, ItemProps>>,
+    lang: Arc<HashMap<String, String>>,
     /// The mods' `isPrimaryItemFor` answers resolved for this snapshot
     /// (`ItemPart::is_primary_item_for`).
     primary_answers: sunrise_world::enchantment_answers::AnswerTable,
     /// The item's support answer, resolved at install for this registry snapshot.
     support_answers: sunrise_world::enchantment_answers::AnswerTable,
     /// `minecraft:enchantment_provider` registry entries frozen for this world.
-    providers: BTreeMap<String, EnchantmentProvider>,
+    providers: Arc<BTreeMap<String, EnchantmentProvider>>,
 }
 
 fn string_list(v: &Value) -> Vec<String> {
@@ -501,15 +491,17 @@ fn parse_entry(
 impl Enchantments {
     /// Use the same frozen registry and resolved tags as player damage.
     pub fn bind_damage_catalog(&mut self, catalog: &sunrise_world::damage_source::Catalog) {
-        self.damage_tags = catalog
-            .tags()
-            .map(|tag| {
-                (
-                    tag.to_owned(),
-                    catalog.tag_members(tag).map(str::to_owned).collect(),
-                )
-            })
-            .collect();
+        self.damage_tags = Arc::new(
+            catalog
+                .tags()
+                .map(|tag| {
+                    (
+                        tag.to_owned(),
+                        catalog.tag_members(tag).map(str::to_owned).collect(),
+                    )
+                })
+                .collect(),
+        );
     }
     /// Load and bind the selected enchantment effects; decode errors name the definition.
     pub fn load(
@@ -676,20 +668,20 @@ impl Enchantments {
         Ok(Self {
             list,
             index,
-            bound_effects,
+            bound_effects: Arc::new(bound_effects),
             tags,
             entity_tags: Default::default(),
-            damage_tags,
-            props,
-            lang,
+            damage_tags: Arc::new(damage_tags),
+            props: Arc::new(props),
+            lang: Arc::new(lang),
             primary_answers: Default::default(),
             support_answers: Default::default(),
-            providers: BTreeMap::new(),
+            providers: Arc::default(),
         })
     }
     /// Replace the `minecraft:enchantment_provider` table for this snapshot.
     pub fn install_providers(&mut self, providers: BTreeMap<String, EnchantmentProvider>) {
-        self.providers = providers;
+        self.providers = Arc::new(providers);
     }
     /// Look up one `minecraft:enchantment_provider` by canonical id.
     pub fn provider(&self, id: &str) -> Option<&EnchantmentProvider> {
@@ -874,26 +866,12 @@ impl Enchantments {
         id: &str,
         level: u32,
     ) -> (String, bool) {
-        let numeric = NUMERIC_LEVELS.load(Ordering::Relaxed);
-        self.full_name_with(language, id, level, numeric)
-    }
-    /// [`Enchantments::full_name_in`] with the level as a number when `numeric`.
-    fn full_name_with(
-        &self,
-        language: Option<&sunrise_game_data::lang::Language>,
-        id: &str,
-        level: u32,
-        numeric: bool,
-    ) -> (String, bool) {
         let tr = |key: &str| language.and_then(|l| l.get(key).map(str::to_owned));
         let Some(e) = self.get(id) else {
             return (format!("{id} {}", level_name(level)), false);
         };
         let description = tr(&e.description_key).unwrap_or_else(|| e.description.clone());
         let name = format_full_name(description, level, e.max_level, |level| {
-            if numeric {
-                return level.to_string();
-            }
             let key = format!("enchantment.level.{level}");
             tr(&key)
                 .or_else(|| self.lang.get(&key).cloned())
@@ -2129,15 +2107,15 @@ pub mod tests {
         Enchantments {
             list,
             index,
-            bound_effects: HashMap::new(),
+            bound_effects: Arc::default(),
             tags,
             entity_tags: Arc::new(entity_tags),
-            damage_tags,
-            props,
-            lang: HashMap::new(),
+            damage_tags: Arc::new(damage_tags),
+            props: Arc::new(props),
+            lang: Arc::default(),
             primary_answers: Default::default(),
             support_answers: Default::default(),
-            providers: BTreeMap::new(),
+            providers: Arc::default(),
         }
     }
     pub fn sample_items() -> Items {
@@ -2529,12 +2507,6 @@ pub mod tests {
         let e = sample();
         assert_eq!(e.full_name("minecraft:mending", 1).0, "mending");
         assert_eq!(e.full_name("minecraft:sharpness", 1).0, "sharpness I");
-        // PvP & HUD's numbers: any level, past vanilla's numerals too; a one-level
-        // enchantment still has none.
-        let number = |id, level| e.full_name_with(None, id, level, true).0;
-        assert_eq!(number("minecraft:sharpness", 5), "sharpness 5");
-        assert_eq!(number("minecraft:sharpness", 255), "sharpness 255");
-        assert_eq!(number("minecraft:mending", 1), "mending");
         let levels = vec![
             (Arc::from("minecraft:unbreaking"), 3),
             (Arc::from("minecraft:mending"), 1),
@@ -2555,7 +2527,7 @@ pub mod tests {
         );
         // A pack may supply names beyond vanilla's I through X, including
         // the English fallback used when no client language is loaded.
-        e.lang.insert("enchantment.level.11".into(), "XI".into());
+        Arc::make_mut(&mut e.lang).insert("enchantment.level.11".into(), "XI".into());
         assert_eq!(
             e.full_name_in(None, "minecraft:sharpness", 11).0,
             "sharpness XI"

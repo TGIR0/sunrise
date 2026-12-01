@@ -208,6 +208,21 @@ pub fn register_debug_entries(role: ExecutionRole) {
     sunrise_client::debug_entries::register(entries);
 }
 
+/// Ask enabled client mods whether any provides UI for saved extended renderer controls
+/// (`sunrise-graphics.txt` and extended render distance). Runs once at startup before worker
+/// pool and renderer creation.
+pub fn register_render_controls(role: ExecutionRole) -> bool {
+    if !role.is_client() {
+        return false;
+    }
+    let mut providers = Vec::new();
+    sunrise_gameplay_common::game::native_hooks::native_register_render_controls(
+        &RegistrationContext::new(),
+        &mut providers,
+    );
+    !providers.is_empty()
+}
+
 /// Install the native mods' HUD draw callbacks among the vanilla anchors once at client startup.
 pub fn register_gui_layers(role: ExecutionRole) {
     if !role.is_client() {
@@ -391,6 +406,7 @@ pub fn register_client_presentations(
     register_render_pipelines(role, vanilla_root)?;
     register_pipeline_modifiers(role)?;
     register_entity_renderers(role);
+    register_render_state_modifiers(role);
     Ok(())
 }
 
@@ -533,6 +549,25 @@ pub fn register_entity_renderers(role: ExecutionRole) {
     );
     #[cfg(feature = "client")]
     crate::game::client_side::native_entity_renderers::register(registry.into_renderers());
+}
+
+/// The native mods' entity render-state modifiers (`native_register_render_state_modifiers`),
+/// kept once at start, before the first resource load; each resource load resolves targets
+/// against the loaded entity types.
+pub fn register_render_state_modifiers(role: ExecutionRole) {
+    if !role.is_client() {
+        return;
+    }
+    #[cfg(feature = "client")]
+    {
+        let mut registration =
+            crate::game::client_side::native_render_state_modifiers::ModifierRegistration::new();
+        crate::game::client_side::native_hooks_client::register_render_state_modifiers::native_register_render_state_modifiers(
+            &RegistrationContext::new(),
+            &mut registration,
+        );
+        crate::game::client_side::native_render_state_modifiers::register(registration);
+    }
 }
 
 /// The native mods' particle providers (`native_register_particle_providers`) and render groups

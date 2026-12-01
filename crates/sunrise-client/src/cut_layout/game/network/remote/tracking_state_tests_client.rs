@@ -58,7 +58,7 @@ fn tracking_emitters_follow_the_packet_target() {
     let remote = game.client.remote.as_mut().unwrap();
     remote.entity_id = 7;
     remote.logged_in = true;
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0)).unwrap());
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0)));
     game.client.particles.0.seed_randoms(42, 43, 44);
 
     let check =
@@ -130,8 +130,9 @@ fn tracking_emitters_follow_the_packet_target() {
     let last = [18.0, 65.0, -2.0];
     game.common
         .mob_index
-        .get_mut(&mut game.common.mobs, target as u32)
+        .get_mut(&mut game.common.entities.mobs, target as u32)
         .unwrap()
+        .core
         .position = Vec3::new(last[0], last[1], last[2]);
     game.handle_packet(C::RemoveEntities(play::RemoveEntities {
         ids: vec![target],

@@ -21,12 +21,15 @@ pub enum PlayerModel {
     Slim,
 }
 
-/// What a layer is added to.
+/// What a layer or render-state modifier is added to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: a closed set the game matches without a wildcard
 #[derive(sunrise_mod_api_macros::Wire)]
 pub enum LayerTarget {
-    /// Every entity of a living entity type (`minecraft:zombie`, `mymod:golem`).
+    /// Every entity of a non-player entity type (`minecraft:zombie`, `mymod:golem`).
+    ///
+    /// With `register_entity_layers`, this targets living entity types. With
+    /// `register_render_state_modifiers`, it targets any known non-player entity type.
     Entity(String),
     /// Every player of a player model.
     Player(PlayerModel),
@@ -37,7 +40,9 @@ pub enum LayerTarget {
 /// [`EntityRenderState`].
 ///
 /// A frame has no `Host`: drawing reads nothing of the world but what the state, the model and
-/// `draw` give. A layer that needs more reads it in a hook and keeps what it read.
+/// `draw` give. To pass extra per-entity data into `submit`, register a modifier in
+/// `register_render_state_modifiers` and attach typed values with
+/// [`EntityRenderState::set_render_data`].
 pub trait EntityRenderLayer: Send + Sync + 'static {
     /// `RenderLayer.submit`: draw over `entity` with `draw`'s helpers (`quad`, `cube`, `block`,
     /// `item`, `model_part`), after its model, its unhidden stock layers, and the mod layers
@@ -107,7 +112,7 @@ pub trait EntityLayers {
     /// instance starts enabled. A target that can't take layers is refused: not an entity type, a
     /// type whose renderer isn't a living one, `minecraft:player` (whose layers go to a player
     /// model), and a living type that draws through a route of its own that doesn't run layers yet
-    /// (the armour stand, the ender dragon). The `Err` names it, and the game logs it too.
+    /// (the ender dragon). The `Err` names it, and the game logs it too.
     fn add(&mut self, target: LayerTarget, layer: Arc<dyn EntityRenderLayer>)
     -> Result<(), String>;
 }
