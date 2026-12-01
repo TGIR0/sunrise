@@ -267,11 +267,10 @@ pub(crate) mod tests {
         let mut batch = HudBatch::for_frame(&frame);
         loading.draw_menu_in(frame, &mut batch);
         sunrise_client::widgets::end_frame(u64::MAX - 1);
+        let options_label = sunrise_client::text::Text::translate("menu.options", &[]).plain();
         let options = sunrise_client::widgets::last()
             .into_iter()
-            .find(|widget| {
-                widget.label == sunrise_client::lang::get_or("menu.options", "Options...")
-            })
+            .find(|widget| widget.label == options_label)
             .expect("the title painted the Options button");
         loading
             .menu_event(
