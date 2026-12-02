@@ -69,9 +69,21 @@ pub fn player_for(
             return Some(*conn);
         }
     }
+    // A held target in this level is the player the mob sees, whoever holds its lead:
+    // `Mob.target` is that player, and the lead finds its holder by UUID
+    // (`leash::holding_player`) among the level's players.
+    match held {
+        Held::Host if host.is_some() => return None,
+        Held::Guest(conn) => return Some(conn),
+        _ => {}
+    }
     // A mob on a player's lead follows and measures its rope against the
-    // player who holds it, not whoever is nearest or in survival mode.
-    if m.extra.leash == Some(sunrise_sim::mobs::leash::Holder::Player)
+    // player who holds it, not whoever is nearest or in survival mode. Not while
+    // it targets or was just hurt by a player it holds no body of yet (the pass
+    // its goal picks the attacker): `HurtByTargetGoal` reads `lastHurtByMob`,
+    // not the holder.
+    if !(targeting && matches!(held, Held::None))
+        && m.extra.leash == Some(sunrise_sim::mobs::leash::Holder::Player)
         && let Some(holder) = m.extra.leash_player
     {
         if host.is_some_and(|v| v.uuid == holder) {

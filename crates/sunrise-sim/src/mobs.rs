@@ -1779,10 +1779,13 @@ pub enum MobEvent {
         source: Damage,
         apply_blocking: Option<f32>,
     },
-    /// Set another mob's attack target (HurtByTargetGoal alerts).
+    /// Set another mob's attack target (HurtByTargetGoal alerts). `player`: for a
+    /// `Who::Player` target, the entity id of the player the alerting mob meant, the
+    /// one its tick saw (`Mob.target` is that player, not whomever the receiver sees).
     SetTarget {
         mob: u32,
         target: Who,
+        player: Option<u32>,
     },
     PiglinAlertTarget(undead::PiglinAlert),
     /// `HoglinAi.broadcastAttackTarget`: receiver and source player connection.
@@ -3310,6 +3313,46 @@ impl MobWorld<'_> {
             Some(selection) => selection.selected().map(|player| &player.view),
             None => self.player.as_ref(),
         }
+    }
+
+    /// The player this level's own queries find: the nearest-player searches, the
+    /// sensors, pushes, looks, leash holders and owners. It is the selected player
+    /// unless the mob holds a player target that is not in this level
+    /// ([`Self::target_absent`]); the selected player is the target's view
+    /// (`Mob.target` follows the player to another level, `level.players()` does not).
+    pub fn level_player(&self) -> Option<&PlayerView> {
+        match self.player_selection {
+            Some(selection) => selection.level().map(|player| &player.view),
+            None => self.player.as_ref(),
+        }
+    }
+
+    /// The player of this level with this UUID (`ServerLevel.getPlayerByUUID`), whether
+    /// or not the mob sees them: the holder of its lead while it holds another player as
+    /// its target.
+    pub fn level_player_with_uuid(&self, uuid: [i32; 4]) -> Option<&PlayerView> {
+        match self.player_selection {
+            Some(selection) => selection.by_uuid(uuid).map(|player| &player.view),
+            None => self.player.as_ref().filter(|player| player.uuid == uuid),
+        }
+    }
+
+    /// UUID and entity ID of [`Self::level_player`].
+    pub fn level_player_identity(&self) -> Option<([i32; 4], u32)> {
+        match self.player_selection {
+            Some(selection) => selection
+                .level()
+                .map(|player| (player.view.uuid, player.entity_id)),
+            None => self.player_identity,
+        }
+    }
+
+    /// Whether the mob holds a player target that no lookup of this level finds: a
+    /// guest in another level, or a player gone from the server or out of the body it
+    /// held.
+    pub fn target_absent(&self) -> bool {
+        self.player_selection
+            .is_some_and(|selection| selection.holds_absent())
     }
 
     /// Whether the selected player is in another level than this tick's

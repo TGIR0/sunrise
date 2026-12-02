@@ -732,9 +732,16 @@ pub(crate) mod tests {
             }
             assert!(!mob.set_target(game, Some(player)));
             assert_eq!(game.entities.mobs[0].ai.target, Some(Who::Player));
+            // #7918 finding 9: the target is the player the mob holds, who went to the
+            // Nether (`Mob.target` follows them), not whom the binding names.
             game.server.lan.as_mut().unwrap().mob_players.clear();
-            assert_eq!(mob.target(game), None);
+            assert_eq!(mob.target(game), Some(player));
             assert_eq!(game.entities.mobs[0].ai.target, Some(Who::Player));
+            // A target written from outside replaces the held player: no tick lends
+            // them to the mob again.
+            assert!(mob.set_target(game, None));
+            assert!(game.entities.mobs[0].ai.target_player.is_none());
+            assert_eq!(mob.target(game), None);
         });
     }
 

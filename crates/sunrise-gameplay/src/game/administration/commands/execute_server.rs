@@ -3,6 +3,7 @@ pub(in crate::game::server_side) use crate::game::commands::execute::Source;
 use crate::game::commands::execute::StoreEntry;
 use crate::game::commands::execute::StoreTarget;
 use crate::game::commands::execute::fork_limit_reached;
+use crate::game::server_side::lan_mobs::TargetPlayer;
 use sunrise_command::CommandError;
 use sunrise_game_data::{nbt_path::NbtPath, text::Text};
 
@@ -159,30 +160,6 @@ impl crate::game::ServerGame<'_> {
             .collect()
     }
     /// `ExecuteCommand.createRelationOperations`: the entities `on <relation>` reaches.
-    /// The player with entity id `id` as a command target: a guest in any level, the
-    /// player in place, or none (gone from the server, or the host while a guest's
-    /// turn has the host's body put away).
-    fn held_player_target(&self, id: u32) -> Option<Target> {
-        let guest = self.server.lan.as_ref().and_then(|host| {
-            host.hub
-                .guests
-                .iter()
-                .find(|g| {
-                    !g.is_fake()
-                        && sunrise_gameplay_common::game::entity_ids::entity_id_bits(g.entity_id)
-                            == id
-                })
-                .map(|g| g.conn)
-        });
-        match guest {
-            Some(conn) if self.server.lan_acting == Some(conn) => Some(Target::Player),
-            Some(conn) => Some(Target::Guest(conn)),
-            None => self
-                .player_identity()
-                .filter(|(_, own)| *own == id)
-                .map(|_| Target::Player),
-        }
-    }
     pub(in crate::game::server_side) fn relation(&mut self, c: &Context, s: Source) -> Vec<Source> {
         let Some(entity) = s.entity else {
             return Vec::new();
@@ -372,22 +349,23 @@ impl crate::game::ServerGame<'_> {
                                 brain_target(m).unwrap_or(m.ai.target)
                             }?;
                             match who {
-                                // `Mob.getTarget`: the player the mob holds, by the id it
-                                // keeps, wherever they are; `on target` skips a removed
-                                // entity, so a player gone from the server is none.
-                                Who::Player if !attacker && m.ai.target_player.is_some() => {
-                                    self.held_player_target(m.ai.target_player?)
-                                }
+                                // `Mob.getTarget`: the player the mob holds, wherever they
+                                // are, or none where `asValidTarget` refuses them. The
+                                // guest whose turn this is stands in place.
+                                Who::Player if !attacker => match self.mob_player_target(m)? {
+                                    TargetPlayer::Guest(conn)
+                                        if self.server.lan_acting != Some(conn) =>
+                                    {
+                                        Some(Target::Guest(conn))
+                                    }
+                                    _ => Some(Target::Player),
+                                },
                                 Who::Player => {
-                                    let conn = if attacker {
-                                        // `getLastHurtByMob`: the player who hit it,
-                                        // not whichever client is reading it.
-                                        self.server.last_hurt_by_player.get(&id).and_then(
-                                            |credit| self.resolve_player_credit(*credit).flatten(),
-                                        )
-                                    } else {
-                                        None
-                                    };
+                                    // `getLastHurtByMob`: the player who hit it, not
+                                    // whichever client is reading it.
+                                    let conn = self.server.last_hurt_by_player.get(&id).and_then(
+                                        |credit| self.resolve_player_credit(*credit).flatten(),
+                                    );
                                     Some(
                                         conn.filter(|&conn| self.server.lan_acting != Some(conn))
                                             .map_or(Target::Player, Target::Guest),

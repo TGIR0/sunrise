@@ -106,6 +106,28 @@ impl PlayerSelection {
         self.selected.get().map(|index| self.at(index))
     }
 
+    /// Whether the mob holds a player target that is in no lookup of this level: a
+    /// guest in another level, or a player gone from the server or out of the body it
+    /// held. Its target reads see that player (or nobody); the level's own queries
+    /// see [`Self::level`].
+    pub fn holds_absent(&self) -> bool {
+        self.fallback.is_some()
+            && self
+                .selected
+                .get()
+                .is_none_or(|index| index >= self.players.len())
+    }
+
+    /// The player this level's own queries find (`getNearestPlayer`, the sensors,
+    /// pushes, looks): the selected player when they are in this level, else, while the
+    /// mob holds an absent target, the player it sees with no target.
+    pub fn level(&self) -> Option<&TickPlayer> {
+        if self.holds_absent() {
+            return self.fallback.flatten().map(|index| &self.players[index]);
+        }
+        self.selected()
+    }
+
     /// The player selected at the start of the tick.
     pub fn initial(&self) -> Option<&TickPlayer> {
         self.initial.map(|index| self.at(index))
@@ -301,15 +323,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(players.selected().unwrap().entity_id, 9);
+        assert!(players.holds_absent());
+        assert_eq!(players.level().unwrap().entity_id, 2);
         assert_eq!(players.initial().unwrap().connection, Some(43));
         assert!(players.get(9).is_none() && players.by_uuid([9, 9, 9, 9]).is_none());
         assert!(!players.has_switched());
         assert!(players.release());
         assert_eq!(players.selected().unwrap().entity_id, 2);
         assert!(players.has_switched());
+        assert!(!players.holds_absent());
+        assert_eq!(players.level().unwrap().entity_id, 2);
         assert!(!players.release());
         let gone = PlayerSelection::holding(vec![player(1, None)], None, None, Some(1)).unwrap();
         assert!(gone.selected().is_none());
+        assert!(gone.holds_absent());
+        assert_eq!(gone.level().unwrap().entity_id, 1);
+        // A held player in this level is both what the target and the level see.
+        let here = PlayerSelection::holding(
+            vec![player(1, None), player(2, Some(42))],
+            Some(1),
+            None,
+            Some(2),
+        )
+        .unwrap();
+        assert!(!here.holds_absent());
+        assert_eq!(here.level().unwrap().entity_id, 1);
+        assert!(here.release());
+        assert_eq!(here.level().unwrap().entity_id, 2);
         assert!(gone.release());
         assert_eq!(gone.selected().unwrap().entity_id, 1);
         let plain =

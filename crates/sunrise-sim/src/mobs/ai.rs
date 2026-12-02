@@ -470,6 +470,18 @@ pub(super) use step::inherited_step_sound;
 
 use crate::powder_snow::particle_velocity as powder_snow_particle_velocity;
 
+/// The player body a mob's player target names. Vanilla's `Mob.target` holds
+/// the `ServerPlayer` object, and a respawn (`PlayerList.respawn`) makes a new
+/// one under the same entity id: the old body is removed, and a mob that still
+/// holds it has no target (`Mob.asValidTarget`). The entity id can't tell the
+/// two apart; `body` can: the count of bodies the player has had
+/// (`Guest::body`); 0 for the player in place, as every respawn is a guest's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerBody {
+    pub entity_id: u32,
+    pub body: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Ai {
     /// `Mob.homePosition` and `homeRadius`: where a restricted mob stays
@@ -495,11 +507,13 @@ pub struct Ai {
     pub zza: f32,
     pub speed: f32,
     pub target: Option<Who>,
-    /// The entity id of the player `target` names while it is `Who::Player`
+    /// The body of the player `target` names while it is `Who::Player`
     /// (`Mob.target` is a reference to that player, wherever they go), else
     /// None. The server records it after each tick of the mob, from the player
-    /// the tick saw, and lends that player to the next tick.
-    pub target_player: Option<u32>,
+    /// the tick saw, and lends that player to the next tick while that body is
+    /// theirs. A write of another target clears it (`Mob::set_target`); a write
+    /// from outside the tick names the player it meant ([`Ai::hold_player`]).
+    pub target_player: Option<PlayerBody>,
     pub last_hurt_by: Option<Who>,
     pub last_hurt_by_time: i32,
     /// The bare UUID of an unresolved `lastHurtByMob` (see `hurt_by`).
@@ -532,6 +546,12 @@ pub struct Ai {
     pub steps: super::living::Steps,
 }
 impl Ai {
+    /// After a target write from outside the mob's tick (an event, a command, the
+    /// mod API): the body of the player a `Who::Player` target names, or none to
+    /// leave it to the player the mob's next tick sees.
+    pub fn hold_player(&mut self, body: Option<PlayerBody>) {
+        self.target_player = body.filter(|_| self.target == Some(Who::Player));
+    }
     /// `Mob.getHomePosition`, including the position retained by clearHome.
     pub fn home_position(&self) -> [i32; 3] {
         self.home.map_or(self.last_home_position, |(pos, _)| pos)
@@ -868,6 +888,9 @@ pub fn set_brain_target(mob: &mut Mob, target: Option<Who>, player_id: Option<u3
         // The piglin, piglin brute, hoglin and zoglin brains keep it in the
         // mob's own target slot (what `brain_target` reads).
         _ => mob.ai.target = target,
+    }
+    if mob.ai.target != Some(Who::Player) {
+        mob.ai.target_player = None;
     }
     true
 }
@@ -3994,7 +4017,7 @@ fn push_entities_until_hurt(
     let bounds = m.bounds();
     // Selection (including the unmounted count) stays fixed across cramming hurt.
     let mut targets = super::world::take_push_targets();
-    if let Some(p) = w.selected_player()
+    if let Some(p) = w.level_player()
         // Entity.push: passengers of the same vehicle never push each other.
         && m.rider.is_none()
         && p.alive
@@ -4063,7 +4086,7 @@ fn apply_entity_pushes(
     for &(who, _, join) in &targets {
         let (at, sleeping, same, pushable) = match who {
             Who::Player => {
-                let Some(player) = w.selected_player() else {
+                let Some(player) = w.level_player() else {
                     continue;
                 };
                 let identity = w.selected_player_identity();
@@ -4714,6 +4737,68 @@ mod server_ai_brain_tests {
             }
         });
         assert!(ran, "vanilla data is missing");
+    }
+
+    /// `StopAttackingIfTargetInvalid` runs on every brain tick: a piglin whose player target
+    /// is in another level lets go of them on its first tick, where a goal-driven mob keeps
+    /// them unseen. The same player in this level is kept.
+    #[test]
+    #[ignore = "daily"]
+    fn a_piglin_lets_go_of_a_player_in_another_level_at_its_first_tick() {
+        use crate::mobs::player_selection::{PlayerSelection, TickPlayer};
+        let steve = |dimension| {
+            let mut view = test_player(Vec3::new(0.5, 64.0, 6.5));
+            view.dimension = dimension;
+            TickPlayer {
+                entity_id: 1,
+                connection: Some(7),
+                view,
+            }
+        };
+        let target_after = |selection: PlayerSelection| {
+            let mut target = None;
+            let ran = with_test_world(&[], |w, types| {
+                let mut world = w.clone();
+                world.player_selection = Some(&selection);
+                let mut level = crate::health::TestLevel::new(0);
+                let mut events = Vec::new();
+                let mut m = Mob::new(
+                    2,
+                    Arc::new(types.types["minecraft:piglin"].clone()),
+                    Vec3::new(0.5, 64.0, 0.5),
+                    0.0,
+                );
+                m.ai.target = Some(Who::Player);
+                set_angry_at(&mut m, 600);
+                let _ = server_ai_step(&mut m, &world, &mut level.level(), &mut events, false);
+                target = Some(m.ai.target);
+            });
+            assert!(ran, "vanilla data is missing");
+            target
+        };
+        let here = PlayerSelection::holding(
+            vec![steve(mod_api::DimensionKey::OVERWORLD)],
+            Some(1),
+            None,
+            None,
+        )
+        .unwrap();
+        let Some(kept) = target_after(here) else {
+            return;
+        };
+        assert_eq!(kept, Some(Who::Player), "Steve here is kept");
+        let away = PlayerSelection::holding(
+            Vec::new(),
+            None,
+            Some(steve(mod_api::DimensionKey::NETHER)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            target_after(away),
+            Some(None),
+            "Steve in the Nether is let go"
+        );
     }
 
     /// A stone floor wide enough to walk 16 blocks away on, and `block` at (0, 64, 0).
@@ -7614,6 +7699,67 @@ mod same_vehicle_push_tests {
                 ..
             }
         )));
+    }
+
+    /// `LivingEntity.pushEntities` asks the mob's own level for the entities in its box: a
+    /// player target in another level, standing at the same coordinates there, is not
+    /// among them, so the mob it is held by is not pushed. The same player in this level is.
+    #[test]
+    #[ignore = "daily"]
+    fn a_held_player_in_another_level_does_not_push_the_mob() {
+        use crate::mobs::player_selection::{PlayerSelection, TickPlayer};
+        let steve = |dimension| {
+            let mut view = crate::mobs::world::test_player(Vec3::new(0.7, 64.0, 0.5));
+            view.dimension = dimension;
+            TickPlayer {
+                entity_id: 1,
+                connection: Some(7),
+                view,
+            }
+        };
+        let push = |selection: PlayerSelection| {
+            let mut velocity = None;
+            let ran = with_test_world(&[], |w, types| {
+                let mut zombie = Mob::new(
+                    2,
+                    std::sync::Arc::new(types.types["minecraft:zombie"].clone()),
+                    Vec3::new(0.5, 64.0, 0.5),
+                    0.0,
+                );
+                zombie.ai.target = Some(Who::Player);
+                let mut world = w.clone();
+                world.player_selection = Some(&selection);
+                let mut events = Vec::new();
+                push_entities(
+                    &mut zombie,
+                    &world,
+                    &mut crate::health::TestLevel::new(0).level(),
+                    &mut events,
+                );
+                velocity = Some(zombie.core.velocity);
+            });
+            assert!(ran, "vanilla data is missing");
+            velocity
+        };
+        let here = PlayerSelection::holding(
+            vec![steve(mod_api::DimensionKey::OVERWORLD)],
+            Some(1),
+            None,
+            None,
+        )
+        .unwrap();
+        let Some(pushed) = push(here) else {
+            return;
+        };
+        assert!(pushed.x < 0.0, "Steve here pushes the zombie: {pushed:?}");
+        let away = PlayerSelection::holding(
+            Vec::new(),
+            None,
+            Some(steve(mod_api::DimensionKey::NETHER)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(push(away), Some(Vec3::ZERO), "Steve in the Nether does not");
     }
 
     #[test]

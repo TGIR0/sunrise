@@ -42,7 +42,7 @@ pub fn register(m: &mut Mob) {
         NearestTarget::new(Prey::Player, true)
             .interval(10)
             .when(|m, w| {
-                w.selected_player()
+                w.level_player()
                     .is_some_and(|p| (p.position.y - m.core.position.y).abs() <= 4.0)
             }),
     );
@@ -299,7 +299,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if can_deal_damage(m)
         && !m.no_ai
         && m.alive()
-        && let Some(p) = w.selected_player()
+        && let Some(p) = w.level_player()
         && p.alive
         && !p.creative
         && crate::scoreboard::teams_allow_damage(

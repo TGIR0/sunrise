@@ -2533,13 +2533,21 @@ impl crate::game::ServerGame<'_> {
                         self.finish_mob_damage_at(index);
                     }
                 }
-                MobEvent::SetTarget { mob, target } => {
-                    let player = self
-                        .server
-                        .lan
-                        .as_ref()
-                        .and_then(|host| host.mob_players.get(&mob).copied())
-                        .or(self.server.lan_acting);
+                MobEvent::SetTarget {
+                    mob,
+                    target,
+                    player,
+                } => {
+                    // The player the alerting mob meant, by entity id; else the
+                    // receiver's own.
+                    let named = player.map(|entity| self.guest_connection_of_entity(entity));
+                    let player = named.unwrap_or_else(|| {
+                        self.server
+                            .lan
+                            .as_ref()
+                            .and_then(|host| host.mob_players.get(&mob).copied())
+                            .or(self.server.lan_acting)
+                    });
                     self.set_event_ai_target(mob, Some(target), player);
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
@@ -6486,7 +6494,7 @@ impl crate::game::ServerGame<'_> {
                 let held_guests = game.held_guest_views(
                     mobs.iter()
                         .filter(|m| m.ai.target == Some(Who::Player))
-                        .filter_map(|m| m.ai.target_player),
+                        .filter_map(|m| m.ai.target_player.map(|held| held.entity_id)),
                 );
                 // What stands in a guest's slot while a mob holds that guest's view for
                 // its tick (see `lent` below).
