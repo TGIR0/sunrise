@@ -301,9 +301,12 @@ fn apply_commands(
 }
 
 /// Register all GeckoLib client-bound animation trigger/stop payloads on `registrar`.
+///
+/// Marked optional so clients with built-in GeckoLib can still join vanilla servers (or servers
+/// without GeckoLib), and vanilla clients can join servers that only load GeckoLib as a library.
 pub(crate) fn register_payloads(registrar: &mut dyn Registrar) {
     let mut payloads = registrar.payload_handlers();
-    let mut view = payloads.registrar("1");
+    let mut view = payloads.registrar("1").optional();
     view.play_to_client_typed::<EntityAnimTriggerPayload>(
         PayloadId(ENTITY_ANIM_TRIGGER_ID.into()),
         |payload, _cx| {
