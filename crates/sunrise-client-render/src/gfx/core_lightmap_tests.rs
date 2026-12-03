@@ -919,6 +919,48 @@ fn the_default_light_texture_is_vanillas_captured_one() {
     );
 }
 
+/// A shader copy still in flight when a palette takes over is dropped, so F3's chart never shows it once the shader draws again.
+#[test]
+#[ignore = "daily"]
+fn a_copy_in_flight_across_a_palette_is_never_charted() {
+    in_renderer(
+        "a_copy_in_flight_across_a_palette_is_never_charted",
+        |renderer| {
+            set_default_shader(renderer);
+            renderer.set_lightmap_readback(true);
+            renderer.set_custom_lightmap(Arc::new(overworld()));
+            let hud = crate::hud::HudBatch::new([16, 16], GUI_SCALE);
+            let captures = captures();
+            let state = |want: &str| {
+                let found = captures.iter().find(|(name, ..)| name == want);
+                found.expect("a capture").1
+            };
+            let (day, night) = (state("day"), state("night"));
+            // The shader draws day; its copy is still mapping when the palette's frame comes.
+            renderer.gamma = day.brightness;
+            lightmap_frame(renderer, &lit_frame(&hud, &day), false);
+            renderer.set_lightmap_weather(weather(0).expect("the Overworld's weather"));
+            lightmap_frame(renderer, &lit_frame(&hud, &day), true);
+            assert_eq!(
+                renderer.lightmap_drawn,
+                Drawn::Uploaded,
+                "the palette's frame"
+            );
+            // The shader draws night: day's copy is not its texture.
+            renderer.gamma = night.brightness;
+            lightmap_frame(renderer, &lit_frame(&hud, &night), true);
+            assert_eq!(
+                renderer.lightmap_sample(),
+                None,
+                "no sample until night's copy"
+            );
+            lightmap_frame(renderer, &lit_frame(&hud, &night), true);
+            let drawn = light_texture(renderer);
+            assert_eq!(renderer.lightmap_sample(), Some(&drawn), "night's own copy");
+        },
+    );
+}
+
 const GUI_SCALE: crate::hud::GuiScale = crate::hud::GuiScale {
     requested: 1,
     unicode: false,
