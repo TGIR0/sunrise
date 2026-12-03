@@ -648,8 +648,7 @@ impl ServerGame<'_> {
             };
             let id = self.common.entities.mobs[i].core.id;
             let listened = mod_api::__private::listened(mod_api::HookId::LivingChangeTarget);
-            // The body of the player the anger names (a listener's redirect is left to
-            // the binding it writes).
+            // The body of the player the anger names; a listener's redirect keeps its own binding.
             let body = if listened {
                 None
             } else {
@@ -699,8 +698,7 @@ impl ServerGame<'_> {
             }
         }
     }
-    /// The entity id of the player a piglin's anger names: the acting player, or with
-    /// `universalAnger` the nearest targetable player it found, by uuid.
+    /// The entity id of the player a piglin's anger names: the acting one, or universal anger's.
     fn anger_target_entity(
         &self,
         target: Option<[i32; 4]>,

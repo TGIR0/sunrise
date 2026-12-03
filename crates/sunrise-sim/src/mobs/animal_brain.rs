@@ -2550,8 +2550,7 @@ fn axolotl_action(m: &mut Mob, cx: &mut Bx, action: AxolotlAction, until: &mut i
                     .is_some_and(|t| t.alive && !t.creative)
                     && match target {
                         Who::Mob(id) => cx.w.seen(id).is_some_and(|s| !s.playing_dead),
-                        // `target.level() != body.level()`: a player in another level,
-                        // or one gone, is let go.
+                        // `target.level() != body.level()`: a player elsewhere, or gone, is let go.
                         Who::Player => !cx.w.target_absent(),
                     };
             if (tired || !valid)

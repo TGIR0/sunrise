@@ -2392,10 +2392,7 @@ fn parked_guest_state(g: &sunrise_sim::lan::guest::Guest) -> String {
     )
 }
 
-/// #7918 finding 8: the view of a guest a mob holds while they are in another level comes
-/// from the guest's own row: where the row has them (their motion lags it while riding),
-/// the item in their own selected slot (not the hand this level acts with), riding
-/// nothing of this level. A dead or respawning guest has none: `Mob.asValidTarget`.
+/// A held guest elsewhere is seen from their row (position, own slot, no vehicle), unless dead.
 #[test]
 #[ignore = "daily"]
 fn a_held_guest_in_another_level_is_seen_from_their_own_row() {

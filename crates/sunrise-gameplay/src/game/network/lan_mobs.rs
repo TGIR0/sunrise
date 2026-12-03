@@ -295,12 +295,7 @@ impl ServerGame<'_> {
         Ok(self.guest_record_view(g, p, combat, uuid, moved, None))
     }
 
-    /// A guest's view assembled from their own record: what `parked_guest_view` lends
-    /// once its checks pass, and the view of a guest a mob holds as its target while
-    /// they are in another level (`elsewhere`: `Entity.level()`). The position is the
-    /// row's, where the player stands in their level (the motion's can lag it while
-    /// riding). A guest elsewhere holds the item in their own selected slot, not the
-    /// hand this level is acting with, and rides nothing this level can see.
+    /// A guest's view from their record; `elsewhere`: held in another level (own slot, no vehicle).
     fn guest_record_view(
         &self,
         g: &sunrise_sim::lan::guest::Guest,
@@ -381,15 +376,7 @@ impl ServerGame<'_> {
         }
     }
 
-    /// The guests in another level whom a mob holds as its target, by the entity ids
-    /// `held` gives (`Ai::target_player`): `Mob.target` still names a player who changed
-    /// level, alive where they went, and the mob's goals let go of them as of any target.
-    /// Each view is read from the guest's own record, in their level (`Entity.level()`).
-    /// A guest who is dead, respawning, released or no longer online has no view: the
-    /// mob sees no target (`Mob.asValidTarget`), as for a player gone. A guest still
-    /// on the way to their level keeps one, as `Mob.target` keeps the same player
-    /// object through `changeDimension`. Nothing is scanned while every guest is in
-    /// this level.
+    /// The views of guests elsewhere whom mobs hold as targets; none for a dead or gone guest.
     pub(in crate::game) fn held_guest_views(
         &self,
         held: impl IntoIterator<Item = u32>,
@@ -430,9 +417,7 @@ impl ServerGame<'_> {
         views
     }
 
-    /// A hit on mob `id` by the guest `conn` (None: the host): the mob now answers to that
-    /// player for its retaliation (the binding `player_for` reads), and a mob holding a
-    /// player target names its attacker, as the one-player view always did.
+    /// A hit on mob `id` by guest `conn` (None: the host): the mob retaliates on that player.
     pub(in crate::game) fn bind_mob_to_attacker(&mut self, id: u32, conn: Option<u32>) {
         let attacker = match conn {
             Some(conn) => self.guest_identity(conn),
@@ -461,8 +446,7 @@ impl ServerGame<'_> {
         }
     }
 
-    /// The body the player with entity id `entity_id` has now (`Guest::body`): a guest's
-    /// latest, else 0 (the player in place: every respawn is a guest's).
+    /// The body of the player with this entity id: a guest's latest, else 0 (the player in place).
     pub(in crate::game) fn player_body(&self, entity_id: u32) -> sunrise_sim::mobs::ai::PlayerBody {
         let body = self.guest_of_entity(entity_id).map_or(0, |g| g.body);
         sunrise_sim::mobs::ai::PlayerBody { entity_id, body }
@@ -477,18 +461,12 @@ impl ServerGame<'_> {
         })
     }
 
-    /// The connection of the player whose entity id is `entity_id`: a guest's, or none
-    /// for the player in place.
+    /// The connection of the player with this entity id: a guest's, or None for the one in place.
     pub(in crate::game) fn guest_connection_of_entity(&self, entity_id: u32) -> Option<u32> {
         self.guest_of_entity(entity_id).map(|g| g.conn)
     }
 
-    /// `Mob.getTarget()` of a mob whose target is `Who::Player`, the one reader of a
-    /// player target outside the mob's tick: the player named by the body it holds
-    /// (`Ai::target_player`), wherever they are, else by the binding its ticks read
-    /// (`mob_players`; none: the player in place). None where `Mob.asValidTarget`
-    /// refuses the player: gone from the server, in a body a respawn replaced, dead,
-    /// in creative or spectator mode, or on Peaceful.
+    /// `Mob.getTarget` of a player target outside its tick; None where `asValidTarget` refuses.
     pub(in crate::game) fn mob_player_target(
         &self,
         m: &sunrise_sim::mobs::Mob,
@@ -519,8 +497,7 @@ impl ServerGame<'_> {
         (!refused_guest(guest)).then_some(TargetPlayer::Guest(guest.conn))
     }
 
-    /// The player in place as a valid target: their game mode is only known here while
-    /// no guest's turn has put it away.
+    /// The player in place as a valid target; their game mode is known only outside a guest's turn.
     fn in_place_target(&self) -> Option<TargetPlayer> {
         let refused =
             self.server.lan_acting.is_none() && (self.common.creative || self.common.spectator());
@@ -979,9 +956,7 @@ mod tests {
         );
     }
 
-    /// #7918 finding 7: a leashed mob that holds another player as its target sees that
-    /// target (its lead finds the holder by UUID among the level's players); once the
-    /// target is in another level, it sees the holder here, who is whom it falls back to.
+    /// A leashed mob holding another player sees that target; once they leave, it sees the holder.
     #[test]
     fn a_leashed_mob_sees_the_player_it_targets_not_its_holder() {
         let Some(mut wolf) = mob_of("minecraft:wolf") else {
@@ -1020,8 +995,7 @@ mod tests {
             ),
             Some(7)
         );
-        // Hurt by guest 8 and holding no body yet (the pass `HurtByTargetGoal` picks the
-        // attacker, `lastHurtByMob`): the attacker, not the holder.
+        // Hurt by guest 8, no body held yet: `HurtByTargetGoal` picks the attacker, not the holder.
         let both = vec![(7, holder), (8, target)];
         wolf.ai.target = None;
         wolf.ai.last_hurt_by = Some(Who::Player);
@@ -1070,10 +1044,7 @@ mod tests {
         );
     }
 
-    /// #1278 cases 5 and 6: a zombie holding a guest sees that guest wherever they went
-    /// (the binding to the nearer bystander is no longer what it reads), and a zombie whose
-    /// guest left the server sees whom it would see with no target. Before, a bound guest
-    /// who left this level fell through to the nearest player while the target stayed.
+    /// A zombie holding a guest sees them wherever they went; one whose guest left, the nearest.
     #[test]
     fn a_held_player_is_seen_where_they_are_and_a_gone_one_gives_way() {
         let Some(mut zombie) = mob_of("minecraft:zombie") else {

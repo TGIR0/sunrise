@@ -1779,9 +1779,7 @@ pub enum MobEvent {
         source: Damage,
         apply_blocking: Option<f32>,
     },
-    /// Set another mob's attack target (HurtByTargetGoal alerts). `player`: for a
-    /// `Who::Player` target, the entity id of the player the alerting mob meant, the
-    /// one its tick saw (`Mob.target` is that player, not whomever the receiver sees).
+    /// Another mob's target (an alert); `player`: the entity id of the player the alerter meant.
     SetTarget {
         mob: u32,
         target: Who,
@@ -3057,9 +3055,7 @@ pub struct PlayerView {
     pub effects: Vec<&'static str>,
     /// The player's UUID (villagers' gossip is keyed by it).
     pub uuid: [i32; 4],
-    /// The level the player is in (`Entity.level()`): a mob keeps its target
-    /// player wherever they went, and `LivingEntity.hasLineOfSight` refuses one in
-    /// another level than the mob's ([`MobWorld::dimension`]).
+    /// The player's level (`Entity.level()`): no line of sight from another level.
     pub dimension: mod_api::DimensionKey,
     /// The mobs on the player's team (`isAlliedTo`): combat targeting leaves the player alone.
     pub allies: std::sync::Arc<std::collections::HashSet<u32>>,
@@ -3191,8 +3187,7 @@ pub struct MobWorld<'a> {
     pub raining: bool,
     pub thundering: bool,
     pub level: sunrise_core::LevelKey,
-    /// The level this tick runs in, by its key (`level` names only the built-in
-    /// ones): what a player's [`PlayerView::dimension`] is compared with.
+    /// This tick's level by key, compared with [`PlayerView::dimension`].
     pub dimension: mod_api::DimensionKey,
     pub block_tags: &'a HashMap<String, std::collections::HashSet<String>>,
     /// [`crate::items::BlockTagFlags`] bits by block state id: the tags the
@@ -3315,11 +3310,7 @@ impl MobWorld<'_> {
         }
     }
 
-    /// The player this level's own queries find: the nearest-player searches, the
-    /// sensors, pushes, looks, leash holders and owners. It is the selected player
-    /// unless the mob holds a player target that is not in this level
-    /// ([`Self::target_absent`]); the selected player is the target's view
-    /// (`Mob.target` follows the player to another level, `level.players()` does not).
+    /// The player this level's queries find: the selected one unless the held target is elsewhere.
     pub fn level_player(&self) -> Option<&PlayerView> {
         match self.player_selection {
             Some(selection) => selection.level().map(|player| &player.view),
@@ -3327,9 +3318,7 @@ impl MobWorld<'_> {
         }
     }
 
-    /// The player of this level with this UUID (`ServerLevel.getPlayerByUUID`), whether
-    /// or not the mob sees them: the holder of its lead while it holds another player as
-    /// its target.
+    /// The player of this level with this UUID (`getPlayerByUUID`): a lead's holder.
     pub fn level_player_with_uuid(&self, uuid: [i32; 4]) -> Option<&PlayerView> {
         match self.player_selection {
             Some(selection) => selection.by_uuid(uuid).map(|player| &player.view),
@@ -3347,16 +3336,13 @@ impl MobWorld<'_> {
         }
     }
 
-    /// Whether the mob holds a player target that no lookup of this level finds: a
-    /// guest in another level, or a player gone from the server or out of the body it
-    /// held.
+    /// Whether the held player target is in no lookup of this level (elsewhere, gone, replaced).
     pub fn target_absent(&self) -> bool {
         self.player_selection
             .is_some_and(|selection| selection.holds_absent())
     }
 
-    /// Whether the selected player is in another level than this tick's
-    /// (`LivingEntity.hasLineOfSight` compares the two levels first).
+    /// Whether the selected player is in another level than this tick's (no line of sight).
     pub fn player_elsewhere(&self) -> bool {
         self.selected_player()
             .is_some_and(|p| p.dimension != self.dimension)

@@ -3,8 +3,7 @@ use sunrise_core::geometry::{Aabb, Vec3};
 pub use sunrise_gameplay_common::lan::mob_players::{GuestViews, acts_on_player};
 use sunrise_sim::mobs::{Mob, PlayerView, Species, Who};
 
-/// Where the player a mob holds as its target is this tick, found by the entity id
-/// it holds (`Ai::target_player`): `Mob.target` is a reference to that player.
+/// Where the player a mob holds as its target is this tick (`Ai::target_player`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
     /// No player target, or one taken before the mob kept the id.
@@ -15,8 +14,7 @@ pub enum Held {
     Guest(u32),
     /// A guest who went to another level: the same live player, still the target.
     Elsewhere(u32),
-    /// A player gone from the server: `Mob.asValidTarget` refuses a removed entity, so
-    /// no reader sees a target until the mob's goals let go of it.
+    /// A player gone from the server: `Mob.asValidTarget` refuses a removed entity.
     Gone,
 }
 
@@ -29,8 +27,7 @@ pub enum Held {
 /// they are still a valid target; otherwise it sees the nearest player
 /// (`TargetingConditions`: alive, neither creative nor spectator), or the
 /// nearest one that is not a spectator if none qualifies.
-/// A held player target is seen where they are (`held`); a mob whose held player is
-/// gone sees whom it would see with no target ([`unaimed`]).
+/// A held player is seen where they are (`held`); a gone one gives way to [`unaimed`].
 pub fn player_for(
     m: &Mob,
     host: Option<&PlayerView>,
@@ -69,19 +66,15 @@ pub fn player_for(
             return Some(*conn);
         }
     }
-    // A held target in this level is the player the mob sees, whoever holds its lead:
-    // `Mob.target` is that player, and the lead finds its holder by UUID
-    // (`leash::holding_player`) among the level's players.
+    // A held target here is the player the mob sees, whoever holds its lead (found by UUID).
     match held {
         Held::Host if host.is_some() => return None,
         Held::Guest(conn) => return Some(conn),
         _ => {}
     }
     // A mob on a player's lead follows and measures its rope against the
-    // player who holds it, not whoever is nearest or in survival mode. Not while
-    // it targets or was just hurt by a player it holds no body of yet (the pass
-    // its goal picks the attacker): `HurtByTargetGoal` reads `lastHurtByMob`,
-    // not the holder.
+    // player who holds it, not whoever is nearest or in survival mode.
+    // Not while it targets or retaliates with no body held: `HurtByTargetGoal` reads the attacker.
     if !(targeting && matches!(held, Held::None))
         && m.extra.leash == Some(sunrise_sim::mobs::leash::Holder::Player)
         && let Some(holder) = m.extra.leash_player
@@ -104,17 +97,14 @@ pub fn player_for(
     }
 }
 
-/// A mob that a guest hurt in the last 100 ticks (`LivingEntity.getLastHurtByMob`),
-/// or an angry golem: it keeps that guest while they are still a valid target.
+/// A mob a guest hurt in the last 100 ticks, or an angry golem: it keeps that guest while valid.
 fn retaliating(m: &Mob) -> bool {
-    // An iron golem's anger is for the player who hit it (`NeutralMob` keeps
-    // the angry-at UUID), and outlasts the 100 ticks of `getLastHurtByMob`.
+    // An iron golem's anger is for the player who hit it and outlasts the 100 ticks.
     let angry = m.species() == Species::IronGolem && m.extra.angry_at == Some(Who::Player);
     angry || m.ai.last_hurt_by == Some(Who::Player) && m.age as i32 - m.ai.last_hurt_by_time <= 100
 }
 
-/// The player `m` sees once it holds no player target: the one its goals' level
-/// queries find (`getNearestPlayer`) when they let go of a target in the same pass.
+/// The player `m` sees with no player target: whom its goals' level queries find.
 pub fn unaimed(
     m: &Mob,
     host: Option<&PlayerView>,

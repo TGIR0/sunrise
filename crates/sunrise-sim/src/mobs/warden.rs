@@ -521,15 +521,12 @@ pub fn can_be_targeted(m: &Mob) -> bool {
 }
 
 /// `Warden.canTargetEntity`: living, neither creative nor spectator, not a
-/// warden, not an armor stand, not an ally, not invulnerable, alive, in the
-/// warden's level. `Who::Player` is the player the warden's target or anger
-/// names (`selected_player`).
+/// warden, not an armor stand, not an ally, not invulnerable, alive, in its level.
 pub(crate) fn can_target(w: &MobWorld, warden: u32, who: Who) -> bool {
     let player = w.selected_player().filter(|_| !w.player_elsewhere());
     can_target_player_or(w, warden, who, player)
 }
-/// [`can_target`] of a sensed entity: `Who::Player` is the player this level's
-/// sensor finds (`level_player`).
+/// [`can_target`] of a sensed entity: `Who::Player` is this level's sensed player.
 pub(crate) fn can_target_sensed(w: &MobWorld, warden: u32, who: Who) -> bool {
     can_target_player_or(w, warden, who, w.level_player())
 }

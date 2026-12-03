@@ -98,18 +98,14 @@ pub fn knot_state(pos: [i32; 3]) -> HolderState {
         velocity: Vec3::ZERO,
     }
 }
-/// The player who holds a lead, by the lead's UUID (`leash_player`), whoever the mob
-/// sees: a mob that holds another player as its target still measures its rope against
-/// the holder (`Leashable.getLeashHolder`). A lead with no UUID is the level player's.
+/// The lead's holder by its UUID, whoever the mob sees; a lead with no UUID is the level player's.
 pub fn holding_player<'w>(w: &'w MobWorld, player: Option<[i32; 4]>) -> Option<&'w PlayerView> {
     match player {
         Some(uuid) => w.level_player_with_uuid(uuid),
         None => w.level_player(),
     }
 }
-/// Whether a player of this level other than `seen` holds the mob's lead (a mob that
-/// holds another player as its target): its tick then lists the level's players, for
-/// [`holding_player`] to find the holder.
+/// Whether another player of this level holds the lead, so the tick lists the level's players.
 pub fn reads_another_player<'v>(
     m: &Mob,
     seen: Option<&PlayerView>,
@@ -120,8 +116,7 @@ pub fn reads_another_player<'v>(
             seen.is_none_or(|p| p.uuid != holder) && others.any(|p| p.uuid == holder)
         })
 }
-/// The holder's state, or `None` when it is gone. `player` is the lead's
-/// `leash_player`.
+/// The holder's state, or None when it is gone; `player` is the lead's `leash_player`.
 pub fn holder_state(w: &MobWorld, holder: Holder, player: Option<[i32; 4]>) -> Option<HolderState> {
     match holder {
         Holder::Player => {
@@ -935,8 +930,7 @@ mod tests {
             let holder = [1, 2, 3, 4];
             cow.extra.leash = Some(Holder::Player);
             cow.extra.leash_player = Some(holder);
-            // The player the tick sees (the target) stands beside the mob; the holder
-            // is past the lead's elastic distance on the other side.
+            // The seen player (the target) is by the mob; the holder is past the elastic distance.
             let mut target = crate::mobs::world::test_player(Vec3::new(1.5, 64.0, 0.5));
             target.uuid = [5, 6, 7, 8];
             let mut held_by = crate::mobs::world::test_player(Vec3::new(-8.5, 64.0, 0.5));

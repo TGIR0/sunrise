@@ -382,8 +382,7 @@ fn can_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
 /// `Sensor.isEntityAttackable`: `TargetingConditions.forCombat()` within the
 /// follow range, in sight.
 fn attackable(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
-    // The current ATTACK_TARGET is tested with ignoreInvisibilityTesting; a held
-    // player who is not in this level is not the one the sensor lists.
+    // The current target is tested ignoring invisibility; a held player elsewhere is not listed.
     let current =
         mem_ref(m).attack_target.value() == Some(who) && !(who == Who::Player && w.target_absent());
     let range = m.attrs.follow_range;
@@ -694,8 +693,7 @@ impl B {
                     .cant_reach_walk_target_since
                     .value()
                     .is_some_and(|since| cx.now - since > 200);
-                // `target.level() != body.level()`: a player in another level, or one
-                // gone, is let go before the stop condition is asked.
+                // `target.level() != body.level()`: one elsewhere or gone goes before the stop check.
                 let away = target == Who::Player && cx.w.target_absent();
                 let invalid = !can_attack(m, cx.w, target) || tired || !alive || away;
                 // The stop condition runs only when the checks before it pass.

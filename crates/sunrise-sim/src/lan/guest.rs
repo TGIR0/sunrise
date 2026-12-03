@@ -219,10 +219,7 @@ pub struct Guest {
     /// The profile's properties, for the player list (skins).
     pub properties: Vec<sunrise_core::profile::AccountProperty>,
     pub entity_id: i32,
-    /// How many bodies this player has had here: the game counts each one it
-    /// installs (the join, a respawn, the return from the End). A respawn keeps
-    /// the entity id; this tells the new body from the one a mob still holds
-    /// (`mobs::ai::PlayerBody`).
+    /// Bodies this player has had (join, respawn, End return): tells a held old body from the new.
     pub body: u32,
     pub sender: PlayerSender,
     pub latency: Arc<AtomicI32>,

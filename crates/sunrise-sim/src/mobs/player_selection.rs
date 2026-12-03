@@ -27,14 +27,9 @@ pub struct TickPlayer {
 #[derive(Debug)]
 pub struct PlayerSelection {
     players: Vec<TickPlayer>,
-    /// The player the mob holds as its target while they are not among this level's
-    /// players (a guest in another level: `Mob.target` is a reference that follows the
-    /// player). Index `players.len()`, outside the list, so no lookup by id, UUID or
-    /// vehicle in this level finds them.
+    /// The held target if not among this level's players: outside the list, so no lookup finds it.
     held: Option<TickPlayer>,
-    /// Where [`Self::release`] goes when the mob lets go of its player target: the
-    /// player it sees with no target (an index into `players`, or none). `None` for a
-    /// selection that doesn't hold a target.
+    /// Where [`Self::release`] goes: the player seen with no target (None: holds no target).
     fallback: Option<Option<usize>>,
     initial: Option<usize>,
     selected: Cell<Option<usize>>,
@@ -66,13 +61,7 @@ impl PlayerSelection {
         })
     }
 
-    /// A selection for a mob that holds a player target: the tick starts on that
-    /// player and moves to `fallback` (the player it sees with no target, by entity id)
-    /// when the mob lets go ([`Self::release`]), so the rest of the pass sees who
-    /// vanilla's level queries find. The held player is `held_id` among `players`, or
-    /// `held_outside` when they are not in this level (a guest in another level), or
-    /// nobody (a player gone from the server: `Mob.asValidTarget` refuses a removed
-    /// entity, so the mob sees no target). An unknown id is invalid.
+    /// A selection holding a player target: it starts on them and moves to `fallback` on release.
     pub fn holding(
         players: Vec<TickPlayer>,
         held_id: Option<u32>,
@@ -106,10 +95,7 @@ impl PlayerSelection {
         self.selected.get().map(|index| self.at(index))
     }
 
-    /// Whether the mob holds a player target that is in no lookup of this level: a
-    /// guest in another level, or a player gone from the server or out of the body it
-    /// held. Its target reads see that player (or nobody); the level's own queries
-    /// see [`Self::level`].
+    /// Whether the held target is in no lookup of this level (elsewhere, gone, or replaced).
     pub fn holds_absent(&self) -> bool {
         self.fallback.is_some()
             && self
@@ -118,9 +104,7 @@ impl PlayerSelection {
                 .is_none_or(|index| index >= self.players.len())
     }
 
-    /// The player this level's own queries find (`getNearestPlayer`, the sensors,
-    /// pushes, looks): the selected player when they are in this level, else, while the
-    /// mob holds an absent target, the player it sees with no target.
+    /// The player this level's queries find: the selected one here, else the no-target fallback.
     pub fn level(&self) -> Option<&TickPlayer> {
         if self.holds_absent() {
             return self.fallback.flatten().map(|index| &self.players[index]);
@@ -133,10 +117,7 @@ impl PlayerSelection {
         self.initial.map(|index| self.at(index))
     }
 
-    /// The mob let go of its player target (`TargetGoal.stop`, a brain erasing it):
-    /// the rest of its tick sees the player it sees with no target, as vanilla's next
-    /// `getNearestPlayer` finds them in the same pass. False when the selection holds
-    /// no target or already sees that player.
+    /// The mob let go of its player target: the rest of the tick sees the fallback; false if same.
     pub fn release(&self) -> bool {
         let Some(fallback) = self.fallback else {
             return false;
@@ -308,9 +289,7 @@ mod tests {
         assert_eq!(players.initial().unwrap().entity_id, 1);
     }
 
-    /// A mob holding a guest who went to another level sees them, though no lookup of
-    /// this level finds them; letting go moves the tick to the player it sees with no
-    /// target, once, and a gone player is no player at all.
+    /// A held guest elsewhere is seen though no lookup finds them; letting go moves on once.
     #[test]
     fn a_held_player_outside_the_level_gives_way_to_the_fallback_on_release() {
         let mut away = player(9, Some(43));

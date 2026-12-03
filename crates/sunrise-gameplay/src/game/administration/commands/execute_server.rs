@@ -349,9 +349,7 @@ impl crate::game::ServerGame<'_> {
                                 brain_target(m).unwrap_or(m.ai.target)
                             }?;
                             match who {
-                                // `Mob.getTarget`: the player the mob holds, wherever they
-                                // are, or none where `asValidTarget` refuses them. The
-                                // guest whose turn this is stands in place.
+                                // `Mob.getTarget`: the held player, wherever; none if refused.
                                 Who::Player if !attacker => match self.mob_player_target(m)? {
                                     TargetPlayer::Guest(conn)
                                         if self.server.lan_acting != Some(conn) =>
@@ -361,8 +359,7 @@ impl crate::game::ServerGame<'_> {
                                     _ => Some(Target::Player),
                                 },
                                 Who::Player => {
-                                    // `getLastHurtByMob`: the player who hit it, not
-                                    // whichever client is reading it.
+                                    // `getLastHurtByMob`: the player who hit it, not the reader.
                                     let conn = self.server.last_hurt_by_player.get(&id).and_then(
                                         |credit| self.resolve_player_credit(*credit).flatten(),
                                     );

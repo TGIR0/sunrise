@@ -2110,15 +2110,7 @@ pub fn celebrate(m: &mut Mob, w: &MobWorld) {
 pub fn client_converting(m: &mut Mob, nether: bool) {
     m.extra.counter2 = i32::from(!nether && !m.extra.flag2 && !m.no_ai);
 }
-/// The piglin's, brute's and hoglin's brain in `customServerAiStep`, after
-/// [`brain_start`] and the goals and before [`brain_step`]: the hoglin's
-/// repellent behaviour, the hunt cooldown, a piglin dropping a dead or unseen
-/// hoglin, and the brute's `updateActivity` and growl. It runs inside
-/// `Mob.serverAiStep` (`ai::server_ai_step`), so a step a mod skips skips it.
-/// `StopAttackingIfTargetInvalid`'s `target.level() != body.level()` for the
-/// family's player target: a player in another level, or one gone, is let go on
-/// the brain's first tick, where the goals that stand in for the brain would keep
-/// them until they are unseen too long.
+/// `StopAttackingIfTargetInvalid`: a player target elsewhere or gone is let go at the first brain tick.
 fn drop_absent_player(m: &mut Mob, w: &MobWorld) {
     if m.ai.target == Some(Who::Player)
         && w.target_absent()
@@ -2127,6 +2119,11 @@ fn drop_absent_player(m: &mut Mob, w: &MobWorld) {
         m.ai.target = target;
     }
 }
+/// The piglin's, brute's and hoglin's brain in `customServerAiStep`, after
+/// [`brain_start`] and the goals and before [`brain_step`]: the hoglin's
+/// repellent behaviour, the hunt cooldown, a piglin dropping a dead or unseen
+/// hoglin, and the brute's `updateActivity` and growl. It runs inside
+/// `Mob.serverAiStep` (`ai::server_ai_step`), so a step a mod skips skips it.
 pub(crate) fn brain_tick(
     m: &mut Mob,
     w: &MobWorld,

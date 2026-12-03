@@ -159,10 +159,7 @@ fn live_selection_view(
         .cloned()
 }
 
-/// Where the player `m` holds as its target is this tick, by the body it holds:
-/// the player in place, a guest here, a guest in another level (`held_guests`), or
-/// nobody, a player gone from the server or a body a respawn replaced (`body_of`
-/// gives each entity id's body now).
+/// Where the player `m` holds is this tick, by body: in place, a guest here or elsewhere, or gone.
 fn held_player(
     m: &Mob,
     host: Option<([i32; 4], u32)>,
@@ -177,8 +174,7 @@ fn held_player(
     else {
         return Held::None;
     };
-    // `PlayerList.respawn` puts a new body under the same entity id and removes the
-    // old one, which the mob still holds: `Mob.asValidTarget` refuses it.
+    // A respawn puts a new body under the same entity id; `Mob.asValidTarget` refuses the old one.
     if body_of(held.entity_id) != held {
         return Held::Gone;
     }
@@ -229,8 +225,7 @@ pub(in crate::game) struct BorrowedMobTick<'a> {
     pub(in crate::game) died: &'a mut sunrise_level::fast_hash::FxHashSet<u32>,
     pub(in crate::game) ticked: &'a mut sunrise_level::fast_hash::FxHashSet<u32>,
     pub(in crate::game) guests: &'a mut GuestViews,
-    /// The guests in another level whom a mob of the pass holds as its target
-    /// (`ServerGame::held_guest_views`).
+    /// The guests in another level whom a mob of the pass holds as its target.
     pub(in crate::game) held_guests: &'a [TickPlayer],
     pub(in crate::game) spare: &'a mut Option<PlayerView>,
     pub(in crate::game) bindings: &'a mut sunrise_level::fast_hash::FxHashMap<u32, u32>,
@@ -684,13 +679,11 @@ impl crate::game::ServerGame<'_> {
                         m.core.position.x.floor() as i32,
                         m.core.position.z.floor() as i32,
                     );
-                    // A body kept past a target written away from the player (a brain's
-                    // own slot, a sting undone) names nobody.
+                    // A body kept past a target written away from the player names nobody.
                     if m.ai.target != Some(Who::Player) {
                         m.ai.target_player = None;
                     }
-                    // Where the player this mob holds as its target is: here, in another
-                    // level, or gone (`Ai::target_player`).
+                    // Where this mob's held player is: here, in another level, or gone.
                     let held = if resuming {
                         Held::None
                     } else {
@@ -931,11 +924,7 @@ impl crate::game::ServerGame<'_> {
                     // it, once: the player a goal resolves is the one the tick
                     // sees — a guest on a server, the game's own otherwise (#1077).
                     let lent = seen_guest.and_then(|conn| guest_slots.get(&conn).copied());
-                    // The held player of this level, lent, while the mob would see another
-                    // with no target: when its goals let go of them (`TargetGoal.stop`), the
-                    // pass goes on with that other player (`hands_over`, by entity id), as
-                    // vanilla's next `canUse` searches the level in the same pass. Read
-                    // before the lent view leaves its slot.
+                    // Held player, lent: once its goals let go, the pass takes the untargeted one.
                     let held_id = match (held, seen_guest) {
                         (Held::Host, None) => base.player_identity,
                         (Held::Guest(conn), Some(seen)) if conn == seen => {
@@ -970,14 +959,13 @@ impl crate::game::ServerGame<'_> {
                         None => base.player_identity,
                         Some(conn) => self.guest_identity(conn),
                     };
-                    // Whether the lent view is a player of this level: all but the held
-                    // guest in another level, lent from where they are.
+                    // Whether the lent view is of this level: all but a held guest elsewhere.
                     let lent_here = seen_guest.is_none() || lent.is_some();
                     // A listener can redirect to any real player in this level. Keep
                     // immutable views during the borrow so changing selection
                     // never invalidates a view a goal already holds. No allocation
-                    // is made when nobody listens for target changes and no pet or
-                    // leashed mob needs a player other than the one it sees.
+                    // is made when nobody listens for target changes and no pet
+                    // or leashed mob needs a player other than the one it sees.
                     let others = || {
                         seen_guest.and(base.player.as_ref()).into_iter().chain(
                             guests
@@ -1026,9 +1014,7 @@ impl crate::game::ServerGame<'_> {
                         )
                     {
                         let mut players = Vec::new();
-                        // A held guest in another level is no player of this level: the
-                        // selection keeps them apart from its list. The player lent in their
-                        // place (a leash holder, a sleeping owner) is one.
+                        // A held guest elsewhere is out of the list; one lent in their place is in.
                         if lent_here
                             && let (Some(view), Some((_, entity_id))) =
                                 (&active_player, active_identity)
@@ -1062,12 +1048,9 @@ impl crate::game::ServerGame<'_> {
                             }
                         }
                         match held {
-                            // The mob holds a player who isn't here: it starts on them (or on
-                            // nobody, for a player gone from the server) and moves to the one it
-                            // sees with no target when its goals let go.
+                            // Held player not here: start on them or nobody, then the untargeted one.
                             Held::Elsewhere(conn) => {
-                                // A player of this level lent for the mob's own reasons is
-                                // whom it sees once it lets go, as with no target.
+                                // A player here lent for its own reasons is whom it sees once let go.
                                 let fallback = if lent_here {
                                     active_player.as_ref().and(active_identity)
                                 } else {
@@ -1101,8 +1084,7 @@ impl crate::game::ServerGame<'_> {
                                     .and(active_identity)
                                     .map(|(_, id)| id),
                             ),
-                            // The held player is here and lent; once the mob lets go of
-                            // them, the rest of the pass sees whom it sees with no target.
+                            // Held here and lent; once let go, the pass sees the untargeted player.
                             _ if hands_over.is_some() => PlayerSelection::holding(
                                 players,
                                 active_identity.map(|(_, id)| id),
@@ -1439,9 +1421,7 @@ impl crate::game::ServerGame<'_> {
                             bindings.remove(&m.core.id);
                         }
                     }
-                    // `Mob.target` is a reference to a player: the body `Who::Player` names,
-                    // kept from tick to tick while the mob holds it. A tick that switched
-                    // players names the one it ended on; a new target, the one it saw.
+                    // `Mob.target` is a player: keep the body the tick ended on.
                     m.ai.target_player = if m.ai.target != Some(Who::Player) {
                         None
                     } else if let Some(selection) = selection.as_ref().filter(|s| s.has_switched())

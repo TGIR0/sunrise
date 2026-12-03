@@ -470,12 +470,7 @@ pub(super) use step::inherited_step_sound;
 
 use crate::powder_snow::particle_velocity as powder_snow_particle_velocity;
 
-/// The player body a mob's player target names. Vanilla's `Mob.target` holds
-/// the `ServerPlayer` object, and a respawn (`PlayerList.respawn`) makes a new
-/// one under the same entity id: the old body is removed, and a mob that still
-/// holds it has no target (`Mob.asValidTarget`). The entity id can't tell the
-/// two apart; `body` can: the count of bodies the player has had
-/// (`Guest::body`); 0 for the player in place, as every respawn is a guest's.
+/// A player target's body: entity id and body count, so a respawned player is a new body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerBody {
     pub entity_id: u32,
@@ -507,12 +502,7 @@ pub struct Ai {
     pub zza: f32,
     pub speed: f32,
     pub target: Option<Who>,
-    /// The body of the player `target` names while it is `Who::Player`
-    /// (`Mob.target` is a reference to that player, wherever they go), else
-    /// None. The server records it after each tick of the mob, from the player
-    /// the tick saw, and lends that player to the next tick while that body is
-    /// theirs. A write of another target clears it (`Mob::set_target`); a write
-    /// from outside the tick names the player it meant ([`Ai::hold_player`]).
+    /// The body a `Who::Player` target names, kept after each tick; a new target clears it.
     pub target_player: Option<PlayerBody>,
     pub last_hurt_by: Option<Who>,
     pub last_hurt_by_time: i32,
@@ -546,9 +536,7 @@ pub struct Ai {
     pub steps: super::living::Steps,
 }
 impl Ai {
-    /// After a target write from outside the mob's tick (an event, a command, the
-    /// mod API): the body of the player a `Who::Player` target names, or none to
-    /// leave it to the player the mob's next tick sees.
+    /// After a target write from outside the tick: the named player's body, or None for the next.
     pub fn hold_player(&mut self, body: Option<PlayerBody>) {
         self.target_player = body.filter(|_| self.target == Some(Who::Player));
     }
@@ -4739,9 +4727,7 @@ mod server_ai_brain_tests {
         assert!(ran, "vanilla data is missing");
     }
 
-    /// `StopAttackingIfTargetInvalid` runs on every brain tick: a piglin whose player target
-    /// is in another level lets go of them on its first tick, where a goal-driven mob keeps
-    /// them unseen. The same player in this level is kept.
+    /// A piglin lets go of a player target elsewhere at its first brain tick; one here stays.
     #[test]
     #[ignore = "daily"]
     fn a_piglin_lets_go_of_a_player_in_another_level_at_its_first_tick() {
@@ -7701,9 +7687,7 @@ mod same_vehicle_push_tests {
         )));
     }
 
-    /// `LivingEntity.pushEntities` asks the mob's own level for the entities in its box: a
-    /// player target in another level, standing at the same coordinates there, is not
-    /// among them, so the mob it is held by is not pushed. The same player in this level is.
+    /// A held player target in another level, at the mob's coordinates there, does not push it.
     #[test]
     #[ignore = "daily"]
     fn a_held_player_in_another_level_does_not_push_the_mob() {

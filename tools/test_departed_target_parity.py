@@ -101,8 +101,7 @@ CASES = {
                    positions=True),
     'alerted_disconnect': Spec('disconnect', steve=(0.5, 40.5), alex=(0.5, 48.5), arrive=(0.5, 8.5), hurt='last'),
     'alerted_transfer': Spec('transfer_near', steve=(0.5, 40.5), alex=(0.5, 48.5), arrive=(0.5, 8.5), hurt='last'),
-    # A lead keeps its mob's home on the holder's block (`PathfinderMob.whenLeashedTo`, radius 5), and a target goal
-    # takes no one outside it (`TargetGoal.canAttack`): Steve stands 4 blocks beyond Alex, the wolves 4 to 5 before.
+    # A lead keeps the wolf's home at the holder (radius 5) and target goals stay inside it: Steve 4 beyond Alex.
     'leashed_transfer': Spec('transfer_near', mob='wolf', spots=WOLVES, steve=(0.5, -7.5), alex=(0.5, -3.5),
                              hurt='all', leash=True, alex_mode='creative', after=340),
 }
@@ -380,8 +379,7 @@ def proof_problems(case, timeline):
     if any(reads[ACQUIRE_TICKS][k] != 'Steve' for k in held):
         problems.append(f'not every mob targets Steve before he leaves: {reads[ACQUIRE_TICKS]}')
     if spec.hurt == 'last':
-        # The alerted ones hold Steve by `alertOther` alone: the one Steve hurt let go (he is out of its range),
-        # and none could see him. One must pick Alex up once he is near and Steve gone.
+        # The alerted hold Steve by `alertOther` alone; the hurt one let go, and one must take Alex.
         if reads[ACQUIRE_TICKS][count - 1] != '-':
             problems.append(f'the mob Steve hurt still targets him: {reads[ACQUIRE_TICKS]}')
         if not any(targets[k] == 'Alex' for targets in after for k in held):

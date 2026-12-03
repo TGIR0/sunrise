@@ -2538,8 +2538,7 @@ impl crate::game::ServerGame<'_> {
                     target,
                     player,
                 } => {
-                    // The player the alerting mob meant, by entity id; else the
-                    // receiver's own.
+                    // The player the alerting mob meant, by entity id; else the receiver's own.
                     let named = player.map(|entity| self.guest_connection_of_entity(entity));
                     let player = named.unwrap_or_else(|| {
                         self.server

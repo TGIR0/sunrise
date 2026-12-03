@@ -1066,8 +1066,7 @@ impl crate::game::ServerGame<'_> {
             if bare {
                 continue;
             }
-            // `Mob.getTarget` for a player target (the guardian's beam, the wither's
-            // heads), else the player the mob sees.
+            // `Mob.getTarget` for a player target (guardian beam, wither heads), else the seen one.
             let shown_player = if m.ai.target == Some(sunrise_sim::mobs::Who::Player) {
                 match self.mob_player_target(m) {
                     Some(super::lan_mobs::TargetPlayer::Guest(conn)) => {

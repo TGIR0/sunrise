@@ -618,14 +618,11 @@ impl Mob {
     pub fn refuses_set_target(&self) -> bool {
         super::ai::brain_target(self).is_some()
     }
-    /// Apply an AI target change after listeners have had a chance to alter it. A
-    /// player target set here is one the mob picked in this level (a search, a hurt,
-    /// an alert): one it already holds is kept with [`Self::keep_ai_target`].
+    /// Apply a target change after listeners; a player set here is one picked in this level.
     pub fn set_ai_target(&mut self, w: &MobWorld, target: Option<Who>) -> super::TargetChange {
         self.change_ai_target(w, target, true)
     }
-    /// `TargetGoal.canContinueToUse`'s `setTarget(target)`: the target the mob holds,
-    /// set again, wherever that player is.
+    /// `TargetGoal.canContinueToUse`'s `setTarget`: the held target again, wherever they are.
     pub fn keep_ai_target(&mut self, w: &MobWorld, target: Option<Who>) -> super::TargetChange {
         self.change_ai_target(w, target, false)
     }
@@ -640,11 +637,7 @@ impl Mob {
         if let super::TargetChange::Set(target) = change {
             let held = self.ai.target == Some(Who::Player);
             self.set_target(target);
-            // The mob let go of the player it held, or picked a player of this level
-            // in place of one who is not here: the rest of the pass sees whom
-            // vanilla's level queries find (GoalSelector.tick tries canUse after the
-            // stop), and the sight cached for the held player is not theirs (Sensing
-            // caches by id).
+            // Once the held player is let go or replaced, the pass sees whom level queries find.
             let leaves = held && target != Some(Who::Player);
             let replaces = picked && target == Some(Who::Player) && w.target_absent();
             if (leaves || replaces)
@@ -718,9 +711,7 @@ impl Mob {
             }
         }
     }
-    /// TargetingConditions.forCombat().test for the player this level's search finds
-    /// (`level_player`): alive, not creative, within range scaled by visibility,
-    /// optionally visible.
+    /// `forCombat().test` for this level's player (alive, not creative, scaled range, sight).
     pub fn can_target_player(&mut self, w: &MobWorld, range: f64, check_sight: bool) -> bool {
         let Some(p) = w.level_player() else {
             return false;
@@ -734,8 +725,7 @@ impl Mob {
         }
         self.player_in_range(w, p, range, check_sight, true, false)
     }
-    /// forCombat().ignoreInvisibilityTesting() for the player the target names: the
-    /// check for a target the mob already has, which ignores the visibility scaling.
+    /// `forCombat().ignoreInvisibilityTesting()` for the target's player: no visibility scaling.
     pub fn can_keep_target_player(&mut self, w: &MobWorld, range: f64) -> bool {
         let Some(p) = w.selected_player() else {
             return false;
@@ -748,9 +738,7 @@ impl Mob {
         }
         self.player_in_range(w, p, range, true, false, true)
     }
-    /// TargetingConditions.forNonCombat().range(range).test for the player this
-    /// level's search finds (seen by anyone, within range scaled by visibility, in
-    /// sight).
+    /// `forNonCombat().range(range).test` for this level's player: in scaled range and in sight.
     pub fn can_see_player(&mut self, w: &MobWorld, range: f64) -> bool {
         w.level_player()
             .is_some_and(|p| self.player_in_range(w, p, range, true, true, false))
@@ -761,9 +749,7 @@ impl Mob {
         w.level_player()
             .is_some_and(|p| self.player_in_range(w, p, range, false, true, false))
     }
-    /// `LivingEntity.hasLineOfSight` to the player this level's queries find. While
-    /// the mob holds a target that is not in this level, the sight cached for
-    /// `Who::Player` is that target's, so this one is measured and not cached.
+    /// Line of sight to this level's player, not cached while the mob holds an absent target.
     pub fn sees_level_player(&mut self, w: &MobWorld) -> bool {
         if !w.target_absent() {
             return self.sees(w, Who::Player);
@@ -778,9 +764,7 @@ impl Mob {
             Vec3::new(p.position.x, p.eye[1], p.position.z),
         )
     }
-    /// `scale` is `TargetingConditions.testInvisible`: scale the range by the
-    /// player's visibility. `target`: `p` is the player the target names, whose
-    /// sight is [`Self::sees`]; else the one this level's search finds.
+    /// `scale`: scale range by visibility; `target`: `p` is the target's player, else this level's.
     fn player_in_range(
         &mut self,
         w: &MobWorld,
@@ -3416,10 +3400,7 @@ mod departed_target_tests {
     use crate::mobs::world::{test_player, with_built_test_world};
     use std::sync::Arc;
 
-    /// A zombie's target selector (`NearestAttackableTargetGoal<Player>`, mustSee) with
-    /// no interval roll, on a stone floor in Normal: each call runs one full selector pass
-    /// with `players` lent the way the server lends them, and says whether that pass moved
-    /// the tick to another player, and which player the zombie then targets.
+    /// One full zombie player-target pass with `players` lent as the server does: (moved, target).
     fn passes(
         lend: impl Fn(u32) -> (Option<crate::mobs::PlayerView>, Option<PlayerSelection>),
         count: u32,
@@ -3427,8 +3408,7 @@ mod departed_target_tests {
         passes_from(None, lend, count)
     }
 
-    /// [`passes`] for a zombie that starts with `target` and no running target goal
-    /// (`HurtByTargetGoal.alertOther` sets one so).
+    /// [`passes`] for a zombie that starts on `target` with no target goal running (an alert).
     fn passes_from(
         target: Option<Who>,
         lend: impl Fn(u32) -> (Option<crate::mobs::PlayerView>, Option<PlayerSelection>),
@@ -3501,12 +3481,7 @@ mod departed_target_tests {
         }
     }
 
-    /// `ServerPlayer.teleport` to another level keeps the same live player, so `Mob.target`
-    /// still names them: `TargetGoal.canContinueToUse` keeps them while `distanceToSqr` (no
-    /// level in it) is within the follow range, out of sight (`LivingEntity.hasLineOfSight`
-    /// is false across levels), until `++unseenTicks > reducedTickDelay(60)`: the 31st pass
-    /// away. That pass stops the goal, and `GoalSelector.tick` tries `canUse` right after,
-    /// whose `getNearestPlayer` finds Alex, the player of the zombie's own level.
+    /// A target who changes level is kept unseen until `unseenMemoryTicks` run out; then Alex.
     #[test]
     #[ignore = "daily"]
     fn a_target_in_another_level_is_kept_unseen_then_the_same_pass_finds_the_player_here() {
@@ -3542,8 +3517,7 @@ mod departed_target_tests {
         );
     }
 
-    /// `PlayerList.remove` leaves the player removed, so `Mob.asValidTarget` refuses them to
-    /// every reader: the next full pass stops the goal, and the same pass finds Alex.
+    /// A disconnected target is refused at once; the next full pass stops the goal and takes Alex.
     #[test]
     #[ignore = "daily"]
     fn a_target_gone_from_the_server_gives_way_to_the_player_here_in_one_pass() {
@@ -3569,10 +3543,7 @@ mod departed_target_tests {
         assert_eq!(out, vec![(false, Some(1)), (true, Some(2))]);
     }
 
-    /// An ally `HurtByTargetGoal.alertOther` called holds the player with no target goal
-    /// of its own. Once that player is in another level or gone, `NearestAttackableTargetGoal
-    /// .canUse` still searches this level (`getNearestPlayer`), finds Alex and takes him, so
-    /// the rest of the pass sees Alex: the search reads the level, not the held player.
+    /// An alerted zombie whose player left takes Alex: `NearestAttackableTargetGoal` searches here.
     #[test]
     #[ignore = "daily"]
     fn an_alerted_mob_whose_player_left_takes_the_player_here() {
