@@ -1597,6 +1597,21 @@ mod tests {
         assert_eq!(load(&[]), Ok(false));
     }
 
+    /// A pack's modifier giving the game's own pair its reserved `LightmapInfo` fails the load.
+    #[test]
+    fn a_modifier_on_the_games_own_lightmap_info_fails_the_load() {
+        let modifier = "assets/minecraft/polytone/shader_modifiers/core/lightmap.json";
+        let refused = lightmap(&[(modifier, r#"{"LightmapInfo": "1"}"#)]).unwrap_err();
+        assert_eq!(
+            refused,
+            RequiredShaderRefused {
+                pipeline: LIGHTMAP[0].pipeline,
+                why: crate::polytone_post::ExpressionRefusal::Reserved("LightmapInfo".into())
+                    .to_string(),
+            }
+        );
+    }
+
     /// The game's own pair is vanilla's, never a pack's override, so what replaces the default
     /// light texture stands in for it alone; a pack replacing either stage is an override.
     #[test]
