@@ -6,7 +6,7 @@ The book build renders it directly from those declarations; there is no generate
 A key names the event class (`PlayerEvent.Clone`) or runtime callback (`IPayloadHandler.handle`);
 notes about cancelling or the event bus belong in the hook's `///` doc, not in the key.
 
-765 hooks: 455 name a counterpart, 301 say they have none.
+780 hooks: 458 name a counterpart, 311 say they have none.
 This is a declaration reference, not an independent verification of every mapping. Registration events and the
 callbacks they register are different moments: packet receipt names `IPayloadHandler.handle`, and per-draw item
 decoration names `IItemDecorator.render`, not their registration events. A `none` explains why no event or method
@@ -115,7 +115,6 @@ matches that hook's runtime contract.
 | `customize_boss_event_progress` | client | `CustomizeGuiOverlayEvent.BossEventProgress` |
 | `customize_chat_overlay` | client | `CustomizeGuiOverlayEvent.Chat` |
 | `damage_item` | server | `IItemExtension.damageItem` |
-| `data_map_types` | server | `RegisterDataMapTypesEvent` |
 | `data_maps_updated` | both | `DataMapsUpdatedEvent` |
 | `data_pack_files` | server | `AddPackFindersEvent` |
 | `datapack_sync` | server | `OnDatapackSyncEvent` |
@@ -136,7 +135,7 @@ matches that hook's runtime contract.
 | `entity_interact_specific` | server | `PlayerInteractEvent.EntityInteractSpecific` |
 | `entity_invulnerability_check` | both | `EntityInvulnerabilityCheckEvent` |
 | `entity_join_level` | server | `EntityJoinLevelEvent` |
-| `entity_leave_level` | server | `EntityLeaveLevelEvent` |
+| `entity_leave_level` | both | `EntityLeaveLevelEvent` |
 | `entity_mob_griefing` | server | `EntityMobGriefingEvent` |
 | `entity_mount` | server | `EntityMountEvent` |
 | `entity_place` | server | `BlockEvent.EntityPlaceEvent, BlockEvent.EntityMultiPlaceEvent` |
@@ -166,6 +165,7 @@ matches that hook's runtime contract.
 | `game_shutting_down` | both | `GameShuttingDownEvent` |
 | `gather_effect_screen_tooltips` | client | `GatherEffectScreenTooltipsEvent` |
 | `gather_skipped_attribute_tooltips` | client | `GatherSkippedAttributeTooltipsEvent` |
+| `gaze_disguise` | server | `IItemExtension.isGazeDisguise` |
 | `get_arm_pose` | client | `IClientItemExtensions.getArmPose` |
 | `get_enchantment_level` | both | `GetEnchantmentLevelEvent` |
 | `get_equipment_drop_chance` | server | `GetEquipmentDropChanceEvent` |
@@ -173,7 +173,6 @@ matches that hook's runtime contract.
 | `grindstone_take` | server | `GrindstoneEvent.OnTakeItem` |
 | `gui_layer_post` | client | `RenderGuiLayerEvent.Post` |
 | `gui_layer_pre` | client | `RenderGuiLayerEvent.Pre` |
-| `hand_drawn` | client | `RenderHandEvent` |
 | `highlight_tip` | client | `IItemExtension.getHighlightTip` |
 | `ignited_by_lava` | server | `IBlockExtension.ignitedByLava` |
 | `ingredient` | both | `ICustomIngredient` |
@@ -186,6 +185,7 @@ matches that hook's runtime contract.
 | `is_not_replaceable_by_pick_action` | server | `IItemExtension.isNotReplaceableByPickAction` |
 | `is_piglin_currency` | both | `IItemExtension.isPiglinCurrency` |
 | `is_primary_item_for` | server | `IItemExtension.isPrimaryItemFor` |
+| `is_scaffolding` | both | `IBlockExtension.isScaffolding` |
 | `is_shearable` | both | `IShearable.isShearable` |
 | `is_slime_block` | server | `IBlockExtension.isSlimeBlock` |
 | `is_sticky_block` | server | `IBlockExtension.isStickyBlock` |
@@ -243,6 +243,7 @@ matches that hook's runtime contract.
 | `loot_table_load` | server | `LootTableLoadEvent` |
 | `makes_open_trapdoor_above_climbable` | both | `IBlockExtension.makesOpenTrapdoorAboveClimbable` |
 | `makes_piglins_neutral` | server | `IItemExtension.makesPiglinsNeutral` |
+| `map_color` | server | `IBlockExtension.getMapColor` |
 | `map_decoration_types` | both | `RegisterEvent` |
 | `map_decorations` | client | `MapDecorationType` |
 | `may_place_on` | both | `IBlockExtension.canSustainPlant` |
@@ -369,7 +370,6 @@ matches that hook's runtime contract.
 | `register_item_tint_sources` | client | `RegisterColorHandlersEvent.ItemTintSources` |
 | `register_json_animation_types` | client | `RegisterJsonAnimationTypesEvent` |
 | `register_layer_definitions` | client | `EntityRenderersEvent.RegisterLayerDefinitions` |
-| `register_load_conditions` | server | `RegisterEvent` |
 | `register_model_loaders` | client | `ModelEvent.RegisterLoaders` |
 | `register_particle_groups` | client | `RegisterParticleGroupsEvent` |
 | `register_particle_providers` | client | `RegisterParticleProvidersEvent` |
@@ -377,6 +377,7 @@ matches that hook's runtime contract.
 | `register_preset_editors` | client | `RegisterPresetEditorsEvent` |
 | `register_range_select_item_model_property` | client | `RegisterRangeSelectItemModelPropertyEvent` |
 | `register_render_pipelines` | client | `RegisterRenderPipelinesEvent` |
+| `register_render_state_modifiers` | client | `RegisterRenderStateModifiersEvent` |
 | `register_select_item_model_property` | client | `RegisterSelectItemModelPropertyEvent` |
 | `register_special_model_renderer` | client | `RegisterSpecialModelRendererEvent` |
 | `register_sprite_sources` | client | `RegisterSpriteSourcesEvent` |
@@ -409,6 +410,7 @@ matches that hook's runtime contract.
 | `screen_char_typed_pre` | client | `ScreenEvent.CharacterTyped.Pre` |
 | `screen_closing` | client | `ScreenEvent.Closing` |
 | `screen_init_post` | client | `ScreenEvent.Init.Post` |
+| `screen_init_pre` | client | `ScreenEvent.Init.Pre` |
 | `screen_key_pressed_post` | client | `ScreenEvent.KeyPressed.Post` |
 | `screen_key_pressed_pre` | client | `ScreenEvent.KeyPressed.Pre` |
 | `screen_key_released_post` | client | `ScreenEvent.KeyReleased.Post` |
@@ -457,6 +459,7 @@ matches that hook's runtime contract.
 | `tags_updated` | both | `TagsUpdatedEvent` |
 | `teleport_command` | server | `EntityTeleportEvent.TeleportCommand` |
 | `texture_atlas_stitched` | client | `TextureAtlasStitchedEvent` |
+| `tick_weather_effects` | client | `CustomWeatherEffectRenderer.tickRain` |
 | `toast_add` | client | `ToastAddEvent` |
 | `tool_modified_state` | both | `IBlockExtension.getToolModifiedState` |
 | `tooltip` | client | `ItemTooltipEvent` |
@@ -505,6 +508,7 @@ A hook with no NeoForge counterpart is judged on its merits like any other. The 
 | `block_failed_dispense` | server | NeoForge has no such event |
 | `block_form` | server | NeoForge has no such event |
 | `block_ignite` | server | NeoForge has no such event; Bukkit's BlockIgniteEvent |
+| `block_interaction_range` | server | vanilla Player.isWithinBlockInteractionRange; NeoForge adds no event |
 | `block_jump_factor` | both | vanilla Block.getJumpFactor; NeoForge adds no event or extension for it |
 | `block_lock_check` | server | NeoForge has no such event |
 | `block_receive_game` | server | NeoForge has no such event |
@@ -571,7 +575,7 @@ A hook with no NeoForge counterpart is judged on its merits like any other. The 
 | `entity_enter_block` | server | NeoForge has no such event |
 | `entity_enter_love_mode` | server | NeoForge has no such event |
 | `entity_inside` | server | vanilla Block.entityInside; NeoForge adds no event or extension for it |
-| `entity_move` | server | fork addition, #2308 |
+| `entity_move` | both | fork addition, #2308 |
 | `entity_outline` | client | NeoForge 26.3 has no glowing or team colour override |
 | `entity_portal` | server | NeoForge has no such event |
 | `entity_pose_change` | server | NeoForge has no such event |
@@ -597,7 +601,9 @@ A hook with no NeoForge counterpart is judged on its merits like any other. The 
 | `furnace_burn` | server | NeoForge has no such event |
 | `furnace_smelt` | server | NeoForge has no such event |
 | `furnace_start_smelt` | server | NeoForge has no such event |
+| `general_entity_hurt` | server | vanilla Entity.hurtServer, overridden on the mod's own entity class; NeoForge's EntityInvulnerabilityCheckEvent is entity_invulnerability_check |
 | `general_entity_tick` | server | vanilla Entity.tick has no part-scoped counterpart; NeoForge's EntityTickEvent is the global pre/post pair |
+| `hand_drawn` | client | Sunrise-only; NeoForge has no counterpart |
 | `hanging_break` | server | vanilla hanging entity breaking; NeoForge adds no event or extension for it); AttackEntityEvent fires for players only |
 | `hanging_place` | server | vanilla HangingEntityItem.useOn; NeoForge adds no event or extension for it); PlayerInteractEvent.RightClickBlock fires before it |
 | `has_analog_output` | server | vanilla BlockBehaviour.hasAnalogOutputSignal; NeoForge adds no event or extension for it |
@@ -626,13 +632,16 @@ A hook with no NeoForge counterpart is judged on its merits like any other. The 
 | `living_death_protection` | server | vanilla LivingEntity.checkTotemDeathProtection; accessory mods inject there |
 | `living_flying_speed` | both | vanilla LivingEntity.getFlyingSpeed; NeoForge adds no event or extension for it |
 | `living_jump_power` | both | vanilla LivingEntity.getJumpPower; not LivingEvent.LivingJumpEvent |
+| `living_model_posed` | client | vanilla EntityModel.setupAnim RETURN; NeoForge has no event there |
 | `living_speed` | both | vanilla LivingEntity.getSpeed; NeoForge adds no event or extension for it |
 | `living_travel` | both | fork addition, #2308 |
+| `living_travel_moved` | both | fork addition, #5074 |
 | `menu_background` | client | NeoForge has no menu blur event |
 | `menu_button` | server | NeoForge has no such event; vanilla AbstractContainerMenu.clickMenuButton |
 | `menu_button_valid` | server | vanilla menu button ids are handled by their menu implementation |
 | `menu_clicked` | server | a Java menu overrides AbstractContainerMenu.clicked; no event |
 | `menu_links` | server | Sunrise mod menus expose linked container slots |
+| `menu_pick_all` | both | vanilla AbstractContainerMenu.canTakeItemForPickAll, which each menu overrides |
 | `menu_quick_move` | server | a Java menu overrides AbstractContainerMenu.quickMoveStack; no event |
 | `menu_removed` | server | vanilla AbstractContainerMenu.removed, which each menu overrides |
 | `menu_slot_changed` | server | vanilla Container.setItem and AbstractContainerMenu.slotsChanged; NeoForge adds no event |
@@ -641,6 +650,7 @@ A hook with no NeoForge counterpart is judged on its merits like any other. The 
 | `menu_still_valid` | server | vanilla AbstractContainerMenu.stillValid, which each menu overrides |
 | `menu_transfer` | server | JEI IRecipeTransferHandler, which each mod implements for its menus |
 | `minecart_pass` | server | Forge's IBaseRailExtension.onMinecartPass is gone in NeoForge 26.3 |
+| `mirror` | server | vanilla BlockBehaviour.mirror; NeoForge adds no event or extension for it |
 | `mod_container_viewers` | server | vanilla ContainerOpenersCounter; NeoForge adds no event or extension for it); PlayerContainerEvent.Open and Close fire per player |
 | `moisture_change` | server | NeoForge has no such event |
 | `music_layers` | client | SelectMusicEvent swaps the one track; NeoForge has no layered music |
@@ -730,10 +740,12 @@ A hook with no NeoForge counterpart is judged on its merits like any other. The 
 | `render_view_transform` | client | vanilla GameRenderer.bobHurt/bobView; NeoForge adds no event for it |
 | `resolve_player_skin` | client | vanilla AbstractClientPlayer.getSkin |
 | `resource_pack_status` | server | NeoForge has no resource-pack status event |
+| `rider_position` | both | vanilla Entity.positionRider; IEntityExtension has no counterpart |
 | `screen_exclusion_areas` | client | NeoForge has no counterpart in the game; recipe viewers define their own API |
 | `screen_room` | client | a NeoForge mod reads AbstractContainerScreen.leftPos and cannot move it |
 | `sculk_bloom` | server | NeoForge has no such event |
 | `section_visibility` | client | verified |
+| `server_level_event` | server | vanilla ServerLevel.levelEvent and globalLevelEvent; NeoForge adds no event |
 | `server_tick_rate_changed` | server | vanilla MinecraftServer.onTickRateChanged; NeoForge adds no event or extension for it |
 | `set_placed_by` | server | vanilla Block.setPlacedBy |
 | `should_apply_effect_tick_this_tick` | server | vanilla MobEffect.shouldApplyEffectTickThisTick |
@@ -776,6 +788,7 @@ A hook with no NeoForge counterpart is judged on its merits like any other. The 
 | `world_border_bounds_change_finish` | server | NeoForge has no such event; Bukkit's WorldBorderBoundsChangeFinish |
 | `world_border_bounds_changed` | server | NeoForge has no such event |
 | `world_border_center_changed` | server | NeoForge has no such event |
+| `world_save_start` | server | NeoForge has no such event; LevelEvent.Save fires per level, after the levels before it were saved |
 | `world_saved` | server | NeoForge has no such event |
 | `world_view_drawn` | client | Sunrise-only; NeoForge has no counterpart |
 | `world_views` | client | Sunrise-only; NeoForge has no counterpart |
